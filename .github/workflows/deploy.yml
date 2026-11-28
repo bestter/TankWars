@@ -48,7 +48,7 @@ jobs:
           PAGES_BASE_PATH: ${{ steps.pages.outputs.base_path }}
           VITE_HOTSEAT_ONLY: 'true'
           VITE_API_BASE: ''
-        run: npm run build -- --mode github-pages --base "$PAGES_BASE_PATH/"
+        run: npm run build -- --mode github-pages --base "${PAGES_BASE_PATH%/}/"
 
       - name: Test
         run: npm run test

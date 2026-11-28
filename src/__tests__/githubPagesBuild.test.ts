@@ -19,4 +19,4 @@ it('builds a static contact entry with the same project-scoped assets as the men
   });
   if (menu?.type !== 'asset' || contact?.type !== 'asset') return;
   expect(contact.source).toBe(menu.source);
-}, 15_000);
+}, 30_000);

@@ -99,7 +99,15 @@ export function ContactScreen({
   available = true,
   visible = true,
 }: { onBack: () => void; available?: boolean; visible?: boolean }) {
-  if (!available) return null;
+  const [opened, setOpened] = useState(visible && available);
+
+  if (available && visible && !opened) {
+    setOpened(true);
+  } else if (!available && opened) {
+    setOpened(false);
+  }
+
+  if (!available || (!visible && !opened)) return null;
   return (
     <Activity mode={visible ? 'visible' : 'hidden'}>
       <ContactView onBack={onBack} visible={visible} />

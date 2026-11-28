@@ -3,8 +3,13 @@ import { getOnlineApiBase } from '../utils/onlineApi';
 
 const CONTACT_PATH_CHANGED = 'tankwars-contact-path-changed';
 
+function basePath() {
+  const base = import.meta.env.BASE_URL || '/';
+  return base.endsWith('/') ? base : `${base}/`;
+}
+
 function contactPath() {
-  return `${import.meta.env.BASE_URL}contact`;
+  return `${basePath()}contact`;
 }
 
 function isContactPath() {
@@ -44,7 +49,7 @@ export function useContactRoute(isMenu: boolean, hotseatOnly: boolean) {
   }
 
   useEffect(() => {
-    if (!allowed && requested) writeContactPath(import.meta.env.BASE_URL, 'replaceState');
+    if (!allowed && requested) writeContactPath(basePath(), 'replaceState');
   }, [allowed, requested]);
 
   useEffect(() => {
@@ -58,7 +63,7 @@ export function useContactRoute(isMenu: boolean, hotseatOnly: boolean) {
       setNavigationFailed(false);
       return;
     }
-    setNavigationFailed(!writeContactPath(open ? contactPath() : import.meta.env.BASE_URL, 'pushState'));
+    setNavigationFailed(!writeContactPath(open ? contactPath() : basePath(), 'pushState'));
   };
 
   return {

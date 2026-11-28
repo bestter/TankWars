@@ -66,4 +66,25 @@ describe('useContactRoute', () => {
     expect(result.current.showContact).toBe(false);
     expect(pushStateSpy).toHaveBeenCalledTimes(3);
   });
+
+  it.each([
+    ['/TankWars', '/TankWars/', '/TankWars/contact'],
+    ['', '/', '/contact'],
+  ])('normalizes BASE_URL %j without a trailing slash', (rawBase, expectedBase, expectedContact) => {
+    vi.stubEnv('BASE_URL', rawBase);
+    window.history.replaceState(null, '', expectedBase);
+    const { result } = renderHook(() => useContactRoute(true, false));
+
+    act(() => {
+      result.current.openContact?.();
+    });
+    expect(window.location.pathname).toBe(expectedContact);
+    expect(result.current.showContact).toBe(true);
+
+    act(() => {
+      result.current.closeContact();
+    });
+    expect(window.location.pathname).toBe(expectedBase);
+    expect(result.current.showContact).toBe(false);
+  });
 });

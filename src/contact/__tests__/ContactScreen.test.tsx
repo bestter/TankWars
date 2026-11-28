@@ -199,4 +199,50 @@ describe('ContactScreen', () => {
     expect(text.value).toBe(message);
     expect(submit.matches(':disabled')).toBe(false);
   });
+
+  it('defers mounting the form until first opened and preserves it while hidden afterwards', () => {
+    const onBack = vi.fn();
+    const { rerender } = render(
+      <HelmetProvider>
+        <ContactScreen onBack={onBack} available={true} visible={false} />
+      </HelmetProvider>,
+    );
+    expect(document.querySelector('form.contact-form')).toBeNull();
+
+    rerender(
+      <HelmetProvider>
+        <ContactScreen onBack={onBack} available={true} visible={true} />
+      </HelmetProvider>,
+    );
+    const messageInput = screen.getByLabelText<HTMLTextAreaElement>('contact_message');
+    fireEvent.change(messageInput, { target: { value: 'Kept draft' } });
+
+    rerender(
+      <HelmetProvider>
+        <ContactScreen onBack={onBack} available={true} visible={false} />
+      </HelmetProvider>,
+    );
+    expect(document.querySelector('form.contact-form')).not.toBeNull();
+
+    rerender(
+      <HelmetProvider>
+        <ContactScreen onBack={onBack} available={true} visible={true} />
+      </HelmetProvider>,
+    );
+    expect(screen.getByLabelText<HTMLTextAreaElement>('contact_message').value).toBe('Kept draft');
+
+    rerender(
+      <HelmetProvider>
+        <ContactScreen onBack={onBack} available={false} visible={false} />
+      </HelmetProvider>,
+    );
+    expect(document.querySelector('form.contact-form')).toBeNull();
+
+    rerender(
+      <HelmetProvider>
+        <ContactScreen onBack={onBack} available={true} visible={false} />
+      </HelmetProvider>,
+    );
+    expect(document.querySelector('form.contact-form')).toBeNull();
+  });
 });
