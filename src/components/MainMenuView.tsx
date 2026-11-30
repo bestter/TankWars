@@ -154,6 +154,16 @@ export function MainMenuView({
                 </button>
               </div>
             )}
+            <div className="retro-support">
+              <a
+                className="retro-online-btn retro-support-link"
+                href="https://paypal.me/MartinLabelle"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {t("menu_support_paypal")}
+              </a>
+            </div>
           </div>
 
           <div className="retro-legal">

@@ -954,6 +954,18 @@ progress.retro-spinner:indeterminate::-moz-progress-bar {
   box-sizing: border-box;
 }
 
+.retro-support {
+  margin-top: 10px;
+}
+
+.retro-support-link {
+  display: inline-flex;
+  align-items: center;
+  border-color: currentColor;
+  font-weight: bold;
+  text-decoration: none;
+}
+
 .retro-type-btn {
   font-family: monospace;
   font-size: 10px;
