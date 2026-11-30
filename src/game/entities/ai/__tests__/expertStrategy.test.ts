@@ -20,6 +20,7 @@ import { TerrainManager } from "../../../engine/Terrain";
 import { aimSearchPolicyCacheToken } from "../aimSearch";
 import { createExpertDecisionAim } from "../expertDecisionAim";
 import * as shotEvaluator from "../expertShotEvaluator";
+import { getForecastAfterState, resolvePhysicalShot } from "../physicalShotForecast";
 
 function fixture() {
   const terrain = flatTerrain(800, 480);
@@ -952,5 +953,38 @@ describe("EXPERT survival and profit ordering", () => {
       return evaluate(...args);
     };
     expect(chooseExpertPlan(f.self, f.state, f.terrain, initialAim(f.state), suicidal)?.point.x).toBe(300);
+  });
+
+  it("isolates players, hitReaction, localShotContext and terrain in resolvePhysicalShot after-state", () => {
+    const f = fixture();
+    f.self.tank.hitReaction = { wasDirectHit: true, fallDistance: 12 };
+    const beforeState = structuredClone(f.state);
+    const beforeHeights = [...f.terrain.getHeightmap()];
+    const beforeMaterials = [...f.terrain.getMaterials()];
+    const command = finalizeAdvancedAim(
+      solveExpertAim(f.self, 400, 328.5, 0, 260, f.terrain, "MISSILE").command,
+    );
+
+    const resolved = resolvePhysicalShot(f.state, f.terrain, f.self, "MISSILE", command, {
+      captureAfterState: true,
+    });
+    expect(resolved.complete).toBe(true);
+    expect(f.state).toEqual(beforeState);
+    expect(f.terrain.getHeightmap()).toEqual(beforeHeights);
+    expect(f.terrain.getMaterials()).toEqual(beforeMaterials);
+
+    const after = getForecastAfterState(resolved);
+    expect(after).toBeDefined();
+    if (!after) return;
+
+    after.state.players[0].inventory.MISSILE = 0;
+    after.state.players[0].tank.position.x = 999;
+    if (after.state.players[0].tank.hitReaction) {
+      after.state.players[0].tank.hitReaction.fallDistance = 99;
+    }
+    after.terrain.setMaterialAt(100, TERRAIN_MATERIAL.ROCK);
+
+    expect(f.state).toEqual(beforeState);
+    expect(f.terrain.getMaterials()).toEqual(beforeMaterials);
   });
 });

@@ -1099,5 +1099,65 @@ describe('TerrainManager', () => {
       // GRENADE exploding at (50, FLAT_Y - 1.2): ray to a point at y = FLAT_Y - 0.1 stays strictly above FLAT_Y
       expect(terrain.isBlastOccludedByRock(50, FLAT_Y - 1.2, 60, FLAT_Y - 0.1)).toBe(false);
     });
+
+    it("clone() duplicates heights and materials independently without cross-mutation", () => {
+      const source = new TerrainManager(WIDTH, HEIGHT);
+      const heights = new Array<number>(WIDTH).fill(FLAT_Y);
+      heights[100] = 85;
+      const materials = new Array<"DIRT" | "ROCK" | "SOFT">(WIDTH).fill("DIRT");
+      materials[100] = "ROCK";
+      materials[120] = "SOFT";
+      source.loadHeights(heights, materials);
+
+      const copy = source.clone();
+      expect(copy.width).toBe(source.width);
+      expect(copy.height).toBe(source.height);
+      expect(copy.getHeightmap()).toEqual(source.getHeightmap());
+      expect(copy.getMaterials()).toEqual(source.getMaterials());
+
+      copy.destroyTerrain(120, FLAT_Y, 15);
+      copy.setMaterialAt(50, "ROCK");
+      expect(source.getHeightAt(120)).toBe(FLAT_Y);
+      expect(source.getMaterialAt(50)).toBe("DIRT");
+    });
+
+    it("produces identical heights when reusing scratch buffers across craters and shafts of varying radii", () => {
+      const reused = new TerrainManager(WIDTH, HEIGHT);
+      const heights = new Array<number>(WIDTH).fill(FLAT_Y);
+      const materials = new Array<"DIRT" | "ROCK" | "SOFT">(WIDTH).fill("DIRT");
+      for (let x = 70; x < 95; x++) materials[x] = "SOFT";
+      materials[105] = "ROCK";
+      reused.loadHeights(heights, materials);
+
+      // Small crater -> larger crater -> shaft -> smaller crater on same instance
+      reused.destroyTerrain(80, FLAT_Y, 12);
+      const afterFirst = [...reused.getHeightmap()];
+
+      reused.destroyTerrain(140, FLAT_Y, 40);
+      const afterSecond = [...reused.getHeightmap()];
+
+      reused.destroyTerrainShaft(60, afterSecond[60], 0.3, 0.95, 50, 14);
+      const afterThird = [...reused.getHeightmap()];
+
+      reused.destroyTerrain(100, afterThird[100], 10);
+      const afterFourth = [...reused.getHeightmap()];
+
+      // Compare each cumulative step against fresh instances starting from the prior heightmap
+      const fresh2 = new TerrainManager(WIDTH, HEIGHT);
+      fresh2.loadHeights(afterFirst, materials);
+      fresh2.destroyTerrain(140, FLAT_Y, 40);
+      expect(reused.getHeightmap()).not.toEqual(afterFirst);
+      expect(afterSecond).toEqual(fresh2.getHeightmap());
+
+      const fresh3 = new TerrainManager(WIDTH, HEIGHT);
+      fresh3.loadHeights(afterSecond, materials);
+      fresh3.destroyTerrainShaft(60, afterSecond[60], 0.3, 0.95, 50, 14);
+      expect(afterThird).toEqual(fresh3.getHeightmap());
+
+      const fresh4 = new TerrainManager(WIDTH, HEIGHT);
+      fresh4.loadHeights(afterThird, materials);
+      fresh4.destroyTerrain(100, afterThird[100], 10);
+      expect(afterFourth).toEqual(fresh4.getHeightmap());
+    });
   });
 });

@@ -41,6 +41,8 @@ const SKY_COLOR = VGA_PALETTE.DARK_BLUE;
 /** Vertical depth of the grass / surface cap ribbon along the terrain surface. */
 const CAP_THICKNESS = 3;
 
+const CRATER_DIRECTIONS = [-1, 1] as const;
+
 interface CraterShape {
   startX: number;
   /** -1 hors portée; profil entre 0 et 1 dans la portée inclusive. */
@@ -70,6 +72,20 @@ export class TerrainManager {
   private dirtyEndX = 0;
   /** Reusable scratch buffer for smoothHeights (avoids per-crater .slice()). */
   private smoothScratch: number[] = [];
+  /** Tampons réutilisables pour éviter les allocations par cratère dans destroyTerrain / destroyTerrainShaft. */
+  private snapshotScratch: number[] = [];
+  private protectedScratch: boolean[] = [];
+  private stampProtectedScratch: boolean[] = [];
+  private slumpWeightsScratch: number[] = [];
+  private craterDistancesScratch: number[] = [];
+  private craterProfilesScratch: number[] = [];
+  private craterSoftnessScratch: number[] = [];
+  private readonly craterShapeScratch: CraterShape = {
+    startX: 0,
+    profiles: this.craterProfilesScratch,
+    softness: this.craterSoftnessScratch,
+    depth: 0,
+  };
 
   constructor(width: number, height: number) {
     if (width <= 0 || height <= 0) {
@@ -80,6 +96,13 @@ export class TerrainManager {
     this.height = Math.floor(height);
     this.heights = new Array(this.width).fill(this.height * 0.7);
     this.materials = new Array(this.width).fill(TERRAIN_MATERIAL.DIRT);
+  }
+
+  /** Clone la heightmap et les matériaux sans copies intermédiaires. */
+  public clone(): TerrainManager {
+    const copy = new TerrainManager(this.width, this.height);
+    copy.loadHeights(this.heights, this.materials);
+    return copy;
   }
 
   /**
@@ -349,11 +372,12 @@ export class TerrainManager {
     const bandEnd = Math.min(this.width - 1, endX + 3);
 
     // 1. Photographier les hauteurs avant toute écriture et déterminer les colonnes protégées.
-    const snapshotHeights = this.heights.slice();
-    const protectedColumns = new Array<boolean>(this.width).fill(false);
-    const slumpWeights = new Array<number>(this.width).fill(1);
+    const snapshotHeights = this.snapshotHeightBand(bandStart, bandEnd);
+    const protectedColumns = (this.protectedScratch = this.ensureWidthScratch(this.protectedScratch, false));
+    const slumpWeights = (this.slumpWeightsScratch = this.ensureWidthScratch(this.slumpWeightsScratch, 1));
 
     for (let x = bandStart; x <= bandEnd; x++) {
+      protectedColumns[x] = false;
       if (this.materials[x] === TERRAIN_MATERIAL.ROCK) {
         protectedColumns[x] = true;
         continue;
@@ -459,7 +483,6 @@ export class TerrainManager {
     const travel = Math.max(0, depth - radius);
     const steps = Math.max(1, Math.ceil(travel));
 
-    const snapshotHeights = this.heights.slice();
     const maxReach = radius * SOFT_TERRAIN_DESTRUCTION_MULTIPLIER;
     const minX = Math.max(
       0,
@@ -469,10 +492,12 @@ export class TerrainManager {
       this.width - 1,
       Math.ceil(Math.max(impactX, impactX + nx * travel) + maxReach),
     );
+    const snapshotHeights = this.snapshotHeightBand(minX, maxX);
 
-    const forbiddenForAllStamps = new Array<boolean>(this.width).fill(false);
+    const forbiddenForAllStamps = (this.protectedScratch = this.ensureWidthScratch(this.protectedScratch, false));
+    const stampProtected = (this.stampProtectedScratch = this.ensureWidthScratch(this.stampProtectedScratch, false));
     for (let x = minX; x <= maxX; x++) {
-      if (
+      forbiddenForAllStamps[x] =
         this.materials[x] === TERRAIN_MATERIAL.ROCK ||
         this.isSegmentOccludedByRock(
           impactX,
@@ -480,10 +505,7 @@ export class TerrainManager {
           x,
           snapshotHeights[x],
           snapshotHeights,
-        )
-      ) {
-        forbiddenForAllStamps[x] = true;
-      }
+        );
     }
 
     const maxSurfaceY = this.height - 1;
@@ -494,10 +516,10 @@ export class TerrainManager {
       const stampY = impactY + ny * travel * t;
       const stampStartX = Math.max(0, Math.floor(stampX - maxReach));
       const stampEndX = Math.min(this.width - 1, Math.floor(stampX + maxReach));
-      const stampProtected = new Array<boolean>(this.width).fill(false);
 
       for (let x = stampStartX; x <= stampEndX; x++) {
-        stampProtected[x] = forbiddenForAllStamps[x] ||
+        stampProtected[x] =
+          (x >= minX && x <= maxX && forbiddenForAllStamps[x]) ||
           this.isSegmentOccludedByRock(
             stampX,
             stampY,
@@ -671,8 +693,8 @@ export class TerrainManager {
    *  Resets materials to DIRT if newMaterials is absent or mismatched to avoid a silent hybrid state.
    *  Marks the terrain dirty so it will be redrawn. */
   public loadHeights(
-    newHeights: number[],
-    newMaterials?: TerrainMaterial[],
+    newHeights: readonly number[],
+    newMaterials?: readonly TerrainMaterial[],
   ): void {
     if (!Array.isArray(newHeights) || newHeights.length !== this.width) {
       console.warn("[TerrainManager] loadHeights: size mismatch, ignoring");
@@ -861,6 +883,21 @@ export class TerrainManager {
     return parabola + softness * (rounded - parabola);
   }
 
+  private snapshotHeightBand(bandStart: number, bandEnd: number): number[] {
+    if (this.snapshotScratch.length < this.width) {
+      this.snapshotScratch = this.heights.slice();
+    } else {
+      for (let x = bandStart; x <= bandEnd; x++) {
+        this.snapshotScratch[x] = this.heights[x];
+      }
+    }
+    return this.snapshotScratch;
+  }
+
+  private ensureWidthScratch<T>(current: T[], fillValue: T): T[] {
+    return current.length < this.width ? new Array<T>(this.width).fill(fillValue) : current;
+  }
+
   /**
    * Une seule enveloppe décroissante de chaque côté de l'impact. La distance
    * normalisée cumule la résistance des matériaux traversés; elle ne peut pas
@@ -876,9 +913,20 @@ export class TerrainManager {
     protectedColumns: ReadonlyArray<boolean>,
   ): CraterShape {
     const length = Math.max(0, endX - startX + 1);
-    const distances = new Array<number>(length).fill(Infinity);
-    const profiles = new Array<number>(length).fill(-1);
-    const softness = new Array<number>(length).fill(0);
+    if (this.craterDistancesScratch.length < length) {
+      this.craterDistancesScratch = new Array<number>(length).fill(Infinity);
+      this.craterProfilesScratch = new Array<number>(length).fill(-1);
+      this.craterSoftnessScratch = new Array<number>(length).fill(0);
+      this.craterShapeScratch.profiles = this.craterProfilesScratch;
+      this.craterShapeScratch.softness = this.craterSoftnessScratch;
+    } else if (length > 0) {
+      this.craterDistancesScratch.fill(Infinity, 0, length);
+      this.craterProfilesScratch.fill(-1, 0, length);
+      this.craterSoftnessScratch.fill(0, 0, length);
+    }
+    const distances = this.craterDistancesScratch;
+    const profiles = this.craterProfilesScratch;
+    const softness = this.craterSoftnessScratch;
     const impactSoftness = this.getLocalSoftness(impactX);
     const maxReach = radius * SOFT_TERRAIN_DESTRUCTION_MULTIPLIER;
     const softnessAt = (x: number): number => protectedColumns[x] ? 0 : Math.max(
@@ -886,7 +934,7 @@ export class TerrainManager {
       impactSoftness * Math.max(0, 1 - Math.abs(x - impactX) / maxReach),
     );
 
-    for (const direction of [-1, 1]) {
+    for (const direction of CRATER_DIRECTIONS) {
       const firstX = direction === 1
         ? Math.max(startX, Math.ceil(impactX))
         : Math.min(endX, Math.floor(impactX));
@@ -924,7 +972,9 @@ export class TerrainManager {
       }
     }
 
-    return { startX, profiles, softness, depth: radius * (1 + SOFT_TERRAIN_DEPTH_BONUS * impactSoftness) };
+    this.craterShapeScratch.startX = startX;
+    this.craterShapeScratch.depth = radius * (1 + SOFT_TERRAIN_DEPTH_BONUS * impactSoftness);
+    return this.craterShapeScratch;
   }
 
   private craterSurface(
