@@ -188,6 +188,8 @@
   "protocol_mismatch_refresh": "Rafraîchir",
   "canvas_game_aria_label": "Zone de jeu TankWars — Entrée ou Espace pour tirer ou passer",
   "start_battle_button": "COMMENCER LA BATAILLE",
+  "menu_support_paypal": "Soutenir TankWars avec PayPal",
+  "menu_opens_new_tab": "ouvre dans un nouvel onglet",
   "status_ai_turn": "L’IA prépare son tir",
   "status_ai_waiting": "En attente du tir de l’IA",
   "status_resolving": "Résolution du tir",

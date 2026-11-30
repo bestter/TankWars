@@ -154,6 +154,18 @@ export function MainMenuView({
                 </button>
               </div>
             )}
+            <div className="retro-support">
+              <a
+                className="retro-online-btn retro-support-link"
+                href="https://paypal.me/MartinLabelle"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {t("menu_support_paypal")}{' '}
+                <span aria-hidden="true">↗</span>
+                <span className="visually-hidden">({t("menu_opens_new_tab")})</span>
+              </a>
+            </div>
           </div>
 
           <div className="retro-legal">

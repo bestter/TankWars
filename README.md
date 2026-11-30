@@ -257,6 +257,8 @@ npx vitest run src/game/engine/audio/__tests__/combatAudioGraph.test.ts -u
 
 ## Current Status
 
+**v0.17.1 — Soutien via PayPal / PayPal support (#462).** Un lien au bas du menu principal permet de soutenir TankWars avec PayPal dans un nouvel onglet. / A link at the bottom of the main menu opens PayPal in a new tab to support TankWars.
+
 **v0.17.0 — Formulaire de contact / Contact form (#461).** L’écran bilingue `/contact` permet de joindre l’équipe depuis le menu. Il simule l’envoi en développement et passe par Cloudflare Email Service en production. / The bilingual `/contact` screen lets players reach the team from the menu. Development simulates delivery and production uses Cloudflare Email Service.
 
 **v0.16.11 — Durcissement de la PWA, du multijoueur et des diagnostics / PWA, multiplayer, and diagnostics hardening (#460).** Le service worker précache la page HTML pour le repli hors ligne et exclut les réponses aux invitations du cache. Les en-têtes de sécurité sont renforcés. Le Worker borne les gains de combat et le trafic WebSocket, conserve les réponses de boutique lors d’un rejeu et expire les salles vides après 24 h. Les outils de diagnostic et les rapports d’endurance renforcent la validation des entrées. / The service worker precaches the HTML page for offline navigation and keeps invitation responses out of the cache. Security headers are stricter. The Worker bounds combat rewards and WebSocket traffic, preserves shop results on retry, and expires empty rooms after 24 hours. Diagnostic tools and endurance reports strengthen input validation.

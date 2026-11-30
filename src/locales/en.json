@@ -188,6 +188,8 @@
   "protocol_mismatch_refresh": "Refresh",
   "canvas_game_aria_label": "TankWars game area — Enter or Space to fire or skip",
   "start_battle_button": "START THE BATTLE",
+  "menu_support_paypal": "Support TankWars via PayPal",
+  "menu_opens_new_tab": "opens in a new tab",
   "status_ai_turn": "AI is preparing its shot",
   "status_ai_waiting": "Waiting for AI shot",
   "status_resolving": "Resolving shot",

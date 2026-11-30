@@ -1,17 +1,25 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MainMenu } from '../MainMenu';
+import en from '../../locales/en.json';
+import fr from '../../locales/fr.json';
 import type { Player } from '../../types/player';
 
+const locales = { en, fr };
 const translationState = vi.hoisted(() => ({
   aiNames: {} as Record<string, string>,
+  language: 'en' as 'en' | 'fr',
 }));
 
 // Mock react-i18next
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, options?: Record<string, unknown>) => {
+      if (key === 'menu_support_paypal' || key === 'menu_opens_new_tab') {
+        return locales[translationState.language][key];
+      }
       const aiName = translationState.aiNames[key];
       if (aiName !== undefined) return aiName;
       if (options && options.players !== undefined) {
@@ -29,12 +37,61 @@ describe('MainMenu (Hotseat configuration)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     cleanup();
+    translationState.language = 'en';
     translationState.aiNames = {
       ai_name_simple: 'Simple',
       ai_name_ok: 'OK',
       ai_name_sniper: 'Sniper',
       ai_name_expert: 'Expert',
     };
+  });
+
+  it.each([
+    ['en', 'Support TankWars via PayPal (opens in a new tab)'],
+    ['fr', 'Soutenir TankWars avec PayPal (ouvre dans un nouvel onglet)'],
+  ] as const)('renders one support link in %s without optional actions', (language, label) => {
+    translationState.language = language;
+    render(<MainMenu onStartGame={vi.fn()} />);
+
+    const link = screen.getByRole('link', { name: label });
+    expect(screen.getAllByRole('link')).toEqual([link]);
+    expect(link.getAttribute('href')).toBe('https://paypal.me/MartinLabelle');
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+  });
+
+  it('keeps the support link visible alongside optional menu actions', () => {
+    const onStartGame = vi.fn();
+    render(
+      <MainMenu
+        onStartGame={onStartGame}
+        onPlayOnline={vi.fn()}
+        onEndurance={vi.fn()}
+        onContact={vi.fn()}
+      />,
+    );
+
+    const link = screen.getByRole('link', {
+      name: 'Support TankWars via PayPal (opens in a new tab)',
+    });
+    expect(link.getAttribute('href')).toBe('https://paypal.me/MartinLabelle');
+    expect(onStartGame).not.toHaveBeenCalled();
+  });
+
+  it.each(['', 'Simple'])('keeps the support link in the tab order with an invalid player name (%j)', async (name) => {
+    const user = userEvent.setup();
+    render(<MainMenu onStartGame={vi.fn()} />);
+
+    const [playerName] = screen.getAllByRole('textbox');
+    fireEvent.change(playerName, { target: { value: name } });
+    fireEvent.blur(playerName);
+    expect(screen.getByRole('button', { name: 'start_battle_button' }).hasAttribute('disabled')).toBe(true);
+
+    screen.getByRole('checkbox').focus();
+    await user.tab();
+    expect(document.activeElement).toBe(
+      screen.getByRole('link', { name: 'Support TankWars via PayPal (opens in a new tab)' }),
+    );
   });
 
   it('renders initial setup with 2 players (1 human, 1 CPU)', () => {
