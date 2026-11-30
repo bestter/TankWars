@@ -943,6 +943,7 @@ progress.retro-spinner:indeterminate::-moz-progress-bar {
 }
 
 .retro-online-btn {
+  font-family: monospace;
   padding: 6px 14px;
   border: 1px solid #555555;
   background: transparent;
@@ -961,9 +962,16 @@ progress.retro-spinner:indeterminate::-moz-progress-bar {
 .retro-support-link {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  gap: 6px;
   border-color: currentColor;
   font-weight: bold;
   text-decoration: none;
+}
+
+.retro-support-link:hover {
+  background: #002222;
+  color: #ffffff;
 }
 
 .retro-type-btn {

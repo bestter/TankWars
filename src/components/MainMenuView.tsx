@@ -161,7 +161,9 @@ export function MainMenuView({
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                {t("menu_support_paypal")}
+                {t("menu_support_paypal")}{' '}
+                <span aria-hidden="true">↗</span>
+                <span className="visually-hidden">({t("menu_opens_new_tab")})</span>
               </a>
             </div>
           </div>
