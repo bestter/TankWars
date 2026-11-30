@@ -1,0 +1,290 @@
+name: Weekly Security Fix
+
+on:
+  schedule:
+    # Chaque mercredi à 11:17 UTC (06:17 HNE / 07:17 HAE), après njsscan.yml (mardi 23:37 UTC).
+    - cron: '17 11 * * 3'
+  workflow_dispatch:
+    inputs:
+      focus:
+        description: 'Zone ou type de faille à prioriser (optionnel)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-security-fix
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  weekly-security-fix:
+    name: Weekly Security Audit & Fix
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Verify Gemini API key secret
+        env:
+          GEMINI_API_KEY: '${{ secrets.GEMINI_API_KEY }}'
+        run: |
+          set -euo pipefail
+          if [[ -z "${GEMINI_API_KEY}" ]]; then
+            echo "::error title=Missing GEMINI_API_KEY::Ajoute le secret GEMINI_API_KEY dans Settings -> Secrets and variables -> Actions avant d'exécuter ce workflow."
+            if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+              {
+                echo "### Configuration requise"
+                echo ""
+                echo "Le secret \`GEMINI_API_KEY\` est absent dans ce dépôt."
+              } >> "${GITHUB_STEP_SUMMARY}"
+            fi
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Prepare audit context
+        env:
+          GH_TOKEN: '${{ github.token }}'
+          GITHUB_REPOSITORY: '${{ github.repository }}'
+          GITHUB_RUN_ID: '${{ github.run_id }}'
+          FOCUS_INPUT: '${{ inputs.focus }}'
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          OPEN_PRS_FILE="${RUNNER_TEMP}/open-prs.json"
+          if ! gh pr list --repo "${GITHUB_REPOSITORY}" --state open --limit 50 --json number,title,headRefName > "${OPEN_PRS_FILE}"; then
+            echo "::error title=GitHub PR lookup failed::Impossible de lister les Pull Requests ouvertes avant l'audit."
+            exit 1
+          fi
+          OPEN_PRS_FILE="${OPEN_PRS_FILE}" node -e '
+            const fs = require("node:fs");
+            const focus = String(process.env.FOCUS_INPUT ?? "")
+              .replace(/[\u0000-\u001f\u007f]/g, " ")
+              .replace(/\s+/g, " ")
+              .trim()
+              .slice(0, 200);
+            const openPrs = JSON.parse(fs.readFileSync(process.env.OPEN_PRS_FILE, "utf8"));
+            fs.mkdirSync(".gemini", { recursive: true });
+            fs.writeFileSync(".gemini/context.json", JSON.stringify({
+              repository: process.env.GITHUB_REPOSITORY,
+              run_id: process.env.GITHUB_RUN_ID,
+              run_date_utc: new Date().toISOString(),
+              focus,
+              open_pull_requests: Array.isArray(openPrs) ? openPrs : []
+            }, null, 2) + "\n");
+          '
+
+      - name: Run Gemini CLI security audit
+        id: gemini_audit
+        uses: google-github-actions/run-gemini-cli@f77273f4c914e4bf38440cf36a0369cb64a37489 # v0.1.22
+        env:
+          GEMINI_CLI_TRUST_WORKSPACE: 'true'
+          GITHUB_TOKEN: ''
+        with:
+          gemini_api_key: '${{ secrets.GEMINI_API_KEY }}'
+          gemini_cli_version: '${{ vars.GEMINI_CLI_VERSION }}'
+          gemini_debug: '${{ vars.GEMINI_DEBUG == ''true'' || vars.ACTIONS_STEP_DEBUG == ''true'' }}'
+          gemini_model: '${{ vars.GEMINI_MODEL }}'
+          upload_artifacts: '${{ vars.UPLOAD_ARTIFACTS }}'
+          workflow_name: 'weekly-security-fix'
+          settings: |-
+            {
+              "model": {
+                "maxSessionTurns": 40
+              },
+              "context": {
+                "fileName": ["AGENTS.md", "SECURITY.md"]
+              },
+              "tools": {
+                "exclude": ["web_fetch", "google_web_search"]
+              }
+            }
+          prompt: |-
+            Tu effectues l'audit de sécurité hebdomadaire automatisé de TankWars (`bestter/TankWars`).
+
+            1. Lis `.gemini/context.json` pour consulter le champ `focus` (s'il est non vide) et `open_pull_requests` (afin de ne jamais dupliquer une PR déjà ouverte).
+            2. Appuie-toi sur `SECURITY.md` et `AGENTS.md` pour auditer les vulnérabilités de code et frontières de confiance prioritaires :
+               - Cloudflare Worker et Durable Objects (`worker/src/index.ts`, `worker/src/game-room.ts`, `worker/src/rate-limiter.ts`, `worker/src/tokenComparison.ts`) : validation HTTP/WebSocket, isolation des salles/sièges/jetons, IDOR, contournement de phase/tour/boutique/économie, bornes mémoire/DoS, CORS et fuites dans les journaux ou réponses.
+               - Contrats et session en ligne client (`src/game/online/`, `src/utils/online*.ts`, `src/components/online/`, `src/components/useOnlineLobby.ts`) : validation depuis `unknown`, protection prototype pollution (`isSafeRecordKey`), nettoyage d'URL et stockage navigateur.
+               - Surface frontale / PWA (`public/sw.js`, `public/_headers`, `index.html`, `src/components/`, `src/utils/`) : XSS, Service Worker, origines, formulaires, randomness (`secureRandom` uniquement, jamais `Math.random`). Conserve impérativement `'unsafe-inline'` dans `style-src` tel qu'exigé par `AGENTS.md` et `src/utils/__tests__/csp.test.ts`.
+               - Outils locaux et archives (`Scripts/`, `src/game/diagnostics/`, `src/game/endurance/`) : traversée de chemin, TOCTOU, liens symboliques, injection HTML/commande, limites de taille.
+            3. Sélectionne AU PLUS UNE seule faille de sécurité concrète, exploitable ou robuste à corriger (pas de changement cosmétique, pas de spéculation, pas d'équilibrage de jeu). Si aucune nouvelle faille prioritaire et bien délimitée n'est trouvée (ou si elle est déjà couverte par `open_pull_requests`), ne modifie aucun fichier et explique brièvement ce qui a été vérifié.
+            4. Si tu corriges une faille :
+               - Respecte TypeScript strict (jamais de `any`, valider les entrées externes depuis `unknown`) et `.editorconfig` (UTF-8, LF, saut de ligne final).
+               - Interdiction absolue de modifier `.github/`, `AGENTS.md`, `CLAUDE.md`, `.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.grok/`, `.jules/`, `package.json`, `package-lock.json`, `skills-lock.json`, `eslint.config.js`, `doctor.config.json`, `knip.json`, `tsconfig*.json`, `worker/tsconfig.json`, `worker/wrangler.toml`, ni de laisser des fichiers temporaires.
+               - Ajoute ou mets à jour des tests de régression ciblés (`__tests__/`) qui prouvent le correctif.
+               - Exécute `npm run lint`, `npm run build` et `npm run test` pour valider tes changements.
+               - N'exécute JAMAIS `git commit`, `git switch`, `git checkout`, `git push` ni `gh pr create` : le workflow s'occupe de la validation finale, de la branche, du commit et de la PR.
+               - Écris le fichier `.gemini/pr-summary.json` contenant exactement un objet JSON valide avec les clés :
+                 - `commitTitle`: titre Conventional Commit à l'impératif (`fix(security): ...`, max 72 caractères)
+                 - `prTitle`: titre de la PR (`fix(security): ...`, max 120 caractères)
+                 - `severity`: `"critical"`, `"high"`, `"medium"` ou `"low"`
+                 - `vulnerability`: résumé concis du point d'entrée, de la frontière de confiance et de l'impact
+                 - `fixSummary`: résumé concis du correctif appliqué
+                 - `testsSummary`: résumé des tests de régression ajoutés ou mis à jour
+
+      - name: Prepare PR metadata and enforce guardrails
+        id: prepare_pr
+        env:
+          GITHUB_RUN_ID: '${{ github.run_id }}'
+          GITHUB_REPOSITORY: '${{ github.repository }}'
+          GITHUB_SERVER_URL: '${{ github.server_url }}'
+        run: |
+          set -euo pipefail
+          if [[ "$(git rev-parse --abbrev-ref HEAD)" != "main" || "$(git rev-parse HEAD)" != "$(git rev-parse refs/remotes/origin/main)" ]]; then
+            echo "::error title=Unexpected Git state::L'agent a modifié HEAD ou la branche courante pendant l'audit."
+            exit 1
+          fi
+
+          mkdir -p "${RUNNER_TEMP}/weekly-input" "${RUNNER_TEMP}/weekly-pr"
+          if [[ -f ".gemini/pr-summary.json" ]]; then
+            cp ".gemini/pr-summary.json" "${RUNNER_TEMP}/weekly-input/pr-summary.json"
+          fi
+          if [[ -f "gemini-artifacts/stdout.log" ]]; then
+            cp "gemini-artifacts/stdout.log" "${RUNNER_TEMP}/weekly-input/stdout.log"
+          fi
+
+          rm -rf .gemini .geminiignore gemini-artifacts results.sarif
+          git status --porcelain=v1 --untracked-files=all -z > "${RUNNER_TEMP}/weekly-input/status.z"
+
+          SUMMARY_ARGS=()
+          if [[ -f "${RUNNER_TEMP}/weekly-input/pr-summary.json" ]]; then
+            SUMMARY_ARGS+=(--summary-json-file "${RUNNER_TEMP}/weekly-input/pr-summary.json")
+          fi
+          if [[ -f "${RUNNER_TEMP}/weekly-input/stdout.log" ]]; then
+            SUMMARY_ARGS+=(--gemini-stdout-file "${RUNNER_TEMP}/weekly-input/stdout.log")
+          fi
+
+          node Scripts/weekly-security-pr.mjs \
+            --status-z-file "${RUNNER_TEMP}/weekly-input/status.z" \
+            --out-dir "${RUNNER_TEMP}/weekly-pr" \
+            --date-utc "$(date -u +%Y%m%d)" \
+            --run-id "${GITHUB_RUN_ID}" \
+            --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            "${SUMMARY_ARGS[@]}"
+
+          HAS_CHANGES="$(jq -r '.hasChanges' "${RUNNER_TEMP}/weekly-pr/result.json")"
+          BRANCH_NAME="$(jq -r '.branchName' "${RUNNER_TEMP}/weekly-pr/result.json")"
+          echo "has_changes=${HAS_CHANGES}" >> "${GITHUB_OUTPUT}"
+          echo "branch_name=${BRANCH_NAME}" >> "${GITHUB_OUTPUT}"
+
+          if [[ "${HAS_CHANGES}" != "true" ]] && [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            {
+              echo "### Audit de sécurité hebdomadaire"
+              echo ""
+              echo "Aucune nouvelle faille prioritaire à corriger cette semaine — aucune Pull Request créée."
+            } >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+      - name: Create branch and commit changes
+        if: steps.prepare_pr.outputs.has_changes == 'true'
+        env:
+          BRANCH_NAME: '${{ steps.prepare_pr.outputs.branch_name }}'
+        run: |
+          set -euo pipefail
+          git switch --no-track -c "${BRANCH_NAME}" refs/remotes/origin/main
+          git add -A -- .
+          git diff --cached --check
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -F "${RUNNER_TEMP}/weekly-pr/commit-message.txt"
+
+      - name: Lint
+        if: steps.prepare_pr.outputs.has_changes == 'true'
+        run: npm run lint
+
+      - name: Build
+        if: steps.prepare_pr.outputs.has_changes == 'true'
+        run: npm run build
+
+      - name: Test
+        if: steps.prepare_pr.outputs.has_changes == 'true'
+        run: npm run test
+
+      - name: React Doctor
+        if: steps.prepare_pr.outputs.has_changes == 'true'
+        run: npx --yes react-doctor@latest --verbose --scope changed --blocking warning --base origin/main -y --no-score --no-supply-chain --max-duration 60
+
+      - name: Check diff hygiene and clean tree
+        if: steps.prepare_pr.outputs.has_changes == 'true'
+        run: |
+          set -euo pipefail
+          git diff --check origin/main...HEAD
+          if [[ -n "$(git status --porcelain --untracked-files=all)" ]]; then
+            echo "::error title=Dirty working tree::La validation a laissé des fichiers non suivis ou modifiés."
+            git status --short
+            exit 1
+          fi
+
+      - name: Push branch and create Pull Request
+        if: steps.prepare_pr.outputs.has_changes == 'true'
+        env:
+          GH_TOKEN: '${{ secrets.PR_TOKEN || github.token }}'
+          GITHUB_REPOSITORY: '${{ github.repository }}'
+          BRANCH_NAME: '${{ steps.prepare_pr.outputs.branch_name }}'
+        run: |
+          set -euo pipefail
+          ASKPASS_SCRIPT="$(mktemp -p "${RUNNER_TEMP}" git-askpass.XXXXXXXXXX)"
+          chmod 700 "${ASKPASS_SCRIPT}"
+          cat <<'EOF' > "${ASKPASS_SCRIPT}"
+          #!/usr/bin/env bash
+          case "$1" in
+            *Username*) printf '%s\n' "x-access-token" ;;
+            *Password*) printf '%s\n' "${GH_TOKEN}" ;;
+          esac
+          EOF
+          trap 'rm -f "${ASKPASS_SCRIPT}"' EXIT
+
+          GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="${ASKPASS_SCRIPT}" git push -u origin "${BRANCH_NAME}"
+          PR_TITLE="$(cat "${RUNNER_TEMP}/weekly-pr/pr-title.txt")"
+          if ! PR_URL="$(gh pr create \
+            --repo "${GITHUB_REPOSITORY}" \
+            --base main \
+            --head "${BRANCH_NAME}" \
+            --title "${PR_TITLE}" \
+            --body-file "${RUNNER_TEMP}/weekly-pr/pr-body.md")"; then
+            echo "::error title=Pull request creation failed::La branche ${BRANCH_NAME} a été poussée, mais gh pr create a échoué. Active 'Allow GitHub Actions to create and approve pull requests' dans Settings -> Actions -> General -> Workflow permissions ou ajoute un secret PR_TOKEN."
+            if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+              {
+                echo "### Échec de création automatique de la Pull Request"
+                echo ""
+                echo "La branche \`${BRANCH_NAME}\` a été validée et poussée, mais GitHub a refusé l'ouverture de la PR."
+                echo ""
+                echo "- Active **Allow GitHub Actions to create and approve pull requests** dans **Settings → Actions → General → Workflow permissions**, ou configure un secret \`PR_TOKEN\`."
+                echo "- Lien direct pour ouvrir la PR manuellement : https://github.com/${GITHUB_REPOSITORY}/compare/main...${BRANCH_NAME}?expand=1"
+              } >> "${GITHUB_STEP_SUMMARY}"
+            fi
+            exit 1
+          fi
+
+          echo "Pull Request créée : ${PR_URL}"
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            {
+              echo "### Pull Request hebdomadaire créée"
+              echo ""
+              echo "- PR : ${PR_URL}"
+              echo "- Branche : \`${BRANCH_NAME}\`"
+            } >> "${GITHUB_STEP_SUMMARY}"
+          fi
