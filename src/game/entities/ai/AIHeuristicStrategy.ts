@@ -124,7 +124,7 @@ export class AIHeuristicStrategy implements AIEngine {
     const proposals: import("./localMaterialPlanner").MaterialProposalObservation[] | undefined = observation ? [] : undefined;
     const choice = chooseLocalMaterialShot("v2-heuristic", self, target, gameState, terrainManager,
       ordinaryWeapon, (point, weapon, variant) => solveHeuristicAim(
-        self, point.x, point.y, gameState.windForce, gameState.gravity, terrainManager, weapon, variant,
+        self, point.x, point.y, gameState.weather ?? gameState.windForce, gameState.gravity, terrainManager, weapon, variant,
       ), proposals ? proposal => proposals.push(proposal) : undefined);
     if (!isCurrent()) throw new Error("AI_CANCELLED");
     const attempts = recordAimAttempt(memory, target.id);
@@ -143,7 +143,7 @@ export class AIHeuristicStrategy implements AIEngine {
       self,
       aimX,
       choice.point.y,
-      gameState.windForce,
+      gameState.weather ?? gameState.windForce,
       gameState.gravity,
       terrainManager,
       weaponId,

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TERRAIN_MATERIAL, type TerrainMaterial } from "../../../types/terrain";
 import { VGA_PALETTE } from "../../../types/game";
+import * as wind from "../../wind";
 import * as random from "../../../utils/random";
 import { makePlayer, makeTank } from "../../__tests__/helpers";
 import { CombatAudio } from "../audio/CombatAudio";
@@ -43,6 +44,11 @@ describe("GameEngine VFX characterization", () => {
       removeEventListener: vi.fn(),
     });
     vi.spyOn(Date, "now").mockReturnValue(0);
+    // Keep the original setup draw position for these VFX-only snapshots.
+    vi.spyOn(wind, "rollLocalWeather").mockImplementation((referenceY, rng) => {
+      wind.rollRoundWind(rng);
+      return { model: "quadratic-v1", baseSpeed: 0, gustSpeed: 0, referenceY };
+    });
   });
 
   afterEach(() => {

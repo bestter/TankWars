@@ -13,7 +13,7 @@ export interface AIObservation {
   point: { x: number; y: number } | null;
   nominal: FireCommand | null; evaluated: FireCommand | null; final: FireCommand;
   raw?: FireCommand | null;
-  environment: { windForce: number; gravity: number } | null;
+  environment: { windForce: number; weather?: import("./wind").LocalWeather; gravity: number } | null;
   steps: Array<{ kind: "offset" | "reaction" | "gaffe" | "direction-error" | "power-error" | "finalize";
     before: Aim | null; after: Aim | null; parameters: Record<string, unknown> }>;
   reason: string | null; diagnostics: unknown;

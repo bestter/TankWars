@@ -350,7 +350,7 @@ export class PhysicsEngine {
   public updateProjectiles(
     dt: number,
     gravity: number,
-    wind: number,
+    wind: import("../wind").BallisticWind,
     terrainManager: TerrainManager,
     tankManager?: TankManager,
   ): void {

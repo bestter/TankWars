@@ -8,6 +8,7 @@ export interface CombatStatusAnnouncerProps {
   readonly round: number;
   readonly turnInfo: CurrentTurnInfo | null;
   readonly wind: number;
+  readonly gustSpeed?: number;
 }
 
 interface TurnTracking {
@@ -22,7 +23,7 @@ function areAnnouncerPropsEqual(
   prev: CombatStatusAnnouncerProps,
   next: CombatStatusAnnouncerProps,
 ): boolean {
-  if (prev.round !== next.round || prev.wind !== next.wind) return false;
+  if (prev.round !== next.round || prev.wind !== next.wind || prev.gustSpeed !== next.gustSpeed) return false;
   const a = prev.turnInfo;
   const b = next.turnInfo;
   if (a === b) return true;
@@ -43,6 +44,7 @@ export const CombatStatusAnnouncer = memo(function CombatStatusAnnouncer({
   round,
   turnInfo,
   wind,
+  gustSpeed,
 }: CombatStatusAnnouncerProps) {
   const { t } = useTranslation();
   const regionRef = useRef<HTMLDivElement>(null);
@@ -98,6 +100,15 @@ export const CombatStatusAnnouncer = memo(function CombatStatusAnnouncer({
         });
       }
 
+      if (gustSpeed !== undefined) {
+        const gust = formatWindDisplay(gustSpeed);
+        const base = t("wind_base_label", { label: t(getWindDirectionKey(windInfo)), strength: windInfo.strength });
+        announcement = [t("combat_status_turn_player", { turn, player: playerName }), base,
+          gust.direction === "CALM" ? "" : t("wind_gust_max", {
+            direction: t(getWindDirectionKey(gust)), strength: gust.strength,
+          })].filter(Boolean).join(". ");
+      }
+
       trackingRef.current = {
         round,
         turn,
@@ -135,6 +146,7 @@ export const CombatStatusAnnouncer = memo(function CombatStatusAnnouncer({
     tanksAreFalling,
     isCatchUp,
     wind,
+    gustSpeed,
     t,
   ]);
 

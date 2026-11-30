@@ -315,10 +315,10 @@ function* expertProposals(
         : ORDINARY_AIM_POLICY;
       const requestedPoint = { x: point.x + aim.offset, y: point.y };
       const searchKey = JSON.stringify([shooter.id, weaponId, requestedPoint.x, requestedPoint.y,
-        state.windForce, state.gravity, aimSearchPolicyCacheToken(policy)]);
+        state.weather ?? state.windForce, state.gravity, aimSearchPolicyCacheToken(policy)]);
       let solution = cache.search.get(searchKey);
       if (!solution) {
-        solution = solveExpertAim(shooter, requestedPoint.x, requestedPoint.y, state.windForce, state.gravity, terrain, weaponId, policy);
+        solution = solveExpertAim(shooter, requestedPoint.x, requestedPoint.y, state.weather ?? state.windForce, state.gravity, terrain, weaponId, policy);
         cache.search.set(searchKey, solution);
       }
       const observation: ExpertProposalObservation | undefined = cache.diagnostics ? {
@@ -331,7 +331,7 @@ function* expertProposals(
       if (!solution.complete) continue;
       const command = finalizeAdvancedAim(solution.command);
       const physicsKey = JSON.stringify([shooter.id, weaponId, command.angle, command.power,
-        state.windForce, state.gravity, state.localShotContext?.playerCountAtMatchStart, isFirstShotOfRound]);
+        state.weather ?? state.windForce, state.gravity, state.localShotContext?.playerCountAtMatchStart, isFirstShotOfRound]);
       let forecast = cache.physics.get(physicsKey);
       if (!forecast) {
         forecast = state.localShotContext
@@ -572,7 +572,7 @@ export function chooseExpertFallback(
   const requestedPoint = { x: point.x + aim.offset, y: point.y };
   // No evaluated choice exists. This single ordinary search certifies no outcome.
   const solution = solveExpertAim(self, requestedPoint.x, requestedPoint.y,
-    state.windForce, state.gravity, terrain, "MISSILE", ORDINARY_AIM_POLICY);
+    state.weather ?? state.windForce, state.gravity, terrain, "MISSILE", ORDINARY_AIM_POLICY);
   const command = finalizeAdvancedAim(solution.command);
   cache.diagnostics?.proposals.push({ mode: "own", shooterId: self.id, weaponId: "MISSILE", targetIds: [target.id],
     point, requestedPoint, policy: ORDINARY_AIM_POLICY, rawCommand: solution.command, command, searchComplete: solution.complete,

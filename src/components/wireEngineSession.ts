@@ -41,7 +41,7 @@ export function wireEngineSessionCallbacks(opts: {
   const enduranceBlockId = opts.endurance?.block?.id;
   const tm = engine.getTurnManager();
 
-  engine.onWindChange = (wind) => dispatch({ type: "SET_WIND", wind });
+  engine.onWindChange = (wind, weather) => dispatch({ type: "SET_WIND", wind, weather });
 
   tm.onShotSettled = () => {
     console.log(

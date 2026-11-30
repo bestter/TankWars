@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { formatWindDisplay, rollRoundWind, WIND_ACCEL_MIN, WIND_ACCEL_MAX } from '../wind';
+import { airSpeedAtY, MAX_BASE_WIND_SPEED, MAX_GUST_SPEED, rollLocalWeather, formatWindDisplay, rollRoundWind, WIND_ACCEL_MIN, WIND_ACCEL_MAX } from '../wind';
 import { secureRandom } from '../../utils/random';
 
 vi.mock('../../utils/random', () => ({
@@ -116,5 +116,27 @@ describe('rollRoundWind', () => {
     expect(vi.mocked(secureRandom)).toHaveBeenCalledTimes(1);
     expect(mathRandomSpy).not.toHaveBeenCalled();
     mathRandomSpy.mockRestore();
+  });
+});
+
+describe('local round weather', () => {
+  it.each([
+    { draws: [0, 0.5], base: 0, gust: 0 },
+    { draws: [0, 0.499, 0, 0.49], base: 0, gust: -1 },
+    { draws: [0, 0.499, 0.5, 0.5], base: 0, gust: 73.25 },
+    { draws: [0.1, 0.49, 0.5, 0.499, 0.5], base: -43.8, gust: -73.25 },
+    { draws: [0.1, 0.5, 0.5, 0.5], base: 43.8, gust: 0 },
+  ])('draws weather in order: $draws', ({ draws, base, gust }) => {
+    let next = 0;
+    const weather = rollLocalWeather(400, () => draws[next++]);
+    expect(weather).toEqual({ model: 'quadratic-v1', baseSpeed: base, gustSpeed: gust, referenceY: 400 });
+    expect(next).toBe(draws.length);
+  });
+
+  it.each([-1, 1])('bounds altitude and adds the gust in direction %s', (sign) => {
+    const weather = { model: 'quadratic-v1' as const, baseSpeed: sign * MAX_BASE_WIND_SPEED,
+      gustSpeed: sign * MAX_GUST_SPEED, referenceY: 400 };
+    expect([450, 400, 200, 0, -10].map(y => airSpeedAtY(weather, y))).toEqual(
+      [145, 145, 217.5, 435, 435].map(speed => sign * speed));
   });
 });

@@ -18,7 +18,7 @@ import { storedBundleSource, type BundleSource } from "./bundle/build";
 export interface EnduranceHost {
   captureCurrent?(): void;
   stop(): void;
-  context(): { players: Player[]; heights: readonly number[]; materials: readonly string[]; phase: string; windForce?: number };
+  context(): { players: Player[]; heights: readonly number[]; materials: readonly string[]; phase: string; windForce?: number; weather?: import("../wind").LocalWeather };
 }
 export interface EnduranceClock { now(): number; date(): string; id(): string; seed(): number }
 const clock: EnduranceClock = { now: () => performance.now(), date: () => new Date().toISOString(),
@@ -178,7 +178,7 @@ export class EnduranceSession implements CombatObserver {
     const entry = { at: this.time.date(), atMs: this.time.now() - this.started,
       blockId: this.block?.id ?? null, blockIndex: this.block?.index ?? 0, seed: this.block?.seed ?? null,
       round: this.roundNumber, turn: this.turn, phase: this.phase, decisionId: this.decisionId, event,
-      context: context ? { players: context.players, windForce: context.windForce ?? null } : null, contextError };
+      context: context ? { players: context.players, windForce: context.windForce ?? null, ...(context.weather ? { weather: context.weather } : {}) } : null, contextError };
     // Conservative serialized budget includes capture duplication in the journal index and key overhead.
     const size = byteSize(entry) * (event.kind === "archive" ? 2 : 1) + 2048;
     this.archiveBytes += size;
@@ -306,13 +306,13 @@ export class EnduranceSession implements CombatObserver {
     if (this.stopped) return;
     this.working = false; this.ready = true; this.active = true; this.changed();
   }
-  attach(host: EnduranceHost): void {
+  attach(host: EnduranceHost, deferPreparation = false): void {
     if (!this.active || this.host) throw new Error("INVALID_ENDURANCE_ATTACH");
     this.host = host;
-    this.beginRound(1);
+    this.beginRound(1, deferPreparation);
   }
   detach(host: EnduranceHost): void { if (this.host === host) this.host = null; }
-  beginRound(number: number): boolean {
+  beginRound(number: number, deferPreparation = false): boolean {
     if (!this.active || this.stopped || !this.block || this.limitReached()) { if (this.limitReached()) void this.stop("duration"); return false; }
     if (this.collector && this.roundNumber === number) return true;
     this.roundNumber = number; this.turn = 0; this.roundStarted = this.time.now(); this.roundDate = this.time.date();
@@ -320,7 +320,7 @@ export class EnduranceSession implements CombatObserver {
     this.collector = new RoundCollector(this.session.config.players);
     this.roundPreparationPending = true;
     this.decisionId = null; this.decisionState = null;
-    if (!this.session.config.scenario) this.confirmRoundPreparation();
+    if (!deferPreparation && !this.session.config.scenario) this.confirmRoundPreparation();
     return true;
   }
   confirmRoundPreparation(): void {

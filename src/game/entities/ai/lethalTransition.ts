@@ -99,7 +99,7 @@ export function searchLethalThreat(state: GameState, terrain: TerrainManager, ac
     const commands = new Map<string, ReturnType<typeof resolvePhysicalShot>>();
     for (const point of expertTacticalPoints(actor, [target], weaponId, terrain, state.players, "adverse")) {
       searches++;
-      const solution = solveExpertAim(actor, point.x, point.y, state.windForce, state.gravity, terrain, weaponId);
+      const solution = solveExpertAim(actor, point.x, point.y, state.weather ?? state.windForce, state.gravity, terrain, weaponId);
       if (!solution.complete) { cause = "search-incomplete"; continue; }
       const command = finalizeAdvancedAim(solution.command);
       const key = JSON.stringify(command);
@@ -128,7 +128,7 @@ export function searchLethalThreat(state: GameState, terrain: TerrainManager, ac
     }
     bulldozer = "searched";
     for (const { trajectory } of searchDirectBulldozerSolutions({ shooter: actor, target,
-      players: state.players, terrain, wind: state.windForce, gravity: state.gravity })) {
+      players: state.players, terrain, wind: state.weather ?? state.windForce, gravity: state.gravity })) {
       searches++;
       if (trajectory.terminal !== "tank" || trajectory.targetId !== target.id ||
         Math.min(Math.abs(trajectory.vx) * BULLDOZER_PUSH_FACTOR, MAX_BULLDOZER_PUSH) <= 0) continue;

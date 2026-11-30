@@ -15,7 +15,7 @@ export class DecisionObservation {
     this.value = { initial, playerId: self.id, tankId: self.tank.id, profile: self.aiProfile ?? null,
       shooter: structuredClone(self), target: { playerId: target.id, tankId: target.tank.id, position: { ...target.tank.position } },
       point: null, nominal: null, evaluated: null, final: { angle: 45, power: 50, weaponId: "MISSILE" },
-      environment: { windForce: state.windForce, gravity: state.gravity }, steps: [], reason: null, diagnostics: null };
+      environment: { windForce: state.windForce, ...(state.weather ? { weather: state.weather } : {}), gravity: state.gravity }, steps: [], reason: null, diagnostics: null };
   }
   evaluated(command: FireCommand, point: { x: number; y: number }): void {
     this.value.evaluated = { ...command }; this.value.point = { ...point };

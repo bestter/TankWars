@@ -7,6 +7,7 @@ import type { TerrainManager } from "../../engine/Terrain";
 import type { WeaponId } from "../../../types/weapon";
 import { GRENADE_MAX_BOUNCES, grenadeBounceParams } from "../../../types/terrain";
 
+import type { BallisticWind } from "../../wind";
 import { BALLISTICS_DT, BALLISTICS_DRAG, launchFromBarrel, advanceProjectile, projectileOutOfBounds } from "../../engine/projectileMotion";
 import { insideTankHitbox, TANK_HITBOX_WIDTH, TANK_HITBOX_HEIGHT } from "../../combatConstants";
 import type { Player } from "../../../types/player";
@@ -29,7 +30,7 @@ export interface DirectBulldozerConfig {
   readonly target: Player;
   readonly players: readonly Player[];
   readonly terrain: TerrainManager;
-  readonly wind: number;
+  readonly wind: BallisticWind;
   readonly gravity: number;
 }
 
@@ -129,7 +130,7 @@ export interface BallisticSearchConfig {
   sy: number;
   tx: number;
   ty: number;
-  wind: number;
+  wind: BallisticWind;
   gravity: number;
   terrain: TerrainManager;
   isRight: boolean;
@@ -170,36 +171,45 @@ export function simulateShot(
   sy: number,
   angleDeg: number,
   power: number,
-  wind: number,
+  wind: BallisticWind,
   gravity: number,
   terrain: TerrainManager,
   maxSteps: number = BALLISTICS_MAX_STEPS,
 ): ShotResult {
-  const launch = launchFromBarrel(sx, sy, angleDeg);
+  const legacy = typeof wind === "number";
+  const launch = launchFromBarrel(sx, sy, angleDeg, legacy ? 1 : power);
   let x = launch.x;
   let y = launch.y;
-  let vx = launch.vx * power;
-  let vy = launch.vy * power;
+  let vx = legacy ? launch.vx * power : launch.vx;
+  let vy = legacy ? launch.vy * power : launch.vy;
   let landX = x;
   let landY = y;
   let hitEarly = false;
   let complete = false;
   let steps = 0;
+  const motion = { x, y, vx, vy };
 
   for (let step = 0; step < maxSteps; step++) {
     steps = step + 1;
-    vy += gravity * BALLISTICS_DT;
-    vx += wind * BALLISTICS_DT;
-
-    const sp = Math.sqrt(vx * vx + vy * vy);
-    if (sp > 4) {
-      const drag = BALLISTICS_DRAG * sp * BALLISTICS_DT;
-      vx -= (vx / sp) * drag;
-      vy -= (vy / sp) * drag;
+    if (typeof wind === "number") {
+      vy += gravity * BALLISTICS_DT;
+      vx += wind * BALLISTICS_DT;
+      const speed = Math.sqrt(vx * vx + vy * vy);
+      if (speed > 4) {
+        const drag = BALLISTICS_DRAG * speed * BALLISTICS_DT;
+        vx -= (vx / speed) * drag;
+        vy -= (vy / speed) * drag;
+      }
+      x += vx * BALLISTICS_DT;
+      y += vy * BALLISTICS_DT;
+    } else {
+      motion.x = x;
+      motion.y = y;
+      motion.vx = vx;
+      motion.vy = vy;
+      advanceProjectile(motion, BALLISTICS_DT, gravity, wind);
+      ({ x, y, vx, vy } = motion);
     }
-
-    x += vx * BALLISTICS_DT;
-    y += vy * BALLISTICS_DT;
 
     if (terrain.checkCollision(x, y)) {
       landX = x;
@@ -226,41 +236,50 @@ export function simulateSmartShot(
   sy: number,
   angleDeg: number,
   power: number,
-  wind: number,
+  wind: BallisticWind,
   gravity: number,
   terrain: TerrainManager,
   weaponId: WeaponId,
   maxSteps: number = BALLISTICS_MAX_STEPS,
 ): ShotResult {
-  const launch = launchFromBarrel(sx, sy, angleDeg);
+  const legacy = typeof wind === "number";
+  const launch = launchFromBarrel(sx, sy, angleDeg, legacy ? 1 : power);
   let x = launch.x;
   let y = launch.y;
-  let vx = launch.vx * power;
-  let vy = launch.vy * power;
+  let vx = legacy ? launch.vx * power : launch.vx;
+  let vy = legacy ? launch.vy * power : launch.vy;
   let landX = x;
   let landY = y;
   let hitEarly = false;
   let complete = false;
   let bounceCount = 0;
   let steps = 0;
+  const motion = { x, y, vx, vy };
 
   const isGrenade = weaponId === "GRENADE";
 
   for (let step = 0; step < maxSteps; step++) {
     steps = step + 1;
     const prevVy = vy;
-    vy += gravity * BALLISTICS_DT;
-    vx += wind * BALLISTICS_DT;
-
-    const sp = Math.sqrt(vx * vx + vy * vy);
-    if (sp > 4) {
-      const drag = BALLISTICS_DRAG * sp * BALLISTICS_DT;
-      vx -= (vx / sp) * drag;
-      vy -= (vy / sp) * drag;
+    if (typeof wind === "number") {
+      vy += gravity * BALLISTICS_DT;
+      vx += wind * BALLISTICS_DT;
+      const speed = Math.sqrt(vx * vx + vy * vy);
+      if (speed > 4) {
+        const drag = BALLISTICS_DRAG * speed * BALLISTICS_DT;
+        vx -= (vx / speed) * drag;
+        vy -= (vy / speed) * drag;
+      }
+      x += vx * BALLISTICS_DT;
+      y += vy * BALLISTICS_DT;
+    } else {
+      motion.x = x;
+      motion.y = y;
+      motion.vx = vx;
+      motion.vy = vy;
+      advanceProjectile(motion, BALLISTICS_DT, gravity, wind);
+      ({ x, y, vx, vy } = motion);
     }
-
-    x += vx * BALLISTICS_DT;
-    y += vy * BALLISTICS_DT;
 
     // Cluster apex split is a no-op in search (central submunition continues)
     void (weaponId === "CLUSTER" && prevVy < 0 && vy >= 0);

@@ -26,7 +26,8 @@ export function fingerprint(value: unknown): string {
   return `${(a >>> 0).toString(16).padStart(8, "0")}${(b >>> 0).toString(16).padStart(8, "0")}`;
 }
 export const LEGACY_SHIELD_RULES_ID = `local-physics-0.13.3/${fingerprint(WEAPON_REGISTRY)}`;
-export const RULES_ID = LEGACY_SHIELD_RULES_ID + "/reinforced-shield";
+export const LINEAR_WIND_RULES_ID = LEGACY_SHIELD_RULES_ID + "/reinforced-shield";
+export const RULES_ID = LINEAR_WIND_RULES_ID + "/quadratic-weather-v1";
 
 export function sealArchive(archive: ShotArchive): ShotArchive {
   return { ...archive, integrity: fingerprint({ ...archive, integrity: undefined,

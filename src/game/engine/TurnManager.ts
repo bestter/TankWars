@@ -107,6 +107,7 @@ export class TurnManager {
 
   /** Environment snapshot for AI (wind/gravity change per round or config; passed via GameState to AIEngine). */
   private currentWindForce = 0;
+  private weather?: import("../wind").LocalWeather;
   private currentGravity = 260;
   /** 1-based match round (manche). Independent of intra-combat turnNumber. */
   private currentRoundNumber = 1;
@@ -263,7 +264,8 @@ export class TurnManager {
   }
 
   /** Update current wind/gravity so they can be included in GameState snapshots for AIEngine (heuristic aiming etc). */
-  public setEnvironment(windForce: number, gravity: number): void {
+  public setEnvironment(windForce: number, gravity: number, weather?: import("../wind").LocalWeather): void {
+    this.weather = weather;
     this.currentWindForce = windForce;
     this.currentGravity = gravity;
   }
@@ -889,7 +891,7 @@ export class TurnManager {
     const state: GameState = structuredClone({
       phase: "COMBAT", players: [...this.tankManager.getPlayers()],
       currentPlayerIndex: this.currentPlayerIndex, turn: this.turnNumber,
-      windForce: this.currentWindForce, gravity: this.currentGravity,
+      windForce: this.currentWindForce, ...(this.weather ? { weather: this.weather } : {}), gravity: this.currentGravity,
       roundNumber: this.currentRoundNumber, localShotContext: this.localShotContextProvider?.(),
     });
     const tank = state.players[state.currentPlayerIndex].tank;
@@ -902,7 +904,7 @@ export class TurnManager {
   public captureDiagnosticContext(): GameState {
     return structuredClone({ phase: "COMBAT", players: [...this.tankManager.getPlayers()],
       currentPlayerIndex: this.currentPlayerIndex, turn: this.turnNumber,
-      windForce: this.currentWindForce, gravity: this.currentGravity,
+      windForce: this.currentWindForce, ...(this.weather ? { weather: this.weather } : {}), gravity: this.currentGravity,
       roundNumber: this.currentRoundNumber, localShotContext: this.localShotContextProvider?.() });
   }
 
@@ -1536,7 +1538,7 @@ export class TurnManager {
         players: [...this.tankManager.getPlayers()],
         currentPlayerIndex: this.currentPlayerIndex,
         turn: this.turnNumber,
-        windForce: this.currentWindForce,
+        windForce: this.currentWindForce, ...(this.weather ? { weather: this.weather } : {}),
         gravity: this.currentGravity,
         roundNumber: this.currentRoundNumber,
         localShotContext: this.localShotContextProvider?.(),

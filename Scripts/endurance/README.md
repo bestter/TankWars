@@ -190,3 +190,29 @@ Le test physique de la fixture reconstruite mesure MISSILE **149.5° / 57** → 
 **EN.** A sketch starting with `{invalid}` makes `node Scripts/endurance/scenario.mjs convert invalid-sketch.txt map.json` report `INVALID_SCENARIO: header must be valid JSON metadata`, exit **1**, and preserve any existing output. Use the same JSON in the React importer and driver. The optional configuration `scenario` path resolves from the configuration directory; CLI `--scenario` resolves from the calling directory and takes precedence. Null or absent keeps generated terrain. Shared TypeScript validation and roster-count checks run before the browser starts. The supplied ASCII sketch, deterministic conversion command and SIMPLE/EXPERT configuration reproduce the reference geometry. Every round/block starts with the original map and wind; current combat recovery retains damage. The initial terrain is stored once even before firing, and subsequent shots reference the terrain they actually used. Initial, final and recovered exports are checked. The measured blocked and high shots concern the reconstructed fixture only, not an exact replay of the historical map or an EXPERT solver fix.
 
 Documentation #362 : Codex — GPT-6.
+
+
+## Météo locale et calibration / Local weather and calibration (#470, v0.17.2)
+
+**FR.** Les manches générées enregistrent `weather.model = "quadratic-v1"`, `baseSpeed` et `gustSpeed` signés en px/s, et `referenceY` en px. Le journal de début de manche et les captures de tir contiennent ces valeurs. La vitesse de l’air est `baseSpeed + gustSpeed × h²`, avec `h` entre 0 et 1 selon l’altitude au-dessus du point le plus bas de la surface initiale. La référence reste fixe après un cratère. Un scénario personnalisé v2 fournit le même objet `weather` et sa référence doit égaler le plus grand Y de `heights`. Le scénario v1 conserve son champ `wind` en px/s² et sa physique historique. Les archives sans météo portant les règles historiques se rejouent avec leur loi d’origine. Une archive des nouvelles règles peut aussi contenir un tir provenant d’un scénario v1.
+
+**EN.** Generated rounds record signed `baseSpeed` and `gustSpeed` in px/s, `referenceY` in px and `model: "quadratic-v1"`. The round-start journal and shot captures carry the weather. The round uses `baseSpeed + gustSpeed × h²` and measures clamped altitude `h` from the lowest point of the original surface. Version 2 custom scenarios carry the same `weather` object and its reference must equal the largest Y in `heights`. Version 1 scenario wind is in px/s² and uses historical physics. Archives with historical rules and no weather replay according to their original law. New archives can also record version 1 scenario shots.
+
+### Tirs de référence / Reference shots
+
+Profil horizontal à Y = 365, gravité 220 px/s², pas de 1/120 s, lancement depuis le canon. Mesure au premier pas où le projectile atteint Y ≥ 365, sans limite horizontale ni collision de tank. Cellules en déplacement X signé / temps de vol, puis écart X sur le tir calme du même modèle. Un impact au-delà du plateau de 800 px représente une portée théorique.
+
+Flat surface at Y = 365, gravity 220 px/s², 1/120 s timestep, barrel launch. The first step at Y ≥ 365 gives signed displacement / flight time and the difference from calm air under the same model. The reference flight has no horizontal boundary or tank collisions.
+
+| Angle | Puissance / Power | Avant / Old 0 | −52 | +52 | Après / New 0 | −145 | +145 | −145 et / and −290 | +145 et / and +290 | +290 seul / only |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 30 | 40 | 231 / 1.22 | 197 / 1.22 (−34) | 266 / 1.22 (+35) | 256 / 1.23 | 226 / 1.23 (−30) | 273 / 1.24 (+17) | 225 / 1.23 (−31) | 273 / 1.24 (+17) | 257 / 1.23 (+1) |
+| 38 | 85 | 766 / 2.65 | 622 / 2.65 (−144) | 911 / 2.65 (+145) | 837 / 2.66 | 671 / 2.60 (−166) | 980 / 2.72 (+143) | 612 / 2.59 (−225) | 1024 / 2.73 (+187) | 891 / 2.67 (+54) |
+| 67 | 85 | 469 / 3.74 | 205 / 3.74 (−264) | 733 / 3.74 (+264) | 583 / 3.83 | 375 / 3.75 (−208) | 738 / 3.88 (+155) | 48 / 3.67 (−535) | 895 / 3.86 (+312) | 734 / 3.86 (+151) |
+| 150 | 40 | −231 / 1.22 | −266 / 1.22 (−35) | −197 / 1.22 (+34) | −256 / 1.23 | −273 / 1.24 (−17) | −226 / 1.23 (+30) | −273 / 1.24 (−17) | −225 / 1.23 (+31) | −255 / 1.23 (+1) |
+| 142 | 85 | −766 / 2.65 | −911 / 2.65 (−145) | −622 / 2.65 (+144) | −837 / 2.66 | −980 / 2.72 (−143) | −671 / 2.60 (+166) | −1024 / 2.73 (−187) | −612 / 2.59 (+225) | −780 / 2.65 (+57) |
+| 113 | 85 | −469 / 3.74 | −733 / 3.74 (−264) | −205 / 3.74 (+264) | −583 / 3.83 | −738 / 3.88 (−155) | −375 / 3.75 (+208) | −895 / 3.86 (−312) | −48 / 3.67 (+535) | −290 / 3.75 (+293) |
+
+**FR.** Le coefficient de 0,00055 px⁻¹ limite le gain de portée des tirs rapides en air calme. Aux extrêmes de vent de base, les tirs courts de référence dérivent de 17 à 30 px et les tirs longs de 143 à 166 px. La bourrasque seule déplace le tir court d’environ 1 px, et les tirs en cloche de 151 à 293 px. Les vents cumulés de la table représentent les extrêmes du modèle. Les réglages d’arme demeurent communs. Le banc mesure la portée balistique et le temps de vol et la validation en partie couvre leurs effets sur la visée.
+
+**EN.** The 0.00055 px⁻¹ coefficient limits the calm-air range gain of fast shots. At the base-wind extremes, the reference short shots drift 17–30 px and long shots 143–166 px. A gust by itself shifts the short shots by approximately one pixel and the high arcs by 151–293 px. The combined winds in the table are model extremes. Weapon settings remain shared. The bench measures ballistic range and flight time, with in-game validation covering their aiming effects.

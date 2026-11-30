@@ -1,17 +1,27 @@
 import { useTranslation } from "react-i18next";
-import { formatWindDisplay } from "../game/wind";
+import { formatWindDisplay, MAX_BASE_WIND_SPEED, WIND_ACCEL_MAX, type LocalWeather } from "../game/wind";
 import { VGA_PALETTE } from "../types/game";
 import { getWindDirectionKey } from "./windI18n";
 
 export interface WindBannerProps {
   windForce: number;
+  weather?: LocalWeather;
 }
 
-export function WindBanner({ windForce }: WindBannerProps) {
+function getGaugeColor(fill: number) {
+  if (fill > 36 / WIND_ACCEL_MAX) return VGA_PALETTE.RED;
+  if (fill > 20 / WIND_ACCEL_MAX) return VGA_PALETTE.YELLOW;
+  return VGA_PALETTE.GREEN;
+}
+
+export function WindBanner({ windForce, weather }: WindBannerProps) {
   const { t } = useTranslation();
-  const info = formatWindDisplay(windForce);
+  const info = formatWindDisplay(weather?.baseSpeed ?? windForce);
+  const gust = formatWindDisplay(weather?.gustSpeed ?? 0);
+  const gustLabel = gust.direction === "CALM" ? "" :
+    t("wind_gust_max", { direction: t(getWindDirectionKey(gust)), strength: gust.strength });
   const directionLabel = t(getWindDirectionKey(info));
-  const barMax = 52;
+  const barMax = weather ? MAX_BASE_WIND_SPEED : WIND_ACCEL_MAX;
   const fill =
     info.direction === "CALM" ? 0 : Math.min(1, info.strength / barMax);
   const barWidth = Math.round(fill * 120);
@@ -19,10 +29,12 @@ export function WindBanner({ windForce }: WindBannerProps) {
   return (
     <div
       role="group"
-      aria-label={t("wind_aria_label", { label: directionLabel, strength: info.strength })}
+      aria-label={weather
+        ? [t("wind_base_label", { label: directionLabel, strength: info.strength }), gustLabel].filter(Boolean).join(". ")
+        : t("wind_aria_label", { label: directionLabel, strength: info.strength })}
       className="wind-banner"
     >
-      <span style={{ color: VGA_PALETTE.CYAN }}>{t("wind_title")}</span>
+      <span style={{ color: VGA_PALETTE.CYAN }}>{t(weather ? "wind_base_title" : "wind_title")}</span>
       <span
         aria-hidden="true"
         style={{
@@ -38,7 +50,7 @@ export function WindBanner({ windForce }: WindBannerProps) {
       <span style={{ color: VGA_PALETTE.WHITE }}>{directionLabel}</span>
       {info.direction !== "CALM" && (
         <>
-          <span style={{ color: VGA_PALETTE.GREEN }}>{info.strength}</span>
+          <span style={{ color: VGA_PALETTE.GREEN }}>{info.strength}{weather && " px/s"}</span>
           <div
             aria-hidden="true"
             className="wind-banner-gauge"
@@ -54,20 +66,16 @@ export function WindBanner({ windForce }: WindBannerProps) {
               style={{
                 width: barWidth,
                 height: "100%",
-                background:
-                  info.strength > 36
-                    ? VGA_PALETTE.RED
-                    : info.strength > 20
-                      ? VGA_PALETTE.YELLOW
-                      : VGA_PALETTE.GREEN,
+                background: getGaugeColor(fill),
               }}
             />
           </div>
         </>
       )}
-      {info.direction === "CALM" && (
+      {info.direction === "CALM" && !weather && (
         <span style={{ color: VGA_PALETTE.GRAY, fontSize: 12 }}>{t("wind_no_drift")}</span>
       )}
+      {gustLabel && <span style={{ color: VGA_PALETTE.YELLOW }}>{gustLabel}</span>}
     </div>
   );
 }

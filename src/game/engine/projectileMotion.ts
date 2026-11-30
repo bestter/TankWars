@@ -1,3 +1,5 @@
+import { airSpeedAtY, QUADRATIC_DRAG, type BallisticWind } from "../wind";
+
 /** Shared launch and fixed-step motion; no combat state or side effects. */
 export const BALLISTICS_BASE_SPEED = 6;
 export const BALLISTICS_DT = 1 / 120;
@@ -23,7 +25,16 @@ export function launchFromBarrel(sx: number, sy: number, angle: number, power = 
   };
 }
 
-export function advanceProjectile(p: BallisticMotion, dt: number, gravity: number, wind: number): void {
+export function advanceProjectile(p: BallisticMotion, dt: number, gravity: number, wind: BallisticWind): void {
+  if (typeof wind !== "number") {
+    const ux = p.vx - airSpeedAtY(wind, p.y);
+    const drag = QUADRATIC_DRAG * Math.hypot(ux, p.vy);
+    p.vx -= drag * ux * dt;
+    p.vy += (gravity - drag * p.vy) * dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    return;
+  }
   p.vy += gravity * dt;
   p.vx += wind * dt;
   const speed = Math.hypot(p.vx, p.vy);

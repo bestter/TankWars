@@ -120,7 +120,7 @@ export function replayShot(value: unknown, shotKey: string, alternative?: FireCo
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1_000_000) throw new Error("INVALID_REPLAY_STEP_LIMIT");
   let complete = false;
   for (steps = 1; steps <= limit; steps++) {
-    physics.updateProjectiles(BALLISTICS_DT, before.snapshot.state.gravity, before.snapshot.state.windForce, terrain, tanks);
+    physics.updateProjectiles(BALLISTICS_DT, before.snapshot.state.gravity, before.snapshot.state.weather ?? before.snapshot.state.windForce, terrain, tanks);
     tanks.applyGravity(BALLISTICS_DT, terrain); tanks.checkTankBurial(terrain);
     if (!physics.hasActiveProjectiles() && !tanks.anyTankIsFalling()) { complete = true; break; }
   }

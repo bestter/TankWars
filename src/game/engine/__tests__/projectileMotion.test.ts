@@ -1,3 +1,4 @@
+import { QUADRATIC_DRAG } from '../../wind';
 import { describe, it, expect } from 'vitest';
 import {
   launchFromBarrel,
@@ -48,6 +49,15 @@ describe('projectileMotion', () => {
   });
 
   describe('advanceProjectile', () => {
+    it('uses only relative-air quadratic drag, including in still air at low speed', () => {
+      const p = { x: 0, y: 200, vx: 3, vy: -4 };
+      const dt = 1 / 120;
+      advanceProjectile(p, dt, 220, { model: 'quadratic-v1', baseSpeed: 0, gustSpeed: 0, referenceY: 400 });
+      expect(p.vx).toBeCloseTo(3 - QUADRATIC_DRAG * 5 * 3 * dt, 12);
+      expect(p.vy).toBeCloseTo(-4 + (220 + QUADRATIC_DRAG * 5 * 4) * dt, 12);
+      expect(p.x).toBeCloseTo(p.vx * dt, 12);
+    });
+
     it('applies gravity and wind correctly', () => {
       const p = { x: 0, y: 0, vx: 0, vy: 0 };
       const dt = 1;

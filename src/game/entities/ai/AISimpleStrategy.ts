@@ -163,7 +163,7 @@ export class AISimpleStrategy implements AIEngine {
       self,
       aimX,
       target.tank.position.y - 6,
-      gameState.windForce,
+      gameState.weather ?? gameState.windForce,
       gameState.gravity,
       terrainManager,
     );

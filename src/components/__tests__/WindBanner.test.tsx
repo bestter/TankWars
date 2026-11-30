@@ -9,6 +9,7 @@ vi.mock("react-i18next", () => ({
       if (options && options.label !== undefined && options.strength !== undefined) {
         return `${key} ${options.label} ${options.strength}`;
       }
+      if (options && options.direction !== undefined) return `${key} ${options.direction} ${options.strength}`;
       return key;
     },
   }),
@@ -28,6 +29,15 @@ describe("WindBanner", () => {
     expect(result.props.children[1].props["aria-hidden"]).toBe("true");
     expect(result.props.children[1].props.children).toBe("—");
     expect(result.props.children[4].props.children).toBe("wind_no_drift");
+  });
+
+  it("exposes a gust on its own in the group name and visible label", () => {
+    const result = WindBanner({ windForce: 0, weather: {
+      model: "quadratic-v1", baseSpeed: 0, gustSpeed: -73.25, referenceY: 400,
+    } });
+    expect(result.props["aria-label"]).toBe("wind_base_label wind_dir_calm 0. wind_gust_max wind_dir_west 73");
+    expect(result.props.children[4]).toBe(false);
+    expect(result.props.children[5].props.children).toBe("wind_gust_max wind_dir_west 73");
   });
 
   it("renders a mid-strength EAST bar from formatWindDisplay", () => {
