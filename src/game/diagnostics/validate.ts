@@ -1,4 +1,5 @@
 import { isLocalWeather } from "../wind";
+import { GUST_DURATION } from "../engine/projectileMotion";
 import { isPlayers } from "../online/protocol";
 import { ALL_WEAPON_IDS } from "../../types/weapon";
 import { canonical, fingerprint, LEGACY_SHIELD_RULES_ID, LINEAR_WIND_RULES_ID, QUADRATIC_WIND_RULES_ID, RULES_ID, sealArchive } from "./archive";
@@ -19,7 +20,7 @@ function projectile(p: unknown): boolean {
     ["isSubmunition", "hasLeftOwnerHitbox"].every(k => p[k] === undefined || typeof p[k] === "boolean") &&
     ["ownerId", "ownerColor"].every(k => p[k] === undefined || typeof p[k] === "string") &&
     (p.gustAscent === undefined || (finite(p.gustAscent) && p.gustAscent >= 0)) &&
-    (p.gustElapsed === undefined || (finite(p.gustElapsed) && p.gustElapsed >= 0 && p.gustElapsed <= 0.5)) &&
+    (p.gustElapsed === undefined || (finite(p.gustElapsed) && p.gustElapsed >= 0 && p.gustElapsed <= GUST_DURATION)) &&
     Object.keys(p).every(k => PROJECTILE_KEYS.has(k));
 }
 function command(v: unknown): boolean {

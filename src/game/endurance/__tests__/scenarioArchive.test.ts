@@ -100,7 +100,8 @@ it.each(["quadratic-v1", "apex-gust-v1"] as const)("replays a %s shot after terr
   expect(legacyWind).toBeTypeOf("number");
   const weather = { model, baseSpeed: 0, gustSpeed: 145, referenceY: Math.max(...reference.heights) };
   const scenario = validateScenario({ ...mapFields, schemaVersion: 2, weather });
-  expect(() => validateScenario({ ...mapFields, schemaVersion: 2, weather: { ...weather, referenceY: 1 } })).toThrow("INVALID_SCENARIO");
+  expect(() => validateScenario({ ...mapFields, schemaVersion: 2, weather: { ...weather, referenceY: 1 } }))
+    .toThrow("INVALID_SCENARIO: local weather must use the lowest initial surface Y and speeds in px/s");
   const storage = new IndexedEnduranceStorage();
   const run = new EnduranceSession({ ...f.config, scenario }, storage);
   const engine = new GameEngine(800, 480, { headless: true });

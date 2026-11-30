@@ -62,7 +62,7 @@ export function validateScenario(value: unknown): EnduranceScenario {
   const fields = { id: s.id.trim(), name: s.name.trim(), ...content, spawnXs, terrainId };
   if (s.schemaVersion === 2) {
     requireScenario(s.wind === undefined && isLocalWeather(s.weather, 480) &&
-      s.weather.referenceY === Math.max(...heights), "quadratic weather must use the lowest initial surface Y and speeds in px/s");
+      s.weather.referenceY === Math.max(...heights), "local weather must use the lowest initial surface Y and speeds in px/s");
     return { ...fields, schemaVersion: 2, weather: s.weather };
   }
   requireScenario(s.weather === undefined && finite(s.wind) && s.wind >= -60 && s.wind <= 60, "wind expected [-60, 60]");

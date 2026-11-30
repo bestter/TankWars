@@ -7,6 +7,18 @@ import { setRNG, createSeededRNG, resetRNG } from "../../../utils/random";
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetRNG(); });
 
 describe("transactional local preparation", () => {
+  it("uses the arena height for local wind when the heightmap is empty", () => {
+    const engine = new GameEngine(800, 480, { headless: true });
+    vi.spyOn(engine.getTerrain(), "getHeightmap").mockReturnValue([]);
+    const next = vi.fn(() => 0.5);
+    setRNG({ next });
+
+    engine.randomizeWindForRound();
+
+    expect(engine.getWeather()).toMatchObject({ model: "apex-gust-v1", referenceY: 480 });
+    expect(next).toHaveBeenCalledTimes(4);
+  });
+
   it("stops combat without changing terrain, wind or roster, then resets each tank once after retry", () => {
     vi.stubGlobal("window", { addEventListener: vi.fn(), removeEventListener: vi.fn() });
     setRNG(createSeededRNG(18));

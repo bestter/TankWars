@@ -458,7 +458,9 @@ export class GameEngine {
   /** New random wind for a combat round; notifies React via onWindChange. */
   public randomizeWindForRound(): void {
     if (this.localMatch) {
-      this.setWindForce(0, rollLocalWeather(Math.max(...(this.initialRoundMap?.heights ?? this.terrain.getHeightmap()))));
+      const heights = this.initialRoundMap?.heights ?? this.terrain.getHeightmap();
+      const referenceY = heights.length === 0 ? this.height : Math.max(...heights);
+      this.setWindForce(0, rollLocalWeather(referenceY));
     } else {
       this.setWindForce(rollRoundWind());
     }
