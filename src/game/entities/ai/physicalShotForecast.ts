@@ -39,10 +39,27 @@ export type PhysicalResolution = PhysicalResolutionBase & (
   { readonly complete: true } & ExpertConsequences | { readonly complete: false }
 );
 
+function clonePlayers(players: readonly Player[]): Player[] {
+  const cloned = new Array<Player>(players.length);
+  for (let i = 0; i < players.length; i++) {
+    const player = players[i];
+    const tank = player.tank;
+    cloned[i] = {
+      ...player,
+      inventory: { ...player.inventory },
+      tank: {
+        ...tank,
+        position: { x: tank.position.x, y: tank.position.y },
+        ...(tank.hitReaction ? { hitReaction: { ...tank.hitReaction } } : {}),
+      },
+    };
+  }
+  return cloned;
+}
+
 function createResolution(state: GameState, terrain: TerrainManager, shooter: Player, weaponId: WeaponId) {
-  const players = structuredClone(state.players);
-  const copiedTerrain = new TerrainManager(terrain.width, terrain.height);
-  copiedTerrain.loadHeights([...terrain.getHeightmap()], [...terrain.getMaterials()]);
+  const players = clonePlayers(state.players);
+  const copiedTerrain = terrain.clone();
   const tanks = new TankManager();
   tanks.setPlayers(players);
   const hits: ProjectileHitEvent[] = [];
@@ -50,7 +67,10 @@ function createResolution(state: GameState, terrain: TerrainManager, shooter: Pl
   const destruction: CombatDestructionEvent[] = [];
   tanks.onDamageApplied = (event) => damage.push(event);
   tanks.onTankDestroyed = (event) => destruction.push(event);
-  const supportBefore = state.players.map((player) => terrain.getHeightAt(player.tank.position.x));
+  const supportBefore = new Array<number>(state.players.length);
+  for (let i = 0; i < state.players.length; i++) {
+    supportBefore[i] = terrain.getHeightAt(state.players[i].tank.position.x);
+  }
   tanks.beginShotAttribution(FORECAST_SHOT_ID, shooter.id, weaponId);
   const actor = players.find((player) => player.id === shooter.id);
   if (actor) {
@@ -82,7 +102,8 @@ function finishResolution(
     steps,
   };
   if (captureAfterState) afterStates.set(result, { terrain: copiedTerrain, state: {
-    ...structuredClone(state), players,
+    ...state,
+    players,
     ...(state.localShotContext && { localShotContext: { ...state.localShotContext, isFirstShotOfRound: false } }),
   } });
   return result;
