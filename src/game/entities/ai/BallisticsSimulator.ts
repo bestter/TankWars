@@ -187,7 +187,7 @@ export function simulateShot(
   let hitEarly = false;
   let complete = false;
   let steps = 0;
-  const motion = { x, y, vx, vy };
+  const motion: import("../../engine/projectileMotion").BallisticMotion = { x, y, vx, vy };
 
   for (let step = 0; step < maxSteps; step++) {
     steps = step + 1;
@@ -254,7 +254,7 @@ export function simulateSmartShot(
   let complete = false;
   let bounceCount = 0;
   let steps = 0;
-  const motion = { x, y, vx, vy };
+  const motion: import("../../engine/projectileMotion").BallisticMotion = { x, y, vx, vy };
 
   const isGrenade = weaponId === "GRENADE";
 

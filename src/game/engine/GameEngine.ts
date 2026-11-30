@@ -1313,7 +1313,7 @@ export class GameEngine {
     this.terrain.draw(ctx);
 
     // Projectiles (délégué au PhysicsEngine)
-    this.physicsEngine.draw(ctx);
+    this.physicsEngine.draw(ctx, undefined, this.weather?.model === "apex-gust-v1");
 
     // Tanks (avec canon, jauge de vie et couleurs VGA)
     // Noms masqués dynamiquement si un projectile est en vol (phase de tir/résolution)

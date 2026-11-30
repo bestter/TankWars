@@ -1,10 +1,10 @@
 import { isLocalWeather } from "../wind";
 import { isPlayers } from "../online/protocol";
 import { ALL_WEAPON_IDS } from "../../types/weapon";
-import { canonical, fingerprint, LEGACY_SHIELD_RULES_ID, LINEAR_WIND_RULES_ID, RULES_ID, sealArchive } from "./archive";
+import { canonical, fingerprint, LEGACY_SHIELD_RULES_ID, LINEAR_WIND_RULES_ID, QUADRATIC_WIND_RULES_ID, RULES_ID, sealArchive } from "./archive";
 import type { ShotArchive, StoredState } from "./types";
 
-const PROJECTILE_KEYS = new Set(["shotId", "munitionId", "x", "y", "vx", "vy", "weaponId", "ownerId", "ownerColor", "isSubmunition", "lastVy", "initialAngle", "initialPower", "bounceCount", "hasLeftOwnerHitbox"]);
+const PROJECTILE_KEYS = new Set(["shotId", "munitionId", "x", "y", "vx", "vy", "weaponId", "ownerId", "ownerColor", "isSubmunition", "lastVy", "initialAngle", "initialPower", "bounceCount", "hasLeftOwnerHitbox", "gustAscent", "gustElapsed"]);
 const EVENT_KINDS = new Set(["pre-shot", "projectile-launched", "settled", "current", "interrupted", "impact", "combat", "advisor", "boundary"]);
 
 export function object(v: unknown): v is Record<string, unknown> { return typeof v === "object" && v !== null && !Array.isArray(v); }
@@ -18,6 +18,8 @@ function projectile(p: unknown): boolean {
   return ["lastVy", "initialAngle", "initialPower", "bounceCount"].every(k => p[k] === undefined || finite(p[k])) &&
     ["isSubmunition", "hasLeftOwnerHitbox"].every(k => p[k] === undefined || typeof p[k] === "boolean") &&
     ["ownerId", "ownerColor"].every(k => p[k] === undefined || typeof p[k] === "string") &&
+    (p.gustAscent === undefined || (finite(p.gustAscent) && p.gustAscent >= 0)) &&
+    (p.gustElapsed === undefined || (finite(p.gustElapsed) && p.gustElapsed >= 0 && p.gustElapsed <= 0.5)) &&
     Object.keys(p).every(k => PROJECTILE_KEYS.has(k));
 }
 function command(v: unknown): boolean {
@@ -65,7 +67,7 @@ function state(v: unknown): asserts v is StoredState {
 /** Validate all dependencies before any TerrainManager is constructed. */
 export function validateArchive(value: unknown): ShotArchive {
   requireValue(object(value) && value.format === "tankwars-shot-archive" && value.schemaVersion === 1, "UNSUPPORTED_ARCHIVE_SCHEMA");
-  requireValue(value.rules === RULES_ID || value.rules === LINEAR_WIND_RULES_ID || value.rules === LEGACY_SHIELD_RULES_ID, "INCOMPATIBLE_PHYSICS_RULES");
+  requireValue(value.rules === RULES_ID || value.rules === QUADRATIC_WIND_RULES_ID || value.rules === LINEAR_WIND_RULES_ID || value.rules === LEGACY_SHIELD_RULES_ID, "INCOMPATIBLE_PHYSICS_RULES");
   requireValue(typeof value.gameVersion === "string" && typeof value.build === "string" && typeof value.sessionId === "string" &&
     integer(value.firstSequence) && integer(value.lastSequence) && integer(value.evicted) && typeof value.complete === "boolean" &&
     (value.error === null || typeof value.error === "string") && Array.isArray(value.records) && Array.isArray(value.terrains) &&
@@ -98,7 +100,9 @@ export function validateArchive(value: unknown): ShotArchive {
     if (["pre-shot", "settled", "current", "interrupted"].includes(String(input.kind))) {
       requireValue(input.requestId === undefined || integer(input.requestId), "INVALID_CAPTURE_REQUEST_ID");
       state(input.snapshot);
-      requireValue(!input.snapshot.state.weather || value.rules === RULES_ID, "INCOMPATIBLE_PHYSICS_RULES");
+      const model = input.snapshot.state.weather?.model;
+      requireValue(!model || value.rules === RULES_ID ||
+        (model === "quadratic-v1" && value.rules === QUADRATIC_WIND_RULES_ID), "INCOMPATIBLE_PHYSICS_RULES");
       const terrain = terrains.get(input.snapshot.terrainId);
       requireValue(terrain && terrain.width === input.snapshot.width && terrain.height === input.snapshot.height, "MISSING_TERRAIN_REFERENCE");
       if (input.kind === "pre-shot") {

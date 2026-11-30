@@ -27,7 +27,8 @@ export function fingerprint(value: unknown): string {
 }
 export const LEGACY_SHIELD_RULES_ID = `local-physics-0.13.3/${fingerprint(WEAPON_REGISTRY)}`;
 export const LINEAR_WIND_RULES_ID = LEGACY_SHIELD_RULES_ID + "/reinforced-shield";
-export const RULES_ID = LINEAR_WIND_RULES_ID + "/quadratic-weather-v1";
+export const QUADRATIC_WIND_RULES_ID = LINEAR_WIND_RULES_ID + "/quadratic-weather-v1";
+export const RULES_ID = QUADRATIC_WIND_RULES_ID + "/apex-gust-v1";
 
 export function sealArchive(archive: ShotArchive): ShotArchive {
   return { ...archive, integrity: fingerprint({ ...archive, integrity: undefined,

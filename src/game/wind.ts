@@ -56,7 +56,7 @@ export const GUST_CHANCE = 0.5;
 export const QUADRATIC_DRAG = 0.00055;
 
 export interface LocalWeather {
-  readonly model: "quadratic-v1";
+  readonly model: "quadratic-v1" | "apex-gust-v1";
   readonly baseSpeed: number;
   /** Signed maximum contribution at the ceiling, in px/s. */
   readonly gustSpeed: number;
@@ -80,7 +80,7 @@ export function rollLocalWeather(referenceY: number, rng: () => number = secureR
     const direction = Math.sign(baseSpeed) || (rng() < 0.5 ? -1 : 1);
     gustSpeed = direction * (1 + r * r * (MAX_GUST_SPEED - 1));
   }
-  return { model: "quadratic-v1", baseSpeed, gustSpeed, referenceY };
+  return { model: "apex-gust-v1", baseSpeed, gustSpeed, referenceY };
 }
 
 export function airSpeedAtY(weather: LocalWeather, y: number): number {
@@ -91,7 +91,7 @@ export function airSpeedAtY(weather: LocalWeather, y: number): number {
 export function isLocalWeather(value: unknown, height: number): value is LocalWeather {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const { model, baseSpeed, gustSpeed, referenceY } = value as Record<string, unknown>;
-  return model === "quadratic-v1" &&
+  return (model === "quadratic-v1" || model === "apex-gust-v1") &&
     typeof baseSpeed === "number" && Math.abs(baseSpeed) <= MAX_BASE_WIND_SPEED &&
     typeof gustSpeed === "number" && Math.abs(gustSpeed) <= MAX_GUST_SPEED &&
     (gustSpeed === 0 || (Math.abs(gustSpeed) >= 1 && (baseSpeed === 0 || Math.sign(baseSpeed) === Math.sign(gustSpeed)))) &&

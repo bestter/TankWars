@@ -129,7 +129,7 @@ describe('local round weather', () => {
   ])('draws weather in order: $draws', ({ draws, base, gust }) => {
     let next = 0;
     const weather = rollLocalWeather(400, () => draws[next++]);
-    expect(weather).toEqual({ model: 'quadratic-v1', baseSpeed: base, gustSpeed: gust, referenceY: 400 });
+    expect(weather).toEqual({ model: 'apex-gust-v1', baseSpeed: base, gustSpeed: gust, referenceY: 400 });
     expect(next).toBe(draws.length);
   });
 

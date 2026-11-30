@@ -2,12 +2,39 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { PhysicsEngine } from '../PhysicsEngine';
 import { TerrainManager } from '../Terrain';
 import { TERRAIN_MATERIAL } from '../../../types/terrain';
+import { VGA_PALETTE } from '../../../types/game';
+import { createRecordingCanvasContext } from './recordingCanvasContext';
 
 describe('PhysicsEngine', () => {
   let engine: PhysicsEngine;
 
   beforeEach(() => {
     engine = new PhysicsEngine();
+  });
+
+  it('traces real positions and highlights only the active gust', () => {
+    const { ctx } = createRecordingCanvasContext();
+    const colors: Array<typeof ctx.strokeStyle> = [];
+    const moveTo = vi.spyOn(ctx, 'moveTo');
+    const lineTo = vi.spyOn(ctx, 'lineTo');
+    const stroke = vi.spyOn(ctx, 'stroke').mockImplementation(() => { colors.push(ctx.strokeStyle); });
+    engine.launchProjectile(400, 160, 90, 40, 'MISSILE');
+    const projectile = engine.getProjectiles()[0];
+    engine.draw(ctx, 0, true);
+    Object.assign(projectile, { x: 400, y: 150 });
+    engine.draw(ctx, 20, true);
+    Object.assign(projectile, { x: 402, y: 149, gustElapsed: 0.25 });
+    engine.draw(ctx, 40, true);
+    expect(moveTo).toHaveBeenLastCalledWith(400, 160);
+    expect(lineTo).toHaveBeenLastCalledWith(402, 149);
+    Object.assign(projectile, { x: 404, y: 150, gustElapsed: 0.5 });
+    engine.draw(ctx, 60, true);
+    expect(colors).toEqual([VGA_PALETTE.CYAN, VGA_PALETTE.YELLOW, VGA_PALETTE.CYAN]);
+
+    engine.clear(false);
+    engine.launchProjectile(100, 100, 45, 50, 'MISSILE');
+    engine.draw(ctx, 80, true);
+    expect(stroke).toHaveBeenCalledTimes(3);
   });
 
   describe('active projectile queries', () => {

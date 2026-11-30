@@ -257,7 +257,7 @@ npx vitest run src/game/engine/audio/__tests__/combatAudioGraph.test.ts -u
 
 ## Current Status
 
-**v0.17.2 — Vent et bourrasques en local / Local wind and gusts (#470).** La traînée quadratique dépend de la vitesse relative à l’air. Le bandeau présente le vent de base et la bourrasque maximale séparément. Le moteur local, les prédictions, le conseiller et l’endurance partagent la météo de la manche. / Quadratic drag uses the air-relative velocity. The HUD shows the base wind and peak gust separately. Local physics, predictions, the advisor and endurance share the round weather.
+**v0.17.2 — Vent et bourrasques en local / Local wind and gusts (#470).** La traînée quadratique dépend de la vitesse relative à l’air. Le bandeau présente le vent de base et la bourrasque maximale séparément. Au sommet d’un tir assez haut, la bourrasque pousse brièvement le projectile de côté et sa traînée cyan devient jaune. Le moteur local, les prédictions, le conseiller et l’endurance partagent la météo de la manche. / Quadratic drag uses the air-relative velocity. The HUD shows the base wind and peak gust separately. At the apex of a sufficiently high shot, the gust pushes the projectile sideways and its cyan trail turns yellow. Local physics, predictions, the advisor and endurance share the round weather.
 
 **v0.17.1 — Soutien via PayPal / PayPal support (#462).** Un lien au bas du menu principal permet de soutenir TankWars avec PayPal dans un nouvel onglet. / A link at the bottom of the main menu opens PayPal in a new tab to support TankWars.
 

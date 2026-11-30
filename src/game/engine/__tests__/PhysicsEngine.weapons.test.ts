@@ -180,20 +180,29 @@ describe("PhysicsEngine weapon behavior", () => {
     expect(physics.count).toBe(0);
   });
 
-  it("splits a CLUSTER parent at apex into 5 submunitions", () => {
-    const physics = new PhysicsEngine();
+  it.each([0, 290])("splits a CLUSTER parent at apex with gust speed %s", (gustSpeed) => {
+    const physics = new PhysicsEngine(() => 0.5);
     physics.launchProjectile(200, 100, 90, 80, "CLUSTER", "owner");
     const parent = physics.getProjectiles()[0];
     parent.vy = -0.01;
     parent.lastVy = -2;
+    parent.gustAscent = 40;
 
-    physics.updateProjectiles(1 / 120, 260, 0, mockTerrain());
+    const terrain = mockTerrain();
+    const wind = { model: "apex-gust-v1" as const, baseSpeed: 0, gustSpeed, referenceY: 400 };
+    physics.updateProjectiles(1 / 120, 260, gustSpeed ? wind : 0, terrain);
 
     expect(physics.count).toBe(5);
     expect(physics.getProjectiles().every((p) => p.isSubmunition === true)).toBe(true);
     expect(physics.getProjectiles().every((p) => p.weaponId === "CLUSTER")).toBe(true);
     expect(new Set(physics.getProjectiles().map((p) => p.shotId)).size).toBe(1);
     expect(new Set(physics.getProjectiles().map((p) => p.munitionId)).size).toBe(5);
+    if (gustSpeed) {
+      const submunitions = [...physics.getProjectiles()];
+      expect(submunitions.map(p => p.gustElapsed)).toEqual(Array(5).fill(1 / 120));
+      physics.updateProjectiles(1 / 120, 260, wind, terrain);
+      expect(submunitions.map(p => p.gustElapsed)).toEqual(Array(5).fill(2 / 120));
+    }
   });
 
   it("DRILLER carves an angled shaft but keeps current splash damage", () => {

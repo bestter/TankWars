@@ -30,7 +30,7 @@ describe("BallisticsSimulator", () => {
     (baseSpeed, gustSpeed) => {
       const terrain = flatTerrain(800, 480);
       const y = terrain.getHeightAt(170);
-      const weather = { model: "quadratic-v1" as const, baseSpeed, gustSpeed, referenceY: y };
+      const weather = { model: "apex-gust-v1" as const, baseSpeed, gustSpeed, referenceY: y };
       const p = launchFromBarrel(170, y, 61, 62);
       let steps = 0;
       do {
