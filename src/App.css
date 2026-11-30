@@ -1163,13 +1163,27 @@ progress.retro-spinner:indeterminate::-moz-progress-bar {
 }
 
 .wind-banner-gauge {
+  display: block;
+  height: 8px;
+  background: #555555;
+  border: 1px solid #aaaaaa;
   max-width: 100%;
   box-sizing: border-box;
   overflow: hidden;
 }
 
 .wind-banner-gauge-fill {
+  display: block;
+  height: 100%;
   max-width: 100%;
+}
+
+.wind-banner-gust {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px 10px;
 }
 
 .round-summary-row {
