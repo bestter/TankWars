@@ -3,11 +3,22 @@ import type { Player } from "../../../types/player";
 import { getShopPolicy } from "../shopPolicy";
 import { guardShopAction, guardShopEnter } from "../shopSessionGuard";
 import {
+  ADVISOR_TOKEN,
+  ADVISOR_TOKEN_MAX_STOCK,
+  ADVISOR_TOKEN_PRICE,
   applyShopTransaction,
   consumeWeaponForFire,
   normalizeInventoryAtShopOpen,
+  withInitialAdvisorTokens,
   type ShopVisitCounters,
 } from "../shopTransaction";
+import {
+  decodeShopBuySellMessage,
+  isPlayers,
+  isShopVisitCounters,
+  isStrictOnlineMessage,
+  readShopPurchaseTarget,
+} from "../../online/protocol";
 
 function createPlayer(overrides: Partial<Player> = {}): Player {
   return {
@@ -76,6 +87,173 @@ describe("reinforced shield transactions", () => {
     expect(applyShopTransaction({ player: reinforced, counters: {}, equipmentId, delta: -1 }).ok).toBe(false);
     const destroyed = { ...reinforced, tank: { ...reinforced.tank, isDead: true } };
     expect(applyShopTransaction({ player: destroyed, counters: {}, equipmentId, delta: 1 }).ok).toBe(true);
+  });
+});
+
+describe("advisor token local shop transactions and online protocol isolation", () => {
+  it("buys at exact 50 $, rejects 49 $, allows >12 per visit up to 99 cap, and limits cancellation to current visit", () => {
+    expect(ADVISOR_TOKEN_PRICE).toBe(50);
+    expect(ADVISOR_TOKEN_MAX_STOCK).toBe(99);
+
+    // 49 $ rejected without mutating
+    const broke = createPlayer({ money: 49, advisorTokens: 2 });
+    const rejectedBroke = applyShopTransaction({
+      player: broke,
+      counters: {},
+      equipmentId: ADVISOR_TOKEN,
+      delta: 1,
+    });
+    expect(rejectedBroke).toMatchObject({ ok: false, reason: "INSUFFICIENT_FUNDS", player: broke, counters: {} });
+
+    // Exactly 50 $ accepted
+    const exact = createPlayer({ money: 50, advisorTokens: 2 });
+    const boughtExact = applyShopTransaction({
+      player: exact,
+      counters: {},
+      equipmentId: ADVISOR_TOKEN,
+      delta: 1,
+    });
+    expect(boughtExact).toMatchObject({
+      ok: true,
+      player: { money: 0, advisorTokens: 3 },
+      counters: { [exact.id]: { [ADVISOR_TOKEN]: 1 } },
+    });
+
+    // Cannot cancel initial or previous-round tokens
+    const noVisitCancel = applyShopTransaction({
+      player: exact,
+      counters: {},
+      equipmentId: ADVISOR_TOKEN,
+      delta: -1,
+    });
+    expect(noVisitCancel).toMatchObject({ ok: false, reason: "NO_STOCK", player: exact, counters: {} });
+
+    // Unlimited purchases per visit (> 12) when funds & cap allow
+    let currentPlayer = createPlayer({ money: 1_000, advisorTokens: 2 });
+    let counters: ShopVisitCounters = {};
+    for (let i = 0; i < 15; i++) {
+      const tx = applyShopTransaction({
+        player: currentPlayer,
+        counters,
+        equipmentId: ADVISOR_TOKEN,
+        delta: 1,
+      });
+      expect(tx.ok).toBe(true);
+      if (!tx.ok) return;
+      currentPlayer = tx.player;
+      counters = tx.counters;
+    }
+    expect(currentPlayer.advisorTokens).toBe(17);
+    expect(currentPlayer.money).toBe(1_000 - 15 * 50);
+    expect(counters[currentPlayer.id]?.[ADVISOR_TOKEN]).toBe(15);
+
+    // Cancel 1 unit bought this visit, refunds 50 $ and allows re-buying
+    const canceled = applyShopTransaction({
+      player: currentPlayer,
+      counters,
+      equipmentId: ADVISOR_TOKEN,
+      delta: -1,
+    });
+    expect(canceled).toMatchObject({
+      ok: true,
+      player: { money: 300, advisorTokens: 16 },
+      counters: { [currentPlayer.id]: { [ADVISOR_TOKEN]: 14 } },
+    });
+    if (!canceled.ok) return;
+    const rebought = applyShopTransaction({
+      player: canceled.player,
+      counters: canceled.counters,
+      equipmentId: ADVISOR_TOKEN,
+      delta: 1,
+    });
+    expect(rebought).toMatchObject({
+      ok: true,
+      player: { money: 250, advisorTokens: 17 },
+      counters: { [currentPlayer.id]: { [ADVISOR_TOKEN]: 15 } },
+    });
+
+    // Stock 98 -> 99 succeeds, 99 rejects with STOCK_CAP
+    const at98 = createPlayer({ money: 200, advisorTokens: 98 });
+    const to99 = applyShopTransaction({
+      player: at98,
+      counters: {},
+      equipmentId: ADVISOR_TOKEN,
+      delta: 1,
+    });
+    expect(to99).toMatchObject({ ok: true, player: { money: 150, advisorTokens: 99 } });
+    if (!to99.ok) return;
+    const overCap = applyShopTransaction({
+      player: to99.player,
+      counters: to99.counters,
+      equipmentId: ADVISOR_TOKEN,
+      delta: 1,
+    });
+    expect(overCap).toMatchObject({ ok: false, reason: "STOCK_CAP", player: { money: 150, advisorTokens: 99 } });
+  });
+
+  it("keeps online protocol v6 strictly rejecting ADVISOR_TOKEN targets and counters", () => {
+    expect(readShopPurchaseTarget({ equipmentId: ADVISOR_TOKEN })).toBeNull();
+    expect(
+      decodeShopBuySellMessage({
+        type: "SHOP_BUY_SELL",
+        shopEpoch: 1,
+        actionId: "action-advisor",
+        equipmentId: ADVISOR_TOKEN,
+        delta: 1,
+      }),
+    ).toMatchObject({ ok: false, rejection: { reason: "MALFORMED" } });
+    expect(isShopVisitCounters({ "player-1": { [ADVISOR_TOKEN]: 1 } })).toBe(false);
+  });
+
+  it("validates playerCount and pre-existing advisorTokens in withInitialAdvisorTokens and isolates advisorTokens from online wire messages", () => {
+    const p = createPlayer();
+    expect(withInitialAdvisorTokens([p], 3)[0].advisorTokens).toBe(3);
+    expect(withInitialAdvisorTokens([{ ...p, advisorTokens: 7 }], 3)[0].advisorTokens).toBe(7);
+    for (const invalidCount of [-1, 1.5, ADVISOR_TOKEN_MAX_STOCK + 1, Number.NaN]) {
+      expect(() => withInitialAdvisorTokens([p], invalidCount)).toThrow("INVALID_INITIAL_ADVISOR_TOKENS");
+    }
+    for (const badExisting of [-1, 1.5, ADVISOR_TOKEN_MAX_STOCK + 1, Number.NaN]) {
+      expect(() => withInitialAdvisorTokens([{ ...p, advisorTokens: badExisting }], 2)).toThrow("INVALID_INITIAL_ADVISOR_TOKENS");
+    }
+
+    expect(isPlayers([p])).toBe(true);
+    expect(isPlayers([{ ...p, advisorTokens: 0 }])).toBe(true);
+    expect(isPlayers([{ ...p, advisorTokens: ADVISOR_TOKEN_MAX_STOCK }])).toBe(true);
+    for (const badTokens of [-1, ADVISOR_TOKEN_MAX_STOCK + 1, 1.5, "2", null]) {
+      expect(isPlayers([{ ...p, advisorTokens: badTokens }])).toBe(false);
+    }
+
+    // Strict online wire messages reject advisorTokens even when in 0..99 range
+    const playerWithTokens = createPlayer({ advisorTokens: 2 });
+    const player2 = createPlayer({ id: "player-2", tank: { ...p.tank, id: "tank-2" } });
+    expect(isPlayers([playerWithTokens, player2], false, false)).toBe(false);
+    expect(
+      isStrictOnlineMessage({
+        type: "STATE_UPDATE",
+        currentPlayerIndex: 0,
+        roundEnded: false,
+        players: [playerWithTokens, player2],
+      }),
+    ).toBe(false);
+    expect(
+      isStrictOnlineMessage({
+        type: "SHOP_STATE",
+        shopEpoch: 1,
+        roundNumber: 1,
+        readySlots: [],
+        players: [playerWithTokens, player2],
+        purchasesByPlayerId: {},
+        aiShopApplied: false,
+      }),
+    ).toBe(false);
+    expect(
+      isStrictOnlineMessage({
+        type: "STATE_UPDATE",
+        currentPlayerIndex: 0,
+        roundEnded: false,
+        players: [p, player2],
+      }),
+    ).toBe(true);
   });
 });
 

@@ -11,6 +11,9 @@ import { SHIELD_METAL_COLOR } from "../game/round/shield";
 import { getAccessibleTankTextColor } from "./accessibleColor";
 import { getShopPolicy } from "../game/shop/shopPolicy";
 import {
+  ADVISOR_TOKEN,
+  ADVISOR_TOKEN_MAX_STOCK,
+  ADVISOR_TOKEN_PRICE,
   applyShopTransaction,
   REINFORCED_SHIELD,
   REINFORCED_SHIELD_PRICE,
@@ -75,6 +78,8 @@ export interface WeaponShopProps {
   controlsDisabled?: boolean;
   /** Dernier refus métier ou de session à afficher. */
   denial?: ShopDenial | null;
+  /** Affiche la ligne de jetons conseiller (uniquement en boutique locale payante). */
+  showAdvisorTokens?: boolean;
 }
 
 interface WeaponShopRowProps {
@@ -320,6 +325,174 @@ function ReinforcedShieldRow({ player, purchaseCounters, controlsDisabled, onBuy
   );
 }
 
+function computeAdvisorTokenRowState({
+  player,
+  purchaseCounters,
+  controlsDisabled,
+}: {
+  player: Player;
+  purchaseCounters: ShopPlayerCounters;
+  controlsDisabled: boolean;
+}) {
+  const currentStock = player.advisorTokens ?? 0;
+  const visitCount = purchaseCounters[ADVISOR_TOKEN] ?? 0;
+  const scopedCounters = { [player.id]: purchaseCounters };
+  const buyPreview = applyShopTransaction({
+    player,
+    counters: scopedCounters,
+    equipmentId: ADVISOR_TOKEN,
+    delta: 1,
+  });
+  const sellPreview = applyShopTransaction({
+    player,
+    counters: scopedCounters,
+    equipmentId: ADVISOR_TOKEN,
+    delta: -1,
+  });
+  const buyReason = buyPreview.ok ? null : buyPreview.reason;
+  const sellReason = sellPreview.ok ? null : sellPreview.reason;
+  const canBuy = !controlsDisabled && buyPreview.ok;
+  const canSell = !controlsDisabled && sellPreview.ok;
+  const separateSellReason = sellReason !== null && sellReason !== buyReason ? sellReason : null;
+
+  return {
+    currentStock,
+    visitCount,
+    buyReason,
+    separateSellReason,
+    canBuy,
+    canSell,
+    sameSellReason: sellReason !== null && sellReason === buyReason,
+    buyButtonStyle: getIncButtonStyle(canBuy, "#003300", VGA_PALETTE.GREEN),
+    sellButtonStyle: getIncButtonStyle(canSell, "#330000", VGA_PALETTE.RED),
+  };
+}
+
+function AdvisorTokenRow({
+  player,
+  purchaseCounters,
+  controlsDisabled,
+  onBuySell,
+}: Pick<WeaponShopRowProps, "player" | "controlsDisabled"> & {
+  purchaseCounters: ShopPlayerCounters;
+  onBuySell: WeaponShopProps["onBuySell"];
+}) {
+  const { t } = useTranslation();
+  const buyReasonId = useId();
+  const sellReasonId = useId();
+  const row = computeAdvisorTokenRowState({ player, purchaseCounters, controlsDisabled });
+  const buyDescribedBy = row.buyReason ? buyReasonId : undefined;
+  const sellDescribedBy = row.separateSellReason
+    ? sellReasonId
+    : row.sameSellReason
+      ? buyReasonId
+      : undefined;
+  const sellIsNoStock = row.separateSellReason === "NO_STOCK";
+
+  return (
+    <div className="weapon-shop-row weapon-shop-advisor-row">
+      <div style={{ flex: "1 1 160px", minWidth: 0 }}>
+        <div
+          style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", gap: 6 }}
+        >
+          <span style={{ color: VGA_PALETTE.CYAN, fontWeight: "bold", overflowWrap: "break-word" }}>
+            {t("shop_advisor_token_name")}
+          </span>
+          <span style={{ color: VGA_PALETTE.YELLOW }}>
+            {ADVISOR_TOKEN_PRICE}$
+          </span>
+        </div>
+        <div
+          style={{
+            fontSize: "12px",
+            color: VGA_PALETTE.GRAY,
+            lineHeight: 1.2,
+          }}
+        >
+          {t("shop_advisor_token_description", { max: ADVISOR_TOKEN_MAX_STOCK })}
+        </div>
+        <div
+          style={{
+            fontSize: "12px",
+            color: VGA_PALETTE.CYAN,
+            lineHeight: 1.2,
+          }}
+        >
+          {t("shop_advisor_token_bought_visit", { count: row.visitCount })}
+        </div>
+        {row.buyReason && (
+          <div
+            id={buyReasonId}
+            style={{
+              fontSize: "12px",
+              color: VGA_PALETTE.RED,
+              lineHeight: 1.2,
+            }}
+          >
+            {t(SHOP_DENIAL_KEYS[row.buyReason])}
+          </div>
+        )}
+        {row.separateSellReason && (
+          <div
+            id={sellReasonId}
+            className={sellIsNoStock ? "visually-hidden" : undefined}
+            style={
+              sellIsNoStock
+                ? undefined
+                : {
+                    fontSize: "12px",
+                    color: VGA_PALETTE.RED,
+                    lineHeight: 1.2,
+                  }
+            }
+          >
+            {sellIsNoStock ? t("shop_advisor_token_no_cancel") : t(SHOP_DENIAL_KEYS[row.separateSellReason])}
+          </div>
+        )}
+      </div>
+
+      <div
+        style={{
+          textAlign: "center",
+          minWidth: 42,
+          color: VGA_PALETTE.CYAN,
+        }}
+      >
+        {t("shop_stock")}
+        <br />
+        <strong style={{ fontSize: "13px" }}>{row.currentStock}</strong>
+      </div>
+
+      <div className="weapon-shop-actions">
+        <button
+          type="button"
+          onClick={() => onBuySell(ADVISOR_TOKEN, 1)}
+          disabled={!row.canBuy}
+          aria-label={t("shop_advisor_token_buy_label")}
+          aria-describedby={buyDescribedBy}
+          className="retro-inc-btn"
+          style={row.buyButtonStyle}
+          title={t("shop_advisor_token_buy_title")}
+        >
+          +
+        </button>
+        <button
+          type="button"
+          onClick={() => onBuySell(ADVISOR_TOKEN, -1)}
+          disabled={!row.canSell}
+          aria-label={t("shop_advisor_token_cancel_label")}
+          aria-describedby={sellDescribedBy}
+          className="retro-inc-btn"
+          style={row.sellButtonStyle}
+          title={t("shop_advisor_token_cancel_title")}
+        >
+          −
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function WeaponShop({
   player,
   shopIndex,
@@ -329,6 +502,7 @@ export function WeaponShop({
   purchaseCounters = {},
   controlsDisabled = false,
   denial = null,
+  showAdvisorTokens = false,
 }: WeaponShopProps) {
   const { t } = useTranslation();
   const titleId = useId();
@@ -470,6 +644,14 @@ export function WeaponShop({
           controlsDisabled={controlsDisabled}
           onBuySell={onBuySell}
         />
+        {showAdvisorTokens && (
+          <AdvisorTokenRow
+            player={player}
+            purchaseCounters={purchaseCounters}
+            controlsDisabled={controlsDisabled}
+            onBuySell={onBuySell}
+          />
+        )}
         {SHOP_WEAPON_IDS.map((wid) => (
           <WeaponShopRow
             key={wid}

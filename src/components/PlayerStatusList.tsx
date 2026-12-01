@@ -14,6 +14,7 @@ export interface PlayerStatusListProps {
   readonly currentPlayerId: string;
   readonly gameMode: "local" | "online";
   readonly lockedTargetId?: string;
+  readonly lockDisabled?: boolean;
   readonly onToggleLock?: (playerId: string) => void;
 }
 
@@ -22,6 +23,7 @@ export const PlayerStatusList = memo(function PlayerStatusList({
   currentPlayerId,
   gameMode,
   lockedTargetId,
+  lockDisabled = false,
   onToggleLock,
 }: PlayerStatusListProps) {
   const { t, i18n } = useTranslation();
@@ -85,6 +87,7 @@ export const PlayerStatusList = memo(function PlayerStatusList({
                   type="button"
                   className="player-status-lock"
                   data-lock-target={player.id}
+                  disabled={lockDisabled}
                   aria-pressed={player.id === lockedTargetId}
                   aria-label={t(player.id === lockedTargetId ? "player_status_locked_name" : "player_status_lock_name", { name: player.name })}
                   onClick={(event) => {

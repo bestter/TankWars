@@ -7,6 +7,7 @@ import { getAccessibleTankTextColor } from "./accessibleColor";
 
 interface GameShopOverlayProps {
   readonly gameMode: "local" | "online" | undefined;
+  readonly freeAdvisor?: boolean;
   readonly shopPlayers: Player[];
   readonly currentShopIndex: number;
   readonly shopDisplayPlayer: Player | null;
@@ -77,6 +78,7 @@ function OnlineShopView(props: ShopViewProps) {
 
 function LocalShopView(props: ShopViewProps) {
   const {
+    freeAdvisor = false,
     shopPlayers,
     currentShopIndex,
     isLocalShopTurn,
@@ -100,6 +102,7 @@ function LocalShopView(props: ShopViewProps) {
         purchaseCounters={shopSession.counters[currentPlayer.id]}
         controlsDisabled={shopSession.pendingIntent !== null}
         denial={shopSession.denial}
+        showAdvisorTokens={!freeAdvisor}
       />
     );
   }

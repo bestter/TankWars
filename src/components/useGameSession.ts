@@ -58,6 +58,7 @@ import {
   type CompleteShopRoundHost,
 } from "./shop/completeShopRound";
 import { replenishRosterFreeWeapons } from "../game/shop/freeWeapons";
+import { withInitialAdvisorTokens } from "../game/shop/shopTransaction";
 import { shopBuySell, shopReady } from "./shop/shopPlayerActions";
 import { usePersistOnlineCanvas } from "./usePersistOnlineCanvas";
 import { useCombatWakeLock } from "./useCombatWakeLock";
@@ -87,6 +88,45 @@ function requireInitialPlayerCount(playerCount: number): InitialPlayerCount {
   return playerCount;
 }
 
+function resolveFreeModes(
+  endurance: EnduranceSession | undefined,
+  freeWeapons: boolean,
+  freeAdvisor: boolean,
+): { isFreeWeapons: boolean; isFreeAdvisor: boolean } {
+  const isFreeWeapons = endurance
+    ? (endurance.session.config.freeWeapons ?? false)
+    : freeWeapons;
+  const isFreeAdvisor =
+    isFreeWeapons ||
+    (endurance ? (endurance.session.config.freeAdvisor ?? false) : freeAdvisor);
+  return { isFreeWeapons, isFreeAdvisor };
+}
+
+function seedMatchRoster(
+  rawPlayers: readonly Player[],
+  opts: {
+    gameMode: "local" | "online";
+    isFreeWeapons: boolean;
+    isFreeAdvisor: boolean;
+    playerCount: InitialPlayerCount;
+  },
+): Player[] {
+  const cloned = rawPlayers.map((player) => {
+    const copy = { ...player };
+    if (opts.gameMode !== "local" || opts.isFreeAdvisor) {
+      delete copy.advisorTokens;
+    }
+    return copy;
+  });
+  const endowed =
+    opts.gameMode === "local" && !opts.isFreeAdvisor
+      ? withInitialAdvisorTokens(cloned, opts.playerCount)
+      : cloned;
+  return opts.isFreeWeapons
+    ? replenishRosterFreeWeapons(endowed, opts.playerCount)
+    : endowed;
+}
+
 export { buildOverlayAwards } from "./sessionPresentation";
 
 interface UseGameSessionProps {
@@ -104,6 +144,7 @@ interface UseGameSessionProps {
   token?: string;
   ws?: WebSocket;
   freeWeapons?: boolean;
+  freeAdvisor?: boolean;
 }
 
 function useOnlineSessionRefs(resumeCanvas?: OnlineCanvasSnapshot) {
@@ -152,10 +193,13 @@ export function useGameSession({
   token,
   ws,
   freeWeapons = false,
+  freeAdvisor = false,
 }: UseGameSessionProps) {
-  const isFreeWeapons = endurance
-    ? (endurance.session.config.freeWeapons ?? false)
-    : freeWeapons;
+  const { isFreeWeapons, isFreeAdvisor } = resolveFreeModes(
+    endurance,
+    freeWeapons,
+    freeAdvisor,
+  );
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const engineRef = useRef<GameEngine | null>(null);
   const diagnosticsRef = useRef<ShotRecorder | null>(null);
@@ -234,7 +278,7 @@ export function useGameSession({
   );
   const initialPlayerCountRef = useRef(initialPlayerCount);
 
-  const advisor = useShotAdvisor(engineRef, gamePhaseRef, gameMode, initialPlayerCountRef);
+  const advisor = useShotAdvisor(engineRef, gamePhaseRef, gameMode, initialPlayerCountRef, isFreeAdvisor);
 
   // Timer for round celebration fireworks (10s auto-advance or skip with SPACE)
   const celebrationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
@@ -557,15 +601,16 @@ export function useGameSession({
     });
 
     // === PLAYERS: provenance MainMenu (via props) OU démo 2 joueurs (standalone / New Game) ===
-    const rawPlayers: Player[] = matchStartRoster(initialPlayersRef.current).map(
-      (player) => ({ ...player }),
-    );
+    const rawPlayers = matchStartRoster(initialPlayersRef.current);
     const matchPlayerCount = requireInitialPlayerCount(rawPlayers.length);
     initialPlayerCountRef.current = matchPlayerCount;
     setInitialPlayerCount(matchPlayerCount);
-    const players: Player[] = isFreeWeapons
-      ? replenishRosterFreeWeapons(rawPlayers, matchPlayerCount)
-      : rawPlayers;
+    const players = seedMatchRoster(rawPlayers, {
+      gameMode,
+      isFreeWeapons,
+      isFreeAdvisor,
+      playerCount: matchPlayerCount,
+    });
 
     // Online: set local player id BEFORE setPlayers so startFirstTurn locks input correctly.
     engine.setLocalMatch(gameMode !== "online");
@@ -770,6 +815,7 @@ export function useGameSession({
   const shopRoundHost: CompleteShopRoundHost = {
     endurance,
     gameMode,
+    freeAdvisor: isFreeAdvisor,
     get initialPlayerCount() {
       return initialPlayerCountRef.current;
     },
@@ -870,9 +916,12 @@ export function useGameSession({
     setInitialPlayerCount(nextPlayerCount);
     if (diagnosticsRef.current) diagnosticsRef.current.context(crypto.randomUUID());
     engine.setAIEngine(observedStrategy(new AIByProfileStrategy(), engine.combatObserver));
-    const newPlayers = isFreeWeapons
-      ? replenishRosterFreeWeapons(rawNewPlayers, nextPlayerCount)
-      : rawNewPlayers;
+    const newPlayers = seedMatchRoster(rawNewPlayers, {
+      gameMode,
+      isFreeWeapons,
+      isFreeAdvisor,
+      playerCount: nextPlayerCount,
+    });
     const phaseBeforeReset = gamePhaseRef.current;
     gamePhaseRef.current = "COMBAT";
     try {
@@ -916,10 +965,12 @@ export function useGameSession({
       return;
     }
     try {
-      const basePlayers = matchStartRoster(initialPlayersRef.current).map((p) => ({ ...p }));
-      const players = isFreeWeapons
-        ? replenishRosterFreeWeapons(basePlayers, initialPlayerCountRef.current)
-        : basePlayers;
+      const players = seedMatchRoster(matchStartRoster(initialPlayersRef.current), {
+        gameMode,
+        isFreeWeapons,
+        isFreeAdvisor,
+        playerCount: initialPlayerCountRef.current,
+      });
       engine.setPlayers(players);
       dispatch({ type: "SET_UI_PLAYERS", players: [...engine.getTankManager().getPlayers()] });
       dispatch({ type: "SET_ROUND_PREPARATION_ERROR", reason: null });
@@ -973,6 +1024,7 @@ export function useGameSession({
       },
     } : undefined,
     advisor,
+    isFreeAdvisor,
     canvasRef,
     state,
     CANVAS_WIDTH,

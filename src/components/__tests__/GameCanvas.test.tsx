@@ -160,7 +160,8 @@ describe("GameCanvas component", () => {
 
     vi.mocked(useGameSession).mockReturnValue({
       diagnostics: { read: async () => null, capture: () => {}, mark: () => {} },
-      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), apply: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn() },
+      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn(), isDepletedFor: vi.fn(() => false) },
+      isFreeAdvisor: false,
       canvasRef: { current: null },
       state: defaultSessionState,
       CANVAS_WIDTH: 800,
@@ -250,7 +251,8 @@ describe("GameCanvas component", () => {
   it("renders the bilingual Zeus announcement key with the appointed player name", () => {
     vi.mocked(useGameSession).mockReturnValue({
       diagnostics: { read: async () => null, capture: () => {}, mark: () => {} },
-      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), apply: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn() },
+      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn(), isDepletedFor: vi.fn(() => false) },
+      isFreeAdvisor: false,
       canvasRef: { current: null },
       state: {
         ...defaultSessionState,
@@ -323,7 +325,8 @@ describe("GameCanvas component", () => {
   it("renders RoundSummary during SUMMARY phase", () => {
     vi.mocked(useGameSession).mockReturnValue({
       diagnostics: { read: async () => null, capture: () => {}, mark: () => {} },
-      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), apply: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn() },
+      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn(), isDepletedFor: vi.fn(() => false) },
+      isFreeAdvisor: false,
       canvasRef: { current: null },
       state: {
         ...defaultSessionState,
@@ -353,7 +356,8 @@ describe("GameCanvas component", () => {
   it("renders Celebration banner during CELEBRATION phase", () => {
     vi.mocked(useGameSession).mockReturnValue({
       diagnostics: { read: async () => null, capture: () => {}, mark: () => {} },
-      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), apply: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn() },
+      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn(), isDepletedFor: vi.fn(() => false) },
+      isFreeAdvisor: false,
       canvasRef: { current: null },
       state: {
         ...defaultSessionState,
@@ -374,7 +378,8 @@ describe("GameCanvas component", () => {
   it("renders WeaponShop when human player is shopping in SHOP phase", () => {
     vi.mocked(useGameSession).mockReturnValue({
       diagnostics: { read: async () => null, capture: () => {}, mark: () => {} },
-      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), apply: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn() },
+      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn(), isDepletedFor: vi.fn(() => false) },
+      isFreeAdvisor: false,
       canvasRef: { current: null },
       state: {
         ...defaultSessionState,
@@ -397,7 +402,8 @@ describe("GameCanvas component", () => {
   it("renders AI shopping overlay when AI is shopping in local SHOP phase", () => {
     vi.mocked(useGameSession).mockReturnValue({
       diagnostics: { read: async () => null, capture: () => {}, mark: () => {} },
-      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), apply: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn() },
+      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn(), isDepletedFor: vi.fn(() => false) },
+      isFreeAdvisor: false,
       canvasRef: { current: null },
       state: {
         ...defaultSessionState,
@@ -420,7 +426,8 @@ describe("GameCanvas component", () => {
   it("waits for the authoritative shop state online", () => {
     vi.mocked(useGameSession).mockReturnValue({
       diagnostics: { read: async () => null, capture: () => {}, mark: () => {} },
-      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), apply: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn() },
+      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn(), isDepletedFor: vi.fn(() => false) },
+      isFreeAdvisor: false,
       canvasRef: { current: null },
       state: { ...defaultSessionState, gamePhase: "SHOP" },
       CANVAS_WIDTH: 800,
@@ -438,7 +445,8 @@ describe("GameCanvas component", () => {
   it("renders the local player's authoritative shop online", () => {
     vi.mocked(useGameSession).mockReturnValue({
       diagnostics: { read: async () => null, capture: () => {}, mark: () => {} },
-      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), apply: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn() },
+      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn(), isDepletedFor: vi.fn(() => false) },
+      isFreeAdvisor: false,
       canvasRef: { current: null },
       state: {
         ...defaultSessionState,
@@ -466,7 +474,8 @@ describe("GameCanvas component", () => {
   ])("renders the online waiting state when localShopDone is %s", (localShopDone, expected) => {
     vi.mocked(useGameSession).mockReturnValue({
       diagnostics: { read: async () => null, capture: () => {}, mark: () => {} },
-      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), apply: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn() },
+      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn(), isDepletedFor: vi.fn(() => false) },
+      isFreeAdvisor: false,
       canvasRef: { current: null },
       state: {
         ...defaultSessionState,
@@ -491,7 +500,8 @@ describe("GameCanvas component", () => {
   it("renders GameOverOverlay during GAME_OVER phase", () => {
     vi.mocked(useGameSession).mockReturnValue({
       diagnostics: { read: async () => null, capture: () => {}, mark: () => {} },
-      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), apply: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn() },
+      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn(), isDepletedFor: vi.fn(() => false) },
+      isFreeAdvisor: false,
       canvasRef: { current: null },
       state: {
         ...defaultSessionState,
@@ -514,7 +524,8 @@ describe("GameCanvas component", () => {
   it("renders New Game button when showNewGameButton is true and handles click", () => {
     vi.mocked(useGameSession).mockReturnValue({
       diagnostics: { read: async () => null, capture: () => {}, mark: () => {} },
-      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), apply: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn() },
+      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn(), isDepletedFor: vi.fn(() => false) },
+      isFreeAdvisor: false,
       canvasRef: { current: null },
       state: {
         ...defaultSessionState,
@@ -544,7 +555,8 @@ describe("GameCanvas component", () => {
   it("renders fireRejection alert toast during COMBAT phase", () => {
     vi.mocked(useGameSession).mockReturnValue({
       diagnostics: { read: async () => null, capture: () => {}, mark: () => {} },
-      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), apply: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn() },
+      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn(), isDepletedFor: vi.fn(() => false) },
+      isFreeAdvisor: false,
       canvasRef: { current: null },
       state: {
         ...defaultSessionState,
@@ -569,7 +581,8 @@ describe("GameCanvas component", () => {
   it("renders a blocking protocol mismatch overlay", () => {
     vi.mocked(useGameSession).mockReturnValue({
       diagnostics: { read: async () => null, capture: () => {}, mark: () => {} },
-      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), apply: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn() },
+      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn(), isDepletedFor: vi.fn(() => false) },
+      isFreeAdvisor: false,
       canvasRef: { current: null },
       state: {
         ...defaultSessionState,
@@ -597,7 +610,8 @@ describe("GameCanvas component", () => {
     const onReturnToMenu = vi.fn();
     vi.mocked(useGameSession).mockReturnValue({
       diagnostics: { read: async () => null, capture: () => {}, mark: () => {} },
-      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), apply: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn() },
+      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn(), isDepletedFor: vi.fn(() => false) },
+      isFreeAdvisor: false,
       canvasRef: { current: null },
       state: {
         ...defaultSessionState,
@@ -641,7 +655,8 @@ describe("GameCanvas component", () => {
     const onReturnToMenu = vi.fn();
     vi.mocked(useGameSession).mockReturnValue({
       diagnostics: { read: async () => null, capture: () => {}, mark: () => {} },
-      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), apply: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn() },
+      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn(), isDepletedFor: vi.fn(() => false) },
+      isFreeAdvisor: false,
       canvasRef: { current: null },
       state: {
         ...defaultSessionState,
@@ -675,7 +690,8 @@ describe("GameCanvas component", () => {
   it("replaces WeaponShop and RoundSummary with ProtocolMismatchDialog on protocolMismatch", () => {
     vi.mocked(useGameSession).mockReturnValue({
       diagnostics: { read: async () => null, capture: () => {}, mark: () => {} },
-      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), apply: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn() },
+      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn(), isDepletedFor: vi.fn(() => false) },
+      isFreeAdvisor: false,
       canvasRef: { current: null },
       state: {
         ...defaultSessionState,
@@ -705,7 +721,8 @@ describe("GameCanvas component", () => {
     cleanup();
     vi.mocked(useGameSession).mockReturnValue({
       diagnostics: { read: async () => null, capture: () => {}, mark: () => {} },
-      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), apply: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn() },
+      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn(), isDepletedFor: vi.fn(() => false) },
+      isFreeAdvisor: false,
       canvasRef: { current: null },
       state: {
         ...defaultSessionState,
@@ -730,7 +747,8 @@ describe("GameCanvas component", () => {
     const onReturnToMenu = vi.fn();
     vi.mocked(useGameSession).mockReturnValue({
       diagnostics: { read: async () => null, capture: () => {}, mark: () => {} },
-      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), apply: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn() },
+      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn(), isDepletedFor: vi.fn(() => false) },
+      isFreeAdvisor: false,
       canvasRef: { current: null },
       state: {
         ...defaultSessionState,
@@ -760,7 +778,8 @@ describe("GameCanvas component", () => {
     const onReturnToMenu = vi.fn();
     vi.mocked(useGameSession).mockReturnValue({
       diagnostics: { read: async () => null, capture: () => {}, mark: () => {} },
-      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), apply: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn() },
+      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn(), isDepletedFor: vi.fn(() => false) },
+      isFreeAdvisor: false,
       canvasRef: { current: null },
       state: { ...defaultSessionState, roundPreparationError: "NEW_GAME_REQUIRED" },
       CANVAS_WIDTH: 800, CANVAS_HEIGHT: 480, isLocalShopTurn: false,
@@ -776,7 +795,8 @@ describe("GameCanvas component", () => {
   it("keeps complete catch-up retry available on a network error", () => {
     vi.mocked(useGameSession).mockReturnValue({
       diagnostics: { read: async () => null, capture: () => {}, mark: () => {} },
-      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), apply: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn() },
+      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn(), isDepletedFor: vi.fn(() => false) },
+      isFreeAdvisor: false,
       canvasRef: { current: null }, state: { ...defaultSessionState, networkError: "round_preparation_failed" },
       CANVAS_WIDTH: 800, CANVAS_HEIGHT: 480, isLocalShopTurn: false,
       shopDisplayPlayer: null, localShopDone: false, ...mockHandlers,
@@ -819,7 +839,8 @@ describe("GameCanvas component", () => {
     toggleLock = vi.fn();
     vi.mocked(useGameSession).mockReturnValue({
       diagnostics: { read: async () => null, capture: () => {}, mark: () => {} },
-      advisor: { view: { playerId: "p1", objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), apply: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock, releaseDeadTargets: vi.fn(), lockFor: vi.fn() },
+      advisor: { view: { playerId: "p1", objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock, releaseDeadTargets: vi.fn(), lockFor: vi.fn(), isDepletedFor: vi.fn(() => false) },
+      isFreeAdvisor: false,
       canvasRef: { current: null },
       state,
       CANVAS_WIDTH: 800,
@@ -988,7 +1009,8 @@ describe("GameCanvas component", () => {
   it("renders CombatStatusAnnouncer in COMBAT and omits it outside combat phases", () => {
     vi.mocked(useGameSession).mockReturnValue({
       diagnostics: { read: async () => null, capture: () => {}, mark: () => {} },
-      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), apply: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn() },
+      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn(), isDepletedFor: vi.fn(() => false) },
+      isFreeAdvisor: false,
       canvasRef: { current: null },
       state: {
         ...defaultSessionState,
@@ -1011,7 +1033,8 @@ describe("GameCanvas component", () => {
     // In SUMMARY phase, CombatControls (and CombatStatusAnnouncer) is not rendered
     vi.mocked(useGameSession).mockReturnValue({
       diagnostics: { read: async () => null, capture: () => {}, mark: () => {} },
-      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), apply: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn() },
+      advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn(), isDepletedFor: vi.fn(() => false) },
+      isFreeAdvisor: false,
       canvasRef: { current: null },
       state: {
         ...defaultSessionState,
@@ -1412,5 +1435,65 @@ describe("GameCanvas component", () => {
       }
       vi.useRealTimers();
     }
+  });
+
+  it("keeps PlayerStatusList visible, disables locks at 0 tokens while keeping memorized lock, and immediately re-enables for next player", () => {
+    const alice = { ...p1, name: "Alice", advisorTokens: 0 };
+    const bea = { ...p2, name: "Bea", isHuman: true, advisorTokens: 3 };
+    const target = makePlayer({ id: "target", name: "Target" });
+    const players = [alice, bea, target];
+    const snapshot: AdvisorSnapshot = {
+      state: { phase: "COMBAT", players, currentPlayerIndex: 0, turn: 1, roundNumber: 1, windForce: 0, gravity: 260 },
+      width: 800, height: 480, heights: [], materials: [],
+    };
+    const session = vi.mocked(useGameSession)({});
+    const controller = new AdvisorController({
+      capture: () => snapshot,
+      apply: vi.fn(),
+      isFreeAdvisor: () => false,
+      getTokens: (id) => players.find((p) => p.id === id)?.advisorTokens ?? 0,
+      debitToken: () => false,
+      refundToken: () => {},
+    }, () => { throw new Error("NO_ADVICE_REQUESTED"); }, (view) => { session.advisor.view = view; });
+
+    // Memorize Alice's lock while she still had a token
+    alice.advisorTokens = 1;
+    controller.refresh();
+    controller.toggleLock("target");
+    alice.advisorTokens = 0;
+    controller.refresh();
+
+    session.advisor.toggleLock = (id) => controller.toggleLock(id);
+    session.advisor.lockFor = (id) => controller.lockFor(id);
+    session.advisor.isDepletedFor = (id) => controller.isDepletedFor(id);
+    session.state = {
+      ...defaultSessionState,
+      playerStatus: copyLivingPlayerStatus(players),
+      turnInfo: { ...defaultTurnInfo, playerId: alice.id, playerName: alice.name },
+    };
+    vi.mocked(useGameSession).mockReturnValue(session);
+
+    const { rerender } = render(<GameCanvas />);
+    expect(screen.getByRole("region", { name: "player_status_title" })).toBeDefined();
+    const lockedBtn = screen.getByRole("button", { name: "player_status_locked_name_Target" });
+    expect(lockedBtn.hasAttribute("disabled")).toBe(true);
+    expect(lockedBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "advisor_title" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("combobox").hasAttribute("disabled")).toBe(true);
+
+    // Manual fire remains usable
+    fireEvent.click(screen.getByRole("img"));
+    expect(mockHandlers.handleCanvasClick).toHaveBeenCalledTimes(1);
+
+    // Switching turn to Bea (with 3 tokens) enables locks immediately before controller.refresh() runs
+    snapshot.state.currentPlayerIndex = 1;
+    session.state = {
+      ...session.state,
+      turnInfo: { ...defaultTurnInfo, playerId: bea.id, playerName: bea.name },
+    };
+    rerender(<GameCanvas />);
+    const beaLockBtn = screen.getByRole("button", { name: "player_status_lock_name_Target" });
+    expect(beaLockBtn.hasAttribute("disabled")).toBe(false);
+    controller.dispose();
   });
 });

@@ -17,6 +17,7 @@ describe("appReducer", () => {
         onlineMatchStarted: false,
         resumeCanvas: null,
         freeWeapons: false,
+        freeAdvisor: false,
       });
     });
 
@@ -64,6 +65,7 @@ describe("appReducer", () => {
         onlineMatchStarted: true,
         resumeCanvas: mockSession.canvas,
         freeWeapons: false,
+        freeAdvisor: false,
       });
     });
   });
@@ -77,6 +79,7 @@ describe("appReducer", () => {
       onlineMatchStarted: false,
       resumeCanvas: null,
       freeWeapons: false,
+      freeAdvisor: false,
     };
 
     const mockPlayer: Player = {
@@ -112,9 +115,21 @@ describe("appReducer", () => {
       expect(newState.players).toEqual([mockPlayer]);
       expect(newState.onlineMeta).toBeNull();
       expect(newState.freeWeapons).toBe(true);
+      expect(newState.freeAdvisor).toBe(true);
     });
 
-    it("should handle START_LOCAL_GAME defaulting freeWeapons to false", () => {
+    it("should handle START_LOCAL_GAME with freeAdvisor only", () => {
+      const newState = appReducer(initialState, {
+        type: "START_LOCAL_GAME",
+        players: [mockPlayer],
+        freeWeapons: false,
+        freeAdvisor: true,
+      });
+      expect(newState.freeWeapons).toBe(false);
+      expect(newState.freeAdvisor).toBe(true);
+    });
+
+    it("should handle START_LOCAL_GAME defaulting freeWeapons and freeAdvisor to false", () => {
       const action: AppAction = {
         type: "START_LOCAL_GAME",
         players: [mockPlayer],
@@ -125,6 +140,7 @@ describe("appReducer", () => {
       expect(newState.players).toEqual([mockPlayer]);
       expect(newState.onlineMeta).toBeNull();
       expect(newState.freeWeapons).toBe(false);
+      expect(newState.freeAdvisor).toBe(false);
     });
 
     it("should handle START_ONLINE_GAME", () => {
@@ -157,6 +173,7 @@ describe("appReducer", () => {
         onlineMatchStarted: true,
         resumeCanvas: null,
         freeWeapons: true,
+        freeAdvisor: true,
       };
 
       const action: AppAction = { type: "RETURN_TO_MENU" };
@@ -171,6 +188,7 @@ describe("appReducer", () => {
         onlineMatchStarted: false,
         forceShowOnlineLobby: false,
         freeWeapons: false,
+        freeAdvisor: false,
       });
     });
 

@@ -12,6 +12,7 @@ import {
 import type { Player } from "../../types/player";
 import { ALL_WEAPON_IDS, type WeaponId } from "../../types/weapon";
 import {
+  ADVISOR_TOKEN_MAX_STOCK,
   REINFORCED_SHIELD,
   type FireInventoryDenial,
   type ShopDenial,
@@ -498,7 +499,7 @@ function isZeusStrike(value: unknown): value is ZeusStrikeMessage {
   );
 }
 
-export function isPlayers(value: unknown, earnings = false): value is Player[] {
+export function isPlayers(value: unknown, earnings = false, allowAdvisorTokens = true): value is Player[] {
   return (
     Array.isArray(value) &&
     value.every(
@@ -543,6 +544,10 @@ export function isPlayers(value: unknown, earnings = false): value is Player[] {
           Number.isFinite(tank.maxShield) &&
           tank.maxShield >= 0 && (earnings || (tank.shield >= 0 && tank.shield <= reinforcedShieldCapacity(tank.maxShield))) &&
           (entry.reinforcedShieldPending === undefined || entry.reinforcedShieldPending === true) &&
+          (entry.advisorTokens === undefined ||
+            (allowAdvisorTokens &&
+              isSafeNonNegativeInteger(entry.advisorTokens) &&
+              entry.advisorTokens <= ADVISOR_TOKEN_MAX_STOCK)) &&
           typeof tank.isDead === "boolean" &&
           typeof tank.color === "string" &&
           Object.values(VGA_PALETTE).some((color) => color === tank.color) &&
@@ -600,7 +605,7 @@ export function isStrictOnlineMessage(value: unknown): value is StrictOnlineMess
       return (
         value.protocolVersion === ONLINE_PROTOCOL_VERSION &&
         isSafeNonNegativeInteger(value.currentPlayerIndex) &&
-        isPlayers(value.players) && value.currentPlayerIndex < value.players.length &&
+        isPlayers(value.players, false, false) && value.currentPlayerIndex < value.players.length &&
         isRoundMap(value.map) && hasValidSpawnRoster(value.map, value.players)
       );
     case "FIRE":
@@ -634,7 +639,7 @@ export function isStrictOnlineMessage(value: unknown): value is StrictOnlineMess
         EARNINGS_REJECTED_REASONS.some((reason) => reason === value.reason);
     case "SHOT_EARNINGS":
       return (
-        isPlayers(value.players, true) &&
+        isPlayers(value.players, true, false) &&
         isSafeNonNegativeInteger(value.shotId) &&
         isSafeNonNegativeInteger(value.authorityEpoch) &&
         isAwards(value.awards) &&
@@ -659,11 +664,11 @@ export function isStrictOnlineMessage(value: unknown): value is StrictOnlineMess
         (value.economicRevision === undefined || isSafeNonNegativeInteger(value.economicRevision)) &&
         isSafeNonNegativeInteger(value.currentPlayerIndex) &&
         typeof value.roundEnded === "boolean" &&
-        (value.players === undefined || isPlayers(value.players))
+        (value.players === undefined || isPlayers(value.players, false, false))
       );
     case "ROUND_END":
       return (
-        isPlayers(value.players) &&
+        isPlayers(value.players, false, false) &&
         (value.roundWinnerId === null || typeof value.roundWinnerId === "string") &&
         typeof value.isDraw === "boolean" &&
         isSafeNonNegativeInteger(value.roundNumber) &&
@@ -676,7 +681,7 @@ export function isStrictOnlineMessage(value: unknown): value is StrictOnlineMess
         isSafeNonNegativeInteger(value.shopEpoch) &&
         isSafeNonNegativeInteger(value.roundNumber) &&
         isSlotArray(value.readySlots) &&
-        isPlayers(value.players) &&
+        isPlayers(value.players, false, false) &&
         isShopVisitCounters(value.purchasesByPlayerId) &&
         typeof value.aiShopApplied === "boolean" &&
         (value.acknowledgedAction === undefined ||
@@ -702,7 +707,7 @@ export function isStrictOnlineMessage(value: unknown): value is StrictOnlineMess
         isSafeNonNegativeInteger(value.nextRoundNumber) &&
         value.nextRoundNumber === Number(value.completedRoundNumber) + 1 &&
         isRoundMap(value.map) && value.map.roundNumber === value.nextRoundNumber &&
-        isPlayers(value.players) && hasValidSpawnRoster(value.map, value.players) &&
+        isPlayers(value.players, false, false) && hasValidSpawnRoster(value.map, value.players) &&
         (value.acknowledgedAction === undefined ||
           isShopActionAcknowledgement(value.acknowledgedAction))
       );

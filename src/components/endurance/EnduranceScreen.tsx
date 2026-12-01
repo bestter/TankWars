@@ -1,6 +1,6 @@
 import { ScenarioImport, type ScenarioSelection } from "./ScenarioImport";
 import DiagnosticPanel from "../diagnostics/DiagnosticPanel";
-import { Component, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Component, useEffect, useId, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { GameCanvas } from "../GameCanvas";
 import { createLocalPlayers } from "../localPlayers";
@@ -91,7 +91,7 @@ function SessionView({ session, onExit }: { session: EnduranceSession; onExit: (
     <BundleExport source={() => session.bundleSource()} revision={s.completed + s.abandoned + s.interrupted + (s.status === "stopped" ? 1 : 0)} />
     <p>{t("endurance_limits_help")}</p>
     {session.ready && session.block && <EnduranceBoundary key={session.block.id} session={session}>
-      <GameCanvas endurance={session} initialPlayers={structuredClone(session.block.config.players)} freeWeapons={session.session.config.freeWeapons ?? false} gameMode="local" />
+      <GameCanvas endurance={session} initialPlayers={structuredClone(session.block.config.players)} freeWeapons={session.session.config.freeWeapons ?? false} freeAdvisor={session.session.config.freeAdvisor ?? session.session.config.freeWeapons ?? false} gameMode="local" />
     </EnduranceBoundary>}
     {report && <pre className="endurance-report">{markdownReport(report, i18n.language.startsWith("fr"))}{"\nCollections détaillées : rapport ZIP / Detailed collections: ZIP report"}</pre>}
   </section>;
@@ -99,6 +99,9 @@ function SessionView({ session, onExit }: { session: EnduranceSession; onExit: (
 
 function Configuration({ onStart, onExit }: { onStart: (config: EnduranceConfig) => void; onExit: () => void }) {
   const { t, i18n } = useTranslation();
+  const freeWeaponsId = useId();
+  const freeAdvisorId = useId();
+  const freeAdvisorDescId = useId();
   const [profiles, setProfiles] = useState(PROFILES);
   const [count, setCount] = useState(4);
   const [selection, setSelection] = useState<ScenarioSelection>({ scenario: null, error: null, loading: false });
@@ -108,6 +111,8 @@ function Configuration({ onStart, onExit }: { onStart: (config: EnduranceConfig)
   const [minutes, setMinutes] = useState(240);
   const [archiveBudgetMiB, setArchiveBudgetMiB] = useState(512);
   const [freeWeapons, setFreeWeapons] = useState(false);
+  const [freeAdvisorPreference, setFreeAdvisorPreference] = useState(false);
+  const effectiveFreeAdvisor = freeWeapons || freeAdvisorPreference;
   const [stopOnIncident, setStopOnIncident] = useState(false);
   const [limits, setLimits] = useState({ turns: 1000, roundMs: 1800000, actionMs: 120000, transitionMs: 30000 });
   const [error, setError] = useState<string | null>(null);
@@ -122,7 +127,7 @@ function Configuration({ onStart, onExit }: { onStart: (config: EnduranceConfig)
     if (selection.error || selection.loading) return;
     try {
       const players = createLocalPlayers(profiles.slice(0, playerCount).map((profile, index) => ({ name: `${profile}-${index + 1}`, isHuman: false, aiProfile: profile, color: COLORS[index] })));
-      onStart({ ...defaultConfig(players), scenario: selection.scenario, freeWeapons, archiveBudgetMiB, roundsPerBlock: rounds, maxBlocks: blocks === 0 ? null : blocks,
+      onStart({ ...defaultConfig(players), scenario: selection.scenario, freeWeapons, freeAdvisor: effectiveFreeAdvisor, archiveBudgetMiB, roundsPerBlock: rounds, maxBlocks: blocks === 0 ? null : blocks,
         maxDurationMs: minutes === 0 ? null : Math.round(minutes * 60000), stopOnIncident, limits });
     } catch (e) { setError(`${t("endurance_invalid")}: ${String(e)}`); }
   };
@@ -149,7 +154,9 @@ function Configuration({ onStart, onExit }: { onStart: (config: EnduranceConfig)
       <label>{t("diagnostics_budget")}<input type="number" min="64" max="4096" required value={archiveBudgetMiB} onChange={e => setArchiveBudgetMiB(e.target.valueAsNumber)} /></label>
       <label>{t("endurance_minutes")}<input type="number" min="0" required value={minutes} onChange={e => setMinutes(e.target.valueAsNumber)} /></label>
       {(Object.keys(limits) as Array<keyof typeof limits>).map(key => <label key={key}>{t(`endurance_limit_${key}`)}<input type="number" min="1" required value={limits[key]} onChange={e => setLimits({ ...limits, [key]: e.target.valueAsNumber })} /></label>)}
-      <label><input type="checkbox" checked={freeWeapons} onChange={e => setFreeWeapons(e.target.checked)} />{t("endurance_free_weapons")}</label>
+      <label htmlFor={freeWeaponsId}><input id={freeWeaponsId} type="checkbox" checked={freeWeapons} onChange={e => setFreeWeapons(e.target.checked)} />{t("endurance_free_weapons")}</label>
+      <label htmlFor={freeAdvisorId}><input id={freeAdvisorId} type="checkbox" checked={effectiveFreeAdvisor} disabled={freeWeapons} aria-describedby={freeAdvisorDescId} onChange={e => setFreeAdvisorPreference(e.target.checked)} />{t("endurance_free_advisor")}</label>
+      <p id={freeAdvisorDescId} className="endurance-field-help">{t("endurance_free_advisor_desc")}</p>
       <label><input type="checkbox" checked={stopOnIncident} onChange={e => setStopOnIncident(e.target.checked)} />{t("endurance_stop_incident")}</label>
       <button type="submit" disabled={!!selection.error || selection.loading}>{t("endurance_start")}</button><button type="button" onClick={onExit}>{t("btn_menu")}</button>
     </form>

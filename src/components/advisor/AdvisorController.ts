@@ -9,6 +9,10 @@ export interface AdvisorHost {
   observe?(event: { requestId: number; status: string; detail: unknown }): void;
   capture(): AdvisorSnapshot | null;
   apply(result: AdvisorResult): boolean;
+  isFreeAdvisor?(): boolean;
+  getTokens?(playerId: string): number;
+  debitToken?(playerId: string): boolean;
+  refundToken?(playerId: string): void;
 }
 export interface AdvisorView {
   playerId?: string;
@@ -17,6 +21,10 @@ export interface AdvisorView {
   result?: AdvisorResult;
   names?: Readonly<Record<string, string>>;
   lockedTargetId?: string;
+  locksByPlayer?: Readonly<Record<string, string>>;
+  tokens?: number;
+  tokensByPlayer?: Readonly<Record<string, number>>;
+  freeAdvisor?: boolean;
 }
 export interface AdvisorWorker {
   onmessage: ((event: MessageEvent<unknown>) => void) | null;
@@ -26,16 +34,71 @@ export interface AdvisorWorker {
   terminate(): void;
 }
 
+interface PendingAdvisorRequest {
+  requestId: number;
+  sessionGeneration: number;
+  objective: AdvisorObjective;
+  playerId: string;
+  lockedTargetId?: string;
+  tokenDebited: boolean;
+  settled: boolean;
+}
+
+function snapshotKey(snapshot: AdvisorSnapshot | null): string | null {
+  if (!snapshot) return null;
+  if (!snapshot.state.players.some((player) => "advisorTokens" in player)) {
+    return JSON.stringify(snapshot);
+  }
+  return JSON.stringify({
+    ...snapshot,
+    state: {
+      ...snapshot.state,
+      players: snapshot.state.players.map((player) => {
+        if (!("advisorTokens" in player)) return player;
+        const copy = { ...player };
+        delete copy.advisorTokens;
+        return copy;
+      }),
+    },
+  });
+}
+
+function shallowNumberRecordEqual(
+  a: Readonly<Record<string, number>> | undefined,
+  b: Readonly<Record<string, number>> | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  return keysA.every((key) => a[key] === b[key]);
+}
+
 export class AdvisorController {
   private nextRequestId = 0;
-  private resultRequestId: number | null = null;
-  private pending: { requestId: number; objective: AdvisorObjective; playerId?: string; lockedTargetId?: string } | null = null;
+  private sessionGeneration = 0;
+  private pending: PendingAdvisorRequest | null = null;
+  private observeTerminal(event: { requestId: number; status: string; detail: unknown }): void {
+    try {
+      this.host.observe?.(event);
+    } catch (error) {
+      console.error("[Shot advisor] Observer failed", { error, requestId: event.requestId, status: event.status });
+    }
+  }
   private terminal(status: string, decision?: unknown, summary?: unknown): void {
     if (!this.pending) return;
-    this.host.observe?.({ requestId: this.pending.requestId, status, detail: { ...this.pending, decision } });
-    if (status === "result") this.resultRequestId = this.pending.requestId;
-    if (import.meta.env.DEV) writeDecisionConsole("[Shot advisor] Décision", { ...this.pending, status, decision: summary }, { ...this.pending, status, decision });
+    const { requestId, objective, playerId, lockedTargetId } = this.pending;
     this.pending = null;
+    const trace = { requestId, objective, playerId, ...(lockedTargetId ? { lockedTargetId } : {}) };
+    this.observeTerminal({ requestId, status, detail: { ...trace, decision } });
+    if (import.meta.env.DEV) {
+      try {
+        writeDecisionConsole("[Shot advisor] Décision", { ...trace, status, decision: summary }, { ...trace, status, decision });
+      } catch (error) {
+        console.error("[Shot advisor] Decision console failed", { error, requestId, status });
+      }
+    }
   }
   private preferences = new Map<string, AdvisorObjective>();
   private locks = new Map<string, string>();
@@ -55,7 +118,32 @@ export class AdvisorController {
     this.publish = publish;
   }
 
-  private stop(): void {
+  private hasTokenTracking(): boolean {
+    return Boolean(this.host.isFreeAdvisor || this.host.getTokens || this.host.debitToken || this.host.refundToken);
+  }
+
+  private isFreeMode(): boolean {
+    if (!this.hasTokenTracking()) return true;
+    return this.host.isFreeAdvisor?.() ?? false;
+  }
+
+  private readTokens(playerId: string | undefined): number | undefined {
+    if (!playerId || this.isFreeMode() || !this.host.getTokens) return undefined;
+    return this.host.getTokens(playerId);
+  }
+
+  private settlePendingRefund(entry: PendingAdvisorRequest | null): void {
+    if (!entry || !entry.tokenDebited || entry.settled) return;
+    entry.settled = true;
+    if (entry.sessionGeneration !== this.sessionGeneration) return;
+    this.host.refundToken?.(entry.playerId);
+  }
+
+  private stop(refund = true): void {
+    if (this.pending) {
+      if (refund) this.settlePendingRefund(this.pending);
+      else this.pending.settled = true;
+    }
     this.terminal("cancelled");
     this.worker?.terminate();
     this.worker = null;
@@ -63,6 +151,13 @@ export class AdvisorController {
 
   lockFor(playerId: string | undefined): string | undefined {
     return playerId ? this.locks.get(playerId) : undefined;
+  }
+
+  isDepletedFor(playerId: string | undefined): boolean {
+    if (!playerId || this.isFreeMode()) return false;
+    if (this.view.playerId === playerId && this.view.status === "calculating") return false;
+    const tokens = this.readTokens(playerId);
+    return tokens !== undefined && tokens <= 0;
   }
 
   /** Absent, dead, or non-human shooter: refuse the new lock and keep the advice. */
@@ -74,9 +169,46 @@ export class AdvisorController {
     return self?.isHuman === true && !isOutOfPlayerStatus(self) && target !== undefined && !isOutOfPlayerStatus(target);
   }
 
-  private idleView(playerId: string | undefined, objective: AdvisorObjective): AdvisorView {
+  private locksSnapshot(): Readonly<Record<string, string>> {
+    return Object.fromEntries(this.locks);
+  }
+
+  private tokenMeta(
+    playerId: string | undefined,
+    players?: readonly { readonly id: string }[],
+  ): Pick<AdvisorView, "tokens" | "tokensByPlayer" | "freeAdvisor"> {
+    const freeAdvisor = this.isFreeMode();
+    if (freeAdvisor || !this.host.getTokens) {
+      return { freeAdvisor, tokens: undefined, tokensByPlayer: undefined };
+    }
+    const tokens = this.readTokens(playerId);
+    let tokensByPlayer: Readonly<Record<string, number>> | undefined;
+    if (players) {
+      tokensByPlayer = Object.fromEntries(
+        players.map((player) => [player.id, this.readTokens(player.id) ?? 0]),
+      );
+    } else if (playerId && tokens !== undefined) {
+      tokensByPlayer = { ...this.view.tokensByPlayer, [playerId]: tokens };
+    } else {
+      tokensByPlayer = this.view.tokensByPlayer;
+    }
+    return { freeAdvisor, tokens, tokensByPlayer };
+  }
+
+  private idleView(
+    playerId: string | undefined,
+    objective: AdvisorObjective,
+    players?: readonly { readonly id: string }[],
+  ): AdvisorView {
     const lockedTargetId = this.lockFor(playerId);
-    return { playerId, objective, status: "idle", ...(lockedTargetId ? { lockedTargetId } : {}) };
+    return {
+      playerId,
+      objective,
+      status: "idle",
+      ...(lockedTargetId ? { lockedTargetId } : {}),
+      locksByPlayer: this.locksSnapshot(),
+      ...this.tokenMeta(playerId, players),
+    };
   }
 
   /** Poll relevance, not physics frame state. Publish only on a relevant change. */
@@ -89,26 +221,43 @@ export class AdvisorController {
         this.roundNumber = nextRound;
       }
     }
-    const key = snapshot ? JSON.stringify(snapshot) : null;
+    const key = snapshotKey(snapshot);
+    const players = snapshot?.state.players;
+    const playerId = snapshot ? players?.[snapshot.state.currentPlayerIndex]?.id : undefined;
     if (key !== this.key) {
-      if (this.resultRequestId !== null) {
-        this.host.observe?.({ requestId: this.resultRequestId, status: "expired", detail: null }); this.resultRequestId = null;
-      }
-      this.stop();
+      this.stop(true);
       this.key = key;
-      const playerId = snapshot?.state.players[snapshot.state.currentPlayerIndex]?.id;
-      this.view = this.idleView(playerId, playerId ? this.preferences.get(playerId) ?? "OPTIMISER_PROFIT" : "OPTIMISER_PROFIT");
+      this.view = this.idleView(
+        playerId,
+        playerId ? this.preferences.get(playerId) ?? "OPTIMISER_PROFIT" : "OPTIMISER_PROFIT",
+        players,
+      );
+      this.publish(this.view);
+      return snapshot;
+    }
+    const meta = this.tokenMeta(playerId, players);
+    if (
+      this.view.tokens !== meta.tokens ||
+      this.view.freeAdvisor !== meta.freeAdvisor ||
+      !shallowNumberRecordEqual(this.view.tokensByPlayer, meta.tokensByPlayer)
+    ) {
+      this.view = {
+        ...this.view,
+        freeAdvisor: meta.freeAdvisor,
+        tokens: meta.tokens,
+        tokensByPlayer: meta.tokensByPlayer,
+      };
       this.publish(this.view);
     }
     return snapshot;
   }
 
   setObjective(objective: AdvisorObjective): void {
-    this.refresh();
-    if (!this.view.playerId || objective === this.view.objective) return;
+    const snapshot = this.refresh();
+    if (!this.view.playerId || objective === this.view.objective || this.isDepletedFor(this.view.playerId)) return;
     this.preferences.set(this.view.playerId, objective);
-    this.stop();
-    this.view = this.idleView(this.view.playerId, objective);
+    this.stop(true);
+    this.view = this.idleView(this.view.playerId, objective, snapshot?.state.players);
     this.publish(this.view);
   }
 
@@ -116,13 +265,13 @@ export class AdvisorController {
   toggleLock(targetId: string): void {
     const snapshot = this.refresh();
     const playerId = this.view.playerId;
-    if (!playerId || playerId === targetId) return;
+    if (!playerId || playerId === targetId || this.isDepletedFor(playerId)) return;
     if (this.locks.get(playerId) === targetId) this.locks.delete(playerId);
     else if (!this.canLock(snapshot, playerId, targetId)) return;
     else this.locks.set(playerId, targetId);
     this.lockEpoch += 1;
-    this.stop();
-    this.view = this.idleView(playerId, this.view.objective);
+    this.stop(true);
+    this.view = this.idleView(playerId, this.view.objective, snapshot?.state.players);
     this.publish(this.view);
   }
 
@@ -139,95 +288,166 @@ export class AdvisorController {
     if (!removed) return;
     this.lockEpoch += 1;
     const lockedTargetId = this.lockFor(this.view.playerId);
-    if (this.view.lockedTargetId === lockedTargetId) return;
+    const locksByPlayer = this.locksSnapshot();
+    if (this.view.lockedTargetId === lockedTargetId) {
+      this.view = { ...this.view, locksByPlayer };
+      this.publish(this.view);
+      return;
+    }
     const playerId = this.view.playerId;
     const objective = this.view.objective;
-    this.stop();
+    this.stop(true);
     this.view = this.idleView(playerId, objective);
     this.publish(this.view);
   }
 
   request(): void {
     const snapshot = this.refresh();
-    if (!snapshot || this.worker) return;
+    const playerId = this.view.playerId;
+    if (!snapshot || this.worker || !playerId) return;
+    const players = snapshot.state.players;
+    const freeAdvisor = this.isFreeMode();
+    let tokenDebited = false;
+    if (!freeAdvisor) {
+      if (!this.host.debitToken?.(playerId)) {
+        const meta = this.tokenMeta(playerId, players);
+        if (
+          this.view.tokens !== meta.tokens ||
+          this.view.freeAdvisor !== meta.freeAdvisor ||
+          !shallowNumberRecordEqual(this.view.tokensByPlayer, meta.tokensByPlayer)
+        ) {
+          this.view = { ...this.view, ...meta };
+          this.publish(this.view);
+        }
+        return;
+      }
+      tokenDebited = true;
+    }
     const key = this.key;
     const objective = this.view.objective;
     const lockedTargetId = this.view.lockedTargetId;
     const lockEpoch = this.lockEpoch;
-    const names = Object.fromEntries(snapshot.state.players.map((player) => [player.id, player.name]));
+    const names = Object.fromEntries(players.map((player) => [player.id, player.name]));
     const requestId = ++this.nextRequestId;
-    if (this.resultRequestId !== null) this.host.observe?.({ requestId: this.resultRequestId, status: "replaced", detail: null });
-    this.resultRequestId = null;
-    this.pending = { requestId, objective, playerId: this.view.playerId, ...(lockedTargetId ? { lockedTargetId } : {}) };
-    this.host.observe?.({ requestId, status: "calculating", detail: {
-      state: snapshot.state, width: snapshot.width, height: snapshot.height, objective,
-      playerId: this.view.playerId, ...(lockedTargetId ? { lockedTargetId } : {}),
-    } });
-    if (import.meta.env.DEV) writeDecisionConsole("[Shot advisor] Décision", { ...this.pending, status: "calculating" });
-    this.view = { ...this.view, status: "calculating", result: undefined, names };
-    this.publish(this.view);
+    const pending: PendingAdvisorRequest = {
+      requestId,
+      sessionGeneration: this.sessionGeneration,
+      objective,
+      playerId,
+      ...(lockedTargetId ? { lockedTargetId } : {}),
+      tokenDebited,
+      settled: false,
+    };
+    this.pending = pending;
     try {
+      const trace = { requestId, objective, playerId, ...(lockedTargetId ? { lockedTargetId } : {}) };
+      this.host.observe?.({
+        requestId,
+        status: "calculating",
+        detail: {
+          state: snapshot.state,
+          width: snapshot.width,
+          height: snapshot.height,
+          objective,
+          playerId,
+          ...(lockedTargetId ? { lockedTargetId } : {}),
+        },
+      });
+      if (import.meta.env.DEV) writeDecisionConsole("[Shot advisor] Décision", { ...trace, status: "calculating" });
+      this.view = { ...this.view, status: "calculating", result: undefined, names, ...this.tokenMeta(playerId, players) };
+      this.publish(this.view);
+
       const worker = this.createWorker();
       this.worker = worker;
-      const fail = (error: unknown) => {
+      const fail = (error: unknown, skipRefresh = false) => {
         if (this.worker !== worker) return;
-        console.error("[Shot advisor] Worker failed", { error, playerId: this.view.playerId });
+        if (!skipRefresh) {
+          try {
+            this.refresh();
+          } catch (refreshError) {
+            console.error("[Shot advisor] Refresh failed during error handling", { error: refreshError, playerId });
+          }
+          if (this.worker !== worker || this.key !== key || this.view.objective !== objective || this.lockEpoch !== lockEpoch) return;
+        }
+        console.error("[Shot advisor] Worker failed", { error, playerId });
+        this.settlePendingRefund(pending);
         this.terminal("error");
-        this.stop();
-        this.view = { ...this.view, status: "error", result: undefined };
+        this.stop(false);
+        this.view = { ...this.view, status: "error", result: undefined, ...this.tokenMeta(playerId, players) };
         this.publish(this.view);
       };
-      worker.onerror = fail;
+      worker.onerror = (error) => fail(error);
       worker.onmessageerror = () => fail("MESSAGE_ERROR");
       worker.onmessage = (event) => {
         if (this.worker !== worker) return;
-        this.refresh();
-        if (this.worker !== worker || this.key !== key || this.view.objective !== objective || this.lockEpoch !== lockEpoch) return;
-        const data = event.data;
-        if (typeof data !== "object" || data === null || !("advice" in data)) {
-          fail("INVALID_RESULT"); return;
+        try {
+          this.refresh();
+          if (this.worker !== worker || this.key !== key || this.view.objective !== objective || this.lockEpoch !== lockEpoch) return;
+          const data = event.data;
+          if (typeof data !== "object" || data === null || !("advice" in data)) {
+            fail("INVALID_RESULT", true); return;
+          }
+          if (data.advice !== null && (!isAdvisorResult(data.advice) || data.advice.objective !== objective ||
+            (objective === "SURVIE" && data.advice.shooterDestroyed))) { fail("INVALID_ADVICE", true); return; }
+          const decision = "decision" in data ? data.decision : undefined;
+          const summary = { planner: "decisionSummary" in data ? data.decisionSummary : undefined, advice: data.advice };
+          if (data.advice === null) {
+            this.settlePendingRefund(pending);
+            this.terminal("empty", decision, summary);
+            this.stop(false);
+            this.view = { ...this.view, status: "empty", result: undefined, ...this.tokenMeta(playerId, players) };
+            this.publish(this.view);
+            return;
+          }
+          const applied = this.host.apply(data.advice);
+          if (!applied) {
+            this.settlePendingRefund(pending);
+            this.terminal("expired", decision, summary);
+            this.stop(false);
+            this.view = { ...this.view, status: "expired", result: undefined, ...this.tokenMeta(playerId, players) };
+            this.publish(this.view);
+            return;
+          }
+          pending.settled = true;
+          this.terminal("result", decision, summary);
+          this.observeTerminal({ requestId, status: "applied", detail: data.advice });
+          this.stop(false);
+          this.view = { ...this.view, status: "result", result: data.advice, ...this.tokenMeta(playerId, players) };
+          this.publish(this.view);
+        } catch (error) {
+          fail(error, true);
         }
-        if (data.advice !== null && (!isAdvisorResult(data.advice) || data.advice.objective !== objective ||
-          (objective === "SURVIE" && data.advice.shooterDestroyed))) { fail("INVALID_ADVICE"); return; }
-        this.terminal(data.advice === null ? "empty" : "result", "decision" in data ? data.decision : undefined,
-          { planner: "decisionSummary" in data ? data.decisionSummary : undefined, advice: data.advice });
-        this.stop();
-        this.view = { ...this.view, status: data.advice === null ? "empty" : "result", result: data.advice ?? undefined };
-        this.publish(this.view);
       };
       worker.postMessage({ snapshot, objective, requestId, ...(lockedTargetId ? { lockedTargetId } : {}), ...(this.host.observing?.() ? { observe: true } : {}) });
     } catch (error) {
       console.error("[Shot advisor] Unable to start worker", error);
+      this.settlePendingRefund(pending);
       this.terminal("error");
-      this.stop();
-      this.view = { ...this.view, status: "error" };
-      this.publish(this.view);
-    }
-  }
-
-  apply(): void {
-    const key = this.key;
-    const result = this.view.result;
-    this.refresh();
-    if (!result || this.key !== key || this.view.result !== result) return;
-    const applied = this.host.apply(result);
-    if (this.resultRequestId !== null) this.host.observe?.({ requestId: this.resultRequestId, status: applied ? "applied" : "expired", detail: result });
-    if (!applied) {
-      this.view = { ...this.view, status: "expired", result: undefined };
+      this.stop(false);
+      this.view = { ...this.view, status: "error", result: undefined, ...this.tokenMeta(playerId, players) };
       this.publish(this.view);
     }
   }
 
   reset(): void {
-    this.stop();
+    this.sessionGeneration += 1;
+    this.stop(false);
     this.preferences.clear();
     this.locks.clear();
     this.lockEpoch += 1;
     this.roundNumber = null;
     this.key = null;
-    this.view = { objective: "OPTIMISER_PROFIT", status: "idle" };
+    this.view = {
+      objective: "OPTIMISER_PROFIT",
+      status: "idle",
+      locksByPlayer: {},
+      freeAdvisor: this.isFreeMode(),
+    };
     this.publish(this.view);
   }
 
-  dispose(): void { this.stop(); }
+  dispose(): void {
+    this.sessionGeneration += 1;
+    this.stop(false);
+  }
 }

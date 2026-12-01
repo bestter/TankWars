@@ -54,11 +54,18 @@ def arguments(argv=None):
         require(args.safety_seconds > args.duration_ms / 1000 + args.finalization_seconds, "SAFETY_MUST_INCLUDE_FINALIZATION")
         config = read(args.config)
         require(isinstance(config, dict), "INVALID_CONFIG")
-        require(set(config) - {"scenario"} == {"profiles", "roundsPerBlock", "archiveBudgetMiB", "freeWeapons", "stopOnIncident", "limits"}, "INVALID_CONFIG_KEYS")
+        require(set(config) - {"scenario", "freeAdvisor"} == {"profiles", "roundsPerBlock", "archiveBudgetMiB", "freeWeapons", "stopOnIncident", "limits"}, "INVALID_CONFIG_KEYS")
         require(type(config["profiles"]) is list and 2 <= len(config["profiles"]) <= 4 and all(p in PROFILES for p in config["profiles"]), "INVALID_PROFILES")
         require(type(config["roundsPerBlock"]) is int and 0 < config["roundsPerBlock"] <= 9007199254740991, "INVALID_ROUNDS")
         require(type(config["archiveBudgetMiB"]) is int and 64 <= config["archiveBudgetMiB"] <= 4096, "INVALID_ARCHIVE_BUDGET")
         require(type(config["freeWeapons"]) is bool and type(config["stopOnIncident"]) is bool, "INVALID_FLAGS")
+        if "freeAdvisor" in config:
+            require(type(config["freeAdvisor"]) is bool, "INVALID_FLAGS")
+            free_advisor = config["freeAdvisor"]
+        else:
+            free_advisor = config["freeWeapons"]
+        require(not (config["freeWeapons"] and not free_advisor), "INVALID_FLAGS")
+        config["freeAdvisor"] = free_advisor
         require(isinstance(config["limits"], dict) and set(config["limits"]) == {"turns", "roundMs", "actionMs", "transitionMs"} and
                 all(type(v) is int and 0 < v <= 9007199254740991 for v in config["limits"].values()), "INVALID_LIMITS")
         configured = config.get("scenario")
@@ -225,6 +232,11 @@ class Driver:
                 await field.evaluate("el => { el.step = 'any'; }")
             await field.fill(str(value))
         await page.get_by_label("Mode armes gratuites", exact=True).set_checked(config["freeWeapons"])
+        free_advisor_box = page.get_by_label("Mode conseiller gratuit", exact=True)
+        if config["freeWeapons"]:
+            require(await free_advisor_box.is_checked() and await free_advisor_box.is_disabled(), "FREE_ADVISOR_NOT_LOCKED")
+        else:
+            await free_advisor_box.set_checked(config["freeAdvisor"])
         await page.get_by_label("Arrêter au premier abandon sur incident", exact=True).set_checked(config["stopOnIncident"])
         await page.get_by_role("button", name="Démarrer la session", exact=True).click()
         await page.get_by_role("button", name="Arrêter et sauvegarder", exact=True).wait_for()
@@ -236,8 +248,8 @@ class Driver:
         actual = session["config"]
         require(actual["maxBlocks"] is None and actual["maxDurationMs"] == self.args.duration_ms, "NATIVE_LIMITS_MISMATCH")
         require([p["aiProfile"] for p in actual["players"]] == config["profiles"], "ROSTER_MISMATCH")
-        for key in ("roundsPerBlock", "archiveBudgetMiB", "freeWeapons", "stopOnIncident", "limits"):
-            require(actual[key] == config[key], "CONFIGURATION_MISMATCH: " + key)
+        for key in ("roundsPerBlock", "archiveBudgetMiB", "freeWeapons", "freeAdvisor", "stopOnIncident", "limits"):
+            require(key in actual and actual[key] == config[key], "CONFIGURATION_MISMATCH: " + key)
         self.status.proof("configuration", [self.status.output / "initial.json"])
 
     async def stop(self, page, trigger):

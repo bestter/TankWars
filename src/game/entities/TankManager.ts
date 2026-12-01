@@ -1,4 +1,5 @@
 import { TANK_HITBOX_WIDTH, TANK_HITBOX_HEIGHT, insideTankHitbox, BOTTOM_SUPPORT_MARGIN, THERMONUCLEAR_INSTANT_KILL_RADIUS } from "../combatConstants";
+import { ADVISOR_TOKEN_MAX_STOCK } from "../shop/shopTransaction";
 import { secureRandom } from "../../utils/random";
 /**
  * TankWars - TankManager
@@ -180,6 +181,29 @@ export class TankManager {
 
   public getPlayerById(id: string): Player | undefined {
     return this.playersMap.get(id);
+  }
+
+  public getAdvisorTokens(playerId: string): number {
+    const raw = this.playersMap.get(playerId)?.advisorTokens;
+    return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0
+      ? Math.min(ADVISOR_TOKEN_MAX_STOCK, raw)
+      : 0;
+  }
+
+  public debitAdvisorToken(playerId: string): boolean {
+    const player = this.playersMap.get(playerId);
+    if (!player) return false;
+    const current = this.getAdvisorTokens(playerId);
+    if (current < 1) return false;
+    player.advisorTokens = current - 1;
+    return true;
+  }
+
+  public refundAdvisorToken(playerId: string): void {
+    const player = this.playersMap.get(playerId);
+    if (!player) return;
+    const current = this.getAdvisorTokens(playerId);
+    player.advisorTokens = Math.min(ADVISOR_TOKEN_MAX_STOCK, current + 1);
   }
 
   private alivePlayersCache: Player[] | null = null;

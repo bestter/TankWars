@@ -3,6 +3,7 @@
   "roundsPerBlock": 2,
   "archiveBudgetMiB": 512,
   "freeWeapons": false,
+  "freeAdvisor": false,
   "stopOnIncident": false,
   "limits": { "turns": 1000, "roundMs": 1800000, "actionMs": 120000, "transitionMs": 30000 }
 }

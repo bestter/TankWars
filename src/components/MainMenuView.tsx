@@ -18,6 +18,8 @@ interface MainMenuViewProps {
   nameConflictSourceIds: ReadonlySet<string>;
   freeWeapons: boolean;
   onFreeWeaponsChange: (val: boolean) => void;
+  freeAdvisor: boolean;
+  onFreeAdvisorChange: (val: boolean) => void;
   canStart: boolean;
   onMenuClickCapture: MouseEventHandler<HTMLDivElement>;
   onNumPlayersChange: (count: 2 | 3 | 4) => void;
@@ -40,6 +42,8 @@ export function MainMenuView({
   nameConflictSourceIds,
   freeWeapons,
   onFreeWeaponsChange,
+  freeAdvisor,
+  onFreeAdvisorChange,
   canStart,
   onMenuClickCapture,
   onNumPlayersChange,
@@ -56,6 +60,11 @@ export function MainMenuView({
 }: MainMenuViewProps) {
   const { t } = useTranslation();
   const numPlayersLabelId = useId();
+  const freeWeaponsId = useId();
+  const freeWeaponsDescId = useId();
+  const freeAdvisorId = useId();
+  const freeAdvisorDescId = useId();
+  const freeAdvisorChecked = freeWeapons || freeAdvisor;
 
   return (
     <div className="retro-menu-container" onClickCapture={onMenuClickCapture}>
@@ -107,17 +116,42 @@ export function MainMenuView({
           </div>
 
           <div style={{ margin: "10px 0 14px", textAlign: "left", fontSize: 13 }}>
-            <label className="retro-checkbox-label" style={{ cursor: "pointer", color: "#FFFF55" }}>
-              <input
-                type="checkbox"
-                checked={freeWeapons}
-                onChange={(e) => onFreeWeaponsChange(e.target.checked)}
-                style={{ cursor: "pointer", accentColor: "#FFFF55" }}
-              />
-              <span>{t("menu_free_weapons")}</span>
-            </label>
-            <div style={{ color: "#AAAAAA", fontSize: 11, marginLeft: 22, marginTop: 2 }}>
-              {t("menu_free_weapons_desc")}
+            <div>
+              <label className="retro-checkbox-label" htmlFor={freeWeaponsId} style={{ cursor: "pointer", color: "#FFFF55" }}>
+                <input
+                  id={freeWeaponsId}
+                  type="checkbox"
+                  checked={freeWeapons}
+                  aria-describedby={freeWeaponsDescId}
+                  onChange={(e) => onFreeWeaponsChange(e.target.checked)}
+                  style={{ cursor: "pointer", accentColor: "#FFFF55" }}
+                />
+                <span>{t("menu_free_weapons")}</span>
+              </label>
+              <div id={freeWeaponsDescId} style={{ color: "#AAAAAA", fontSize: 11, marginLeft: 22, marginTop: 2 }}>
+                {t("menu_free_weapons_desc")}
+              </div>
+            </div>
+            <div style={{ marginTop: 8 }}>
+              <label
+                className={`retro-checkbox-label${freeWeapons ? " retro-checkbox-label--disabled" : ""}`}
+                htmlFor={freeAdvisorId}
+                style={freeWeapons ? undefined : { cursor: "pointer", color: "#FFFF55" }}
+              >
+                <input
+                  id={freeAdvisorId}
+                  type="checkbox"
+                  checked={freeAdvisorChecked}
+                  disabled={freeWeapons}
+                  aria-describedby={freeAdvisorDescId}
+                  onChange={(e) => onFreeAdvisorChange(e.target.checked)}
+                  style={{ cursor: freeWeapons ? "not-allowed" : "pointer", accentColor: "#FFFF55" }}
+                />
+                <span>{t("menu_free_advisor")}</span>
+              </label>
+              <div id={freeAdvisorDescId} style={{ color: "#AAAAAA", fontSize: 11, marginLeft: 22, marginTop: 2 }}>
+                {t("menu_free_advisor_desc")}
+              </div>
             </div>
           </div>
 

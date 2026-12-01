@@ -134,6 +134,7 @@ describe("processNextShopperIfAI", () => {
     });
     expect(host.shopPlayersRef.current[0].money).toBe(5_000 - 75 - 135 - 420 - 2_500 - 420);
     expect(host.shopPlayersRef.current[0].tank.currentWeapon).toBe("MISSILE");
+    expect(host.shopPlayersRef.current[0].advisorTokens).toBeUndefined();
     expect(recordedItems).toEqual(["GRENADE", "CLUSTER", "NUKE", "THERMONUCLEAR", "REINFORCED_SHIELD"]);
   });
 });

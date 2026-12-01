@@ -53,6 +53,7 @@ export interface GameCanvasProps {
   token?: string;
   ws?: WebSocket;
   freeWeapons?: boolean;
+  freeAdvisor?: boolean;
 }
 
 function MenuButton({
@@ -82,6 +83,7 @@ function AimingPlayerStatus({
   turnInfo,
   gameMode,
   lockedTargetId,
+  lockDisabled,
   onToggleLock,
 }: {
   readonly players: GameCanvasState["playerStatus"];
@@ -89,6 +91,7 @@ function AimingPlayerStatus({
   readonly turnInfo: GameCanvasState["turnInfo"];
   readonly gameMode: GameCanvasProps["gameMode"];
   readonly lockedTargetId?: string;
+  readonly lockDisabled?: boolean;
   readonly onToggleLock?: (playerId: string) => void;
 }) {
   if (!players || !turnInfo || !isAimingInspectionVisible({ gamePhase, turnInfo })) return null;
@@ -98,6 +101,7 @@ function AimingPlayerStatus({
       currentPlayerId={turnInfo.playerId}
       gameMode={gameMode === "online" ? "online" : "local"}
       lockedTargetId={lockedTargetId}
+      lockDisabled={lockDisabled}
       onToggleLock={onToggleLock}
     />
   );
@@ -210,6 +214,7 @@ function RoundPhaseOverlay({
   shopDisplayPlayer,
   localShopDone,
   freeWeapons,
+  freeAdvisor,
   quitConfirmationOpen,
   onNextRound,
   onNewGameFromSummary,
@@ -224,6 +229,7 @@ function RoundPhaseOverlay({
   readonly shopDisplayPlayer: Player | null;
   readonly localShopDone: boolean;
   readonly freeWeapons?: boolean;
+  readonly freeAdvisor?: boolean;
   readonly quitConfirmationOpen: boolean;
   readonly onNextRound: () => void;
   readonly onNewGameFromSummary: () => void;
@@ -264,6 +270,7 @@ function RoundPhaseOverlay({
       return !quitConfirmationOpen && state.shopPlayers.length > 0 ? (
         <GameShopOverlay
           gameMode={gameMode}
+          freeAdvisor={freeAdvisor}
           shopPlayers={state.shopPlayers}
           currentShopIndex={state.currentShopIndex}
           shopDisplayPlayer={shopDisplayPlayer}
@@ -358,6 +365,17 @@ function resolveAdvisorLockedTargetId(
   return advisor.view.playerId === playerId ? advisor.view.lockedTargetId : undefined;
 }
 
+function resolveAdvisorLockDisabled(
+  advisor: ReturnType<typeof useGameSession>["advisor"],
+  playerId: string | undefined,
+): boolean {
+  if (advisor.isDepletedFor) return advisor.isDepletedFor(playerId);
+  if (!playerId || advisor.view.playerId !== playerId) return false;
+  const isFree = advisor.view.freeAdvisor ?? false;
+  const tokens = advisor.view.tokens ?? 0;
+  return !isFree && tokens <= 0 && advisor.view.status !== "calculating";
+}
+
 function CombatAuxiliaryHeader({
   endurance,
   gameMode,
@@ -397,12 +415,14 @@ export function GameCanvas({
   token,
   ws,
   freeWeapons,
+  freeAdvisor,
 }: GameCanvasProps = {}) {
   const { t } = useTranslation();
 
   const {
     diagnostics,
     advisor,
+    isFreeAdvisor,
     canvasRef,
     state,
     CANVAS_WIDTH,
@@ -423,7 +443,7 @@ export function GameCanvas({
     shopDisplayPlayer,
     localShopDone,
     dismissEarningsOverlay,
-  } = useGameSession({ endurance, initialPlayers, onReturnToMenu, gameMode, localPlayerId, roomId, initialMap, initialCurrentPlayerIndex, resumeCanvas, slot, token, ws, freeWeapons });
+  } = useGameSession({ endurance, initialPlayers, onReturnToMenu, gameMode, localPlayerId, roomId, initialMap, initialCurrentPlayerIndex, resumeCanvas, slot, token, ws, freeWeapons, freeAdvisor });
 
   const {
     gamePhase,
@@ -462,6 +482,7 @@ export function GameCanvas({
     hasBlockingError: hasBlockingModalError,
   });
   const lockedTargetId = resolveAdvisorLockedTargetId(advisor, turnInfo?.playerId);
+  const lockDisabled = resolveAdvisorLockDisabled(advisor, turnInfo?.playerId);
   const handleCanvasKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>): void => {
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
@@ -522,6 +543,7 @@ export function GameCanvas({
             shopDisplayPlayer={shopDisplayPlayer}
             localShopDone={localShopDone}
             freeWeapons={freeWeapons}
+            freeAdvisor={isFreeAdvisor}
             quitConfirmationOpen={quitConfirmationOpen}
             onNextRound={endurance ? noop : handleNextRound}
             onNewGameFromSummary={endurance ? noop : handleNewGameFromSummary}
@@ -552,6 +574,7 @@ export function GameCanvas({
         turnInfo={turnInfo}
         gameMode={gameMode}
         lockedTargetId={lockedTargetId}
+        lockDisabled={lockDisabled}
         onToggleLock={advisor.toggleLock}
       />
 

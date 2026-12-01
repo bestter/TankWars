@@ -23,6 +23,7 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
                     "--duration-ms", "12000", "--finalization-seconds", "45", "--safety-seconds", "100"])
                 args.config_data["profiles"] = ["v1-random", "v1-random"]
                 args.config_data["freeWeapons"] = inject
+                args.config_data["freeAdvisor"] = inject
                 driver = Driver(args)
                 execute = driver.execute
                 async def execute_with_native_stop_race(resource):

@@ -628,4 +628,60 @@ describe('WeaponShop', () => {
     expect(alert.textContent).toBe('shop_reason_no_stock');
     expect(alert.classList.contains('visually-hidden')).toBe(false);
   });
+
+  it('renders advisor token row only when showAdvisorTokens is true and enforces visit-only cancellation', () => {
+    const player = makePlayer({
+      id: 'p-1',
+      name: 'Alpha',
+      money: 200,
+      advisorTokens: 3,
+      inventory: {},
+    });
+    const onBuySell = vi.fn();
+
+    const { rerender } = render(
+      <WeaponShop
+        player={player}
+        shopIndex={0}
+        totalShoppers={1}
+        onBuySell={onBuySell}
+        onReady={() => {}}
+      />
+    );
+    expect(screen.queryByRole('button', { name: 'shop_advisor_token_buy_label' })).toBeNull();
+
+    rerender(
+      <WeaponShop
+        player={player}
+        shopIndex={0}
+        totalShoppers={1}
+        onBuySell={onBuySell}
+        onReady={() => {}}
+        showAdvisorTokens={true}
+      />
+    );
+    const buyToken = screen.getByRole('button', { name: 'shop_advisor_token_buy_label' });
+    const cancelToken = screen.getByRole('button', { name: 'shop_advisor_token_cancel_label' });
+    expect(buyToken.hasAttribute('disabled')).toBe(false);
+    // Initial stock of 3 was not bought this visit -> cancel stays disabled
+    expect(cancelToken.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(buyToken);
+    expect(onBuySell).toHaveBeenLastCalledWith('ADVISOR_TOKEN', 1);
+
+    rerender(
+      <WeaponShop
+        player={{ ...player, money: 150, advisorTokens: 4 }}
+        shopIndex={0}
+        totalShoppers={1}
+        onBuySell={onBuySell}
+        onReady={() => {}}
+        purchaseCounters={{ ADVISOR_TOKEN: 1 }}
+        showAdvisorTokens={true}
+      />
+    );
+    const cancelEnabled = screen.getByRole('button', { name: 'shop_advisor_token_cancel_label' });
+    expect(cancelEnabled.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(cancelEnabled);
+    expect(onBuySell).toHaveBeenLastCalledWith('ADVISOR_TOKEN', -1);
+  });
 });
