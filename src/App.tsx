@@ -41,8 +41,9 @@ interface AppScreenProps {
   readonly onlineMeta: OnlineMeta | null;
   readonly resumeCanvas: ReturnType<typeof createInitialAppState>["resumeCanvas"];
   readonly freeWeapons: boolean;
+  readonly freeAdvisor: boolean;
   readonly quitConfirmationOpen: boolean;
-  readonly onStartLocalGame: (players: Player[], options?: { freeWeapons?: boolean }) => void;
+  readonly onStartLocalGame: (players: Player[], options?: { freeWeapons?: boolean; freeAdvisor?: boolean }) => void;
   readonly onStartOnlineGame: (
     players: Player[],
     meta: OnlineMeta & { gameMode: "online" },
@@ -62,6 +63,7 @@ function AppScreen({
   onlineMeta,
   resumeCanvas,
   freeWeapons,
+  freeAdvisor,
   quitConfirmationOpen,
   onStartLocalGame,
   onStartOnlineGame,
@@ -88,6 +90,7 @@ function AppScreen({
           token={onlineMeta?.token}
           ws={onlineMeta?.ws}
           freeWeapons={freeWeapons}
+          freeAdvisor={freeAdvisor}
           quitConfirmationOpen={quitConfirmationOpen}
         />
       </div>
@@ -207,8 +210,10 @@ function App() {
     !state.onlineMatchStarted &&
     (isOnlineJoin || state.forceShowOnlineLobby);
 
-  const handleStartGame = (initialPlayers: Player[], options?: { freeWeapons?: boolean }): void => {
-    dispatch({ type: "START_LOCAL_GAME", players: initialPlayers, freeWeapons: options?.freeWeapons ?? false });
+  const handleStartGame = (initialPlayers: Player[], options?: { freeWeapons?: boolean; freeAdvisor?: boolean }): void => {
+    const freeWeapons = options?.freeWeapons ?? false;
+    const freeAdvisor = freeWeapons || (options?.freeAdvisor ?? false);
+    dispatch({ type: "START_LOCAL_GAME", players: initialPlayers, freeWeapons, freeAdvisor });
   };
 
   const handleStartOnlineGame = (
@@ -308,6 +313,7 @@ function App() {
             onlineMeta={onlineMeta}
             resumeCanvas={resumeCanvas}
             freeWeapons={state.freeWeapons}
+            freeAdvisor={state.freeAdvisor}
             quitConfirmationOpen={quitConfirmationOpen}
             onStartLocalGame={handleStartGame}
             onStartOnlineGame={handleStartOnlineGame}

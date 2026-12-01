@@ -24,10 +24,11 @@ export interface AppState {
   onlineMatchStarted: boolean;
   resumeCanvas: OnlineCanvasSnapshot | null;
   freeWeapons: boolean;
+  freeAdvisor: boolean;
 }
 
 export type AppAction =
-  | { type: "START_LOCAL_GAME"; players: Player[]; freeWeapons?: boolean }
+  | { type: "START_LOCAL_GAME"; players: Player[]; freeWeapons?: boolean; freeAdvisor?: boolean }
   | {
       type: "START_ONLINE_GAME";
       players: Player[];
@@ -48,18 +49,23 @@ export function createInitialAppState(
     onlineMatchStarted: !!savedSession,
     resumeCanvas: savedSession?.canvas ?? null,
     freeWeapons: false,
+    freeAdvisor: false,
   };
 }
 
 export function appReducer(state: AppState, action: AppAction): AppState {
   switch (action.type) {
-    case "START_LOCAL_GAME":
+    case "START_LOCAL_GAME": {
+      const freeWeapons = action.freeWeapons ?? false;
+      const freeAdvisor = freeWeapons || (action.freeAdvisor ?? false);
       return {
         ...state,
         players: action.players,
-        freeWeapons: action.freeWeapons ?? false,
+        freeWeapons,
+        freeAdvisor,
         phase: "COMBAT",
       };
+    }
     case "START_ONLINE_GAME":
       return {
         ...state,
@@ -69,6 +75,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         onlineMatchStarted: true,
         forceShowOnlineLobby: false,
         freeWeapons: false,
+        freeAdvisor: false,
         phase: "COMBAT",
       };
     case "RETURN_TO_MENU":
@@ -80,6 +87,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         onlineMatchStarted: false,
         forceShowOnlineLobby: false,
         freeWeapons: false,
+        freeAdvisor: false,
         phase: "MENU",
       };
     case "SHOW_ONLINE_LOBBY":

@@ -126,15 +126,30 @@ describe("JSONL and native exports through the interface (combat replaced by a f
     expect(window.__tankwarsEnduranceTest).toBeUndefined(); storage.close();
   });
 
-  it("configures freeWeapons when the checkbox is checked in endurance screen", async () => {
+  it("configures freeWeapons and freeAdvisor coupling in endurance screen and persists session config", async () => {
     language.value = "fr";
     render(<EnduranceScreen onExit={vi.fn()} />);
 
-    const checkbox = screen.getByRole("checkbox", { name: /Mode armes gratuites/i }) as HTMLInputElement;
-    expect(checkbox.checked).toBe(false);
+    const weaponsBox = screen.getByRole("checkbox", { name: /^Mode armes gratuites$/i }) as HTMLInputElement;
+    const advisorBox = screen.getByRole("checkbox", { name: /^Mode conseiller gratuit$/i }) as HTMLInputElement;
+    expect(weaponsBox.checked).toBe(false);
+    expect(advisorBox.checked).toBe(false);
+    expect(advisorBox.disabled).toBe(false);
 
-    fireEvent.click(checkbox);
-    expect(checkbox.checked).toBe(true);
+    // Checking freeWeapons locks freeAdvisor checked and disabled
+    fireEvent.click(weaponsBox);
+    expect(weaponsBox.checked).toBe(true);
+    expect(advisorBox.checked).toBe(true);
+    expect(advisorBox.disabled).toBe(true);
+
+    // Unchecking freeWeapons restores previous preference (false), then enabling freeAdvisor alone works
+    fireEvent.click(weaponsBox);
+    expect(weaponsBox.checked).toBe(false);
+    expect(advisorBox.disabled).toBe(false);
+    expect(advisorBox.checked).toBe(false);
+
+    fireEvent.click(advisorBox);
+    expect(advisorBox.checked).toBe(true);
 
     fireEvent.click(screen.getByRole("button", { name: fr.endurance_start }));
     const stop = await screen.findByRole("button", { name: fr.endurance_stop });
@@ -145,8 +160,8 @@ describe("JSONL and native exports through the interface (combat replaced by a f
     const sessionStart = rows.find(e => e.event.kind === "session-start");
     expect(
       sessionStart?.event.kind === "session-start" &&
-        (sessionStart.event.metadata as { config: { freeWeapons?: boolean } }).config.freeWeapons,
-    ).toBe(true);
+        (sessionStart.event.metadata as { config: { freeWeapons?: boolean; freeAdvisor?: boolean } }).config,
+    ).toMatchObject({ freeWeapons: false, freeAdvisor: true });
 
     fireEvent.click(stop);
   });

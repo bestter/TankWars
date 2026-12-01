@@ -38,6 +38,12 @@ describe("endurance session contracts", () => {
     expect(() => validateConfig({ ...f.config, roundsPerBlock: 0 })).toThrow();
     expect(() => validateConfig({ ...f.config, players: [f.players[0]] })).toThrow();
     expect(() => validateConfig({ ...f.config, players: [{ ...f.players[0], isHuman: true }, f.players[1]] })).toThrow();
+    expect(validateConfig({ ...f.config, freeWeapons: false, freeAdvisor: false }).freeAdvisor).toBe(false);
+    expect(validateConfig({ ...f.config, freeWeapons: false, freeAdvisor: true }).freeAdvisor).toBe(true);
+    expect(validateConfig({ ...f.config, freeWeapons: true, freeAdvisor: true }).freeAdvisor).toBe(true);
+    expect(() => validateConfig({ ...f.config, freeWeapons: true, freeAdvisor: false })).toThrow();
+    expect(() => validateConfig({ ...f.config, freeAdvisor: "yes" as unknown as boolean })).toThrow();
+    expect(() => validateConfig({ ...f.config, players: [{ ...f.players[0], advisorTokens: 100 }, f.players[1]] })).toThrow();
   });
   it("persists metadata and uint32 seed before exposing a runnable block", async () => {
     const f = fixture();

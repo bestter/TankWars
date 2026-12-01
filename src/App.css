@@ -1026,6 +1026,10 @@ progress.retro-spinner:indeterminate::-moz-progress-bar {
   max-width: 100%;
 }
 
+.retro-checkbox-label--disabled {
+  color: #aaaaaa;
+}
+
 .retro-start-btn {
   font-family: monospace;
   font-size: 17px;
@@ -1938,8 +1942,23 @@ canvas {
   padding: 6px;
 }
 
-.shot-advisor button:disabled {
+.shot-advisor button:disabled,
+.shot-advisor select:disabled {
   opacity: 0.5;
+  cursor: not-allowed;
+}
+.shot-advisor-tokens {
+  color: #55ffff;
+  font-weight: bold;
+}
+.shot-advisor-depleted {
+  color: #aaaaaa;
+  margin: 6px 0 0;
+}
+.endurance-field-help {
+  margin: -6px 0 0;
+  color: #aaaaaa;
+  font-size: 12px;
 }
 .shot-advisor :focus-visible {
   outline: 2px solid #ffff55;

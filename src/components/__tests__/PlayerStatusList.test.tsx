@@ -150,6 +150,30 @@ describe("PlayerStatusList", () => {
     expect(screen.getByText("YOU")).toBeDefined();
   });
 
+  it("disables lock buttons when lockDisabled is true while preserving locked state text", async () => {
+    const i18n = i18next.createInstance();
+    await i18n.init({
+      lng: "fr",
+      resources: { fr: { translation: fr }, en: { translation: en } },
+      interpolation: { escapeValue: false },
+    });
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PlayerStatusList
+          players={roster}
+          currentPlayerId="alice"
+          gameMode="local"
+          lockedTargetId="bob"
+          lockDisabled={true}
+        />
+      </I18nextProvider>,
+    );
+    const lockBtn = screen.getByRole("button", { name: "Cible verrouillée : Bob" });
+    expect(lockBtn.hasAttribute("disabled")).toBe(true);
+    expect(lockBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(lockBtn.textContent).toBe("Cible verrouillée");
+  });
+
   it("uses the simple label for every known fallback and ignores a human profile", async () => {
     const profiles: Array<AiProfile | null> = ["v1-random", "v3-sniper", "v4-smart", null];
     await show("fr", "local", [

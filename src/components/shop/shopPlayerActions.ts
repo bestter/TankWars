@@ -1,5 +1,11 @@
 import { randomUUID } from "../../utils/randomUUID";
-import { applyShopTransaction, shopPurchaseTarget, type ShopItemId } from "../../game/shop/shopTransaction";
+import {
+  ADVISOR_TOKEN,
+  applyShopTransaction,
+  isOnlineShopPurchaseTarget,
+  shopPurchaseTarget,
+  type ShopItemId,
+} from "../../game/shop/shopTransaction";
 import type {
   ShopBuySellMessage,
   ShopReadyMessage,
@@ -52,6 +58,13 @@ export function shopBuySell(
     return;
   }
 
+  if (item === ADVISOR_TOKEN && (host.gameMode === "online" || host.freeAdvisor)) {
+    if (host.gameMode !== "online") {
+      host.dispatch({ type: "SET_SHOP_DENIAL", denial: "NOT_SOLD" });
+    }
+    return;
+  }
+
   const target = shopPurchaseTarget(item);
   const transaction = applyShopTransaction({
     player: currentPlayer,
@@ -65,6 +78,9 @@ export function shopBuySell(
   }
 
   if (host.gameMode === "online") {
+    if (!isOnlineShopPurchaseTarget(target)) {
+      return;
+    }
     const shopEpoch = host.shopSessionRef.current.epoch;
     if (
       shopEpoch === null ||

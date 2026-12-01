@@ -49,6 +49,7 @@ vi.mock('../components/GameCanvas', () => ({
       <span>Game Canvas Mounted</span>
       <span>Player Count: {props.initialPlayers?.length ?? 0}</span>
       <span>Mode: {props.gameMode}</span>
+      <span>FreeAdvisor: {String(props.freeAdvisor ?? false)}</span>
       {props.onReturnToMenu && (
         <button type="button" onClick={props.onReturnToMenu}>
           Mock Return To Menu
@@ -107,6 +108,7 @@ describe('App component (State and Lifecycle integration)', () => {
       expect(screen.getByRole('button', { name: '4', pressed: true })).toBeDefined();
       expect(screen.getByDisplayValue('Capitaine')).toBeDefined();
       expect(screen.getByRole('checkbox', { name: 'menu_free_weapons', checked: true })).toBeDefined();
+      expect(screen.getByRole('checkbox', { name: 'menu_free_advisor', checked: true })).toBeDefined();
       expect(colors.getByRole('button', { name: 'color_select_label', pressed: true })).toBe(customColor);
     };
 
@@ -340,6 +342,14 @@ describe('App component (State and Lifecycle integration)', () => {
     expect(screen.getByTestId('game-canvas-mock')).toBeDefined();
     expect(screen.getByText('Player Count: 2')).toBeDefined();
     expect(screen.getByText('Mode: local')).toBeDefined();
+    expect(screen.getByText('FreeAdvisor: false')).toBeDefined();
+  });
+
+  it('propagates freeAdvisor=true to GameCanvas when only free advisor is checked', () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'menu_free_advisor' }));
+    fireEvent.click(screen.getByRole('button', { name: 'start_battle_button' }));
+    expect(screen.getByText('FreeAdvisor: true')).toBeDefined();
   });
 
   it('unmounts GameCanvas and returns to MainMenu when onReturnToMenu is triggered', () => {

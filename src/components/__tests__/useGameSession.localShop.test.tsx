@@ -562,4 +562,64 @@ describe("useGameSession local shop AI advance", () => {
       expect(lost.aiPlayer?.tank.currentWeapon).toBe("MISSILE");
     },
   );
+
+  it("persists local advisor token buy and visit cancellation across TankManager, uiPlayers, and round combat", () => {
+    const players: Player[] = [
+      makePlayer({
+        id: "human-1",
+        name: "Joueur-1",
+        isHuman: true,
+        money: 200,
+        inventory: {},
+        tank: makeTank("tank-1", 120, 300),
+      }),
+      makePlayer({
+        id: "cpu-1",
+        name: "CPU-1",
+        isHuman: false,
+        aiProfile: "v1-random",
+        money: 0,
+        inventory: {},
+        tank: makeTank("tank-2", 620, 300),
+      }),
+    ];
+
+    const sessionRef: { current: SessionApi | null } = { current: null };
+    render(<ShopHarness players={players} sessionRef={sessionRef} />);
+
+    // Initial token endowment equals player count (2)
+    expect(sessionRef.current?.state.uiPlayers[0].advisorTokens).toBe(2);
+    expect(sessionRef.current?.state.uiPlayers[1].advisorTokens).toBe(2);
+
+    act(() => {
+      sessionRef.current?.handleNextRound();
+    });
+    expect(sessionRef.current?.state.gamePhase).toBe("SHOP");
+
+    // Cannot cancel initial endowment tokens
+    act(() => {
+      sessionRef.current?.handleShopBuySell("ADVISOR_TOKEN", -1);
+    });
+    expect(sessionRef.current?.state.shopSession.denial).toBe("NO_STOCK");
+    expect(sessionRef.current?.state.shopPlayers[0].advisorTokens).toBe(2);
+
+    // Buy 2 tokens (-100$), then cancel 1 (+50$)
+    act(() => {
+      sessionRef.current?.handleShopBuySell("ADVISOR_TOKEN", 1);
+      sessionRef.current?.handleShopBuySell("ADVISOR_TOKEN", 1);
+      sessionRef.current?.handleShopBuySell("ADVISOR_TOKEN", -1);
+    });
+    expect(sessionRef.current?.state.shopPlayers[0]).toMatchObject({ money: 150, advisorTokens: 3 });
+    expect(sessionRef.current?.state.shopSession.counters["human-1"]?.ADVISOR_TOKEN).toBe(1);
+
+    act(() => {
+      sessionRef.current?.handleShopReady();
+    });
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(sessionRef.current?.state.gamePhase).toBe("COMBAT");
+    expect(sessionRef.current?.state.uiPlayers[0]).toMatchObject({ money: 150, advisorTokens: 3 });
+    expect(sessionRef.current?.state.uiPlayers[1]).toMatchObject({ money: 0, advisorTokens: 2 });
+  });
 });

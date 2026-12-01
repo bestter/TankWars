@@ -1,5 +1,6 @@
 import { DEFAULT_LIMITS, type EnduranceConfig } from "./types";
 import { reinforcedShieldCapacity } from "../round/shield";
+import { ADVISOR_TOKEN_MAX_STOCK } from "../shop/shopTransaction";
 import { ALL_WEAPON_IDS } from "../../types/weapon";
 import type { Player } from "../../types/player";
 
@@ -13,6 +14,8 @@ export function validateConfig(config: EnduranceConfig): EnduranceConfig {
     !Object.values(config.limits).every(positive) || config.players.length < 2 || config.players.length > 4 ||
     config.players.some(p => p.isHuman || !["v1-random", "v2-heuristic", "v3-sniper", "v4-smart"].includes(p.aiProfile ?? "")) ||
     (config.freeWeapons !== undefined && typeof config.freeWeapons !== "boolean") ||
+    (config.freeAdvisor !== undefined && typeof config.freeAdvisor !== "boolean") ||
+    (config.freeWeapons === true && config.freeAdvisor === false) ||
     (config.archiveBudgetMiB !== undefined && (!Number.isSafeInteger(config.archiveBudgetMiB) || config.archiveBudgetMiB < 64 || config.archiveBudgetMiB > 4096))) {
     throw new Error("INVALID_ENDURANCE_CONFIG");
   }
@@ -45,6 +48,7 @@ export function assertRoster(players: readonly Player[]): void {
     if (!p.id || !t.id || !p.name.trim() || !Number.isSafeInteger(p.money) || p.money < 0 ||
       ![t.health, t.maxHealth, t.shield, t.maxShield, t.position.x, t.position.y, t.angle, t.power].every(Number.isFinite) ||
       t.health < 0 || t.health > t.maxHealth || t.maxHealth <= 0 || t.shield < 0 || t.shield > reinforcedShieldCapacity(t.maxShield) || t.maxShield < 0 ||
+      (p.advisorTokens !== undefined && (!Number.isSafeInteger(p.advisorTokens) || p.advisorTokens < 0 || p.advisorTokens > ADVISOR_TOKEN_MAX_STOCK)) ||
       Object.entries(p.inventory).some(([id, n]) => !ALL_WEAPON_IDS.includes(id as typeof ALL_WEAPON_IDS[number]) || !Number.isSafeInteger(n) || n < 0)) {
       throw new Error("INVALID_PLAYER_STATE");
     }

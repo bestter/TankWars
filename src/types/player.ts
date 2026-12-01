@@ -70,6 +70,8 @@ export interface Player {
   money: number;
   /** Paid equipment waiting to activate at the start of the next round. */
   reinforcedShieldPending?: true;
+  /** Local paid shot advisor token reserve (omitted in online/free-advisor play). */
+  advisorTokens?: number;
   /** Ammo remaining per weapon type. Keys absent or <=0 mean unavailable. */
   inventory: Partial<Record<WeaponId, number>>;
   /** Strategy identifier used by AIEngine when !isHuman. Phase 1 = 'v1-random' (simple), 'v2-heuristic' = smarter "OK" AI (see AIHeuristicStrategy). */

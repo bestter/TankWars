@@ -31,11 +31,13 @@ function stubCanvas2d(): CanvasRenderingContext2D {
 function FreeWeaponsHarness({
   players,
   freeWeapons = true,
+  freeAdvisor = false,
   sessionRef,
   endurance,
 }: {
   players: Player[];
   freeWeapons?: boolean;
+  freeAdvisor?: boolean;
   sessionRef: { current: SessionApi | null };
   endurance?: EnduranceSession;
 }) {
@@ -43,6 +45,7 @@ function FreeWeaponsHarness({
     initialPlayers: players,
     gameMode: "local",
     freeWeapons,
+    freeAdvisor,
     endurance,
   });
   const { canvasRef } = session;
@@ -450,5 +453,135 @@ describe("useGameSession free weapons mode (#355)", () => {
     expect(okAfter?.inventory.THERMONUCLEAR).toBeUndefined();
     expect(simpleAfter?.money).toBe(20_000);
     expect(okAfter?.money).toBe(20_000);
+  });
+
+  it("endows every local player with playerCount tokens once, preserves across rounds/retry, and handles all 3 mode combinations", async () => {
+    const setPlayersSpy = vi.spyOn(GameEngine.prototype, "setPlayers");
+    const players: Player[] = [
+      makePlayer({
+        id: "human-1",
+        name: "H1",
+        isHuman: true,
+        money: 200,
+        inventory: {},
+        tank: makeTank("tank-1", 120, 300),
+      }),
+      makePlayer({
+        id: "human-2",
+        name: "H2",
+        isHuman: true,
+        money: 200,
+        inventory: {},
+        tank: makeTank("tank-2", 360, 300),
+      }),
+      makePlayer({
+        id: "cpu-1",
+        name: "CPU-1",
+        isHuman: false,
+        aiProfile: "v1-random",
+        money: 200,
+        inventory: {},
+        tank: makeTank("tank-3", 620, 300),
+      }),
+    ];
+
+    // 1) All paid (freeWeapons: false, freeAdvisor: false): 3 players -> 3 tokens each
+    const paidRef: { current: SessionApi | null } = { current: null };
+    const paidView = render(
+      <FreeWeaponsHarness
+        players={players}
+        freeWeapons={false}
+        freeAdvisor={false}
+        sessionRef={paidRef}
+      />,
+    );
+    expect(paidRef.current?.isFreeAdvisor).toBe(false);
+    expect(paidRef.current?.state.uiPlayers.map((p) => p.advisorTokens)).toEqual([3, 3, 3]);
+
+    // Retry round 1 does NOT double the endowment
+    act(() => {
+      paidRef.current?.retryRoundPreparation();
+    });
+    expect(paidRef.current?.state.uiPlayers.map((p) => p.advisorTokens)).toEqual([3, 3, 3]);
+
+    // Spend 1 token for H1, advance through SUMMARY -> SHOP -> round 2
+    const engine1 = setPlayersSpy.mock.instances.at(-1) as GameEngine;
+    expect(engine1.getTankManager().debitAdvisorToken("human-1")).toBe(true);
+    expect(engine1.getTankManager().getAdvisorTokens("human-1")).toBe(2);
+
+    const r1 = engine1.getTankManager().getPlayers();
+    r1[1].tank.isDead = true;
+    r1[2].tank.isDead = true;
+    await act(async () => {
+      engine1.onRoundEnded?.({ survivors: [r1[0]], roundWinner: r1[0], isDraw: false });
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(10_000);
+    });
+    expect(paidRef.current?.state.gamePhase).toBe("SUMMARY");
+
+    act(() => {
+      paidRef.current?.handleNextRound();
+    });
+    expect(paidRef.current?.state.gamePhase).toBe("SHOP");
+    act(() => {
+      paidRef.current?.handleShopReady();
+    });
+    act(() => {
+      paidRef.current?.handleShopReady();
+    });
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(paidRef.current?.state.gamePhase).toBe("COMBAT");
+    expect(paidRef.current?.state.uiPlayers.map((p) => p.advisorTokens)).toEqual([2, 3, 3]);
+
+    // handleNewGame resets demo roster (2 players -> 2 tokens each)
+    act(() => {
+      paidRef.current?.handleNewGame();
+    });
+    expect(paidRef.current?.state.uiPlayers.map((p) => p.advisorTokens)).toEqual([2, 2]);
+    paidView.unmount();
+
+    // 2) Free advisor only (freeWeapons: false, freeAdvisor: true): shop opens between rounds, no endowment
+    const freeAdvRef: { current: SessionApi | null } = { current: null };
+    const freeAdvView = render(
+      <FreeWeaponsHarness
+        players={players}
+        freeWeapons={false}
+        freeAdvisor={true}
+        sessionRef={freeAdvRef}
+      />,
+    );
+    expect(freeAdvRef.current?.isFreeAdvisor).toBe(true);
+    expect(freeAdvRef.current?.state.uiPlayers.every((p) => p.advisorTokens === undefined)).toBe(true);
+    const engine2 = setPlayersSpy.mock.instances.at(-1) as GameEngine;
+    const r2 = engine2.getTankManager().getPlayers();
+    r2[1].tank.isDead = true;
+    r2[2].tank.isDead = true;
+    await act(async () => {
+      engine2.onRoundEnded?.({ survivors: [r2[0]], roundWinner: r2[0], isDraw: false });
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(10_000);
+    });
+    act(() => {
+      freeAdvRef.current?.handleNextRound();
+    });
+    expect(freeAdvRef.current?.state.gamePhase).toBe("SHOP");
+    freeAdvView.unmount();
+
+    // 3) Free weapons + free advisor (freeWeapons: true, freeAdvisor: true): skips shop directly
+    const bothFreeRef: { current: SessionApi | null } = { current: null };
+    render(
+      <FreeWeaponsHarness
+        players={players}
+        freeWeapons={true}
+        freeAdvisor={true}
+        sessionRef={bothFreeRef}
+      />,
+    );
+    expect(bothFreeRef.current?.isFreeAdvisor).toBe(true);
+    expect(bothFreeRef.current?.state.uiPlayers.every((p) => p.advisorTokens === undefined)).toBe(true);
   });
 });

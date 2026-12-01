@@ -14,8 +14,8 @@ import { PlayerStatusList } from "../../../components/PlayerStatusList";
 import type { PlayerStatusCard } from "../../../components/playerStatus";
 
 function fixture() {
-  const players = [makePlayer({ id: "self", isHuman: true, inventory: { NUKE: 1 },
-    tank: makeTank("self", 100, 336) }), makePlayer({ id: "other", isHuman: true, tank: makeTank("other", 400, 336) })];
+  const players = [makePlayer({ id: "self", isHuman: true, advisorTokens: 3, inventory: { NUKE: 1 },
+    tank: makeTank("self", 100, 336) }), makePlayer({ id: "other", isHuman: true, advisorTokens: 2, tank: makeTank("other", 400, 336) })];
   const tanks = new TankManager(); tanks.setPlayers(players);
   const fire = vi.fn();
   const manager = new TurnManager(tanks, flatTerrain(800, 480), fire);
@@ -33,6 +33,9 @@ describe("atomic human advisor controls", () => {
     first!.players[0].tank.health = 0;
     expect(f.players).toEqual(before);
     f.manager.adjustAngle(20); f.manager.adjustPower(10); f.manager.selectWeapon("NUKE");
+    expect(f.manager.captureAdvisorState()).toEqual(canonical);
+    expect(first!.players.every((p) => !("advisorTokens" in p))).toBe(true);
+    f.tanks.debitAdvisorToken("self");
     expect(f.manager.captureAdvisorState()).toEqual(canonical);
   });
 

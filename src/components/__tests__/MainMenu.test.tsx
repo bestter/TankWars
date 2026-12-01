@@ -87,7 +87,7 @@ describe('MainMenu (Hotseat configuration)', () => {
     fireEvent.blur(playerName);
     expect(screen.getByRole('button', { name: 'start_battle_button' }).hasAttribute('disabled')).toBe(true);
 
-    screen.getByRole('checkbox').focus();
+    screen.getByRole('checkbox', { name: 'menu_free_advisor' }).focus();
     await user.tab();
     expect(document.activeElement).toBe(
       screen.getByRole('link', { name: 'Support TankWars via PayPal (opens in a new tab)' }),
@@ -597,26 +597,56 @@ describe('MainMenu (Hotseat configuration)', () => {
     expect(onStartGame.mock.calls[0][0].length).toBe(2);
   });
 
-  it('toggles freeWeapons checkbox and passes it to onStartGame', () => {
+  it('toggles freeWeapons and freeAdvisor checkboxes, locks freeAdvisor under freeWeapons, and restores previous choice', () => {
     const onStartGame = vi.fn();
     render(<MainMenu onStartGame={onStartGame} />);
 
-    const checkbox = screen.getByRole('checkbox') as HTMLInputElement;
-    expect(checkbox.checked).toBe(false);
+    const freeWeaponsBox = screen.getByRole('checkbox', { name: 'menu_free_weapons' }) as HTMLInputElement;
+    const freeAdvisorBox = screen.getByRole('checkbox', { name: 'menu_free_advisor' }) as HTMLInputElement;
+    expect(freeWeaponsBox.checked).toBe(false);
+    expect(freeAdvisorBox.checked).toBe(false);
+    expect(freeAdvisorBox.disabled).toBe(false);
 
-    // Default start passes freeWeapons: false
+    // 1) Default start: both paid
     const startButton = screen.getByRole('button', { name: 'start_battle_button' });
     fireEvent.click(startButton);
     expect(onStartGame).toHaveBeenCalledTimes(1);
-    expect(onStartGame.mock.calls[0][1]).toEqual({ freeWeapons: false });
+    expect(onStartGame.mock.calls[0][1]).toEqual({ freeWeapons: false, freeAdvisor: false });
 
-    // Toggle checkbox
-    fireEvent.click(checkbox);
-    expect(checkbox.checked).toBe(true);
-
+    // 2) Free advisor only
+    fireEvent.click(freeAdvisorBox);
+    expect(freeAdvisorBox.checked).toBe(true);
+    expect(freeWeaponsBox.checked).toBe(false);
     fireEvent.click(startButton);
     expect(onStartGame).toHaveBeenCalledTimes(2);
-    expect(onStartGame.mock.calls[1][1]).toEqual({ freeWeapons: true });
+    expect(onStartGame.mock.calls[1][1]).toEqual({ freeWeapons: false, freeAdvisor: true });
+
+    // 3) Uncheck freeAdvisor, then check freeWeapons -> locks freeAdvisor checked & disabled
+    fireEvent.click(freeAdvisorBox);
+    expect(freeAdvisorBox.checked).toBe(false);
+    fireEvent.click(freeWeaponsBox);
+    expect(freeWeaponsBox.checked).toBe(true);
+    expect(freeAdvisorBox.checked).toBe(true);
+    expect(freeAdvisorBox.disabled).toBe(true);
+    fireEvent.click(startButton);
+    expect(onStartGame).toHaveBeenCalledTimes(3);
+    expect(onStartGame.mock.calls[2][1]).toEqual({ freeWeapons: true, freeAdvisor: true });
+
+    // 4) Unchecking freeWeapons restores previous user preference (false)
+    fireEvent.click(freeWeaponsBox);
+    expect(freeWeaponsBox.checked).toBe(false);
+    expect(freeAdvisorBox.disabled).toBe(false);
+    expect(freeAdvisorBox.checked).toBe(false);
+
+    // 5) If preference was true before checking freeWeapons, unchecking restores true
+    fireEvent.click(freeAdvisorBox);
+    expect(freeAdvisorBox.checked).toBe(true);
+    fireEvent.click(freeWeaponsBox);
+    expect(freeAdvisorBox.disabled).toBe(true);
+    expect(freeAdvisorBox.checked).toBe(true);
+    fireEvent.click(freeWeaponsBox);
+    expect(freeAdvisorBox.disabled).toBe(false);
+    expect(freeAdvisorBox.checked).toBe(true);
   });
 });
 

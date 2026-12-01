@@ -894,6 +894,9 @@ export class TurnManager {
       windForce: this.currentWindForce, ...(this.weather ? { weather: this.weather } : {}), gravity: this.currentGravity,
       roundNumber: this.currentRoundNumber, localShotContext: this.localShotContextProvider?.(),
     });
+    for (const clonedPlayer of state.players) {
+      delete clonedPlayer.advisorTokens;
+    }
     const tank = state.players[state.currentPlayerIndex].tank;
     tank.angle = 45;
     tank.power = 50;

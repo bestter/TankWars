@@ -459,6 +459,53 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         # Valid parses cleanly
         parsed = arguments(base_argv)
         self.assertEqual(parsed.config_data["roundsPerBlock"], 5)
+        # Missing freeAdvisor defaults to freeWeapons for backward compatibility
+        self.assertIs(parsed.config_data["freeAdvisor"], False)
+
+        # Backward compatibility when freeWeapons is True and freeAdvisor is omitted
+        compat_cfg = self.root / "compat.json"
+        compat_cfg.write_text(json.dumps({
+            "profiles": ["v1-random", "v2-heuristic"],
+            "roundsPerBlock": 2,
+            "archiveBudgetMiB": 128,
+            "freeWeapons": True,
+            "stopOnIncident": False,
+            "limits": {"turns": 100, "roundMs": 60000, "actionMs": 5000, "transitionMs": 3000}
+        }))
+        self.assertIs(arguments([*base_argv[:6], "--config", str(compat_cfg), *base_argv[8:]]).config_data["freeAdvisor"], True)
+
+        # Permitted explicit combinations
+        for fw, fa in ((False, False), (False, True), (True, True)):
+            with self.subTest(freeWeapons=fw, freeAdvisor=fa):
+                combo_cfg = self.root / f"combo-{fw}-{fa}.json"
+                combo_cfg.write_text(json.dumps({
+                    "profiles": ["v1-random", "v2-heuristic"],
+                    "roundsPerBlock": 2,
+                    "archiveBudgetMiB": 128,
+                    "freeWeapons": fw,
+                    "freeAdvisor": fa,
+                    "stopOnIncident": False,
+                    "limits": {"turns": 100, "roundMs": 60000, "actionMs": 5000, "transitionMs": 3000}
+                }))
+                parsed_combo = arguments([*base_argv[:6], "--config", str(combo_cfg), *base_argv[8:]])
+                self.assertIs(parsed_combo.config_data["freeWeapons"], fw)
+                self.assertIs(parsed_combo.config_data["freeAdvisor"], fa)
+
+        # Invalid combination freeWeapons=True, freeAdvisor=False or non-boolean freeAdvisor
+        for bad_fw, bad_fa in ((True, False), (False, "true")):
+            with self.subTest(bad_fw=bad_fw, bad_fa=bad_fa):
+                invalid_fa_cfg = self.root / "invalid_fa.json"
+                invalid_fa_cfg.write_text(json.dumps({
+                    "profiles": ["v1-random", "v2-heuristic"],
+                    "roundsPerBlock": 2,
+                    "archiveBudgetMiB": 128,
+                    "freeWeapons": bad_fw,
+                    "freeAdvisor": bad_fa,
+                    "stopOnIncident": False,
+                    "limits": {"turns": 100, "roundMs": 60000, "actionMs": 5000, "transitionMs": 3000}
+                }))
+                with self.assertRaises(SystemExit):
+                    arguments([*base_argv[:6], "--config", str(invalid_fa_cfg), *base_argv[8:]])
 
         # Invalid URL scheme or netloc
         for bad_url in ("ftp://127.0.0.1/", "http://", "not-a-url"):
@@ -479,3 +526,166 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
                 }))
                 with self.assertRaises(SystemExit):
                     arguments(["--config", str(bad_cfg), *base_argv[2:6], *base_argv[8:]])
+
+    async def test_configure_free_advisor_locking_and_initial_json_verification(self):
+        class FakeLocator:
+            def __init__(self, *, checked=False, disabled=False):
+                self.checked = checked
+                self.disabled = disabled
+                self.set_calls = []
+
+            async def click(self):
+                return None
+
+            async def wait_for(self):
+                return None
+
+            async def select_option(self, _value):
+                return None
+
+            async def fill(self, _value):
+                return None
+
+            async def evaluate(self, _script):
+                return None
+
+            async def set_checked(self, value):
+                self.set_calls.append(value)
+                self.checked = value
+
+            async def is_checked(self):
+                return self.checked
+
+            async def is_disabled(self):
+                return self.disabled
+
+        class FakePage:
+            def __init__(self, weapons_box, advisor_box, stop_box):
+                self.labels = {
+                    "Mode armes gratuites": weapons_box,
+                    "Mode conseiller gratuit": advisor_box,
+                    "Arrêter au premier abandon sur incident": stop_box,
+                }
+                self.default_locator = FakeLocator()
+
+            async def goto(self, _url):
+                return None
+
+            def get_by_role(self, _role, name=None, exact=False):
+                return self.default_locator
+
+            def get_by_label(self, label, exact=False):
+                if isinstance(label, str) and label in self.labels:
+                    return self.labels[label]
+                return self.default_locator
+
+        for fw, fa, lock_advisor in ((False, False, False), (False, True, False), (True, True, True)):
+            with self.subTest(fw=fw, fa=fa):
+                cfg_path = self.root / f"run-{fw}-{fa}.json"
+                cfg_path.write_text(json.dumps({
+                    "profiles": ["v1-random", "v2-heuristic"],
+                    "roundsPerBlock": 2,
+                    "archiveBudgetMiB": 128,
+                    "freeWeapons": fw,
+                    "freeAdvisor": fa,
+                    "stopOnIncident": False,
+                    "limits": {"turns": 100, "roundMs": 60000, "actionMs": 5000, "transitionMs": 3000}
+                }))
+                out_dir = self.root / f"out-{fw}-{fa}"
+                args = arguments(["--url", "http://127.0.0.1:4173/", "--output", str(out_dir),
+                                  "--expected-build", "build-id", "--config", str(cfg_path),
+                                  "--duration-ms", "1000", "--safety-seconds", "10", "--finalization-seconds", "2"])
+                driver = Driver(args)
+                weapons_box = FakeLocator()
+                advisor_box = FakeLocator(checked=fw, disabled=lock_advisor)
+                stop_box = FakeLocator()
+                page = FakePage(weapons_box, advisor_box, stop_box)
+                async def fake_summary(_page, filename, reported_free_advisor=fa):
+                    payload = {
+                        "id": "sess-1",
+                        "build": "build-id",
+                        "config": {
+                            "maxBlocks": None,
+                            "maxDurationMs": 1000,
+                            "players": [{"aiProfile": "v1-random"}, {"aiProfile": "v2-heuristic"}],
+                            "roundsPerBlock": 2,
+                            "archiveBudgetMiB": 128,
+                            "freeWeapons": fw,
+                            "freeAdvisor": reported_free_advisor,
+                            "stopOnIncident": False,
+                            "limits": {"turns": 100, "roundMs": 60000, "actionMs": 5000, "transitionMs": 3000},
+                        },
+                    }
+                    target = driver.status.output / filename
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(json.dumps(payload), encoding="utf-8")
+                    return payload
+
+                driver.summary = fake_summary
+                await driver.configure(page)
+                self.assertTrue((out_dir / "initial.json").exists())
+                if fw:
+                    self.assertEqual(advisor_box.set_calls, [])
+                else:
+                    self.assertEqual(advisor_box.set_calls, [fa])
+
+        # Fails closed if initial.json reports a mismatched freeAdvisor flag
+        cfg_mismatch = self.root / "mismatch-fa.json"
+        cfg_mismatch.write_text(json.dumps({
+            "profiles": ["v1-random", "v2-heuristic"],
+            "roundsPerBlock": 2,
+            "archiveBudgetMiB": 128,
+            "freeWeapons": False,
+            "freeAdvisor": False,
+            "stopOnIncident": False,
+            "limits": {"turns": 100, "roundMs": 60000, "actionMs": 5000, "transitionMs": 3000}
+        }))
+        args_mismatch = arguments(["--url", "http://127.0.0.1:4173/", "--output", str(self.root / "out-mismatch"),
+                                   "--expected-build", "build-id", "--config", str(cfg_mismatch),
+                                   "--duration-ms", "1000", "--safety-seconds", "10", "--finalization-seconds", "2"])
+        driver_mismatch = Driver(args_mismatch)
+
+        async def mismatch_summary(_page, filename):
+            payload = {
+                "id": "sess-1",
+                "build": "build-id",
+                "config": {
+                    "maxBlocks": None,
+                    "maxDurationMs": 1000,
+                    "players": [{"aiProfile": "v1-random"}, {"aiProfile": "v2-heuristic"}],
+                    "roundsPerBlock": 2,
+                    "archiveBudgetMiB": 128,
+                    "freeWeapons": False,
+                    "freeAdvisor": True,
+                    "stopOnIncident": False,
+                    "limits": {"turns": 100, "roundMs": 60000, "actionMs": 5000, "transitionMs": 3000},
+                },
+            }
+            target = driver_mismatch.status.output / filename
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps(payload), encoding="utf-8")
+            return payload
+
+        driver_mismatch.summary = mismatch_summary
+        page_mismatch = FakePage(FakeLocator(), FakeLocator(checked=False, disabled=False), FakeLocator())
+        with self.assertRaisesRegex(ValueError, "CONFIGURATION_MISMATCH: freeAdvisor"):
+            await driver_mismatch.configure(page_mismatch)
+
+        # Fails closed if freeWeapons is True and advisor checkbox is not locked
+        cfg_fail = self.root / "fail-lock.json"
+        cfg_fail.write_text(json.dumps({
+            "profiles": ["v1-random", "v2-heuristic"],
+            "roundsPerBlock": 2,
+            "archiveBudgetMiB": 128,
+            "freeWeapons": True,
+            "freeAdvisor": True,
+            "stopOnIncident": False,
+            "limits": {"turns": 100, "roundMs": 60000, "actionMs": 5000, "transitionMs": 3000}
+        }))
+        args_fail = arguments(["--url", "http://127.0.0.1:4173/", "--output", str(self.root / "out-fail"),
+                               "--expected-build", "build-id", "--config", str(cfg_fail),
+                               "--duration-ms", "1000", "--safety-seconds", "10", "--finalization-seconds", "2"])
+        driver_fail = Driver(args_fail)
+        page_fail = FakePage(FakeLocator(), FakeLocator(checked=True, disabled=False), FakeLocator())
+        with self.assertRaisesRegex(ValueError, "FREE_ADVISOR_NOT_LOCKED"):
+            await driver_fail.configure(page_fail)

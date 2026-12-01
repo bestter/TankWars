@@ -14,6 +14,7 @@ export interface EnduranceConfig {
   stopOnIncident: boolean;
   limits: { turns: number; roundMs: number; actionMs: number; transitionMs: number };
   freeWeapons?: boolean;
+  freeAdvisor?: boolean;
   archiveBudgetMiB?: number;
 }
 

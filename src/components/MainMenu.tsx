@@ -37,7 +37,7 @@ export interface MainMenuProps {
   onEndurance?: () => void;
   onContact?: () => void;
   /** Appelé avec les joueurs initialisés (positions placeholder, spawn fait par TankManager/Engine) */
-  onStartGame: (players: Player[], options?: { freeWeapons?: boolean }) => void;
+  onStartGame: (players: Player[], options?: { freeWeapons?: boolean; freeAdvisor?: boolean }) => void;
   /** Ouvre le lobby multijoueur en ligne (création / URLs) — parallèle au hotseat local */
   onPlayOnline?: () => void;
 }
@@ -71,6 +71,8 @@ export function MainMenu({ onStartGame, onPlayOnline, onEndurance, onContact }: 
 
   const [numPlayers, setNumPlayers] = useState<2 | 3 | 4>(2);
   const [freeWeapons, setFreeWeapons] = useState(false);
+  const [freeAdvisorPreference, setFreeAdvisorPreference] = useState(false);
+  const effectiveFreeAdvisor = freeWeapons || freeAdvisorPreference;
   const [playerConfigs, setPlayerConfigs] = useState<PlayerConfig[]>(() => {
     const initialConfigs: PlayerConfig[] = [
       {
@@ -232,7 +234,7 @@ export function MainMenu({ onStartGame, onPlayOnline, onEndurance, onContact }: 
 
     const players = createLocalPlayers(playerConfigs);
 
-    onStartGame(players, { freeWeapons });
+    onStartGame(players, { freeWeapons, freeAdvisor: effectiveFreeAdvisor });
   };
 
   return (
@@ -245,6 +247,8 @@ export function MainMenu({ onStartGame, onPlayOnline, onEndurance, onContact }: 
       nameConflictSourceIds={nameValidation.conflictSourceIds}
       freeWeapons={freeWeapons}
       onFreeWeaponsChange={setFreeWeapons}
+      freeAdvisor={effectiveFreeAdvisor}
+      onFreeAdvisorChange={setFreeAdvisorPreference}
       canStart={canStart}
       onMenuClickCapture={handleMenuClickCapture}
       onNumPlayersChange={changeNumPlayers}
