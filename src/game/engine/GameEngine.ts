@@ -1632,6 +1632,11 @@ export class GameEngine {
     this.audio.resetSlideThrottle();
     this.tankManager.clearVelocities();
 
-    if (prepared) this.setPlayers(prepared.players, prepared.map);
+    if (prepared) {
+      this.setPlayers(prepared.players, prepared.map);
+    } else {
+      this.initialRoundMap = null;
+      this.setWindForce(this.config.windForce);
+    }
   }
 }

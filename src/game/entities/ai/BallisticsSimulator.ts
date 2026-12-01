@@ -8,7 +8,7 @@ import type { WeaponId } from "../../../types/weapon";
 import { GRENADE_MAX_BOUNCES, grenadeBounceParams } from "../../../types/terrain";
 
 import type { BallisticWind } from "../../wind";
-import { BALLISTICS_DT, BALLISTICS_DRAG, launchFromBarrel, advanceProjectile, projectileOutOfBounds } from "../../engine/projectileMotion";
+import { BALLISTICS_DT, BALLISTICS_DRAG, launchFromBarrel, advanceProjectile, projectileOutOfBounds, type BallisticMotion } from "../../engine/projectileMotion";
 import { insideTankHitbox, TANK_HITBOX_WIDTH, TANK_HITBOX_HEIGHT } from "../../combatConstants";
 import type { Player } from "../../../types/player";
 import { finalizeAdvancedAim, type AimCommand } from "./aimCorruption";
@@ -165,6 +165,35 @@ export interface BallisticSearchResult {
   complete: boolean;
 }
 
+function createShotMotion(
+  sx: number,
+  sy: number,
+  angleDeg: number,
+  power: number,
+  wind: BallisticWind,
+): BallisticMotion {
+  if (typeof wind !== "number") return launchFromBarrel(sx, sy, angleDeg, power);
+  const launch = launchFromBarrel(sx, sy, angleDeg, 1);
+  return { x: launch.x, y: launch.y, vx: launch.vx * power, vy: launch.vy * power };
+}
+
+function stepBallisticMotion(motion: BallisticMotion, gravity: number, wind: BallisticWind): void {
+  if (typeof wind === "number") {
+    motion.vy += gravity * BALLISTICS_DT;
+    motion.vx += wind * BALLISTICS_DT;
+    const speed = Math.sqrt(motion.vx * motion.vx + motion.vy * motion.vy);
+    if (speed > 4) {
+      const drag = BALLISTICS_DRAG * speed * BALLISTICS_DT;
+      motion.vx -= (motion.vx / speed) * drag;
+      motion.vy -= (motion.vy / speed) * drag;
+    }
+    motion.x += motion.vx * BALLISTICS_DT;
+    motion.y += motion.vy * BALLISTICS_DT;
+    return;
+  }
+  advanceProjectile(motion, BALLISTICS_DT, gravity, wind);
+}
+
 /** Standard projectile trajectory (missile, driller, bullet, etc.). */
 export function simulateShot(
   sx: number,
@@ -176,55 +205,31 @@ export function simulateShot(
   terrain: TerrainManager,
   maxSteps: number = BALLISTICS_MAX_STEPS,
 ): ShotResult {
-  const legacy = typeof wind === "number";
-  const launch = launchFromBarrel(sx, sy, angleDeg, legacy ? 1 : power);
-  let x = launch.x;
-  let y = launch.y;
-  let vx = legacy ? launch.vx * power : launch.vx;
-  let vy = legacy ? launch.vy * power : launch.vy;
-  let landX = x;
-  let landY = y;
+  const motion = createShotMotion(sx, sy, angleDeg, power, wind);
+  let landX = motion.x;
+  let landY = motion.y;
   let hitEarly = false;
   let complete = false;
   let steps = 0;
-  const motion: import("../../engine/projectileMotion").BallisticMotion = { x, y, vx, vy };
 
   for (let step = 0; step < maxSteps; step++) {
     steps = step + 1;
-    if (typeof wind === "number") {
-      vy += gravity * BALLISTICS_DT;
-      vx += wind * BALLISTICS_DT;
-      const speed = Math.sqrt(vx * vx + vy * vy);
-      if (speed > 4) {
-        const drag = BALLISTICS_DRAG * speed * BALLISTICS_DT;
-        vx -= (vx / speed) * drag;
-        vy -= (vy / speed) * drag;
-      }
-      x += vx * BALLISTICS_DT;
-      y += vy * BALLISTICS_DT;
-    } else {
-      motion.x = x;
-      motion.y = y;
-      motion.vx = vx;
-      motion.vy = vy;
-      advanceProjectile(motion, BALLISTICS_DT, gravity, wind);
-      ({ x, y, vx, vy } = motion);
-    }
+    stepBallisticMotion(motion, gravity, wind);
 
-    if (terrain.checkCollision(x, y)) {
-      landX = x;
-      landY = y;
+    if (terrain.checkCollision(motion.x, motion.y)) {
+      landX = motion.x;
+      landY = motion.y;
       hitEarly = true;
       complete = true;
       break;
     }
-    if (x < -80 || x > terrain.width + 80 || y > terrain.height + 120) {
+    if (motion.x < -80 || motion.x > terrain.width + 80 || motion.y > terrain.height + 120) {
       complete = true;
       break;
     }
 
-    landX = x;
-    landY = y;
+    landX = motion.x;
+    landY = motion.y;
   }
 
   return { landX, landY, hitTerrainEarly: hitEarly, complete, steps };
@@ -242,84 +247,60 @@ export function simulateSmartShot(
   weaponId: WeaponId,
   maxSteps: number = BALLISTICS_MAX_STEPS,
 ): ShotResult {
-  const legacy = typeof wind === "number";
-  const launch = launchFromBarrel(sx, sy, angleDeg, legacy ? 1 : power);
-  let x = launch.x;
-  let y = launch.y;
-  let vx = legacy ? launch.vx * power : launch.vx;
-  let vy = legacy ? launch.vy * power : launch.vy;
-  let landX = x;
-  let landY = y;
+  const motion = createShotMotion(sx, sy, angleDeg, power, wind);
+  let landX = motion.x;
+  let landY = motion.y;
   let hitEarly = false;
   let complete = false;
   let bounceCount = 0;
   let steps = 0;
-  const motion: import("../../engine/projectileMotion").BallisticMotion = { x, y, vx, vy };
 
   const isGrenade = weaponId === "GRENADE";
 
   for (let step = 0; step < maxSteps; step++) {
     steps = step + 1;
-    const prevVy = vy;
-    if (typeof wind === "number") {
-      vy += gravity * BALLISTICS_DT;
-      vx += wind * BALLISTICS_DT;
-      const speed = Math.sqrt(vx * vx + vy * vy);
-      if (speed > 4) {
-        const drag = BALLISTICS_DRAG * speed * BALLISTICS_DT;
-        vx -= (vx / speed) * drag;
-        vy -= (vy / speed) * drag;
-      }
-      x += vx * BALLISTICS_DT;
-      y += vy * BALLISTICS_DT;
-    } else {
-      motion.x = x;
-      motion.y = y;
-      motion.vx = vx;
-      motion.vy = vy;
-      advanceProjectile(motion, BALLISTICS_DT, gravity, wind);
-      ({ x, y, vx, vy } = motion);
-    }
+    const prevVy = motion.vy;
+    stepBallisticMotion(motion, gravity, wind);
 
     // Cluster apex split is a no-op in search (central submunition continues)
-    void (weaponId === "CLUSTER" && prevVy < 0 && vy >= 0);
+    void (weaponId === "CLUSTER" && prevVy < 0 && motion.vy >= 0);
 
-    if (terrain.checkCollision(x, y)) {
+    if (terrain.checkCollision(motion.x, motion.y)) {
       if (isGrenade) {
-        const surfaceY = terrain.getHeightAt(x);
-        y = surfaceY - 1.2;
+        const surfaceY = terrain.getHeightAt(motion.x);
+        motion.y = surfaceY - 1.2;
         bounceCount++;
-        const bounce = grenadeBounceParams(terrain.getMaterialAt(x), () => 0.5);
+        const bounce = grenadeBounceParams(terrain.getMaterialAt(motion.x), () => 0.5);
 
-        const speed = Math.hypot(vx, vy);
+        const speed = Math.hypot(motion.vx, motion.vy);
         const shouldExplode =
           bounce.explodeOnContact ||
           bounceCount >= GRENADE_MAX_BOUNCES ||
           speed < 3.2 ||
-          Math.abs(vy) < 2.0;
+          Math.abs(motion.vy) < 2.0;
         if (shouldExplode) {
-          landX = x;
-          landY = y;
+          landX = motion.x;
+          landY = motion.y;
           complete = true;
           break;
         }
-        vy = -vy * bounce.restitution;
-        vx *= bounce.friction;
+        motion.vy = -motion.vy * bounce.restitution;
+        motion.vx *= bounce.friction;
       } else {
-        landX = x;
-        landY = y;
+        landX = motion.x;
+        landY = motion.y;
         hitEarly = true;
         complete = true;
         break;
       }
     }
-    if (x < -80 || x > terrain.width + 80 || y > terrain.height + 120) {
+    if (motion.x < -80 || motion.x > terrain.width + 80 || motion.y > terrain.height + 120) {
       complete = true;
       break;
     }
 
-    landX = x;
-    landY = y;
+    landX = motion.x;
+    landY = motion.y;
   }
 
   return { landX, landY, hitTerrainEarly: hitEarly, complete, steps };

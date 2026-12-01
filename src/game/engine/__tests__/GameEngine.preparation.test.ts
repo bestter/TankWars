@@ -19,6 +19,23 @@ describe("transactional local preparation", () => {
     expect(next).toHaveBeenCalledTimes(4);
   });
 
+  it("clears local weather and initialRoundMap on resetGame without players", () => {
+    vi.stubGlobal("window", { addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    const engine = new GameEngine(800, 480, { headless: true, windForce: 0 });
+    setRNG(createSeededRNG(18));
+    engine.setPlayers([makePlayer({ id: "p1", tank: makeTank("t1", 120, 300) }),
+      makePlayer({ id: "p2", tank: makeTank("t2", 620, 300) })]);
+    engine.randomizeWindForRound();
+    expect(engine.getWeather()).toBeDefined();
+    expect(engine.getInitialRoundMap()).not.toBeNull();
+
+    engine.resetGame();
+
+    expect(engine.getWeather()).toBeUndefined();
+    expect(engine.getInitialRoundMap()).toBeNull();
+    expect(engine.getWindForce()).toBe(0);
+  });
+
   it("stops combat without changing terrain, wind or roster, then resets each tank once after retry", () => {
     vi.stubGlobal("window", { addEventListener: vi.fn(), removeEventListener: vi.fn() });
     setRNG(createSeededRNG(18));

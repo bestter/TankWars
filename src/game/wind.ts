@@ -88,12 +88,16 @@ export function airSpeedAtY(weather: LocalWeather, y: number): number {
   return weather.baseSpeed + weather.gustSpeed * h * h;
 }
 
+const WEATHER_KEYS = new Set(["model", "baseSpeed", "gustSpeed", "referenceY"]);
+
 export function isLocalWeather(value: unknown, height: number): value is LocalWeather {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const { model, baseSpeed, gustSpeed, referenceY } = value as Record<string, unknown>;
-  return (model === "quadratic-v1" || model === "apex-gust-v1") &&
-    typeof baseSpeed === "number" && Math.abs(baseSpeed) <= MAX_BASE_WIND_SPEED &&
-    typeof gustSpeed === "number" && Math.abs(gustSpeed) <= MAX_GUST_SPEED &&
+  const record = value as Record<string, unknown>;
+  const { model, baseSpeed, gustSpeed, referenceY } = record;
+  return Object.keys(record).every((key) => WEATHER_KEYS.has(key)) &&
+    (model === "quadratic-v1" || model === "apex-gust-v1") &&
+    typeof baseSpeed === "number" && Number.isFinite(baseSpeed) && Math.abs(baseSpeed) <= MAX_BASE_WIND_SPEED &&
+    typeof gustSpeed === "number" && Number.isFinite(gustSpeed) && Math.abs(gustSpeed) <= MAX_GUST_SPEED &&
     (gustSpeed === 0 || (Math.abs(gustSpeed) >= 1 && (baseSpeed === 0 || Math.sign(baseSpeed) === Math.sign(gustSpeed)))) &&
-    typeof referenceY === "number" && referenceY >= 0 && referenceY <= height;
+    typeof referenceY === "number" && Number.isFinite(referenceY) && referenceY >= 0 && referenceY <= height;
 }
