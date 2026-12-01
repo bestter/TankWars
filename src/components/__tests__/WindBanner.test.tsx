@@ -1,4 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+// @vitest-environment jsdom
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
+import "@testing-library/jest-dom/vitest";
 import { WindBanner } from "../WindBanner";
 import { VGA_PALETTE } from "../../types/game";
 import * as windModule from "../../game/wind";
@@ -19,6 +22,7 @@ describe("WindBanner", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
   });
+  afterEach(cleanup);
 
   it("renders correctly with CALM wind (0)", () => {
     const result = WindBanner({ windForce: 0 });
@@ -31,28 +35,27 @@ describe("WindBanner", () => {
     expect(result.props.children[4].props.children).toBe("wind_no_drift");
   });
 
-  it("exposes a gust on its own in the group name and visible label", () => {
-    const result = WindBanner({ windForce: 0, weather: {
-      model: "quadratic-v1", baseSpeed: 0, gustSpeed: -73.25, referenceY: 400,
-    } });
-    expect(result.props["aria-label"]).toBe("wind_base_label wind_dir_calm 0. wind_gust_max wind_dir_west 73");
-    expect(result.props.children[4]).toBe(false);
-    const [label, gauge] = result.props.children[5].props.children;
-    expect(label.props.children).toBe("wind_gust_max wind_dir_west 73");
-    const rendered = gauge.type(gauge.props);
-    expect(rendered.props["aria-hidden"]).toBe("true");
-    expect(parseFloat(rendered.props.children.props.style.width)).toBeCloseTo(73.25 / 290 * 100);
-  });
+  it.each([
+    { baseSpeed: 0, gustSpeed: -73.25, baseLabel: "wind_dir_calm 0", gustLabel: "wind_dir_west 73", fills: [0, 73.25 / 290 * 100] },
+    { baseSpeed: 72.5, gustSpeed: 0, baseLabel: "wind_dir_east 73", gustLabel: "wind_dir_calm 0", fills: [50, 0] },
+    { baseSpeed: 0, gustSpeed: 0, baseLabel: "wind_dir_calm 0", gustLabel: "wind_dir_calm 0", fills: [0, 0] },
+    { baseSpeed: 72.5, gustSpeed: 290, baseLabel: "wind_dir_east 73", gustLabel: "wind_dir_east 290", fills: [50, 100] },
+  ])("shows both local readings with wind $baseSpeed and gust $gustSpeed", ({ baseSpeed, gustSpeed, baseLabel, gustLabel, fills }) => {
+    render(<WindBanner windForce={0} weather={{ model: "apex-gust-v1", baseSpeed, gustSpeed, referenceY: 400 }} />);
 
-  it("scales the compact bars independently for the base wind and gust", () => {
-    const { props } = WindBanner({ windForce: 0, weather: {
-      model: "quadratic-v1", baseSpeed: 72.5, gustSpeed: 290, referenceY: 400,
-    } });
-    const baseGauge = props.children[3].props.children[1];
-    const gustGauge = props.children[5].props.children[1];
-    expect(baseGauge.props.width).toBe(gustGauge.props.width);
-    expect(baseGauge.type(baseGauge.props).props.children.props.style.width).toBe("50%");
-    expect(gustGauge.type(gustGauge.props).props.children.props.style.width).toBe("100%");
+    const visibleGust = `wind_gust_max ${gustLabel}`;
+    const group = screen.getByRole("group", { name: `wind_base_label ${baseLabel}. ${visibleGust}` });
+    expect(screen.getByText(`${Math.round(Math.abs(baseSpeed))} px/s`)).toBeVisible();
+    expect(screen.getByText(visibleGust)).toBeVisible();
+    const gauges = group.querySelectorAll<HTMLElement>(".wind-banner-gauge");
+    expect(gauges).toHaveLength(2);
+    gauges.forEach((gauge, index) => {
+      expect(gauge).toBeVisible();
+      expect(gauge).toHaveAttribute("aria-hidden", "true");
+      expect(gauge.style.width).toBe("72px");
+      const fill = gauge.querySelector<HTMLElement>(".wind-banner-gauge-fill");
+      expect(parseFloat(fill?.style.width ?? "")).toBeCloseTo(fills[index]);
+    });
   });
 
   it("renders a mid-strength EAST bar from formatWindDisplay", () => {

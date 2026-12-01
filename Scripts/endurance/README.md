@@ -200,6 +200,8 @@ Documentation #362 : Codex — GPT-6.
 
 **Compatibilité / Compatibility.** Les scénarios v2 acceptent les deux modèles; `referenceY` doit égaler le plus grand Y de `heights`. Le modèle historique `quadratic-v1` conserve la vitesse d’air `baseSpeed + gustSpeed × h²`, avec l’altitude bornée et mesurée depuis la surface initiale. Les scénarios v1 gardent le vent en px/s². Les archives et bundles lisibles conservent leurs règles historiques. / Version 2 scenarios accept both weather models and require `referenceY` to match the largest Y in `heights`. Historical `quadratic-v1` uses `baseSpeed + gustSpeed × h²` with clamped altitude measured from the original surface. Version 1 scenario wind is in px/s². Supported archives and bundles retain their original physics.
 
+Les bundles v0.17.1 peuvent toujours être validés et leurs tirs extraits et rejoués avec le vent à accélération constante. / Version 0.17.1 bundles can still be validated, and their shots can be extracted and replayed with constant-acceleration wind.
+
 ### Tirs de référence avec bourrasque au sommet / Apex-gust reference shots
 
 Même banc que ci-dessous. Chaque cellule donne le déplacement horizontal signé en px et le temps de vol en secondes. / Same bench as below. Each cell shows signed horizontal displacement in px and flight time in seconds.
