@@ -76,7 +76,7 @@ function OnlineShopView(props: ShopViewProps) {
   );
 }
 
-function LocalShopView(props: ShopViewProps & { readonly freeAdvisor?: boolean }) {
+function LocalShopView(props: ShopViewProps) {
   const {
     freeAdvisor = false,
     shopPlayers,

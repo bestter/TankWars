@@ -665,4 +665,79 @@ describe("advisor delayed lifecycle and token billing", () => {
     expect(f.controller.lockFor("human2")).toBe("human1");
     expect(f.controller.lockFor("human1")).toBe("human2");
   });
+
+  it("refunds debited token and remains reusable when observe() or apply() throws", () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    // 1) observe() throws synchronously inside request() after debitToken
+    const f1 = fixture({ observing: true, initialTokens: { human1: 2, human2: 2 } });
+    f1.observe.mockImplementationOnce(() => {
+      throw new Error("OBSERVE_BOOM");
+    });
+    f1.controller.request();
+    expect(f1.tokens.get("human1")).toBe(2);
+    expect(f1.view).toMatchObject({ status: "error", tokens: 2 });
+    expect(f1.create).not.toHaveBeenCalled();
+
+    // Controller remains usable after failure
+    f1.controller.request();
+    expect(f1.tokens.get("human1")).toBe(1);
+    f1.reply();
+    expect(f1.view).toMatchObject({ status: "result", tokens: 1 });
+
+    // 2) apply() throws inside worker.onmessage -> terminates worker, refunds token, unlocks future requests
+    f1.apply.mockImplementationOnce(() => {
+      throw new Error("APPLY_BOOM");
+    });
+    f1.controller.request();
+    expect(f1.tokens.get("human1")).toBe(0);
+    f1.reply();
+    expect(f1.worker.terminate).toHaveBeenCalledOnce();
+    expect(f1.tokens.get("human1")).toBe(1);
+    expect(f1.view).toMatchObject({ status: "error", result: undefined, tokens: 1 });
+
+    f1.controller.request();
+    expect(f1.create).toHaveBeenCalledTimes(3);
+    f1.reply();
+    expect(f1.view).toMatchObject({ status: "result", tokens: 0 });
+    expect(errSpy).toHaveBeenCalled();
+  });
+
+  it("cancels and refunds instead of publishing stale error when worker.onerror fires after context change", () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const f = fixture({ initialTokens: { human1: 1, human2: 3 } });
+    f.controller.request();
+    expect(f.tokens.get("human1")).toBe(0);
+
+    // Turn changes before 100 ms refresh poll, then old worker emits onerror
+    f.snapshot!.state.currentPlayerIndex = 1;
+    f.snapshot!.state.turn = 2;
+    f.worker.onerror?.({ message: "late-fail" } as ErrorEvent);
+
+    expect(f.tokens.get("human1")).toBe(1);
+    expect(f.tokens.get("human2")).toBe(3);
+    expect(f.view).toMatchObject({ playerId: "human2", status: "idle", tokens: 3 });
+    expect(errSpy).not.toHaveBeenCalled();
+  });
+
+  it("clears residual tokens and tokensByPlayer when switching dynamically to freeAdvisor mode", () => {
+    const f = fixture({ initialTokens: { human1: 1, human2: 2 } });
+    f.controller.refresh();
+    expect(f.view).toMatchObject({
+      freeAdvisor: false,
+      tokens: 1,
+      tokensByPlayer: { human1: 1, human2: 2 },
+    });
+
+    f.setFreeAdvisor(true);
+    f.controller.request();
+    expect(f.view.freeAdvisor).toBe(true);
+    expect(f.view.tokens).toBeUndefined();
+    expect(f.view.tokensByPlayer).toBeUndefined();
+
+    f.reply();
+    expect(f.view).toMatchObject({ status: "result", freeAdvisor: true });
+    expect(f.view.tokens).toBeUndefined();
+    expect(f.view.tokensByPlayer).toBeUndefined();
+  });
 });

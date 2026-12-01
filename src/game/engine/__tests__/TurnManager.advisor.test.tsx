@@ -113,4 +113,12 @@ describe("atomic human advisor controls", () => {
     expect(f.players[1].tank).toMatchObject(before);
     f.manager.removeInputListeners();
   });
+
+  it("caps TankManager.getAdvisorTokens at ADVISOR_TOKEN_MAX_STOCK (99)", () => {
+    const f = fixture();
+    f.players[0].advisorTokens = 150;
+    expect(f.tanks.getAdvisorTokens("self")).toBe(99);
+    f.players[0].advisorTokens = -3;
+    expect(f.tanks.getAdvisorTokens("self")).toBe(0);
+  });
 });

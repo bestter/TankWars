@@ -14,6 +14,7 @@ import { MemoryStorage } from "../../game/endurance/__tests__/helpers";
 import { createLocalPlayers } from "../localPlayers";
 import { defaultConfig } from "../../game/endurance/config";
 import type { JournalEntry } from "../../game/endurance/journal";
+import { prepareRound } from "../../game/round/prepareRound";
 
 vi.mock("../../utils/analytics", () => ({ trackEvent: vi.fn() }));
 
@@ -583,5 +584,61 @@ describe("useGameSession free weapons mode (#355)", () => {
     );
     expect(bothFreeRef.current?.isFreeAdvisor).toBe(true);
     expect(bothFreeRef.current?.state.uiPlayers.every((p) => p.advisorTokens === undefined)).toBe(true);
+  });
+
+  it("strips pre-existing advisorTokens from input players in freeAdvisor and online modes", () => {
+    const preSeeded: Player[] = [
+      makePlayer({
+        id: "human-1",
+        name: "H1",
+        isHuman: true,
+        advisorTokens: 7,
+        tank: makeTank("tank-1", 120, 300),
+      }),
+      makePlayer({
+        id: "human-2",
+        name: "H2",
+        isHuman: true,
+        advisorTokens: 4,
+        tank: makeTank("tank-2", 620, 300),
+      }),
+    ];
+
+    const freeRef: { current: SessionApi | null } = { current: null };
+    const freeView = render(
+      <FreeWeaponsHarness
+        players={preSeeded}
+        freeWeapons={false}
+        freeAdvisor={true}
+        sessionRef={freeRef}
+      />,
+    );
+    expect(freeRef.current?.state.uiPlayers.every((p) => p.advisorTokens === undefined && !("advisorTokens" in p))).toBe(true);
+    freeView.unmount();
+
+    const prepared = prepareRound(preSeeded, 800, 480, 1, false, () => 0.5);
+    expect(prepared.ok).toBe(true);
+    if (!prepared.ok) return;
+
+    const initialOnlinePlayers = prepared.players;
+    const initialOnlineMap = prepared.map;
+    const onlineRef: { current: SessionApi | null } = { current: null };
+    function OnlineHarness() {
+      const session = useGameSession({
+        initialPlayers: initialOnlinePlayers,
+        gameMode: "online",
+        localPlayerId: "human-1",
+        roomId: "room-1",
+        initialMap: initialOnlineMap,
+        initialCurrentPlayerIndex: 0,
+      });
+      const { canvasRef } = session;
+      useEffect(() => {
+        onlineRef.current = session;
+      });
+      return <canvas ref={canvasRef} width={800} height={480} />;
+    }
+    render(<OnlineHarness />);
+    expect(onlineRef.current?.state.uiPlayers.every((p) => p.advisorTokens === undefined && !("advisorTokens" in p))).toBe(true);
   });
 });

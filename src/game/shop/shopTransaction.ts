@@ -33,6 +33,9 @@ export function isOnlineShopPurchaseTarget(target: LocalShopPurchaseTarget): tar
 }
 
 export function withInitialAdvisorTokens(players: readonly Player[], playerCount: number): Player[] {
+  if (!Number.isSafeInteger(playerCount) || playerCount < 0 || playerCount > ADVISOR_TOKEN_MAX_STOCK) {
+    throw new Error("INVALID_INITIAL_ADVISOR_TOKENS");
+  }
   return players.map((player) => (
     player.advisorTokens === undefined ? { ...player, advisorTokens: playerCount } : { ...player }
   ));

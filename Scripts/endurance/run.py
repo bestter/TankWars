@@ -249,7 +249,7 @@ class Driver:
         require(actual["maxBlocks"] is None and actual["maxDurationMs"] == self.args.duration_ms, "NATIVE_LIMITS_MISMATCH")
         require([p["aiProfile"] for p in actual["players"]] == config["profiles"], "ROSTER_MISMATCH")
         for key in ("roundsPerBlock", "archiveBudgetMiB", "freeWeapons", "freeAdvisor", "stopOnIncident", "limits"):
-            require(actual[key] == config[key], "CONFIGURATION_MISMATCH: " + key)
+            require(key in actual and actual[key] == config[key], "CONFIGURATION_MISMATCH: " + key)
         self.status.proof("configuration", [self.status.output / "initial.json"])
 
     async def stop(self, page, trigger):

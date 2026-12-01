@@ -136,7 +136,7 @@ export function MainMenuView({
               <label
                 className={`retro-checkbox-label${freeWeapons ? " retro-checkbox-label--disabled" : ""}`}
                 htmlFor={freeAdvisorId}
-                style={{ cursor: freeWeapons ? "not-allowed" : "pointer", color: freeWeapons ? "#AAAAAA" : "#FFFF55" }}
+                style={freeWeapons ? undefined : { cursor: "pointer", color: "#FFFF55" }}
               >
                 <input
                   id={freeAdvisorId}

@@ -1028,6 +1028,7 @@ progress.retro-spinner:indeterminate::-moz-progress-bar {
 
 .retro-checkbox-label--disabled {
   color: #aaaaaa;
+  cursor: not-allowed;
 }
 
 .retro-start-btn {

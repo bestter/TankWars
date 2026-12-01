@@ -9,10 +9,12 @@ import {
   applyShopTransaction,
   consumeWeaponForFire,
   normalizeInventoryAtShopOpen,
+  withInitialAdvisorTokens,
   type ShopVisitCounters,
 } from "../shopTransaction";
 import {
   decodeShopBuySellMessage,
+  isPlayers,
   isShopVisitCounters,
   readShopPurchaseTarget,
 } from "../../online/protocol";
@@ -200,6 +202,21 @@ describe("advisor token local shop transactions and online protocol isolation", 
       }),
     ).toMatchObject({ ok: false, rejection: { reason: "MALFORMED" } });
     expect(isShopVisitCounters({ "player-1": { [ADVISOR_TOKEN]: 1 } })).toBe(false);
+  });
+
+  it("validates playerCount in withInitialAdvisorTokens and advisorTokens in isPlayers", () => {
+    const p = createPlayer();
+    expect(withInitialAdvisorTokens([p], 3)[0].advisorTokens).toBe(3);
+    for (const invalidCount of [-1, 1.5, ADVISOR_TOKEN_MAX_STOCK + 1, Number.NaN]) {
+      expect(() => withInitialAdvisorTokens([p], invalidCount)).toThrow("INVALID_INITIAL_ADVISOR_TOKENS");
+    }
+
+    expect(isPlayers([p])).toBe(true);
+    expect(isPlayers([{ ...p, advisorTokens: 0 }])).toBe(true);
+    expect(isPlayers([{ ...p, advisorTokens: ADVISOR_TOKEN_MAX_STOCK }])).toBe(true);
+    for (const badTokens of [-1, ADVISOR_TOKEN_MAX_STOCK + 1, 1.5, "2", null]) {
+      expect(isPlayers([{ ...p, advisorTokens: badTokens }])).toBe(false);
+    }
   });
 });
 

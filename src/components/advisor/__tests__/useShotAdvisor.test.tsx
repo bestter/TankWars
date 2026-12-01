@@ -101,4 +101,41 @@ describe("advisor browser integration", () => {
     expect(f.worker.terminate).toHaveBeenCalledOnce(); expect(f.result.current.view.playerId).toBeUndefined();
     expect(f.engine.getTankManager().getAdvisorTokens("self")).toBe(2);
   });
+
+  it("synchronizes view immediately via microtask when freeAdvisor changes and derives lockFor/isDepletedFor from React view", async () => {
+    vi.useFakeTimers();
+    const engine = new GameEngine(800, 480);
+    engine.getTankManager().setPlayers([
+      makePlayer({ id: "self", isHuman: true, advisorTokens: 0, tank: makeTank("self", 100, 336) }),
+      makePlayer({ id: "other", isHuman: true, advisorTokens: 2, tank: makeTank("other", 400, 336) }),
+    ]);
+    const worker: AdvisorWorker = { onmessage: null, onerror: null, onmessageerror: null, postMessage: vi.fn(), terminate: vi.fn() };
+    vi.stubGlobal("Worker", vi.fn(() => worker));
+    const phaseRef = { current: "COMBAT" as GamePhase };
+    const engineRef = { current: engine };
+    const countRef = { current: 2 };
+
+    const { result, rerender } = renderHook(
+      ({ free }: { free: boolean }) => useShotAdvisor(engineRef, phaseRef, "local", countRef, free),
+      { initialProps: { free: false } },
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(result.current.view).toMatchObject({ playerId: "self", freeAdvisor: false, tokens: 0 });
+    expect(result.current.isDepletedFor("self")).toBe(true);
+    expect(result.current.isDepletedFor("other")).toBe(false);
+
+    // Rerendering with freeAdvisor=true synchronizes on microtask without waiting 100 ms
+    rerender({ free: true });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(result.current.view).toMatchObject({ playerId: "self", freeAdvisor: true });
+    expect(result.current.view.tokens).toBeUndefined();
+    expect(result.current.isDepletedFor("self")).toBe(false);
+
+    act(() => result.current.toggleLock("other"));
+    expect(result.current.lockFor("self")).toBe("other");
+  });
 });

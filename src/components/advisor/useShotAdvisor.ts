@@ -36,8 +36,13 @@ export function useShotAdvisor(engineRef: RefObject<GameEngine | null>, phaseRef
     }, () => new Worker(new URL("../../game/entities/ai/shotAdvisor.worker.ts", import.meta.url),
       { type: "module" }), setView);
     controllerRef.current = controller;
+    let active = true;
+    queueMicrotask(() => {
+      if (active) controller.refresh();
+    });
     const interval = window.setInterval(() => controller.refresh(), 100);
     return () => {
+      active = false;
       window.clearInterval(interval);
       controller.dispose();
       controllerRef.current = null;
@@ -48,7 +53,20 @@ export function useShotAdvisor(engineRef: RefObject<GameEngine | null>, phaseRef
   const toggleLock = useCallback((targetId: string) => controllerRef.current?.toggleLock(targetId), []);
   const releaseDeadTargets = useCallback((deadIds: readonly string[]) => controllerRef.current?.releaseDeadTargets(deadIds), []);
   const reset = useCallback(() => controllerRef.current?.reset(), []);
-  const lockFor = useCallback((playerId: string | undefined) => controllerRef.current?.lockFor(playerId), []);
-  const isDepletedFor = useCallback((playerId: string | undefined) => controllerRef.current?.isDepletedFor(playerId) ?? false, []);
+  const lockFor = useCallback(
+    (playerId: string | undefined) => (playerId ? view.locksByPlayer?.[playerId] : undefined),
+    [view.locksByPlayer],
+  );
+  const isDepletedFor = useCallback(
+    (playerId: string | undefined) => {
+      if (!playerId || (view.freeAdvisor ?? false)) return false;
+      if (view.playerId === playerId && view.status === "calculating") return false;
+      const tokens =
+        view.tokensByPlayer?.[playerId] ??
+        (view.playerId === playerId ? view.tokens : undefined);
+      return tokens !== undefined && tokens <= 0;
+    },
+    [view],
+  );
   return { view, request, setObjective, toggleLock, releaseDeadTargets, reset, lockFor, isDepletedFor };
 }

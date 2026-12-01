@@ -185,7 +185,9 @@ export class TankManager {
 
   public getAdvisorTokens(playerId: string): number {
     const raw = this.playersMap.get(playerId)?.advisorTokens;
-    return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0 ? raw : 0;
+    return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0
+      ? Math.min(ADVISOR_TOKEN_MAX_STOCK, raw)
+      : 0;
   }
 
   public debitAdvisorToken(playerId: string): boolean {

@@ -111,7 +111,13 @@ function seedMatchRoster(
     playerCount: InitialPlayerCount;
   },
 ): Player[] {
-  const cloned = rawPlayers.map((player) => ({ ...player }));
+  const cloned = rawPlayers.map((player) => {
+    const copy = { ...player };
+    if (opts.gameMode !== "local" || opts.isFreeAdvisor) {
+      delete copy.advisorTokens;
+    }
+    return copy;
+  });
   const endowed =
     opts.gameMode === "local" && !opts.isFreeAdvisor
       ? withInitialAdvisorTokens(cloned, opts.playerCount)

@@ -671,6 +671,31 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "CONFIGURATION_MISMATCH: freeAdvisor"):
             await driver_mismatch.configure(page_mismatch)
 
+        # Fails with ValueError (not KeyError) if freeAdvisor is omitted from initial.json
+        async def missing_fa_summary(_page, filename):
+            payload = {
+                "id": "sess-1",
+                "build": "build-id",
+                "config": {
+                    "maxBlocks": None,
+                    "maxDurationMs": 1000,
+                    "players": [{"aiProfile": "v1-random"}, {"aiProfile": "v2-heuristic"}],
+                    "roundsPerBlock": 2,
+                    "archiveBudgetMiB": 128,
+                    "freeWeapons": False,
+                    "stopOnIncident": False,
+                    "limits": {"turns": 100, "roundMs": 60000, "actionMs": 5000, "transitionMs": 3000},
+                },
+            }
+            target = driver_mismatch.status.output / filename
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps(payload), encoding="utf-8")
+            return payload
+
+        driver_mismatch.summary = missing_fa_summary
+        with self.assertRaisesRegex(ValueError, "CONFIGURATION_MISMATCH: freeAdvisor"):
+            await driver_mismatch.configure(FakePage(FakeLocator(), FakeLocator(checked=False, disabled=False), FakeLocator()))
+
         # Fails closed if freeWeapons is True and advisor checkbox is not locked
         cfg_fail = self.root / "fail-lock.json"
         cfg_fail.write_text(json.dumps({

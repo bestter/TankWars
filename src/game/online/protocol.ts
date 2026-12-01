@@ -12,6 +12,7 @@ import {
 import type { Player } from "../../types/player";
 import { ALL_WEAPON_IDS, type WeaponId } from "../../types/weapon";
 import {
+  ADVISOR_TOKEN_MAX_STOCK,
   REINFORCED_SHIELD,
   type FireInventoryDenial,
   type ShopDenial,
@@ -543,6 +544,8 @@ export function isPlayers(value: unknown, earnings = false): value is Player[] {
           Number.isFinite(tank.maxShield) &&
           tank.maxShield >= 0 && (earnings || (tank.shield >= 0 && tank.shield <= reinforcedShieldCapacity(tank.maxShield))) &&
           (entry.reinforcedShieldPending === undefined || entry.reinforcedShieldPending === true) &&
+          (entry.advisorTokens === undefined ||
+            (isSafeNonNegativeInteger(entry.advisorTokens) && entry.advisorTokens <= ADVISOR_TOKEN_MAX_STOCK)) &&
           typeof tank.isDead === "boolean" &&
           typeof tank.color === "string" &&
           Object.values(VGA_PALETTE).some((color) => color === tank.color) &&
