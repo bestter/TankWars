@@ -36,9 +36,15 @@ export function withInitialAdvisorTokens(players: readonly Player[], playerCount
   if (!Number.isSafeInteger(playerCount) || playerCount < 0 || playerCount > ADVISOR_TOKEN_MAX_STOCK) {
     throw new Error("INVALID_INITIAL_ADVISOR_TOKENS");
   }
-  return players.map((player) => (
-    player.advisorTokens === undefined ? { ...player, advisorTokens: playerCount } : { ...player }
-  ));
+  return players.map((player) => {
+    if (player.advisorTokens === undefined) {
+      return { ...player, advisorTokens: playerCount };
+    }
+    if (!Number.isSafeInteger(player.advisorTokens) || player.advisorTokens < 0 || player.advisorTokens > ADVISOR_TOKEN_MAX_STOCK) {
+      throw new Error("INVALID_INITIAL_ADVISOR_TOKENS");
+    }
+    return { ...player };
+  });
 }
 
 export type ShopBuyDenial =

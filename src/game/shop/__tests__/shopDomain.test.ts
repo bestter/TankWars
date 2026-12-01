@@ -16,6 +16,7 @@ import {
   decodeShopBuySellMessage,
   isPlayers,
   isShopVisitCounters,
+  isStrictOnlineMessage,
   readShopPurchaseTarget,
 } from "../../online/protocol";
 
@@ -204,11 +205,15 @@ describe("advisor token local shop transactions and online protocol isolation", 
     expect(isShopVisitCounters({ "player-1": { [ADVISOR_TOKEN]: 1 } })).toBe(false);
   });
 
-  it("validates playerCount in withInitialAdvisorTokens and advisorTokens in isPlayers", () => {
+  it("validates playerCount and pre-existing advisorTokens in withInitialAdvisorTokens and isolates advisorTokens from online wire messages", () => {
     const p = createPlayer();
     expect(withInitialAdvisorTokens([p], 3)[0].advisorTokens).toBe(3);
+    expect(withInitialAdvisorTokens([{ ...p, advisorTokens: 7 }], 3)[0].advisorTokens).toBe(7);
     for (const invalidCount of [-1, 1.5, ADVISOR_TOKEN_MAX_STOCK + 1, Number.NaN]) {
       expect(() => withInitialAdvisorTokens([p], invalidCount)).toThrow("INVALID_INITIAL_ADVISOR_TOKENS");
+    }
+    for (const badExisting of [-1, 1.5, ADVISOR_TOKEN_MAX_STOCK + 1, Number.NaN]) {
+      expect(() => withInitialAdvisorTokens([{ ...p, advisorTokens: badExisting }], 2)).toThrow("INVALID_INITIAL_ADVISOR_TOKENS");
     }
 
     expect(isPlayers([p])).toBe(true);
@@ -217,6 +222,38 @@ describe("advisor token local shop transactions and online protocol isolation", 
     for (const badTokens of [-1, ADVISOR_TOKEN_MAX_STOCK + 1, 1.5, "2", null]) {
       expect(isPlayers([{ ...p, advisorTokens: badTokens }])).toBe(false);
     }
+
+    // Strict online wire messages reject advisorTokens even when in 0..99 range
+    const playerWithTokens = createPlayer({ advisorTokens: 2 });
+    const player2 = createPlayer({ id: "player-2", tank: { ...p.tank, id: "tank-2" } });
+    expect(isPlayers([playerWithTokens, player2], false, false)).toBe(false);
+    expect(
+      isStrictOnlineMessage({
+        type: "STATE_UPDATE",
+        currentPlayerIndex: 0,
+        roundEnded: false,
+        players: [playerWithTokens, player2],
+      }),
+    ).toBe(false);
+    expect(
+      isStrictOnlineMessage({
+        type: "SHOP_STATE",
+        shopEpoch: 1,
+        roundNumber: 1,
+        readySlots: [],
+        players: [playerWithTokens, player2],
+        purchasesByPlayerId: {},
+        aiShopApplied: false,
+      }),
+    ).toBe(false);
+    expect(
+      isStrictOnlineMessage({
+        type: "STATE_UPDATE",
+        currentPlayerIndex: 0,
+        roundEnded: false,
+        players: [p, player2],
+      }),
+    ).toBe(true);
   });
 });
 

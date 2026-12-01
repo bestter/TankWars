@@ -359,10 +359,16 @@ export class AdvisorController {
 
       const worker = this.createWorker();
       this.worker = worker;
-      const fail = (error: unknown) => {
+      const fail = (error: unknown, skipRefresh = false) => {
         if (this.worker !== worker) return;
-        this.refresh();
-        if (this.worker !== worker || this.key !== key || this.view.objective !== objective || this.lockEpoch !== lockEpoch) return;
+        if (!skipRefresh) {
+          try {
+            this.refresh();
+          } catch (refreshError) {
+            console.error("[Shot advisor] Refresh failed during error handling", { error: refreshError, playerId });
+          }
+          if (this.worker !== worker || this.key !== key || this.view.objective !== objective || this.lockEpoch !== lockEpoch) return;
+        }
         console.error("[Shot advisor] Worker failed", { error, playerId });
         this.settlePendingRefund(pending);
         this.terminal("error");
@@ -370,7 +376,7 @@ export class AdvisorController {
         this.view = { ...this.view, status: "error", result: undefined, ...this.tokenMeta(playerId, players) };
         this.publish(this.view);
       };
-      worker.onerror = fail;
+      worker.onerror = (error) => fail(error);
       worker.onmessageerror = () => fail("MESSAGE_ERROR");
       worker.onmessage = (event) => {
         if (this.worker !== worker) return;
@@ -379,10 +385,10 @@ export class AdvisorController {
           if (this.worker !== worker || this.key !== key || this.view.objective !== objective || this.lockEpoch !== lockEpoch) return;
           const data = event.data;
           if (typeof data !== "object" || data === null || !("advice" in data)) {
-            fail("INVALID_RESULT"); return;
+            fail("INVALID_RESULT", true); return;
           }
           if (data.advice !== null && (!isAdvisorResult(data.advice) || data.advice.objective !== objective ||
-            (objective === "SURVIE" && data.advice.shooterDestroyed))) { fail("INVALID_ADVICE"); return; }
+            (objective === "SURVIE" && data.advice.shooterDestroyed))) { fail("INVALID_ADVICE", true); return; }
           const decision = "decision" in data ? data.decision : undefined;
           const summary = { planner: "decisionSummary" in data ? data.decisionSummary : undefined, advice: data.advice };
           if (data.advice === null) {
@@ -409,7 +415,7 @@ export class AdvisorController {
           this.view = { ...this.view, status: "result", result: data.advice, ...this.tokenMeta(playerId, players) };
           this.publish(this.view);
         } catch (error) {
-          fail(error);
+          fail(error, true);
         }
       };
       worker.postMessage({ snapshot, objective, requestId, ...(lockedTargetId ? { lockedTargetId } : {}), ...(this.host.observing?.() ? { observe: true } : {}) });

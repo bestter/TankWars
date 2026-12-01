@@ -814,4 +814,76 @@ describe("advisor delayed lifecycle and token billing", () => {
     expect(f.view.tokens).toBeUndefined();
     expect(f.view.tokensByPlayer).toBeUndefined();
   });
+
+  it("terminates worker, refunds once, publishes error, and stays reusable when capture() throws inside worker.onmessage", () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    let tokens = 2;
+    let shouldThrowOnCapture = false;
+    const terrain = flatTerrain(800, 480);
+    const snapshot: AdvisorSnapshot = {
+      state: {
+        phase: "COMBAT",
+        players: [
+          makePlayer({ id: "human1", isHuman: true, advisorTokens: 2, tank: makeTank("human1", 100, 336) }),
+          makePlayer({ id: "human2", isHuman: true, advisorTokens: 2, tank: makeTank("human2", 400, 336) }),
+        ],
+        currentPlayerIndex: 0,
+        turn: 1,
+        roundNumber: 1,
+        windForce: 0,
+        gravity: 260,
+        localShotContext: { playerCountAtMatchStart: 2, isFirstShotOfRound: true },
+      },
+      width: 800,
+      height: 480,
+      heights: [...terrain.getHeightmap()],
+      materials: [...terrain.getMaterials()],
+    };
+    const workers: AdvisorWorker[] = [];
+    let view: AdvisorView = { objective: "OPTIMISER_PROFIT", status: "idle" };
+    const controller = new AdvisorController(
+      {
+        capture: () => {
+          if (shouldThrowOnCapture) throw new Error("CAPTURE_BOOM");
+          return snapshot;
+        },
+        apply: vi.fn(() => true),
+        isFreeAdvisor: () => false,
+        getTokens: () => tokens,
+        debitToken: () => {
+          if (tokens < 1) return false;
+          tokens -= 1;
+          return true;
+        },
+        refundToken: () => {
+          tokens += 1;
+        },
+      },
+      () => {
+        const w: AdvisorWorker = { onmessage: null, onerror: null, onmessageerror: null, postMessage: vi.fn(), terminate: vi.fn() };
+        workers.push(w);
+        return w;
+      },
+      (next) => {
+        view = next;
+      },
+    );
+
+    controller.request();
+    expect(tokens).toBe(1);
+    shouldThrowOnCapture = true;
+    workers[0].onmessage?.({ data: { advice: null } } as MessageEvent<unknown>);
+
+    expect(workers[0].terminate).toHaveBeenCalledOnce();
+    expect(tokens).toBe(2);
+    expect(view).toMatchObject({ status: "error", result: undefined, tokens: 2 });
+    expect(errSpy).toHaveBeenCalled();
+
+    // Controller remains unlocked and accepts a subsequent request
+    shouldThrowOnCapture = false;
+    controller.request();
+    expect(workers).toHaveLength(2);
+    expect(tokens).toBe(1);
+    expect(view).toMatchObject({ status: "calculating", tokens: 1 });
+  });
 });
