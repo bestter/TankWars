@@ -73,6 +73,17 @@ describe("WindBanner", () => {
     expect(parseFloat(innerBar.props.style.width)).toBeCloseTo(25 / 52 * 100);
   });
 
+  it("updates the accessible gust reading and gauge before the next aim", () => {
+    const weather = { model: "apex-gust-v2" as const, baseSpeed: 145, gustSpeed: -362.5, referenceY: 400 };
+    const { rerender } = render(<WindBanner windForce={0} weather={weather} />);
+    const gustFill = () => document.querySelector<HTMLElement>(".wind-banner-gust .wind-banner-gauge-fill")?.style.width;
+    expect(screen.getByRole("group", { name: /wind_dir_east 145.*wind_dir_west 363/ })).toBeVisible();
+    expect(gustFill()).toBe("50%");
+    rerender(<WindBanner windForce={0} weather={{ ...weather, gustSpeed: 0 }} />);
+    expect(screen.getByRole("group", { name: /wind_dir_east 145.*wind_dir_calm 0/ })).toBeVisible();
+    expect(gustFill()).toBe("0%");
+  });
+
   it("caps extremely large values to bar width 120", () => {
     const result = WindBanner({ windForce: 1000 });
     const gauge = result.props.children[3].props.children[1];

@@ -46,18 +46,25 @@ function complete(suicide = false): Extract<physical.PhysicalResolution, { compl
 }
 afterEach(() => vi.restoreAllMocks());
 
-it("observes every examined advisor proposal with DEV false without changing advice or consuming live RNG", () => {
+it.each([
+  { model: "quadratic-v1", baseSpeed: 0, gustSpeed: 145, referenceY: 336 },
+  { model: "apex-gust-v2", baseSpeed: 70, gustSpeed: -350, referenceY: 336 },
+  { model: "apex-gust-v2", baseSpeed: 70, gustSpeed: 0, referenceY: 336 },
+] as const)("observes advisor proposals with gust $gustSpeed without changing advice or consuming live RNG", (weather) => {
   vi.stubEnv("DEV", false);
   try {
     const f = advisorFixture();
-    f.state.weather = { model: "quadratic-v1", baseSpeed: 0, gustSpeed: 145, referenceY: 336 };
+    f.state.weather = weather;
     const snapshot = structuredClone(f.snapshot);
     vi.spyOn(random, "secureRandom").mockImplementation(() => { throw new Error("LIVE_RNG_USED"); });
+    const evaluate = vi.spyOn(evaluator, "evaluateExpertShot");
     const plain = calculateShotAdvice(f.snapshot, "OPTIMISER_PROFIT");
     let trace: import("../expertPlanner").ExpertDecisionTrace | undefined;
     const observed = calculateShotAdvice(f.snapshot, "OPTIMISER_PROFIT", value => { trace = value; });
     expect(observed).toEqual(plain);
     expect(f.snapshot).toEqual(snapshot);
+    expect(evaluate.mock.calls.length).toBeGreaterThan(0);
+    for (const [state] of evaluate.mock.calls) expect(state.weather).toEqual(weather);
     expect(trace?.exploration?.proposals.length).toBeGreaterThan(0);
     expect(trace?.exploration?.proposals.some(p => p.rawCommand !== null && p.searchComplete !== null)).toBe(true);
   } finally { vi.unstubAllEnvs(); }

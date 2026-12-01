@@ -3,6 +3,21 @@ import { GameEngine } from "../GameEngine";
 import * as preparation from "../../round/prepareRound";
 import { makePlayer, makeTank } from "../../__tests__/helpers";
 import { setRNG, createSeededRNG, resetRNG } from "../../../utils/random";
+import type { AIEngine } from "../../entities/ai/AIEngine";
+import * as wind from "../../wind";
+
+function fourPlayers() {
+  return Array.from({ length: 4 }, (_, index) => makePlayer({
+    id: `p${index + 1}`,
+    tank: makeTank(`t${index + 1}`, 120 + index * 180, 300),
+  }));
+}
+
+function prepareWeatherEngine() {
+  vi.stubGlobal("window", { addEventListener: vi.fn(), removeEventListener: vi.fn() });
+  setRNG(createSeededRNG(18));
+  return new GameEngine(800, 480, { headless: true });
+}
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetRNG(); });
 
@@ -15,8 +30,89 @@ describe("transactional local preparation", () => {
 
     engine.randomizeWindForRound();
 
-    expect(engine.getWeather()).toMatchObject({ model: "apex-gust-v1", referenceY: 480 });
+    expect(engine.getWeather()).toMatchObject({ model: "apex-gust-v2", referenceY: 480 });
     expect(next).toHaveBeenCalledTimes(4);
+  });
+
+  it("publishes the same weather to the HUD, advisor and AI throughout each full cycle", () => {
+    const engine = prepareWeatherEngine();
+    const rollFirst = vi.spyOn(wind, "rollLocalWeather").mockImplementation((referenceY) =>
+      ({ model: "apex-gust-v2", baseSpeed: 50, gustSpeed: -75, referenceY }));
+    const executeTurn = vi.fn<AIEngine["executeTurn"]>(() => new Promise(() => {}));
+    engine.setAIEngine({ executeTurn });
+    const turns = engine.getTurnManager();
+    const hud = vi.fn();
+    engine.onWindChange = hud;
+    const players = fourPlayers();
+    players[1].isHuman = false;
+    engine.resetGame(players);
+    const first = engine.getWeather()!;
+    const second = { ...first, gustSpeed: 0 };
+    const next = vi.fn(() => 0.5);
+    setRNG({ next });
+
+    for (let index = 0; index < 8; index++) {
+      const expected = index < 4 ? first : second;
+      expect(turns.getCurrentPlayer()?.id).toBe(players[index % 4].id);
+      expect(engine.captureDiagnosticState().state.weather).toEqual(expected);
+      if (index % 4 === 1) {
+        expect(executeTurn.mock.lastCall?.[1].weather).toEqual(expected);
+      } else {
+        expect(turns.captureAdvisorState()?.weather).toEqual(expected);
+      }
+      expect(next).toHaveBeenCalledTimes(index < 4 ? 0 : 1);
+      if (index < 7) turns.nextTurn();
+    }
+    expect(rollFirst).toHaveBeenCalledOnce();
+    expect(executeTurn).toHaveBeenCalledTimes(2);
+    expect(hud.mock.calls).toEqual([[0, first], [0, second]]);
+    expect(engine.getInitialRoundMap()?.weather).toEqual(first);
+    engine.stop();
+  });
+
+  it("waits for Zeus to finish, skips eliminated passages and draws nothing at round end", () => {
+    const engine = prepareWeatherEngine();
+    const turns = engine.getTurnManager();
+    engine.setPlayers(fourPlayers());
+    const first = engine.getWeather();
+    const next = vi.fn(() => 0.5);
+    setRNG({ next });
+    turns.nextTurn(); // p2
+    turns.nextTurn(); // p3
+    turns.onSpecialTurn = player => player.id === "p1";
+    expect(turns.beginTurnAt("p1")).toBe(true); // Zeus interrupts before p4
+    expect(engine.getWeather()).toBe(first);
+    expect(next).not.toHaveBeenCalled();
+    expect(engine.getTankManager().applyZeusStrike("p1", "p4")).toBe(true);
+    turns.completeSpecialTurn(false);
+    expect(turns.getCurrentPlayer()?.id).toBe("p2");
+    expect(next).toHaveBeenCalledOnce();
+    expect(engine.getTankManager().applyZeusStrike("p1", "p3")).toBe(true);
+    turns.completeSpecialTurn(true);
+    expect(next).toHaveBeenCalledOnce();
+    engine.stop();
+  });
+
+  it("repeats generated weather from a seed across cycles and a new round", () => {
+    const run = () => {
+      const engine = prepareWeatherEngine();
+      const weather = [];
+      for (let round = 1; round <= 2; round++) {
+        if (round === 1) engine.setPlayers(fourPlayers());
+        else expect(engine.startNextRound(undefined, undefined, round)).toBe(true);
+        weather.push(engine.getWeather());
+        for (let passage = 0; passage < 4; passage++) engine.getTurnManager().nextTurn();
+        const next = engine.getWeather();
+        expect(next).not.toBe(weather.at(-1));
+        expect(next).toMatchObject({
+          baseSpeed: weather.at(-1)?.baseSpeed, referenceY: weather.at(-1)?.referenceY,
+        });
+        weather.push(next);
+      }
+      engine.stop();
+      return weather;
+    };
+    expect(run()).toEqual(run());
   });
 
   it("clears local weather and initialRoundMap on resetGame without players", () => {

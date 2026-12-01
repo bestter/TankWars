@@ -192,7 +192,17 @@ Le test physique de la fixture reconstruite mesure MISSILE **149.5° / 57** → 
 Documentation #362 : Codex — GPT-6.
 
 
-## Météo locale et calibration / Local weather and calibration (#470, v0.17.2)
+## Bourrasque par cycle / Gusts per cycle (#473, v0.17.4)
+
+**FR.** L’endurance générée utilise `apex-gust-v2`. Le vent de base et le Y de référence du terrain initial sont tirés ou établis à la préparation de la manche. Le premier cycle reçoit sa bourrasque à cette même étape. La météo est renouvelée après un passage de chaque tank encore admissible, avant la prochaine visée. Une élimination retire le tank du cycle et un réancrage de Zeus laisse la météo courante en place jusqu’à la fin de son action. Les scénarios importés gardent leur météo imposée toute la manche. Le journal de début de manche conserve la météo initiale et les captures de tir conservent la météo active au moment du tir.
+
+**EN.** Generated endurance uses `apex-gust-v2`. Base wind and the initial terrain reference Y are established at round preparation, along with the first cycle's gust. Weather rolls again after every eligible tank has taken a turn and before the next aim. An eliminated tank drops out of the cycle, and a Zeus re-anchor keeps the current weather through the special action. Imported scenarios keep their prescribed weather for the full round. The round-start journal stores the initial weather, and shot captures store the weather active when they fired.
+
+**FR.** Une bourrasque survient une fois sur deux et sa direction est tirée indépendamment. Sa vitesse absolue est la plus grande des quatre moyennes glissantes de trois valeurs parmi six échantillons uniformes. Les bornes sont de 5 à 25 px/s au calme. Pour un vent de base absolu `B` entre 0 et 10, elles vont de 5 à `min(25, 5 × B)`, avec un maximum d’au moins 5. Dès 10 px/s, elles vont de `0,5 × B` à `5 × B`. La force par px/s, la montée minimale et la durée de la poussée au sommet restent celles de la calibration ci-dessous.
+
+**EN.** A gust has a 50% chance of occurring and its direction is drawn independently. Its absolute speed is the greatest of four moving three-sample averages across six uniform samples. The interval is 5 to 25 px/s in calm air. For absolute base wind `B` between 0 and 10, it runs from 5 to `min(25, 5 × B)`, with a maximum of at least 5. At 10 px/s and above, the interval runs from `0.5 × B` to `5 × B`. The calibration below still defines the push per px/s, the minimum climb and the apex pulse duration.
+
+## Calibration historique / Historical calibration (#470, v0.17.2)
 
 **FR.** Les nouvelles cartes générées enregistrent `weather.model = "apex-gust-v1"`, `baseSpeed` et `gustSpeed` signés en px/s et `referenceY` en px. Le journal de début de manche et les captures de tir transportent ces valeurs. Le vent de base agit par traînée quadratique. Au premier sommet, après une montée d’au moins 30 px, la bourrasque ajoute une poussée latérale graduelle qui dure 0,5 s. Elle donne jusqu’à 100 px/s avant traînée, proportionnellement à `gustSpeed / 290`. La traînée visuelle suit les 180 dernières millisecondes du vol. Elle devient jaune, plus épaisse et plus opaque pendant la poussée. Le rejeu reconstruit la poussée à partir de la météo et du pas de physique, et les instantanés en vol conservent la progression de l’impulsion.
 

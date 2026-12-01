@@ -192,6 +192,8 @@ export class TurnManager {
   // Callbacks pour le HUD React
   public onHudUpdate?: (info: CurrentTurnInfo) => void;
   public onTurnChange?: (player: Player, round: number) => void;
+  private onNextCycle?: () => void;
+  private readonly completedCyclePassages = new Set<string>();
 
   /** When true, nextTurn / AI turns are suppressed (match ended). Wired from GameEngine.gameOver. */
   private isMatchEnded: () => boolean = () => false;
@@ -989,6 +991,7 @@ export class TurnManager {
     if (this.interRoundPaused || this.specialTurnLocked || this.catchUpLocked) return;
     if (this.isMatchEnded()) return;
     if (this.isAwaitingEarningsRelease) return;
+    if (this.onNextCycle && this.hasActiveProjectiles()) return;
 
     this.clearAwaitingStabilization();
     this.clearAwaitingServerTurnAfterShot();
@@ -997,6 +1000,7 @@ export class TurnManager {
 
     const players = this.tankManager.getPlayers();
     if (players.length === 0) return;
+    this.completeCyclePassage();
 
     let attempts = 0;
     const maxAttempts = players.length * 2;
@@ -1044,6 +1048,9 @@ export class TurnManager {
     );
     if (index < 0) return false;
 
+    // Zeus interrupts the rotation. Count the settled passage and defer the
+    // next cycle check until the special action has finished.
+    this.recordCyclePassage();
     this.invalidatePendingAITurn();
     this.clearAwaitingServerTurnAfterShot();
     this.firingShotPlayerIndex = null;
@@ -1359,8 +1366,10 @@ export class TurnManager {
   }
 
   /** Démarre le premier tour (appelé après setPlayers) */
-  public startFirstTurn(): void {
+  public startFirstTurn(onNextCycle?: () => void): void {
     console.log('[TurnManager] startFirstTurn: entering');
+    this.onNextCycle = onNextCycle;
+    this.completedCyclePassages.clear();
     this.currentPlayerIndex = 0;
     this.turnNumber = 1;
     this.settlingShotWasLocal = false;
@@ -1410,6 +1419,8 @@ export class TurnManager {
 
   /** Réinitialise complètement le gestionnaire de tours */
   public reset(): void {
+    this.onNextCycle = undefined;
+    this.completedCyclePassages.clear();
     this.specialTurnLocked = false;
     this.catchUpLocked = false;
     this.clearPhysicsSettlementTimeout();
@@ -1434,6 +1445,20 @@ export class TurnManager {
 
     // Invalidate any pending async AI activity
     this.invalidatePendingAITurn();
+  }
+
+  private recordCyclePassage(): void {
+    const player = this.getCurrentPlayer();
+    if (this.onNextCycle && player) this.completedCyclePassages.add(player.id);
+  }
+
+  private completeCyclePassage(): void {
+    if (!this.onNextCycle) return;
+    this.recordCyclePassage();
+    const alive = this.tankManager.getAlivePlayers();
+    if (alive.length < 2 || !alive.every(player => this.completedCyclePassages.has(player.id))) return;
+    this.completedCyclePassages.clear();
+    this.onNextCycle();
   }
 
   /**

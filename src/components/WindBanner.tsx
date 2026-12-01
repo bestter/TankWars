@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { formatWindDisplay, MAX_BASE_WIND_SPEED, MAX_GUST_SPEED, WIND_ACCEL_MAX, type LocalWeather } from "../game/wind";
+import { formatWindDisplay, LEGACY_MAX_GUST_SPEED, MAX_BASE_WIND_SPEED, MAX_GUST_SPEED, WIND_ACCEL_MAX, type LocalWeather } from "../game/wind";
 import { VGA_PALETTE } from "../types/game";
 import { getWindDirectionKey } from "./windI18n";
 
@@ -7,6 +7,12 @@ export interface WindBannerProps {
   windForce: number;
   weather?: LocalWeather;
 }
+
+const GUST_GAUGE_MAX: Record<LocalWeather["model"], number> = {
+  "quadratic-v1": LEGACY_MAX_GUST_SPEED,
+  "apex-gust-v1": LEGACY_MAX_GUST_SPEED,
+  "apex-gust-v2": MAX_GUST_SPEED,
+};
 
 function getGaugeColor(fill: number) {
   if (fill > 36 / WIND_ACCEL_MAX) return VGA_PALETTE.RED;
@@ -68,7 +74,11 @@ export function WindBanner({ windForce, weather }: WindBannerProps) {
       {weather && (
         <span className="wind-banner-gust">
           <span style={{ color: VGA_PALETTE.YELLOW }}>{gustLabel}</span>
-          <WindGauge strength={gust.direction === "CALM" ? 0 : gustSpeed} max={MAX_GUST_SPEED} width={72} />
+          <WindGauge
+            strength={gust.direction === "CALM" ? 0 : gustSpeed}
+            max={GUST_GAUGE_MAX[weather.model]}
+            width={72}
+          />
         </span>
       )}
     </div>

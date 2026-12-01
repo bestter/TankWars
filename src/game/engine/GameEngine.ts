@@ -40,7 +40,7 @@ import type { Vector2, FireCommand, RoundResult, GamePhase } from "../../types/g
 import type { RoundEndPayload } from "../../types/round";
 import type { AIEngine } from "../entities/ai/AIEngine";
 import i18n from "../../i18n";
-import { rollLocalWeather, rollRoundWind, type LocalWeather } from "../wind";
+import { rollCycleWeather, rollLocalWeather, rollRoundWind, type LocalWeather } from "../wind";
 import {
   calculateShotRewards,
   type CombatDamageEvent,
@@ -214,7 +214,7 @@ export class GameEngine {
   public onProjectileHit?: (event: HitEvent) => void;
   public combatObserver?: CombatObserver;
   public onAllProjectilesSettled?: () => void;
-  /** Fired when a new combat round rolls wind (React HUD). */
+  /** Fired when the active weather changes (React HUD). */
   public onWindChange?: (force: number, weather?: LocalWeather) => void;
   public onPhysicsStep?: (projectiles: ReadonlyArray<import("./PhysicsEngine").Projectile>) => void;
 
@@ -421,18 +421,27 @@ export class GameEngine {
 
   /** Initialise les joueurs et place leurs tanks sur le terrain */
   public setPlayers(players: Player[], map?: RoundMap): void {
-    const prepared = this.prepareCombatRound(players, 1, map);
+    this.startPreparedMatch(this.prepareCombatRound(players, map?.roundNumber ?? 1, map), map === undefined);
+  }
+
+  private startPreparedMatch(prepared: Extract<PreparedRound, { ok: true }>, generated: boolean): void {
     this.applyPreparedRound(prepared);
     this.roundCombatActive = true;
     this.gameOver = false;
     this.winner = null;
     this.clearFlightAlertTracking();
     this.audio.resetSlideThrottle();
-    this.turnManager.setEnvironment(this.windForce, this.config.gravity, this.weather);
-    this.turnManager.setRoundNumber(map?.roundNumber ?? 1);
+    this.startRoundTurns(prepared.map.roundNumber, generated);
+  }
 
-    // Initialise le système de tours
-    this.turnManager.startFirstTurn();
+  private startRoundTurns(roundNumber: number, generated: boolean): void {
+    this.turnManager.setRoundNumber(roundNumber);
+    // The prepared map already holds the first cycle's weather.
+    this.turnManager.startFirstTurn(generated && this.weather?.model === "apex-gust-v2" ? () => {
+      if (this.roundCombatActive && this.weather?.model === "apex-gust-v2") {
+        this.setWindForce(0, rollCycleWeather(this.weather));
+      }
+    } : undefined);
     this.turnManager.setupInputListeners();
   }
 
@@ -451,8 +460,8 @@ export class GameEngine {
   public setWindForce(force: number, weather?: LocalWeather): void {
     this.windForce = force;
     this.weather = this.localMatch && weather ? { ...weather } : undefined;
-    this.onWindChange?.(this.windForce, this.weather);
     this.turnManager.setEnvironment(this.windForce, this.config.gravity, this.weather);
+    this.onWindChange?.(this.windForce, this.weather);
   }
 
   /** New random wind for a combat round; notifies React via onWindChange. */
@@ -1042,13 +1051,8 @@ export class GameEngine {
 
     this.applyPreparedRound(prepared);
     this.audio.resetSlideThrottle();
-    this.turnManager.setEnvironment(this.windForce, this.config.gravity, this.weather);
-
-    // Prepare turn system for the next round (keeps overall round counter semantics via TurnManager)
     this.turnManager.reset(); // this sets internal round=1; caller in React can treat displayRound separately
-    this.turnManager.setRoundNumber(prepared.map.roundNumber);
-    this.turnManager.startFirstTurn();
-    this.turnManager.setupInputListeners();
+    this.startRoundTurns(prepared.map.roundNumber, map === undefined);
 
     // Clear any round accumulators
     this.roundDamageDealt = {};
@@ -1315,7 +1319,7 @@ export class GameEngine {
     this.terrain.draw(ctx);
 
     // Projectiles (délégué au PhysicsEngine)
-    this.physicsEngine.draw(ctx, undefined, this.weather?.model === "apex-gust-v1");
+    this.physicsEngine.draw(ctx, undefined, this.weather !== undefined && this.weather.model !== "quadratic-v1");
 
     // Tanks (avec canon, jauge de vie et couleurs VGA)
     // Noms masqués dynamiquement si un projectile est en vol (phase de tir/résolution)
@@ -1633,7 +1637,7 @@ export class GameEngine {
     this.tankManager.clearVelocities();
 
     if (prepared) {
-      this.setPlayers(prepared.players, prepared.map);
+      this.startPreparedMatch(prepared, true);
     } else {
       this.initialRoundMap = null;
       this.setWindForce(this.config.windForce);
