@@ -79,13 +79,26 @@ export class AdvisorController {
   private nextRequestId = 0;
   private sessionGeneration = 0;
   private pending: PendingAdvisorRequest | null = null;
+  private observeTerminal(event: { requestId: number; status: string; detail: unknown }): void {
+    try {
+      this.host.observe?.(event);
+    } catch (error) {
+      console.error("[Shot advisor] Observer failed", { error, requestId: event.requestId, status: event.status });
+    }
+  }
   private terminal(status: string, decision?: unknown, summary?: unknown): void {
     if (!this.pending) return;
     const { requestId, objective, playerId, lockedTargetId } = this.pending;
-    const trace = { requestId, objective, playerId, ...(lockedTargetId ? { lockedTargetId } : {}) };
-    this.host.observe?.({ requestId, status, detail: { ...trace, decision } });
-    if (import.meta.env.DEV) writeDecisionConsole("[Shot advisor] Décision", { ...trace, status, decision: summary }, { ...trace, status, decision });
     this.pending = null;
+    const trace = { requestId, objective, playerId, ...(lockedTargetId ? { lockedTargetId } : {}) };
+    this.observeTerminal({ requestId, status, detail: { ...trace, decision } });
+    if (import.meta.env.DEV) {
+      try {
+        writeDecisionConsole("[Shot advisor] Décision", { ...trace, status, decision: summary }, { ...trace, status, decision });
+      } catch (error) {
+        console.error("[Shot advisor] Decision console failed", { error, requestId, status });
+      }
+    }
   }
   private preferences = new Map<string, AdvisorObjective>();
   private locks = new Map<string, string>();
@@ -391,7 +404,7 @@ export class AdvisorController {
           }
           pending.settled = true;
           this.terminal("result", decision, summary);
-          this.host.observe?.({ requestId, status: "applied", detail: data.advice });
+          this.observeTerminal({ requestId, status: "applied", detail: data.advice });
           this.stop(false);
           this.view = { ...this.view, status: "result", result: data.advice, ...this.tokenMeta(playerId, players) };
           this.publish(this.view);

@@ -703,6 +703,80 @@ describe("advisor delayed lifecycle and token billing", () => {
     expect(errSpy).toHaveBeenCalled();
   });
 
+  it("terminates worker, publishes final state, refunds once, and stays reusable when observe() throws on empty or expired outcomes", () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const f = fixture({ observing: true, initialTokens: { human1: 2, human2: 3 } });
+    f.observe.mockImplementation((event: { requestId: number; status: string; detail: unknown }) => {
+      if (event.status !== "calculating") {
+        throw new Error(`OBSERVE_${event.status.toUpperCase()}_BOOM`);
+      }
+    });
+
+    // 1) Empty outcome: observer throws on "empty" (and would also throw on "error")
+    f.controller.request();
+    const firstWorker = f.worker;
+    expect(f.tokens.get("human1")).toBe(1);
+    expect(f.view).toMatchObject({ status: "calculating", tokens: 1 });
+
+    f.reply(null);
+    expect(firstWorker.terminate).toHaveBeenCalledOnce();
+    expect(f.view).toMatchObject({ status: "empty", result: undefined, tokens: 2 });
+    expect(f.tokens.get("human1")).toBe(2);
+    expect(f.tokens.get("human2")).toBe(3);
+    expect(f.apply).not.toHaveBeenCalled();
+    expect(errSpy).toHaveBeenCalled();
+
+    // 2) Next request starts normally; expired outcome also cleans up and refunds once when observer throws
+    f.apply.mockReturnValueOnce(false);
+    f.controller.request();
+    const secondWorker = f.worker;
+    expect(f.create).toHaveBeenCalledTimes(2);
+    expect(f.tokens.get("human1")).toBe(1);
+    expect(f.view).toMatchObject({ status: "calculating", tokens: 1 });
+
+    f.reply();
+    expect(secondWorker.terminate).toHaveBeenCalledOnce();
+    expect(f.view).toMatchObject({ status: "expired", result: undefined, tokens: 2 });
+    expect(f.tokens.get("human1")).toBe(2);
+    expect(f.tokens.get("human2")).toBe(3);
+
+    // 3) Controller still accepts a subsequent request
+    f.controller.request();
+    expect(f.create).toHaveBeenCalledTimes(3);
+    expect(f.tokens.get("human1")).toBe(1);
+    expect(f.view).toMatchObject({ status: "calculating", tokens: 1 });
+  });
+
+  it("keeps applied result without refunding and stays reusable when observe() throws on result and applied notifications", () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const f = fixture({ observing: true, initialTokens: { human1: 2, human2: 3 } });
+    f.observe.mockImplementation((event: { requestId: number; status: string; detail: unknown }) => {
+      if (event.status === "result" || event.status === "applied" || event.status === "error") {
+        throw new Error(`OBSERVE_${event.status.toUpperCase()}_BOOM`);
+      }
+    });
+
+    f.controller.request();
+    const firstWorker = f.worker;
+    expect(f.tokens.get("human1")).toBe(1);
+
+    f.reply();
+    expect(f.apply).toHaveBeenCalledExactlyOnceWith(f.result);
+    expect(firstWorker.terminate).toHaveBeenCalledOnce();
+    expect(f.view).toMatchObject({ status: "result", result: f.result, tokens: 1 });
+    expect(f.tokens.get("human1")).toBe(1);
+    expect(f.tokens.get("human2")).toBe(3);
+    expect(f.observe).toHaveBeenCalledWith(expect.objectContaining({ status: "result" }));
+    expect(f.observe).toHaveBeenCalledWith(expect.objectContaining({ status: "applied" }));
+    expect(errSpy).toHaveBeenCalled();
+
+    // Next request can start immediately after applied result
+    f.controller.request();
+    expect(f.create).toHaveBeenCalledTimes(2);
+    expect(f.tokens.get("human1")).toBe(0);
+    expect(f.view).toMatchObject({ status: "calculating", tokens: 0 });
+  });
+
   it("cancels and refunds instead of publishing stale error when worker.onerror fires after context change", () => {
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const f = fixture({ initialTokens: { human1: 1, human2: 3 } });
