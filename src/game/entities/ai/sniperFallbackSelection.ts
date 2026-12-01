@@ -71,7 +71,7 @@ export function searchSniperFallbacks(self: Player, targets: readonly Player[], 
     const point = ordinaryTankPoint(target);
     for (const variant of ["full", "high"] as const) {
       count(trace, "searches"); count(trace, "solverCalls");
-      const solution = solveSniperAim(self, point.x + aim.offset, point.y, state.windForce, state.gravity, terrain, "MISSILE", variant);
+      const solution = solveSniperAim(self, point.x + aim.offset, point.y, state.weather ?? state.windForce, state.gravity, terrain, "MISSILE", variant);
       const choice: SniperPhysicalChoice = { weaponId: "MISSILE", point, variant,
         rawCommand: solution.command, command: finalizeAdvancedAim(solution.command),
         certified: true, reason: "missile-useful", trace };

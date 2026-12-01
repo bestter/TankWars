@@ -100,6 +100,7 @@ export interface GameState {
   /** Current wind (px/s² horizontal accel) + gravity for this combat round.
    *  Provided to AIEngine (for wind-aware / terrain-aware smarter AI aiming). */
   windForce: number;
+  weather?: import("../game/wind").LocalWeather;
   gravity: number;
   /** 1-based match round (manche). AI curves normalize an omitted value to M1. */
   roundNumber?: number;

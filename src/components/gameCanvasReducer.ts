@@ -78,6 +78,7 @@ export interface GameCanvasState {
   roundPreparationError?: "EXHAUSTED" | "NEW_GAME_REQUIRED" | null;
   gamePhase: GamePhase;
   wind: number;
+  weather?: import("../game/wind").LocalWeather;
   turnInfo: CurrentTurnInfo | null;
   playerStatus: readonly PlayerStatusCard[] | null;
   winner: Player | null;
@@ -108,7 +109,7 @@ export type GameCanvasAction =
   | { type: "CLEAR_EARNINGS_ERROR" }
   | { type: "SET_ROUND_PREPARATION_ERROR"; reason: "EXHAUSTED" | "NEW_GAME_REQUIRED" | null }
   | { type: "SET_CURRENT_MANCHE"; roundNumber: number }
-  | { type: "SET_WIND"; wind: number }
+  | { type: "SET_WIND"; wind: number; weather?: import("../game/wind").LocalWeather }
   | { type: "SET_TURN_INFO"; info: CurrentTurnInfo | null }
   | { type: "SET_PLAYER_STATUS"; players: readonly PlayerStatusCard[] | null }
   | { type: "SET_UI_PLAYERS"; players: Player[] }
@@ -229,7 +230,7 @@ export function gameCanvasReducer(
     case "SET_CURRENT_MANCHE":
       return { ...state, currentManche: action.roundNumber };
     case "SET_WIND":
-      return { ...state, wind: action.wind };
+      return { ...state, wind: action.wind, weather: action.weather };
     case "SET_TURN_INFO":
       return { ...state, turnInfo: action.info };
     case "SET_PLAYER_STATUS":
@@ -484,6 +485,7 @@ export function gameCanvasReducer(
         roundResult: action.snapshot.roundResult,
         lastRoundOutcome: action.snapshot.lastRoundOutcome,
         wind: action.snapshot.wind,
+        weather: undefined,
         earningsOverlay: action.snapshot.earningsOverlay,
         shopSession:
           action.snapshot.shopSession ?? createEmptyShopSession(),

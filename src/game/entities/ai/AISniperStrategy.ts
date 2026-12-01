@@ -66,6 +66,7 @@ function sniperDecisionPayload(
     round: gameState.roundNumber,
     turn: gameState.turn,
     windForce: gameState.windForce,
+    weather: gameState.weather,
     gravity: gameState.gravity,
     attempts,
     offsetDirection,
@@ -129,6 +130,7 @@ export class AISniperStrategy implements AIEngine {
         round: gameState.roundNumber,
         turn: gameState.turn,
         windForce: gameState.windForce,
+        weather: gameState.weather,
         gravity: gameState.gravity,
       }));
       return observedFallback(this.onDecisionObserved, self, tankId, "no-target", initial);

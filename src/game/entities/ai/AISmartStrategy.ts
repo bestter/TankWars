@@ -161,6 +161,7 @@ export class AISmartStrategy implements AIEngine {
         fallbackSelectionReason: fallback?.selectionReason,
         currentPlayerIndex: gameState.currentPlayerIndex,
         windForce: gameState.windForce,
+        weather: gameState.weather,
         gravity: gameState.gravity,
         isFirstShotOfRound: gameState.localShotContext?.isFirstShotOfRound,
         roster: gameState.players.map((player) => ({

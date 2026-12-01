@@ -1,5 +1,5 @@
 import { CLUSTER_SUBMUNITION_COUNT, insideTankHitbox } from "../combatConstants";
-import { BALLISTICS_BASE_SPEED, advanceProjectile, projectileOutOfBounds } from "./projectileMotion";
+import { BALLISTICS_BASE_SPEED, GUST_DURATION, advanceProjectile, projectileOutOfBounds, type BallisticMotion } from "./projectileMotion";
 import { applyBulldozerHit } from "./bulldozerImpact";
 import { secureRandom, createSeededRNG } from '../../utils/random';
 import type { PhysicalObservation } from "../observation";
@@ -31,13 +31,9 @@ import {
 } from "../../types/terrain";
 import type { TankManager } from "../entities/TankManager";
 
-export interface Projectile {
+export interface Projectile extends BallisticMotion {
   shotId: number;
   munitionId: number;
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
   weaponId: WeaponId;
   /** Who fired this (player id) for kill/damage attribution at round end */
   ownerId?: string;
@@ -208,6 +204,15 @@ function drawNuclearProjectile(
   }
 }
 
+const TRAIL_DURATION_MS = 180;
+const TRAIL_SAMPLE_INTERVAL_MS = 16;
+
+interface TrailPoint {
+  x: number;
+  y: number;
+  time: number;
+}
+
 export class PhysicsEngine {
   public onPhysicalObserved?: (event: PhysicalObservation) => void;
   private readonly random: () => number;
@@ -230,6 +235,7 @@ export class PhysicsEngine {
   }
   private projectiles: Projectile[] = [];
   private projectilePool: Projectile[] = [];
+  private readonly trails = new WeakMap<Projectile, TrailPoint[]>();
   private nextFallbackShotId = 1;
 
 
@@ -280,6 +286,8 @@ export class PhysicsEngine {
       p.initialPower = undefined;
       p.initialAngle = undefined;
       p.lastVy = undefined;
+      p.gustAscent = undefined;
+      p.gustElapsed = undefined;
       p.bounceCount = bounceCount;
       p.hasLeftOwnerHitbox = false;
       return p;
@@ -350,7 +358,7 @@ export class PhysicsEngine {
   public updateProjectiles(
     dt: number,
     gravity: number,
-    wind: number,
+    wind: import("../wind").BallisticWind,
     terrainManager: TerrainManager,
     tankManager?: TankManager,
   ): void {
@@ -439,6 +447,7 @@ export class PhysicsEngine {
   }
 
   private freeProjectile(p: Projectile): void {
+    this.trails.delete(p);
     this.projectilePool.push(p);
   }
 
@@ -592,6 +601,8 @@ export class PhysicsEngine {
         true,
       );
       sub.lastVy = undefined;
+      sub.gustAscent = p.gustAscent;
+      sub.gustElapsed = p.gustElapsed;
       sub.initialAngle = undefined;
       sub.initialPower = undefined;
       sub.bounceCount = undefined;
@@ -681,8 +692,40 @@ export class PhysicsEngine {
    * Les obus ordinaires gardent leur style simple; NUKE et THERMONUCLEAR
    * affichent une silhouette d'alerte dédiée (18 px rouge écarlate, 36 px vert forêt).
    */
-  public draw(ctx: CanvasRenderingContext2D, nowMs: number = Date.now()): void {
+  private drawTrail(ctx: CanvasRenderingContext2D, p: Projectile, nowMs: number): void {
+    let points = this.trails.get(p);
+    if (!points) {
+      points = [];
+      this.trails.set(p, points);
+    }
+    while (points.length && nowMs - points[0].time > TRAIL_DURATION_MS) points.shift();
+
+    const last = points.at(-1);
+    if (!last || nowMs - last.time >= TRAIL_SAMPLE_INTERVAL_MS) {
+      points.push({ x: p.x, y: p.y, time: nowMs });
+    }
+    const first = points[0];
+    if (points.length === 1 && first.x === p.x && first.y === p.y) return;
+
+    const inGust = p.gustElapsed !== undefined && p.gustElapsed < GUST_DURATION;
+    ctx.save();
+    ctx.strokeStyle = inGust ? VGA_PALETTE.YELLOW : VGA_PALETTE.CYAN;
+    ctx.globalAlpha *= inGust ? 0.95 : 0.55;
+    ctx.lineWidth = inGust ? 2.5 : 1.5;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(first.x, first.y);
+    for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
+    const end = points[points.length - 1];
+    if (end.x !== p.x || end.y !== p.y) ctx.lineTo(p.x, p.y);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  public draw(ctx: CanvasRenderingContext2D, nowMs: number = Date.now(), showTrails = false): void {
     for (const p of this.projectiles) {
+      if (showTrails) this.drawTrail(ctx, p, nowMs);
       if (p.weaponId === "NUKE" || p.weaponId === "THERMONUCLEAR") {
         drawNuclearProjectile(ctx, p.x, p.y, p.weaponId, nowMs);
         continue;

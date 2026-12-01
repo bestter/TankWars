@@ -190,3 +190,48 @@ Le test physique de la fixture reconstruite mesure MISSILE **149.5° / 57** → 
 **EN.** A sketch starting with `{invalid}` makes `node Scripts/endurance/scenario.mjs convert invalid-sketch.txt map.json` report `INVALID_SCENARIO: header must be valid JSON metadata`, exit **1**, and preserve any existing output. Use the same JSON in the React importer and driver. The optional configuration `scenario` path resolves from the configuration directory; CLI `--scenario` resolves from the calling directory and takes precedence. Null or absent keeps generated terrain. Shared TypeScript validation and roster-count checks run before the browser starts. The supplied ASCII sketch, deterministic conversion command and SIMPLE/EXPERT configuration reproduce the reference geometry. Every round/block starts with the original map and wind; current combat recovery retains damage. The initial terrain is stored once even before firing, and subsequent shots reference the terrain they actually used. Initial, final and recovered exports are checked. The measured blocked and high shots concern the reconstructed fixture only, not an exact replay of the historical map or an EXPERT solver fix.
 
 Documentation #362 : Codex — GPT-6.
+
+
+## Météo locale et calibration / Local weather and calibration (#470, v0.17.2)
+
+**FR.** Les nouvelles cartes générées enregistrent `weather.model = "apex-gust-v1"`, `baseSpeed` et `gustSpeed` signés en px/s et `referenceY` en px. Le journal de début de manche et les captures de tir transportent ces valeurs. Le vent de base agit par traînée quadratique. Au premier sommet, après une montée d’au moins 30 px, la bourrasque ajoute une poussée latérale graduelle qui dure 0,5 s. Elle donne jusqu’à 100 px/s avant traînée, proportionnellement à `gustSpeed / 290`. La traînée visuelle suit les 180 dernières millisecondes du vol. Elle devient jaune, plus épaisse et plus opaque pendant la poussée. Le rejeu reconstruit la poussée à partir de la météo et du pas de physique, et les instantanés en vol conservent la progression de l’impulsion.
+
+**EN.** New generated rounds record `weather.model = "apex-gust-v1"`, signed `baseSpeed` and `gustSpeed` in px/s, and `referenceY` in px in the round-start journal and shot captures. Base wind acts through quadratic drag. At the first apex after a climb of at least 30 px, the gust applies a smooth 0.5 s lateral pulse. The pulse adds up to 100 px/s before drag, scaled by `gustSpeed / 290`. The visual trail follows the last 180 ms of motion and becomes yellow, thicker and more opaque during the pulse. Replay rebuilds the pulse from weather and fixed-step motion, and mid-flight snapshots preserve its progress.
+
+**Compatibilité / Compatibility.** Les scénarios v2 acceptent les deux modèles; `referenceY` doit égaler le plus grand Y de `heights`. Le modèle historique `quadratic-v1` conserve la vitesse d’air `baseSpeed + gustSpeed × h²`, avec l’altitude bornée et mesurée depuis la surface initiale. Les scénarios v1 gardent le vent en px/s². Les archives et bundles lisibles conservent leurs règles historiques. / Version 2 scenarios accept both weather models and require `referenceY` to match the largest Y in `heights`. Historical `quadratic-v1` uses `baseSpeed + gustSpeed × h²` with clamped altitude measured from the original surface. Version 1 scenario wind is in px/s². Supported archives and bundles retain their original physics.
+
+Les bundles v0.17.1 peuvent toujours être validés et leurs tirs extraits et rejoués avec le vent à accélération constante. / Version 0.17.1 bundles can still be validated, and their shots can be extracted and replayed with constant-acceleration wind.
+
+### Tirs de référence avec bourrasque au sommet / Apex-gust reference shots
+
+Même banc que ci-dessous. Chaque cellule donne le déplacement horizontal signé en px et le temps de vol en secondes. / Same bench as below. Each cell shows signed horizontal displacement in px and flight time in seconds.
+
+| Angle | Puissance / Power | Calme / Calm | Bourrasque est / East gust | Bourrasque ouest / West gust | Vent est +145 / East wind | Vent est et bourrasque / East wind and gust |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 30 | 40 | 256 / 1.23 | 302 / 1.24 | 212 / 1.23 | 273 / 1.24 | 321 / 1.25 |
+| 38 | 85 | 837 / 2.66 | 939 / 2.67 | 734 / 2.65 | 980 / 2.72 | 1090 / 2.73 |
+| 67 | 85 | 583 / 3.83 | 736 / 3.85 | 423 / 3.82 | 738 / 3.88 | 901 / 3.89 |
+| 150 | 40 | -256 / 1.23 | -212 / 1.23 | -302 / 1.24 | -226 / 1.23 | -183 / 1.23 |
+| 142 | 85 | -837 / 2.66 | -734 / 2.65 | -939 / 2.67 | -671 / 2.60 | -575 / 2.59 |
+| 113 | 85 | -583 / 3.83 | -423 / 3.82 | -736 / 3.85 | -375 / 3.75 | -227 / 3.73 |
+
+À vent nul, la bourrasque maximale déplace le tir court de 44 à 46 px, le tir long de 102 à 103 px et le tir en cloche de 153 à 160 px. Un tir rasant qui monte de moins de 30 px est exempt. / At zero base wind, the maximum gust shifts the short shot by 44–46 px, the long shot by 102–103 px and the high arc by 153–160 px. A low shot climbing less than 30 px is exempt.
+
+### Tirs de référence historiques / Historical reference shots
+
+Profil horizontal à Y = 365, gravité 220 px/s², pas de 1/120 s, lancement depuis le canon. Mesure au premier pas où le projectile atteint Y ≥ 365, sans limite horizontale ni collision de tank. Cellules en déplacement X signé / temps de vol, puis écart X sur le tir calme du même modèle. Un impact au-delà du plateau de 800 px représente une portée théorique.
+
+Flat surface at Y = 365, gravity 220 px/s², 1/120 s timestep, barrel launch. The first step at Y ≥ 365 gives signed displacement / flight time and the difference from calm air under the same model. The reference flight has no horizontal boundary or tank collisions.
+
+| Angle | Puissance / Power | Avant / Old 0 | −52 | +52 | Après / New 0 | −145 | +145 | −145 et / and −290 | +145 et / and +290 | +290 seul / only |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 30 | 40 | 231 / 1.22 | 197 / 1.22 (−34) | 266 / 1.22 (+35) | 256 / 1.23 | 226 / 1.23 (−30) | 273 / 1.24 (+17) | 225 / 1.23 (−31) | 273 / 1.24 (+17) | 257 / 1.23 (+1) |
+| 38 | 85 | 766 / 2.65 | 622 / 2.65 (−144) | 911 / 2.65 (+145) | 837 / 2.66 | 671 / 2.60 (−166) | 980 / 2.72 (+143) | 612 / 2.59 (−225) | 1024 / 2.73 (+187) | 891 / 2.67 (+54) |
+| 67 | 85 | 469 / 3.74 | 205 / 3.74 (−264) | 733 / 3.74 (+264) | 583 / 3.83 | 375 / 3.75 (−208) | 738 / 3.88 (+155) | 48 / 3.67 (−535) | 895 / 3.86 (+312) | 734 / 3.86 (+151) |
+| 150 | 40 | −231 / 1.22 | −266 / 1.22 (−35) | −197 / 1.22 (+34) | −256 / 1.23 | −273 / 1.24 (−17) | −226 / 1.23 (+30) | −273 / 1.24 (−17) | −225 / 1.23 (+31) | −255 / 1.23 (+1) |
+| 142 | 85 | −766 / 2.65 | −911 / 2.65 (−145) | −622 / 2.65 (+144) | −837 / 2.66 | −980 / 2.72 (−143) | −671 / 2.60 (+166) | −1024 / 2.73 (−187) | −612 / 2.59 (+225) | −780 / 2.65 (+57) |
+| 113 | 85 | −469 / 3.74 | −733 / 3.74 (−264) | −205 / 3.74 (+264) | −583 / 3.83 | −738 / 3.88 (−155) | −375 / 3.75 (+208) | −895 / 3.86 (−312) | −48 / 3.67 (+535) | −290 / 3.75 (+293) |
+
+**FR.** Le coefficient de 0,00055 px⁻¹ limite le gain de portée des tirs rapides en air calme. Aux extrêmes de vent de base, les tirs courts de référence dérivent de 17 à 30 px et les tirs longs de 143 à 166 px. La bourrasque seule déplace le tir court d’environ 1 px, et les tirs en cloche de 151 à 293 px. Les vents cumulés de la table représentent les extrêmes du modèle. Les réglages d’arme demeurent communs. Le banc mesure la portée balistique et le temps de vol et la validation en partie couvre leurs effets sur la visée.
+
+**EN.** The 0.00055 px⁻¹ coefficient limits the calm-air range gain of fast shots. At the base-wind extremes, the reference short shots drift 17–30 px and long shots 143–166 px. A gust by itself shifts the short shots by approximately one pixel and the high arcs by 151–293 px. The combined winds in the table are model extremes. Weapon settings remain shared. The bench measures ballistic range and flight time, with in-game validation covering their aiming effects.

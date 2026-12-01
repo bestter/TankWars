@@ -1,3 +1,4 @@
+import type { BallisticWind } from "../../wind";
 import type { Player } from "../../../types/player";
 import { WEAPON_REGISTRY, type WeaponId } from "../../../types/weapon";
 import { TANK_HITBOX_WIDTH } from "../../combatConstants";
@@ -11,7 +12,7 @@ export function solveExpertAim(
   self: Player,
   targetX: number,
   targetY: number,
-  wind: number,
+  wind: BallisticWind,
   gravity: number,
   terrain: TerrainManager,
   weaponId: WeaponId,

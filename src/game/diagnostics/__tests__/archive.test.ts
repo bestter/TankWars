@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { GameEngine } from "../../engine/GameEngine";
+import { GUST_DURATION, BALLISTICS_DT } from "../../engine/projectileMotion";
 import { makePlayer, makeTank, makeRoundMap } from "../../__tests__/helpers";
 import { ShotRecorder, byteSize, fingerprint, sealArchive, recordTerrainId } from "../archive";
 import { replayShot } from "../replay";
@@ -56,6 +57,19 @@ function resign(archive: ShotArchive): void {
 }
 
 describe("single-shot archives against the real local engine", () => {
+  it("accepts the completed gust duration and rejects a projectile beyond it", () => {
+    const { archive } = realShot();
+    const launch = archive.records.find(record => record.input.kind === "projectile-launched")?.input;
+    if (launch?.kind !== "projectile-launched") throw new Error("Expected a recorded projectile launch");
+    launch.projectile.gustElapsed = GUST_DURATION;
+    resign(archive);
+    expect(() => validateArchive(archive)).not.toThrow();
+
+    launch.projectile.gustElapsed += BALLISTICS_DT;
+    resign(archive);
+    expect(() => validateArchive(archive)).toThrow("INVALID_LAUNCHED_PROJECTILE");
+  });
+
   it.each([null, undefined, 42, "broken", [], {}, { terrainId: 42 }])("ignores corrupt snapshot terrain references: %j", snapshot => {
     const record = { input: { kind: "pre-shot", snapshot } } as unknown as ArchiveRecord;
     expect(recordTerrainId(record)).toBeUndefined();

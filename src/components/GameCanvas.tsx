@@ -133,6 +133,7 @@ function CombatHudOverlay({
   round,
   gamePhase,
   wind,
+  weather,
   turnInfo,
   onWeaponSelect,
 }: {
@@ -140,6 +141,7 @@ function CombatHudOverlay({
   readonly round: number;
   readonly gamePhase: GameCanvasState["gamePhase"];
   readonly wind: number;
+  readonly weather?: import("../game/wind").LocalWeather;
   readonly turnInfo: GameCanvasState["turnInfo"];
   readonly onWeaponSelect: (weaponId: WeaponId) => void;
 }) {
@@ -147,9 +149,9 @@ function CombatHudOverlay({
   if (!active) return null;
   return (
     <>
-      <CombatStatusAnnouncer round={round} turnInfo={turnInfo} wind={wind} />
+      <CombatStatusAnnouncer round={round} turnInfo={turnInfo} wind={weather?.baseSpeed ?? wind} gustSpeed={weather?.gustSpeed} />
       <div className="combat-hud-stack">
-        <WindBanner windForce={wind} />
+        <WindBanner windForce={wind} weather={weather} />
         <GameHUD turnInfo={turnInfo} gameMode={gameMode} onWeaponSelect={onWeaponSelect} />
       </div>
     </>
@@ -426,6 +428,7 @@ export function GameCanvas({
   const {
     gamePhase,
     wind,
+    weather,
     turnInfo,
     showNewGameButton,
     earningsOverlay,
@@ -484,6 +487,7 @@ export function GameCanvas({
           round={state.currentManche}
           gamePhase={gamePhase}
           wind={wind}
+          weather={weather}
           turnInfo={turnInfo}
           onWeaponSelect={handleWeaponSelect}
         />

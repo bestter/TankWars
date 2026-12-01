@@ -40,7 +40,7 @@ import type { Vector2, FireCommand, RoundResult, GamePhase } from "../../types/g
 import type { RoundEndPayload } from "../../types/round";
 import type { AIEngine } from "../entities/ai/AIEngine";
 import i18n from "../../i18n";
-import { rollRoundWind } from "../wind";
+import { rollLocalWeather, rollRoundWind, type LocalWeather } from "../wind";
 import {
   calculateShotRewards,
   type CombatDamageEvent,
@@ -132,6 +132,7 @@ export class GameEngine {
   private readonly config: GameConfig;
 
   private windForce: number;
+  private weather?: LocalWeather;
 
   private rafId: number | null = null;
   private lastTimestamp = 0;
@@ -214,7 +215,7 @@ export class GameEngine {
   public combatObserver?: CombatObserver;
   public onAllProjectilesSettled?: () => void;
   /** Fired when a new combat round rolls wind (React HUD). */
-  public onWindChange?: (force: number) => void;
+  public onWindChange?: (force: number, weather?: LocalWeather) => void;
   public onPhysicsStep?: (projectiles: ReadonlyArray<import("./PhysicsEngine").Projectile>) => void;
 
   /** Callback pour le HUD React (angle, puissance, joueur actif, etc.) */
@@ -384,7 +385,7 @@ export class GameEngine {
     };
 
     this.windForce = this.config.windForce;
-    this.turnManager.setEnvironment(this.windForce, this.config.gravity);
+    this.turnManager.setEnvironment(this.windForce, this.config.gravity, this.weather);
   }
 
   // === Public API ===
@@ -427,7 +428,7 @@ export class GameEngine {
     this.winner = null;
     this.clearFlightAlertTracking();
     this.audio.resetSlideThrottle();
-    this.turnManager.setEnvironment(this.windForce, this.config.gravity);
+    this.turnManager.setEnvironment(this.windForce, this.config.gravity, this.weather);
     this.turnManager.setRoundNumber(map?.roundNumber ?? 1);
 
     // Initialise le système de tours
@@ -443,16 +444,26 @@ export class GameEngine {
     return this.windForce;
   }
 
-  public setWindForce(force: number): void {
+  public getWeather(): LocalWeather | undefined {
+    return this.weather;
+  }
+
+  public setWindForce(force: number, weather?: LocalWeather): void {
     this.windForce = force;
-    this.onWindChange?.(this.windForce);
-    this.turnManager.setEnvironment(this.windForce, this.config.gravity);
+    this.weather = this.localMatch && weather ? { ...weather } : undefined;
+    this.onWindChange?.(this.windForce, this.weather);
+    this.turnManager.setEnvironment(this.windForce, this.config.gravity, this.weather);
   }
 
   /** New random wind for a combat round; notifies React via onWindChange. */
   public randomizeWindForRound(): void {
-    this.setWindForce(rollRoundWind());
-    console.log(`[WIND] New round wind: ${this.windForce.toFixed(1)} px/s²`);
+    if (this.localMatch) {
+      const heights = this.initialRoundMap?.heights ?? this.terrain.getHeightmap();
+      const referenceY = heights.length === 0 ? this.height : Math.max(...heights);
+      this.setWindForce(0, rollLocalWeather(referenceY));
+    } else {
+      this.setWindForce(rollRoundWind());
+    }
   }
 
 
@@ -1031,7 +1042,7 @@ export class GameEngine {
 
     this.applyPreparedRound(prepared);
     this.audio.resetSlideThrottle();
-    this.turnManager.setEnvironment(this.windForce, this.config.gravity);
+    this.turnManager.setEnvironment(this.windForce, this.config.gravity, this.weather);
 
     // Prepare turn system for the next round (keeps overall round counter semantics via TurnManager)
     this.turnManager.reset(); // this sets internal round=1; caller in React can treat displayRound separately
@@ -1201,7 +1212,7 @@ export class GameEngine {
     this.updateZeusStrike(dt);
 
     const gravity = this.config.gravity;
-    const wind = this.windForce;
+    const wind = this.weather ?? this.windForce;
 
     // Délégation complète au nouveau PhysicsEngine + TankManager
     this.physicsEngine.updateProjectiles(
@@ -1304,7 +1315,7 @@ export class GameEngine {
     this.terrain.draw(ctx);
 
     // Projectiles (délégué au PhysicsEngine)
-    this.physicsEngine.draw(ctx);
+    this.physicsEngine.draw(ctx, undefined, this.weather?.model === "apex-gust-v1");
 
     // Tanks (avec canon, jauge de vie et couleurs VGA)
     // Noms masqués dynamiquement si un projectile est en vol (phase de tir/résolution)
@@ -1514,7 +1525,7 @@ export class GameEngine {
 
   private prepareCombatRound(players: Player[], roundNumber: number, map?: RoundMap): Extract<PreparedRound, { ok: true }> {
     if (map) {
-      if (!isRoundMap(map) || map.width !== this.width || map.height !== this.height || !hasValidSpawnRoster(map, players)) {
+      if (!isRoundMap(map, this.localMatch) || map.width !== this.width || map.height !== this.height || !hasValidSpawnRoster(map, players)) {
         throw new Error("INVALID_ROUND_MAP");
       }
       return { ok: true, map, players };
@@ -1561,14 +1572,14 @@ export class GameEngine {
 
   /** Combat recovery keeps damaged terrain and existing positions; it never spawns. */
   public restoreRoundTerrain(map: RoundMap, initialMap: RoundMap = map): void {
-    if (!isRoundMap(map)) throw new Error("INVALID_ROUND_MAP");
+    if (!isRoundMap(map, this.localMatch)) throw new Error("INVALID_ROUND_MAP");
     this.terrain.loadHeights(map.heights, map.materials);
     this.initialRoundMap = initialMap;
-    this.setWindForce(map.wind);
+    this.setWindForce(map.wind, map.weather);
   }
 
   public getCombatMap(roundNumber: number): RoundMap {
-    return { width: this.width, height: this.height, roundNumber, wind: this.windForce,
+    return { width: this.width, height: this.height, roundNumber, wind: this.windForce, ...(this.weather ? { weather: this.weather } : {}),
       heights: [...this.terrain.getHeightmap()], materials: [...this.terrain.getMaterials()] };
   }
 
@@ -1576,7 +1587,7 @@ export class GameEngine {
     this.initialRoundMap = prepared.map;
     this.terrain.loadHeights(prepared.map.heights, prepared.map.materials);
     this.tankManager.setPlayers(prepared.players);
-    this.setWindForce(prepared.map.wind);
+    this.setWindForce(prepared.map.wind, prepared.map.weather);
   }
 
   /** Fully resets the game for a new match */
@@ -1621,6 +1632,11 @@ export class GameEngine {
     this.audio.resetSlideThrottle();
     this.tankManager.clearVelocities();
 
-    if (prepared) this.setPlayers(prepared.players, prepared.map);
+    if (prepared) {
+      this.setPlayers(prepared.players, prepared.map);
+    } else {
+      this.initialRoundMap = null;
+      this.setWindForce(this.config.windForce);
+    }
   }
 }

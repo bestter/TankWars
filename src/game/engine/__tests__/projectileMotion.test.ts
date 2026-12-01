@@ -1,7 +1,9 @@
+import { QUADRATIC_DRAG } from '../../wind';
 import { describe, it, expect } from 'vitest';
 import {
   launchFromBarrel,
   advanceProjectile,
+  BALLISTICS_DT,
   projectileOutOfBounds,
   BALLISTICS_BASE_SPEED,
   BARREL_LENGTH,
@@ -48,6 +50,49 @@ describe('projectileMotion', () => {
   });
 
   describe('advanceProjectile', () => {
+    it.each([-1, 1])('pushes an arcing shot sideways once around its apex (direction %s)', (direction) => {
+      const motion = launchFromBarrel(400, 365, 90, 40);
+      const calm = { ...motion };
+      const weather = { model: 'apex-gust-v1' as const, baseSpeed: 0, gustSpeed: direction * 290, referenceY: 365 };
+      const calmWeather = { ...weather, gustSpeed: 0 };
+      while (motion.vy < 0) {
+        advanceProjectile(motion, BALLISTICS_DT, 220, weather);
+        advanceProjectile(calm, BALLISTICS_DT, 220, calmWeather);
+      }
+      expect(motion.x).toBeCloseTo(calm.x, 2);
+      for (let step = 0; step < 60; step++) {
+        advanceProjectile(motion, BALLISTICS_DT, 220, weather);
+        advanceProjectile(calm, BALLISTICS_DT, 220, calmWeather);
+      }
+      expect(motion.gustElapsed).toBe(0.5);
+      expect(direction * (motion.vx - calm.vx)).toBeGreaterThan(90);
+      expect(direction * (motion.x - calm.x)).toBeGreaterThan(20);
+      motion.vy = -100;
+      advanceProjectile(motion, BALLISTICS_DT, 220, weather);
+      expect(motion.gustElapsed).toBe(0.5);
+    });
+
+    it('does not push a shot that stays near its launch altitude', () => {
+      const motion = launchFromBarrel(400, 365, 1, 40);
+      const calm = { ...motion };
+      const weather = { model: 'apex-gust-v1' as const, baseSpeed: 0, gustSpeed: 290, referenceY: 365 };
+      for (let step = 0; step < 90; step++) {
+        advanceProjectile(motion, BALLISTICS_DT, 220, weather);
+        advanceProjectile(calm, BALLISTICS_DT, 220, { ...weather, gustSpeed: 0 });
+      }
+      expect(motion.x).toBe(calm.x);
+      expect(motion.vx).toBe(calm.vx);
+    });
+
+    it('uses only relative-air quadratic drag, including in still air at low speed', () => {
+      const p = { x: 0, y: 200, vx: 3, vy: -4 };
+      const dt = 1 / 120;
+      advanceProjectile(p, dt, 220, { model: 'quadratic-v1', baseSpeed: 0, gustSpeed: 0, referenceY: 400 });
+      expect(p.vx).toBeCloseTo(3 - QUADRATIC_DRAG * 5 * 3 * dt, 12);
+      expect(p.vy).toBeCloseTo(-4 + (220 + QUADRATIC_DRAG * 5 * 4) * dt, 12);
+      expect(p.x).toBeCloseTo(p.vx * dt, 12);
+    });
+
     it('applies gravity and wind correctly', () => {
       const p = { x: 0, y: 0, vx: 0, vy: 0 };
       const dt = 1;

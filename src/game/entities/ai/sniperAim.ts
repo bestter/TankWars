@@ -1,3 +1,4 @@
+import type { BallisticWind } from "../../wind";
 import type { Player } from "../../../types/player";
 import type { WeaponId } from "../../../types/weapon";
 import type { TerrainManager } from "../../engine/Terrain";
@@ -6,7 +7,7 @@ import { aimCone, type AimVariant } from "./aimSearch";
 import type { AimCommand } from "./aimCorruption";
 
 export function solveSniperAim(
-  self: Player, targetX: number, targetY: number, wind: number, gravity: number,
+  self: Player, targetX: number, targetY: number, wind: BallisticWind, gravity: number,
   terrain: TerrainManager, weaponId?: WeaponId, variant: AimVariant = "full",
 ): { command: AimCommand; complete: boolean } {
   const sx = self.tank.position.x;

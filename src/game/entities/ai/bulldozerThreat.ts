@@ -70,7 +70,7 @@ export function evaluateBulldozerThreat(
   if (state.localShotContext && canThreatenWithBulldozer(shooter) &&
     !isBulldozerCorridorSafe(self, state.players, terrain)) {
     for (const { command, trajectory } of searchDirectBulldozerSolutions({
-      shooter, target: self, players: state.players, terrain, wind: state.windForce, gravity: state.gravity,
+      shooter, target: self, players: state.players, terrain, wind: state.weather ?? state.windForce, gravity: state.gravity,
     })) {
       simulations++;
       if (trajectory.terminal !== "tank" || trajectory.targetId !== self.id ||

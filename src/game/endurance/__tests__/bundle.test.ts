@@ -10,7 +10,7 @@ import type { JournalEntry } from "../journal";
 import { indexEntry, renderReport } from "../bundle/report";
 import { GameEngine } from "../../engine/GameEngine";
 import { makePlayer, makeTank, makeRoundMap } from "../../__tests__/helpers";
-import { ShotRecorder, fingerprint } from "../../diagnostics/archive";
+import { ShotRecorder, fingerprint, LINEAR_WIND_RULES_ID, RULES_ID } from "../../diagnostics/archive";
 import { replayShot } from "../../diagnostics/replay";
 import type { ArchiveRecord } from "../../diagnostics/types";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
@@ -156,10 +156,13 @@ describe("progressive endurance bundle", () => {
     expect(disk.reads.some(path => path.startsWith(`derived/${first.generation}/report/`))).toBe(true);
     expect([...disk.files.keys()].some(path => path.startsWith(`derived/${first.generation}/`))).toBe(false);
   });
-  it("extracts and replays a real shot across parts with an earlier terrain dependency", async () => {
+  it.each([
+    { format: "current", rules: RULES_ID },
+    { format: "v0.17.1", rules: LINEAR_WIND_RULES_ID },
+  ])("extracts and replays a real $format shot across parts with an earlier terrain dependency", async ({ rules }) => {
     const engine = new GameEngine(800, 480, { headless: true }), recorder = new ShotRecorder("test-session");
     recorder.context("Bloc d’essai numéro 1");
-    engine.setPlayers([makePlayer({ id: "a", tank: makeTank("ta", 120, 300) }), makePlayer({ id: "b", tank: makeTank("tb", 420, 300) })], makeRoundMap());
+    engine.setPlayers([makePlayer({ id: "a", tank: makeTank("ta", 120, 300) }), makePlayer({ id: "b", tank: makeTank("tb", 420, 300) })], { ...makeRoundMap(), wind: 20 });
     engine.diagnosticSink = input => recorder.record(input);
     const observer = { emit: (event: import("../types").EnduranceEvent) => { recorder.record({ kind: "combat", event }); return true; } };
     engine.combatObserver = observer; engine.getTurnManager().combatObserver = observer;
@@ -179,6 +182,10 @@ describe("progressive endurance bundle", () => {
     const rows = records.map((record, i) => entry(i + 1, { kind: "archive", write: { record, terrains: [] } }));
     const input = source(rows); input.terrain = async id => original.terrains.find(t => t.id === id)!;
     const disk = new MemoryDisk(); const manifest = await buildBundle(input, disk, { partSizeMiB: 1 });
+    if (rules === LINEAR_WIND_RULES_ID) {
+      // The map uses linear wind. Recreate the v0.17.1 header without changing the captured records.
+      await disk.write("manifest.json", one(jsonBytes({ ...manifest, rules, session: { ...manifest.session, gameVersion: "0.17.1" } })));
+    }
     expect([...disk.files.keys()].filter(p => p.startsWith("captures/")).length).toBeGreaterThanOrEqual(3);
     const hash = await identity(key);
     const prefix = manifest.index.slice(0, -"index/root.json".length);
@@ -187,13 +194,14 @@ describe("progressive endurance bundle", () => {
     expect(html).toContain(`href="../index/shots/${hash}.json"`);
     expect(html).not.toContain("node Scripts/read-shot-archive.mjs");
     const archive = await extractShot(disk, key);
+    expect(archive.rules).toBe(rules);
     const selected = await extractShotByHash(disk, hash);
     expect(selected).toEqual({ archive, shotKey: key });
     const replay = replayShot(selected.archive, selected.shotKey);
     expect(replay.complete).toBe(true); expect(replay.physicalDivergence).toBeNull(); expect(replay.economicDivergence).toBeNull();
     // A fresh reader validates the full source independently of a prior targeted read.
     disk.tables.delete("verified-files");
-    expect((await validateBundle(disk)).captureLast).toBe(records.length);
+    expect(await validateBundle(disk)).toMatchObject({ rules, captureLast: records.length });
     expect(await extractShot(disk, key)).toEqual(archive);
   });
   it("extracts shots across consecutive bundle generations on the same disk", async () => {

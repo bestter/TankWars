@@ -156,7 +156,7 @@ export function finishShopPhase(
   let combatPhaseOpen = false;
   const targetRoundNumber = nextRoundNumber ?? host.currentMancheRef.current;
   try {
-    if (host.endurance && !host.endurance.beginRound(targetRoundNumber)) { host.shopFinishingRef.current = false; return; }
+    if (host.endurance && !host.endurance.beginRound(targetRoundNumber, true)) { host.shopFinishingRef.current = false; return; }
     if (host.gameMode === "online" && !map) throw new Error("INVALID_ROUND_MAP");
     // startNextRound publie le HUD du tour 1 avant la fin de cette fonction.
     host.gamePhaseRef.current = "COMBAT";
@@ -247,7 +247,7 @@ export function advanceToNextRoundDirect(host: CompleteShopRoundHost): void {
   const phaseBeforeRound = host.gamePhaseRef.current;
   let combatPhaseOpen = false;
   try {
-    if (host.endurance && !host.endurance.beginRound(nextRoundNumber)) {
+    if (host.endurance && !host.endurance.beginRound(nextRoundNumber, true)) {
       host.shopFinishingRef.current = false;
       return;
     }

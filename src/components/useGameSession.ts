@@ -459,7 +459,7 @@ export function useGameSession({
       captureCurrent: () => engine.diagnosticSink?.({ kind: "current", snapshot: engine.captureDiagnosticState() }),
       stop: stopExecution,
       context: () => ({ players: structuredClone([...engine.getTankManager().getPlayers()]),
-        heights: [...engine.getTerrain().getHeightmap()], materials: [...engine.getTerrain().getMaterials()], phase: gamePhaseRef.current, windForce: engine.getWindForce() }),
+        heights: [...engine.getTerrain().getHeightmap()], materials: [...engine.getTerrain().getMaterials()], phase: gamePhaseRef.current, windForce: engine.getWindForce(), weather: engine.getWeather() }),
     };
     let diagnosticStrategy: AIByProfileStrategy | null = null;
     if ((import.meta.env.DEV || import.meta.env.MODE === "endurance") && (endurance || gameMode === "local")) {
@@ -477,7 +477,7 @@ export function useGameSession({
         if (endurance) return endurance.block?.id === blockId && endurance.emit(event);
         recorder.record({ kind: "combat", event }); return true;
       } };
-      endurance?.attach(enduranceHost);
+      endurance?.attach(enduranceHost, true);
       engine.combatObserver = observer; tm.combatObserver = observer;
       engine.getPhysicsEngine().onPhysicalObserved = observation => { observer.emit({ kind: "physical", observation }); };
       diagnosticStrategy = observedStrategy(new AIByProfileStrategy(() => !stopped && (!endurance || endurance.running)), observer);
@@ -655,7 +655,7 @@ export function useGameSession({
     if (!endurance) engine.setAIEngine(diagnosticStrategy ?? new AIByProfileStrategy());
 
     engineRef.current = engine;
-    dispatch({ type: "SET_WIND", wind: engine.getWindForce() });
+    dispatch({ type: "SET_WIND", wind: engine.getWindForce(), weather: engine.getWeather() });
 
     // Start the internal physics loop
     engine.start();

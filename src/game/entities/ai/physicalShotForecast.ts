@@ -126,7 +126,7 @@ export function resolvePhysicalShot(
   let steps = 0;
   for (let step = 0; step < FORECAST_MAX_STEPS; step++) {
     steps++;
-    physics.updateProjectiles(PHYSICS_DT, state.gravity, state.windForce, copiedTerrain, tanks);
+    physics.updateProjectiles(PHYSICS_DT, state.gravity, state.weather ?? state.windForce, copiedTerrain, tanks);
     tanks.applyGravity(PHYSICS_DT, copiedTerrain);
     tanks.checkTankBurial(copiedTerrain);
     if (!physics.hasActiveProjectiles() && !tanks.anyTankIsFalling()) {

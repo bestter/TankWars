@@ -1,7 +1,13 @@
+import { airSpeedAtY, MAX_GUST_SPEED, QUADRATIC_DRAG, type BallisticWind } from "../wind";
+
 /** Shared launch and fixed-step motion; no combat state or side effects. */
 export const BALLISTICS_BASE_SPEED = 6;
 export const BALLISTICS_DT = 1 / 120;
 export const BALLISTICS_DRAG = 0.28;
+export const GUST_DURATION = 0.5;
+const MIN_GUST_ASCENT = 30;
+const MAX_GUST_VELOCITY_CHANGE = 100;
+
 export const BARREL_LENGTH = 20;
 export const BARREL_START_Y_OFFSET = 13;
 
@@ -10,6 +16,8 @@ export interface BallisticMotion {
   y: number;
   vx: number;
   vy: number;
+  gustAscent?: number;
+  gustElapsed?: number;
 }
 
 export function launchFromBarrel(sx: number, sy: number, angle: number, power = 1): BallisticMotion {
@@ -23,7 +31,39 @@ export function launchFromBarrel(sx: number, sy: number, angle: number, power = 
   };
 }
 
-export function advanceProjectile(p: BallisticMotion, dt: number, gravity: number, wind: number): void {
+/** Integrated pulse. Its slope is zero at the start and end and peaks halfway through. */
+function gustFraction(progress: number): number {
+  return progress * progress * (3 - 2 * progress);
+}
+
+function applyApexGust(p: BallisticMotion, dt: number, gustSpeed: number): void {
+  if (p.gustElapsed === undefined) {
+    if (p.vy < 0) {
+      p.gustAscent = (p.gustAscent ?? 0) - p.vy * dt;
+      return;
+    }
+    p.gustElapsed = (p.gustAscent ?? 0) >= MIN_GUST_ASCENT ? 0 : GUST_DURATION;
+  }
+  if (p.gustElapsed >= GUST_DURATION) return;
+
+  const end = Math.min(GUST_DURATION, p.gustElapsed + dt);
+  const fraction = gustFraction(end / GUST_DURATION) - gustFraction(p.gustElapsed / GUST_DURATION);
+  p.vx += fraction * MAX_GUST_VELOCITY_CHANGE * (gustSpeed / MAX_GUST_SPEED);
+  p.gustElapsed = end;
+}
+
+export function advanceProjectile(p: BallisticMotion, dt: number, gravity: number, wind: BallisticWind): void {
+  if (typeof wind !== "number") {
+    const airSpeed = wind.model === "apex-gust-v1" ? wind.baseSpeed : airSpeedAtY(wind, p.y);
+    const ux = p.vx - airSpeed;
+    const drag = QUADRATIC_DRAG * Math.hypot(ux, p.vy);
+    p.vx -= drag * ux * dt;
+    p.vy += (gravity - drag * p.vy) * dt;
+    if (wind.model === "apex-gust-v1" && wind.gustSpeed !== 0) applyApexGust(p, dt, wind.gustSpeed);
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    return;
+  }
   p.vy += gravity * dt;
   p.vx += wind * dt;
   const speed = Math.hypot(p.vx, p.vy);

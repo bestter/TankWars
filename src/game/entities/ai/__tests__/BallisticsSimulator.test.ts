@@ -1,4 +1,5 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
+import { advanceProjectile, BALLISTICS_DT, launchFromBarrel } from "../../../engine/projectileMotion";
 import { TerrainManager } from "../../../engine/Terrain";
 import {
   BALLISTICS_MAX_STEPS,
@@ -23,6 +24,25 @@ function searchConfig(terrain: TerrainManager): BallisticSearchConfig {
 
 describe("BallisticsSimulator", () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it.each([[0, 0], [-90, -120], [90, 120], [0, 120]])(
+    "matches the physics step with base %s and gust %s",
+    (baseSpeed, gustSpeed) => {
+      const terrain = flatTerrain(800, 480);
+      const y = terrain.getHeightAt(170);
+      const weather = { model: "apex-gust-v1" as const, baseSpeed, gustSpeed, referenceY: y };
+      const p = launchFromBarrel(170, y, 61, 62);
+      let steps = 0;
+      do {
+        advanceProjectile(p, BALLISTICS_DT, 220, weather);
+        steps++;
+      } while (!terrain.checkCollision(p.x, p.y) && steps < BALLISTICS_MAX_STEPS);
+      expect(steps).toBeLessThan(BALLISTICS_MAX_STEPS);
+      const expected = { landX: p.x, landY: p.y, steps, complete: true };
+      expect(simulateShot(170, y, 61, 62, weather, 220, terrain)).toMatchObject(expected);
+      expect(simulateSmartShot(170, y, 61, 62, weather, 220, terrain, "MISSILE")).toMatchObject(expected);
+    },
+  );
 
   it.each([
     { sx: 100, tx: 550, isRight: true, aMin: 15, aMax: 85 },

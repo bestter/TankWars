@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { validateScenario, type EnduranceScenario } from "../../game/endurance/scenario";
+import { WindBanner } from "../WindBanner";
 import { VGA_PALETTE } from "../../types/game";
 import type { TerrainMaterial } from "../../types/terrain";
 import { drawTankSprite } from "../../game/rendering/tankSprite";
@@ -66,7 +67,9 @@ export function ScenarioImport({ selection, onChange }: { selection: ScenarioSel
     <button type="button" disabled={!s && !selection.error && !selection.loading} onClick={() => { request.current++; if (input.current) input.current.value = ""; onChange({ scenario: null, error: null, loading: false }); }}>{t("endurance_scenario_remove")}</button>
     {selection.loading && <p role="status">{t("endurance_scenario_loading")}</p>}
     {selection.error && <p role="alert">{t("endurance_scenario_invalid")}: {selection.error}</p>}
-    {s && <><p>{s.name} · {s.id} · {s.terrainId} · {s.width} × {s.height} · {t("endurance_scenario_wind")}: {s.wind}</p>
+    {s && <><p>{s.name} · {s.id} · {s.terrainId} · {s.width} × {s.height}</p>
+      {s.schemaVersion === 2 ? <WindBanner windForce={0} weather={s.weather} /> :
+        <p>{t("endurance_scenario_wind")}: {s.wind} px/s²</p>}
       <p>{t("endurance_scenario_spawns")}: {s.spawnXs.map(x => `(${x}, ${s.heights[Math.floor(x)]})`).join("; ")}</p>
       <ScenarioPreview scenario={s} /></>}
   </fieldset>;

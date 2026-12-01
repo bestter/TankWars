@@ -1,3 +1,4 @@
+import type { BallisticWind } from "../../wind";
 import type { Player } from "../../../types/player";
 import type { TerrainManager } from "../../engine/Terrain";
 import { searchBallisticSolution } from "./BallisticsSimulator";
@@ -13,7 +14,7 @@ export function computeHeuristicShot(
   self: Player,
   targetX: number,
   targetY: number,
-  wind: number,
+  wind: BallisticWind,
   gravity: number,
   terrain: TerrainManager,
   weaponId?: WeaponId, variant: AimVariant = "full",
@@ -23,7 +24,7 @@ export function computeHeuristicShot(
 
 /** Advanced material decisions use this path; SIMPLE keeps its original wrapper. */
 export function solveHeuristicAim(
-  self: Player, targetX: number, targetY: number, wind: number, gravity: number,
+  self: Player, targetX: number, targetY: number, wind: BallisticWind, gravity: number,
   terrain: TerrainManager, weaponId?: WeaponId, variant: AimVariant = "full",
 ): { command: AimCommand; complete: boolean } {
   const sx = self.tank.position.x;

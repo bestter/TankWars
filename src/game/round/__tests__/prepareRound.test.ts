@@ -3,7 +3,7 @@ import { makePlayer, makeRoundMap, makeTank } from "../../__tests__/helpers";
 import { createSeededRNG, resetRNG, setRNG } from "../../../utils/random";
 import { generateTerrain } from "../generateTerrain";
 import { hasSafeRockBase, selectSpawnPositions } from "../spawnPlacement";
-import { prepareRound, spawnTerrain, hasValidSpawnRoster, MAX_ROUND_MAP_CANDIDATES } from "../prepareRound";
+import { isRoundMap, prepareRound, spawnTerrain, hasValidSpawnRoster, MAX_ROUND_MAP_CANDIDATES } from "../prepareRound";
 import type { AiProfile } from "../../../types/player";
 
 function roster(count = 4, profile: AiProfile = "v1-random") {
@@ -164,8 +164,27 @@ describe("complete bounded round preparation", () => {
     expect(players).toEqual(before);
   });
 
-  it("is deterministic with a private RNG independently of global draws", () => {
-    const run = () => { const rng = createSeededRNG(18); return prepareRound(roster(), 800, 480, 2, false, () => rng.next()); };
+  it("records local weather from each initial surface without changing the online map format", () => {
+    const rng = createSeededRNG(18);
+    const round = (number: number, local: boolean) => {
+      const result = prepareRound(roster(), 800, 480, number, local, () => rng.next());
+      if (!result.ok) throw new Error(result.reason);
+      return result.map;
+    };
+    const first = round(1, true);
+    const second = round(2, true);
+    expect(first.weather?.referenceY).toBe(Math.max(...first.heights));
+    expect(second.weather?.referenceY).toBe(Math.max(...second.heights));
+    expect(first.weather).not.toEqual(second.weather);
+    expect(isRoundMap(first, true)).toBe(true);
+    expect(isRoundMap(first)).toBe(false);
+    const online = round(1, false);
+    expect(isRoundMap(online)).toBe(true);
+    expect(online).not.toHaveProperty("weather");
+  });
+
+  it.each([true, false])("is deterministic with a private RNG for local=%s", (local) => {
+    const run = () => { const rng = createSeededRNG(18); return prepareRound(roster(), 800, 480, 2, local, () => rng.next()); };
     const first = run();
     setRNG({ next: () => { throw new Error("Global RNG used"); } });
     try { expect(run()).toEqual(first); } finally { resetRNG(); }

@@ -1,3 +1,4 @@
+import { isLocalWeather, type LocalWeather } from "../wind";
 import { TANK_HITBOX_WIDTH } from "../combatConstants";
 import { fingerprint } from "../diagnostics/archive";
 import { spawnTerrain, type RoundMap } from "../round/prepareRound";
@@ -5,18 +6,21 @@ import { hasSafeRockBase, resetPlayersForSpawn } from "../round/spawnPlacement";
 import type { Player } from "../../types/player";
 import type { TerrainMaterial } from "../../types/terrain";
 
-export interface EnduranceScenario {
-  schemaVersion: 1;
+interface ScenarioTerrain {
   id: string;
   name: string;
   width: 800;
   height: 480;
   heights: number[];
   materials: TerrainMaterial[];
-  wind: number;
   spawnXs: number[];
   terrainId: string;
 }
+
+export type EnduranceScenario = ScenarioTerrain & (
+  | { schemaVersion: 1; wind: number; weather?: never }
+  | { schemaVersion: 2; wind?: never; weather: LocalWeather }
+);
 
 function requireScenario(condition: unknown, cause: string): asserts condition {
   if (!condition) throw new Error(`INVALID_SCENARIO: ${cause}`);
@@ -27,7 +31,7 @@ const finite = (v: unknown): v is number => typeof v === "number" && Number.isFi
 export function validateScenario(value: unknown): EnduranceScenario {
   requireScenario(typeof value === "object" && value !== null && !Array.isArray(value), "object required");
   const s = value as Record<string, unknown>;
-  requireScenario(s.schemaVersion === 1, "schemaVersion must be 1");
+  requireScenario(s.schemaVersion === 1 || s.schemaVersion === 2, "schemaVersion must be 1 or 2");
   requireScenario(typeof s.id === "string" && s.id.trim() && typeof s.name === "string" && s.name.trim(), "id/name required");
   requireScenario(s.width === 800 && s.height === 480, "dimensions must be 800 × 480");
   requireScenario(Array.isArray(s.heights) && s.heights.length === 800, "800 heights required");
@@ -38,7 +42,6 @@ export function validateScenario(value: unknown): EnduranceScenario {
   const materials = Array.from(s.materials, (m: unknown, x): TerrainMaterial => {
     requireScenario(m === "DIRT" || m === "SOFT" || m === "ROCK", `material column ${x}`); return m;
   });
-  requireScenario(finite(s.wind) && s.wind >= -60 && s.wind <= 60, "wind expected [-60, 60]");
   requireScenario(Array.isArray(s.spawnXs) && s.spawnXs.length >= 2 && s.spawnXs.length <= 4, "2–4 spawnXs required");
   const terrain = spawnTerrain(800, { heights, materials });
   const spawnXs = Array.from(s.spawnXs, (x: unknown, i) => {
@@ -56,18 +59,26 @@ export function validateScenario(value: unknown): EnduranceScenario {
   const content = { width: 800 as const, height: 480 as const, heights, materials };
   const terrainId = fingerprint(content);
   requireScenario(s.terrainId === undefined || s.terrainId === terrainId, "terrainId mismatch");
-  return { schemaVersion: 1, id: s.id.trim(), name: s.name.trim(), ...content, wind: s.wind, spawnXs, terrainId };
+  const fields = { id: s.id.trim(), name: s.name.trim(), ...content, spawnXs, terrainId };
+  if (s.schemaVersion === 2) {
+    requireScenario(s.wind === undefined && isLocalWeather(s.weather, 480) &&
+      s.weather.referenceY === Math.max(...heights), "local weather must use the lowest initial surface Y and speeds in px/s");
+    const { model, baseSpeed, gustSpeed, referenceY } = s.weather;
+    return { ...fields, schemaVersion: 2, weather: { model, baseSpeed, gustSpeed, referenceY } };
+  }
+  requireScenario(s.weather === undefined && finite(s.wind) && s.wind >= -60 && s.wind <= 60, "wind expected [-60, 60]");
+  return { ...fields, schemaVersion: 1, wind: s.wind };
 }
 
 export function prepareScenarioRound(scenario: EnduranceScenario, players: readonly Player[], roundNumber: number): { map: RoundMap; players: Player[] } {
   requireScenario(players.length === scenario.spawnXs.length, "profile count differs from spawn count");
-  const map: RoundMap = { width: 800, height: 480, heights: [...scenario.heights], materials: [...scenario.materials], wind: scenario.wind, roundNumber };
+  const map: RoundMap = { width: 800, height: 480, heights: [...scenario.heights], materials: [...scenario.materials], ...(scenario.schemaVersion === 2 ? { wind: 0, weather: scenario.weather } : { wind: scenario.wind }), roundNumber };
   return { map, players: resetPlayersForSpawn(players, scenario.spawnXs, spawnTerrain(800, map), roundNumber > 1) };
 }
 
 export function scenarioProvenance(scenario?: EnduranceScenario | null) {
   return scenario ? { mode: "custom" as const, id: scenario.id, name: scenario.name, schemaVersion: scenario.schemaVersion,
-    terrainId: scenario.terrainId, wind: scenario.wind, spawnXs: [...scenario.spawnXs] } : { mode: "generated" as const };
+    terrainId: scenario.terrainId, ...(scenario.schemaVersion === 2 ? { weather: scenario.weather } : { wind: scenario.wind }), spawnXs: [...scenario.spawnXs] } : { mode: "generated" as const };
 }
 
 const SKETCH_MATERIALS = { d: "DIRT", s: "SOFT", r: "ROCK" } as const;
@@ -101,7 +112,7 @@ export function convertScenarioSketch(text: string): EnduranceScenario {
     : {};
   delete cleanMetadata.terrainId;
   // Each game column x copies source column floor(x * W / 800), without interpolation.
-  return validateScenario({ ...cleanMetadata, schemaVersion: 1, width: 800, height: 480,
+  return validateScenario({ ...cleanMetadata, schemaVersion: cleanMetadata.schemaVersion ?? 1, width: 800, height: 480,
     heights: Array.from({ length: 800 }, (_, x) => columns[Math.floor(x * width / 800)].height),
     materials: Array.from({ length: 800 }, (_, x) => columns[Math.floor(x * width / 800)].material) });
 }

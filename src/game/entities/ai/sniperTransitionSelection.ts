@@ -41,7 +41,7 @@ export function chooseSniperTransitionShot(self: Player, initialTarget: Player, 
     const offsetDirection = (x > terrain.width - x ? -1 : 1) * (attempts === 2 ? -1 : 1);
     const offset = offsetDirection * calculateImpactOffsetMagnitude(attempts, "v3-sniper", state.roundNumber, amplitude ?? 0);
     const choice = chooseSniperPhysicalShot(self, target, state, terrain, offset,
-      (point, weapon, variant) => solveSniperAim(self, point.x, point.y, state.windForce, state.gravity, terrain, weapon, variant), observe);
+      (point, weapon, variant) => solveSniperAim(self, point.x, point.y, state.weather ?? state.windForce, state.gravity, terrain, weapon, variant), observe);
     return { target, attempts, offsetDirection, offset, choice };
   };
   const analyze = (value: VirtualChoice) => detector.analyze({

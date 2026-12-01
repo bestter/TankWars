@@ -48,6 +48,31 @@ describe("AI strategy executeTurn smoke", () => {
     tank: makeTank("enemy-tank", 600, 310),
   });
 
+  it.each(["v1-random", "v2-heuristic", "v3-sniper", "v4-smart"] as const)(
+    "%s adapts a shot to weather without exceeding its command bounds",
+    async (profile) => {
+      const terrain = flatTerrain(800, 480);
+      vi.spyOn(random, "secureRandom").mockReturnValue(0.99);
+      const decide = async (baseSpeed: number) => {
+        const shooter = makePlayer({ id: "ai", isHuman: false, aiProfile: profile,
+          tank: makeTank("shooter-tank", 160, 336), inventory: { MISSILE: 99 } });
+        const target = makePlayer({ id: "enemy", isHuman: true, tank: makeTank("enemy-tank", 600, 336) });
+        const state = makeGameState(shooter, target, profile);
+        state.weather = { model: "quadratic-v1", baseSpeed, gustSpeed: 2 * baseSpeed, referenceY: 336 };
+        return new AIByProfileStrategy().executeTurn(shooter.tank.id, state, terrain);
+      };
+      const commands = [await decide(-145), await decide(145)];
+      expect(commands[0]).not.toEqual(commands[1]);
+      for (const shot of commands) {
+        expect(shot.weaponId).toBe("MISSILE");
+        expect(shot.angle).toBeGreaterThanOrEqual(0);
+        expect(shot.angle).toBeLessThanOrEqual(180);
+        expect(shot.power).toBeGreaterThan(0);
+        expect(shot.power).toBeLessThanOrEqual(100);
+      }
+    },
+  );
+
   it("AISniperStrategy returns a calibrated shot", async () => {
     const strategy = new AISniperStrategy();
     const gameState = makeGameState(

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { GameEngine, type ResolvedShotPreview } from '../GameEngine';
 import * as random from '../../../utils/random';
-import { makePlayer, makeTank } from '../../__tests__/helpers';
+import { makePlayer, makeRoundMap, makeTank } from '../../__tests__/helpers';
 import { TERRAIN_MATERIAL, type TerrainMaterial } from '../../../types/terrain';
 import type { WeaponId } from '../../../types/weapon';
 
@@ -36,6 +36,35 @@ describe('GameEngine online multiplayer', () => {
     engine.setPlayers([host, guest]);
     return { host, guest };
   }
+
+  it('reconstructs the authoritative wind without rerolling and repeats the historical projectile step', () => {
+    const sim = new GameEngine(800, 480, { headless: true, gravity: 220 });
+    sim.setLocalMatch(false);
+    const map = { ...makeRoundMap(), wind: 28 };
+    const y = map.heights[140];
+    const players = [
+      makePlayer({ id: 'host', tank: makeTank('host-tank', 140, y) }),
+      makePlayer({ id: 'guest', tank: makeTank('guest-tank', 660, map.heights[660]) }),
+    ];
+    const sample = () => {
+      const physics = sim.getPhysicsEngine();
+      physics.launchProjectile(200, 150, 30, 50, 'MISSILE');
+      const dt = 1 / 120;
+      physics.updateProjectiles(dt, 220, sim.getWindForce(), sim.getTerrain(), sim.getTankManager());
+      const { x, y, vx, vy } = sim.getActiveProjectiles()[0];
+      return { x, y, vx, vy };
+    };
+    sim.setPlayers(players, map);
+    const first = sample();
+    const dt = 1 / 120;
+    expect(first.x).toBeCloseTo(200 + (Math.cos(Math.PI / 6) * 300 + 28 * dt) * (1 - 0.28 * dt) * dt, 12);
+    expect(first.y).toBeCloseTo(150 + (-150 + 220 * dt) * (1 - 0.28 * dt) * dt, 12);
+    vi.mocked(random.secureRandom).mockClear();
+    sim.reconstructCombat(map, players);
+    expect(random.secureRandom).not.toHaveBeenCalled();
+    expect(sim.getCombatMap(1)).toEqual(map);
+    expect(sample()).toEqual(first);
+  });
 
   it('isRoundCombatActive is true after setPlayers and false after enterInterRoundPhase', () => {
     twoPlayerSetup();
@@ -178,7 +207,7 @@ describe('GameEngine online multiplayer', () => {
   }
 
   it.each(['NUKE', 'THERMONUCLEAR'] as const)(
-    'carves ROCK in online matches with strict local parity for %s',
+    'carves ROCK in both modes for %s under the same impact conditions',
     (weaponId) => {
       const runScenario = (isLocal: boolean) => {
         const sim = new GameEngine(800, 480);
@@ -187,6 +216,7 @@ describe('GameEngine online multiplayer', () => {
         const p2 = makePlayer({ id: 'p2', money: 500, tank: makeTank('t2', 400, 240, { shield: 40, maxShield: 40 }) });
         const p3 = makePlayer({ id: 'p3', money: 500, tank: makeTank('t3', 450, 240, { shield: 40, maxShield: 40 }) });
         sim.setPlayers([p1, p2, p3]);
+        sim.setWindForce(0);
         sim.getTerrain().loadHeights(new Array<number>(800).fill(240), new Array<TerrainMaterial>(800).fill(TERRAIN_MATERIAL.ROCK));
         for (const p of sim.getTankManager().getPlayers()) {
           p.tank.position.y = 240;

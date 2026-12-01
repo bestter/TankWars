@@ -17,7 +17,7 @@ export interface JournalEntry {
   schemaVersion: 1; sessionId: string; sequence: number; at: string; atMs: number;
   blockId: string | null; blockIndex: number; seed: number | null; round: number; turn: number;
   phase: string; decisionId: string | null; event: JournalEvent;
-  context: { players: readonly Player[]; windForce: number | null } | null;
+  context: { players: readonly Player[]; windForce: number | null; weather?: import("../wind").LocalWeather } | null;
   contextError: string | null;
 }
 export interface JournalStatus {
