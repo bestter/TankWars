@@ -42,6 +42,9 @@ describe('Worker ESLint coverage', () => {
   it('keeps Worker globals and unused-variable exceptions separate from React', async () => {
     const worker = await eslint.calculateConfigForFile('worker/src/game-room.ts');
     const client = await eslint.calculateConfigForFile('src/App.tsx');
+    if (!worker?.rules || !client?.rules) {
+      throw new Error('Expected ESLint config and rules to be defined');
+    }
     expect(worker.languageOptions.globals).toHaveProperty('crypto');
     expect(worker.languageOptions.globals).not.toHaveProperty('window');
     expect(client.languageOptions.globals).toHaveProperty('window');
