@@ -84,6 +84,28 @@ describe('projectileMotion', () => {
       expect(motion.vx).toBe(calm.vx);
     });
 
+    it('applies an opposite gust at the apex with the original per-unit strength', () => {
+      const motion = launchFromBarrel(400, 365, 90, 40);
+      const noGust = { ...motion };
+      const original = { ...motion };
+      const weather = { model: 'apex-gust-v2' as const, baseSpeed: 145, gustSpeed: -290, referenceY: 365 };
+      const previousWeather = { ...weather, model: 'apex-gust-v1' as const };
+      while (motion.vy < 0) {
+        advanceProjectile(motion, BALLISTICS_DT, 220, weather);
+        advanceProjectile(noGust, BALLISTICS_DT, 220, { ...weather, gustSpeed: 0 });
+        advanceProjectile(original, BALLISTICS_DT, 220, previousWeather);
+        if (motion.vy < 0) expect(motion.x).toBe(noGust.x);
+      }
+      for (let step = 0; step < 60; step++) {
+        advanceProjectile(motion, BALLISTICS_DT, 220, weather);
+        advanceProjectile(noGust, BALLISTICS_DT, 220, { ...weather, gustSpeed: 0 });
+        advanceProjectile(original, BALLISTICS_DT, 220, previousWeather);
+      }
+      expect(motion).toEqual(original);
+      expect(motion.x).toBeLessThan(noGust.x);
+      expect(motion.gustElapsed).toBe(0.5);
+    });
+
     it('uses only relative-air quadratic drag, including in still air at low speed', () => {
       const p = { x: 0, y: 200, vx: 3, vy: -4 };
       const dt = 1 / 120;

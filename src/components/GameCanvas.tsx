@@ -18,10 +18,12 @@ import type { OnlineCanvasSnapshot } from "../utils/onlineSession";
 import { ShotEarningsOverlay } from "./ShotEarningsOverlay";
 import type { FireRejectedReason } from "../game/online/protocol";
 import { GameShopOverlay } from "./GameShopOverlay";
-import type { GameCanvasState } from "./gameCanvasReducer";
+import type { GameCanvasState, GustAnnouncementState } from "./gameCanvasReducer";
 import type { WeaponId } from "../types/weapon";
 import type { ShopItemId } from "../game/shop/shopTransaction";
 import { CombatStatusAnnouncer } from "./CombatStatusAnnouncer";
+import { formatWindDisplay, type LocalWeather } from "../game/wind";
+import { getWindDirectionKey } from "./windI18n";
 import { getTerrainCursor, isAdvisorOpenForTurn } from "./combatWaitStatus";
 import { ProtocolMismatchDialog, SessionErrorDialog } from "./RecoveryDialogs";
 
@@ -112,11 +114,13 @@ function CombatAdvisor({
   gamePhase,
   turnInfo,
   advisor,
+  disabled = false,
 }: {
   readonly gameMode: GameCanvasProps["gameMode"];
   readonly gamePhase: GameCanvasState["gamePhase"];
   readonly turnInfo: GameCanvasState["turnInfo"];
   readonly advisor: ShotAdvisorPanelProps;
+  readonly disabled?: boolean;
 }) {
   const open = isAdvisorOpenForTurn({
     gameMode,
@@ -129,7 +133,7 @@ function CombatAdvisor({
     advisor.view.status === "calculating" && !advisor.view.playerId && turnInfo?.playerId
       ? { ...advisor.view, playerId: turnInfo.playerId }
       : advisor.view;
-  return <ShotAdvisorPanel {...advisor} view={view} />;
+  return <ShotAdvisorPanel {...advisor} view={view} disabled={disabled} />;
 }
 
 function CombatHudOverlay({
@@ -139,14 +143,16 @@ function CombatHudOverlay({
   wind,
   weather,
   turnInfo,
+  controlsLocked = false,
   onWeaponSelect,
 }: {
   readonly gameMode: GameCanvasProps["gameMode"];
   readonly round: number;
   readonly gamePhase: GameCanvasState["gamePhase"];
   readonly wind: number;
-  readonly weather?: import("../game/wind").LocalWeather;
+  readonly weather?: LocalWeather;
   readonly turnInfo: GameCanvasState["turnInfo"];
+  readonly controlsLocked?: boolean;
   readonly onWeaponSelect: (weaponId: WeaponId) => void;
 }) {
   const active = gamePhase === "COMBAT" || gamePhase === "RESOLUTION";
@@ -156,17 +162,54 @@ function CombatHudOverlay({
       <CombatStatusAnnouncer round={round} turnInfo={turnInfo} wind={weather?.baseSpeed ?? wind} gustSpeed={weather?.gustSpeed} />
       <div className="combat-hud-stack">
         <WindBanner windForce={wind} weather={weather} />
-        <GameHUD turnInfo={turnInfo} gameMode={gameMode} onWeaponSelect={onWeaponSelect} />
+        <GameHUD
+          turnInfo={turnInfo}
+          gameMode={gameMode}
+          controlsLocked={controlsLocked}
+          onWeaponSelect={onWeaponSelect}
+        />
       </div>
     </>
+  );
+}
+
+function GustAnnouncementBanner({
+  announcement,
+}: {
+  readonly announcement: GustAnnouncementState;
+}) {
+  const { t } = useTranslation();
+  const gust = formatWindDisplay(announcement.gustSpeed);
+  const isCalm = gust.direction === "CALM";
+  const direction = t(getWindDirectionKey(gust));
+  return (
+    <div
+      className={`gust-announcement ${isCalm ? "gust-announcement--calm" : "gust-announcement--active"}`}
+      role="status"
+      // Annonce vocale déjà assurée par CombatStatusAnnouncer pour éviter les doublons
+      aria-live="off"
+    >
+      {!isCalm && (
+        <span className="gust-announcement-arrow" aria-hidden="true">
+          {gust.arrow}
+        </span>
+      )}
+      <span>
+        {isCalm
+          ? t("gust_announcement_calm", { direction })
+          : t("gust_announcement_active", { direction, strength: gust.strength })}
+      </span>
+    </div>
   );
 }
 
 function TransientOverlays({
   earningsOverlay,
   zeusAnnouncement,
+  gustAnnouncement,
   fireRejection,
   protocolMismatch,
+  quitConfirmationOpen,
   gamePhase,
   canvasWidth,
   canvasHeight,
@@ -174,8 +217,10 @@ function TransientOverlays({
 }: {
   readonly earningsOverlay: GameCanvasState["earningsOverlay"];
   readonly zeusAnnouncement: GameCanvasState["zeusAnnouncement"];
+  readonly gustAnnouncement: GameCanvasState["gustAnnouncement"];
   readonly fireRejection: GameCanvasState["fireRejection"];
   readonly protocolMismatch: GameCanvasState["protocolMismatch"];
+  readonly quitConfirmationOpen: boolean;
   readonly gamePhase: GameCanvasState["gamePhase"];
   readonly canvasWidth: number;
   readonly canvasHeight: number;
@@ -197,6 +242,12 @@ function TransientOverlays({
           {t("zeus_appointed_announcement", { name: zeusAnnouncement.playerName })}
         </div>
       )}
+      {gustAnnouncement &&
+        gamePhase === "COMBAT" &&
+        !protocolMismatch &&
+        !quitConfirmationOpen && (
+          <GustAnnouncementBanner announcement={gustAnnouncement} />
+        )}
       {fireRejection && gamePhase === "COMBAT" && !protocolMismatch && (
         <div className="fire-rejection-toast" role="alert">
           {t(FIRE_REJECTION_KEYS[fireRejection])}
@@ -453,11 +504,14 @@ export function GameCanvas({
     showNewGameButton,
     earningsOverlay,
     zeusAnnouncement,
+    gustAnnouncement,
+    gustControlsLocked,
     fireRejection,
     protocolMismatch,
   } = state;
 
   const hasBlockingModalError = isBlockingModalErrorActive(state);
+  const isGustControlsLocked = Boolean(gustControlsLocked);
   const isCombatActive = gamePhase === "COMBAT" || gamePhase === "RESOLUTION";
   const combatShellRef = useRef<HTMLDivElement>(null);
   const mobileControlsRef = useRef<HTMLDivElement>(null);
@@ -510,6 +564,7 @@ export function GameCanvas({
           wind={wind}
           weather={weather}
           turnInfo={turnInfo}
+          controlsLocked={isGustControlsLocked}
           onWeaponSelect={handleWeaponSelect}
         />
 
@@ -517,8 +572,10 @@ export function GameCanvas({
           <TransientOverlays
             earningsOverlay={earningsOverlay}
             zeusAnnouncement={zeusAnnouncement}
+            gustAnnouncement={gustAnnouncement}
             fireRejection={fireRejection}
             protocolMismatch={protocolMismatch}
+            quitConfirmationOpen={quitConfirmationOpen}
             gamePhase={gamePhase}
             canvasWidth={CANVAS_WIDTH}
             canvasHeight={CANVAS_HEIGHT}
@@ -533,7 +590,7 @@ export function GameCanvas({
             tabIndex={0}
             role="img"
             aria-label={t("canvas_game_aria_label")}
-            style={{ cursor: terrainCursor }}
+            style={{ cursor: isGustControlsLocked ? "wait" : terrainCursor }}
           />
 
           <RoundPhaseOverlay
@@ -559,7 +616,7 @@ export function GameCanvas({
         {isCombatActive && (
           <MobileControls
             turnInfo={turnInfo}
-            disabled={quitConfirmationOpen || hasBlockingModalError}
+            disabled={quitConfirmationOpen || hasBlockingModalError || isGustControlsLocked}
             onAdjustAngle={handleAdjustAngle}
             onAdjustPower={handleAdjustPower}
             onCycleWeapon={handleCycleWeapon}
@@ -574,7 +631,7 @@ export function GameCanvas({
         turnInfo={turnInfo}
         gameMode={gameMode}
         lockedTargetId={lockedTargetId}
-        lockDisabled={lockDisabled}
+        lockDisabled={lockDisabled || isGustControlsLocked}
         onToggleLock={advisor.toggleLock}
       />
 
@@ -583,6 +640,7 @@ export function GameCanvas({
         gamePhase={gamePhase}
         turnInfo={turnInfo}
         advisor={advisor}
+        disabled={isGustControlsLocked}
       />
 
       {!hasBlockingModalError && gamePhase === "SUMMARY" && (

@@ -188,6 +188,12 @@ describe('styles CSS cleanup (#405)', () => {
     expect(appCss).toMatch(
       /@supports\s*\(font-size:\s*1cqi\)\s*\{\s*\.zeus-announcement\s*\{[^}]*font-size:\s*clamp\(0\.75rem,\s*0\.65rem \+ 1\.2cqi,\s*1rem\);/,
     );
+    expect(appCss).toMatch(
+      /\.gust-announcement\s*\{[^}]*font-size:\s*clamp\(0\.85rem,\s*0\.72rem \+ 1\.3vmin,\s*1\.1rem\);/,
+    );
+    expect(appCss).toMatch(
+      /@supports\s*\(font-size:\s*1cqi\)\s*\{\s*\.gust-announcement\s*\{[^}]*font-size:\s*clamp\(0\.85rem,\s*0\.72rem \+ 1\.3cqi,\s*1\.1rem\);/,
+    );
     expect(appCss).not.toMatch(/top:\s*34px;/);
   });
 
@@ -204,7 +210,7 @@ describe('styles CSS cleanup (#405)', () => {
     expect(appCss).toMatch(/@media\s*\(pointer:\s*coarse\)\s*\{[\s\S]*?\.retro-color-swatch-btn,\s*\.retro-color-swatch-btn\.selected\s*\{[^}]*min-inline-size:\s*44px;\s*min-block-size:\s*44px;/);
     expect(appCss).toMatch(/@media\s*\(pointer:\s*coarse\)\s*\{[^{}]*\.lobby-copy-fallback-url,[^{}]*\{\s*min-block-size:\s*44px;/);
 
-    expect(appCss).toMatch(/@media\s*\(prefers-reduced-motion:\s*no-preference\)\s*\{[\s\S]*?\.fire-rejection-toast\s*\{[\s\S]*?\.zeus-announcement\s*\{/);
+    expect(appCss).toMatch(/@media\s*\(prefers-reduced-motion:\s*no-preference\)\s*\{[\s\S]*?\.fire-rejection-toast\s*\{[\s\S]*?\.zeus-announcement\s*\{[\s\S]*?\.gust-announcement\s*\{/);
     expect(appCss).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\.shot-earnings-line\s*\{[^}]*animation-name:\s*shot-earnings-fade;/);
 
     expect(appCss).not.toMatch(/\.retro-legal\s*\{[^}]*color:\s*#555555;/);

@@ -36,6 +36,12 @@ vi.mock("react-i18next", async () => {
         ) {
           return (language.current === "fr" ? fr : en)[key];
         }
+        if (key === "gust_announcement_active" && options) {
+          return `${key}:${String(options.direction)}:${String(options.strength)}`;
+        }
+        if (key === "gust_announcement_calm" && options) {
+          return `${key}:${String(options.direction)}`;
+        }
         if (options && options.name !== undefined) {
           return `${key}_${options.name}`;
         }
@@ -1495,5 +1501,147 @@ describe("GameCanvas component", () => {
     const beaLockBtn = screen.getByRole("button", { name: "player_status_lock_name_Target" });
     expect(beaLockBtn.hasAttribute("disabled")).toBe(false);
     controller.dispose();
+  });
+
+  it("renders gust announcement (active and calm), hides it on modals/non-combat phases, and locks HUD/mobile/advisor buttons when gustControlsLocked is true", () => {
+    vi.stubGlobal("matchMedia", vi.fn().mockReturnValue({
+      matches: true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    const session = vi.mocked(useGameSession)({});
+    session.advisor = {
+      ...session.advisor,
+      view: { playerId: "p1", objective: "OPTIMISER_PROFIT" as const, status: "idle" as const, freeAdvisor: true },
+    };
+    session.state = {
+      ...defaultSessionState,
+      turnInfo: { ...defaultTurnInfo, inventory: { MISSILE: -1, GRENADE: 2 } },
+      playerStatus: livingStatus,
+      gustAnnouncement: { announcementId: 1, gustSpeed: -142.4, displayedAt: Date.now() },
+      gustControlsLocked: true,
+    };
+    vi.mocked(useGameSession).mockReturnValue(session);
+
+    const { rerender } = render(<GameCanvas />);
+
+    const banner = document.querySelector(".gust-announcement");
+    expect(banner).not.toBeNull();
+    expect(banner?.classList.contains("gust-announcement--active")).toBe(true);
+    expect(banner?.getAttribute("role")).toBe("status");
+    expect(banner?.getAttribute("aria-live")).toBe("off");
+    expect(banner?.textContent).toContain("←");
+    expect(banner?.textContent).toContain("gust_announcement_active:wind_dir_west:142");
+    expect((screen.getByRole("img") as HTMLElement).style.cursor).toBe("wait");
+
+    // Buttons in GameHUD, MobileControls and ShotAdvisorPanel are disabled during the 1s lock
+    expect(screen.getByRole("button", { name: /MISSILE/ }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: /GRENADE/ }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: /mobile_fire_btn/ }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: "advisor_title" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("combobox").hasAttribute("disabled")).toBe(true);
+
+    const targetButton = screen.getByRole("button", { name: "player_status_lock_name_CPU 2" });
+    fireEvent.click(targetButton);
+    expect(session.advisor.toggleLock).not.toHaveBeenCalled();
+
+    // Unlocking controls re-enables buttons while the banner remains visible
+    session.state = {
+      ...session.state,
+      gustControlsLocked: false,
+    };
+    rerender(<GameCanvas />);
+    expect(document.querySelector(".gust-announcement")).not.toBeNull();
+    expect(screen.getByRole("button", { name: /MISSILE/ }).hasAttribute("disabled")).toBe(false);
+    expect(screen.getByRole("button", { name: /mobile_fire_btn/ }).hasAttribute("disabled")).toBe(false);
+    expect(screen.getByRole("button", { name: "advisor_title" }).hasAttribute("disabled")).toBe(false);
+    expect(screen.getByRole("combobox").hasAttribute("disabled")).toBe(false);
+
+    fireEvent.click(targetButton);
+    expect(session.advisor.toggleLock).toHaveBeenCalledExactlyOnceWith("p2");
+
+    // Calm gust variant
+    session.state = {
+      ...session.state,
+      gustAnnouncement: { announcementId: 2, gustSpeed: 0, displayedAt: Date.now() },
+    };
+    rerender(<GameCanvas />);
+    const calmBanner = document.querySelector(".gust-announcement");
+    expect(calmBanner?.classList.contains("gust-announcement--calm")).toBe(true);
+    expect(calmBanner?.textContent).toBe("gust_announcement_calm:wind_dir_calm");
+
+    // Suppressed during quitConfirmationOpen, protocolMismatch, or non-COMBAT phase
+    rerender(<GameCanvas quitConfirmationOpen />);
+    expect(document.querySelector(".gust-announcement")).toBeNull();
+
+    session.state = { ...session.state, protocolMismatch: { requiredVersion: 6, receivedVersion: 5 } };
+    rerender(<GameCanvas />);
+    expect(document.querySelector(".gust-announcement")).toBeNull();
+
+    session.state = { ...session.state, protocolMismatch: null, gamePhase: "RESOLUTION" };
+    rerender(<GameCanvas />);
+    expect(document.querySelector(".gust-announcement")).toBeNull();
+  });
+
+  it("announces ended gust once through CombatStatusAnnouncer when transitioning to a calm cycle and does not repeat when banner disappears", async () => {
+    const session = vi.mocked(useGameSession)({});
+    session.state = {
+      ...defaultSessionState,
+      wind: 0,
+      weather: { model: "apex-gust-v2", baseSpeed: 40, gustSpeed: -142.4, referenceY: 400 },
+      turnInfo: { ...defaultTurnInfo, turn: 1 },
+      gustAnnouncement: { announcementId: 1, gustSpeed: -142.4, displayedAt: Date.now() },
+      gustControlsLocked: true,
+    };
+    vi.mocked(useGameSession).mockReturnValue(session);
+
+    const { rerender } = render(<GameCanvas />);
+
+    const announcer = screen
+      .getAllByRole("status")
+      .find((el) => el.classList.contains("visually-hidden"));
+    expect(announcer).toBeDefined();
+    expect(announcer?.textContent).toBe("combat_status_turn_player. wind_base_label. wind_gust_max");
+
+    // Cycle suivant sans bourrasque avec le même vent de base non nul
+    session.state = {
+      ...session.state,
+      weather: { model: "apex-gust-v2", baseSpeed: 40, gustSpeed: 0, referenceY: 400 },
+      turnInfo: { ...defaultTurnInfo, turn: 3 },
+      gustAnnouncement: { announcementId: 2, gustSpeed: 0, displayedAt: Date.now() },
+      gustControlsLocked: true,
+    };
+    rerender(<GameCanvas />);
+
+    const banner = document.querySelector(".gust-announcement");
+    expect(banner?.getAttribute("aria-live")).toBe("off");
+    expect(announcer?.textContent).toBe(
+      "combat_status_turn_player. wind_base_label. combat_status_gust_ended",
+    );
+
+    const record: MutationRecord[] = [];
+    const observer = new MutationObserver((mutations) => record.push(...mutations));
+    observer.observe(announcer!, { characterData: true, childList: true, subtree: true });
+
+    // Déverrouillage à 1 s puis disparition de la bannière à 3,5 s dans le même tour
+    session.state = {
+      ...session.state,
+      gustControlsLocked: false,
+    };
+    rerender(<GameCanvas />);
+
+    session.state = {
+      ...session.state,
+      gustAnnouncement: null,
+    };
+    rerender(<GameCanvas />);
+    expect(document.querySelector(".gust-announcement")).toBeNull();
+
+    await Promise.resolve();
+    expect([...record, ...observer.takeRecords()]).toHaveLength(0);
+    expect(announcer?.textContent).toBe(
+      "combat_status_turn_player. wind_base_label. combat_status_gust_ended",
+    );
+    observer.disconnect();
   });
 });

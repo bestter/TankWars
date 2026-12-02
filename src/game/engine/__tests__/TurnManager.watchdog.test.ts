@@ -264,6 +264,33 @@ describe("watchdogs de tir IA (#358)", () => {
     expect(turns.getCurrentTurnInfo()?.isInputLocked).toBe(true);
   });
 
+  it("conserve la résolution locale si le signal de stabilisation arrive pendant le vol", () => {
+    silence();
+    const engine = new GameEngine(800, 480, { headless: true });
+    engines.push(engine);
+    engine.setPlayers([
+      makePlayer({ id: "a", tank: makeTank("a", 120, 300) }),
+      makePlayer({ id: "b", tank: makeTank("b", 680, 300) }),
+    ]);
+    const turns = engine.getTurnManager();
+    const physics = engine.getPhysicsEngine();
+    const resolved = vi.fn();
+    engine.onShotResolved = resolved;
+
+    expect(turns.tryFire()).toBe(true);
+    expect(physics.hasActiveProjectiles()).toBe(true);
+    physics.onAllProjectilesSettled?.();
+    turns.update(DT);
+    expect(resolved).not.toHaveBeenCalled();
+    expect(turns.getCurrentTurnInfo()).toMatchObject({ turn: 1, isInputLocked: true });
+
+    physics.clear(false); // The pending settlement request must survive without another notification.
+    turns.update(DT);
+    turns.update(DT);
+    expect(resolved).toHaveBeenCalledOnce();
+    expect(turns.getCurrentTurnInfo()).toMatchObject({ turn: 2, isInputLocked: false });
+  });
+
   it("joue une vraie GRENADE plus de 12 s sans second tir ni passage prématuré", async () => {
     vi.useFakeTimers();
     silence();

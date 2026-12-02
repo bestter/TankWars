@@ -272,12 +272,14 @@ describe("additive AI observation and cancellation", () => {
       // Finalise le tir NUKE, joue le tir humain, puis vérifie que le tour suivant avec stock = 0 tire MISSILE
       const tm = engine.getTurnManager();
       Reflect.set(engine, "activeShotLedger", null);
+      engine.getPhysicsEngine().clear(false);
       Reflect.set(tm, "awaitingTankStabilization", true);
       tm.update(1 / 120);
       expect(tm.getCurrentPlayer()?.id).toBe(players[1].id);
       expect(tm.tryFire()).toBe(true);
       events.length = 0;
       Reflect.set(engine, "activeShotLedger", null);
+      engine.getPhysicsEngine().clear(false);
       Reflect.set(tm, "awaitingTankStabilization", true);
       tm.update(1 / 120);
       expect(tm.getCurrentPlayer()?.id).toBe(players[0].id);

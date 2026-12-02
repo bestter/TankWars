@@ -17,6 +17,7 @@ interface TurnTracking {
   playerId: string;
   hasAnnouncedResolving: boolean;
   hasAnnouncedFalling: boolean;
+  hadActiveGust: boolean;
 }
 
 function areAnnouncerPropsEqual(
@@ -86,7 +87,35 @@ export const CombatStatusAnnouncer = memo(function CombatStatusAnnouncer({
     if (isNewTurn) {
       const windInfo = formatWindDisplay(wind);
       let announcement: string;
-      if (windInfo.direction === "CALM") {
+      let hadActiveGust = false;
+
+      if (gustSpeed !== undefined) {
+        const gust = formatWindDisplay(gustSpeed);
+        const gustIsActive = gust.direction !== "CALM";
+        const gustEnded =
+          !gustIsActive &&
+          currentTracking !== null &&
+          currentTracking.round === round &&
+          turn > currentTracking.turn &&
+          currentTracking.hadActiveGust;
+        hadActiveGust = gustIsActive;
+        const base = t("wind_base_label", { label: t(getWindDirectionKey(windInfo)), strength: windInfo.strength });
+        const gustPart = gustIsActive
+          ? t("wind_gust_max", {
+              direction: t(getWindDirectionKey(gust)),
+              strength: gust.strength,
+            })
+          : gustEnded
+            ? t("combat_status_gust_ended")
+            : "";
+        announcement = [
+          t("combat_status_turn_player", { turn, player: playerName }),
+          base,
+          gustPart,
+        ]
+          .filter(Boolean)
+          .join(". ");
+      } else if (windInfo.direction === "CALM") {
         announcement = t("combat_status_turn_calm", {
           turn,
           player: playerName,
@@ -100,21 +129,13 @@ export const CombatStatusAnnouncer = memo(function CombatStatusAnnouncer({
         });
       }
 
-      if (gustSpeed !== undefined) {
-        const gust = formatWindDisplay(gustSpeed);
-        const base = t("wind_base_label", { label: t(getWindDirectionKey(windInfo)), strength: windInfo.strength });
-        announcement = [t("combat_status_turn_player", { turn, player: playerName }), base,
-          gust.direction === "CALM" ? "" : t("wind_gust_max", {
-            direction: t(getWindDirectionKey(gust)), strength: gust.strength,
-          })].filter(Boolean).join(". ");
-      }
-
       trackingRef.current = {
         round,
         turn,
         playerId,
         hasAnnouncedResolving: false,
         hasAnnouncedFalling: false,
+        hadActiveGust,
       };
       el.textContent = announcement;
       return;

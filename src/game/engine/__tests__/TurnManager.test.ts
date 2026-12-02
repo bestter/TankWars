@@ -1134,7 +1134,7 @@ describe('TurnManager', () => {
 
     it('does not force-advance an AI turn while a grenade is still in flight', async () => {
       const physics = {
-        hasActiveProjectiles: vi.fn().mockReturnValue(true),
+        hasActiveProjectiles: vi.fn(() => mockFireCallback.mock.calls.length === 2),
       };
       turnManager.connectToPhysics(physics as never);
 

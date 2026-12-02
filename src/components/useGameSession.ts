@@ -35,11 +35,14 @@ import type { ShopItemId } from "../game/shop/shopTransaction";
 import type { GamePhase } from "../types/game";
 import {
   gameCanvasReducer,
+  GUST_ANNOUNCEMENT_DURATION_MS,
+  GUST_ANNOUNCEMENT_LOCK_MS,
   INITIAL_STATE,
   FIRE_REJECTION_DURATION_MS,
   type PendingFireIntent,
   type ShopClientSessionState,
 } from "./gameCanvasReducer";
+import type { LocalWeather } from "../game/wind";
 import { trackEvent } from "../utils/analytics";
 import { setRNG, getRNG, resetRNG, createSeededRNG, seedFromRoomRound } from "../utils/random";
 import {
@@ -285,6 +288,10 @@ export function useGameSession({
     null,
   );
   const zeusAnnouncementTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const gustAnnouncementTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const gustLockTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const gustAnnouncementIdRef = useRef(0);
+  const gustAnnouncementActiveRef = useRef(false);
 
   // Sync refs to avoid stale closures
   useEffect(() => {
@@ -424,6 +431,62 @@ export function useGameSession({
     dispatch({ type: "HIDE_ZEUS_ANNOUNCEMENT" });
   }, []);
 
+  const clearGustAnnouncement = useCallback((targetEngine?: GameEngine): void => {
+    if (gustAnnouncementTimerRef.current !== null) {
+      clearTimeout(gustAnnouncementTimerRef.current);
+      gustAnnouncementTimerRef.current = null;
+    }
+    if (gustLockTimerRef.current !== null) {
+      clearTimeout(gustLockTimerRef.current);
+      gustLockTimerRef.current = null;
+    }
+    (targetEngine ?? engineRef.current)?.getTurnManager().setAnnouncementInputLocked(false);
+    if (gustAnnouncementActiveRef.current) {
+      gustAnnouncementActiveRef.current = false;
+      dispatch({ type: "HIDE_GUST_ANNOUNCEMENT" });
+    }
+  }, []);
+
+  const showGustAnnouncement = useCallback(
+    (weather: LocalWeather, targetEngine?: GameEngine): void => {
+      if (gameMode === "online" || Boolean(endurance)) return;
+      if (gustAnnouncementTimerRef.current !== null) {
+        clearTimeout(gustAnnouncementTimerRef.current);
+        gustAnnouncementTimerRef.current = null;
+      }
+      if (gustLockTimerRef.current !== null) {
+        clearTimeout(gustLockTimerRef.current);
+        gustLockTimerRef.current = null;
+      }
+      const announcementId = ++gustAnnouncementIdRef.current;
+      gustAnnouncementActiveRef.current = true;
+      (targetEngine ?? engineRef.current)?.getTurnManager().setAnnouncementInputLocked(true);
+      dispatch({
+        type: "SHOW_GUST_ANNOUNCEMENT",
+        announcement: {
+          announcementId,
+          gustSpeed: weather.gustSpeed,
+          displayedAt: Date.now(),
+        },
+        lockControls: true,
+      });
+      gustLockTimerRef.current = setTimeout(() => {
+        gustLockTimerRef.current = null;
+        if (gustAnnouncementIdRef.current !== announcementId) return;
+        (targetEngine ?? engineRef.current)?.getTurnManager().setAnnouncementInputLocked(false);
+        dispatch({ type: "UNLOCK_GUST_CONTROLS", announcementId });
+      }, GUST_ANNOUNCEMENT_LOCK_MS);
+      gustAnnouncementTimerRef.current = setTimeout(() => {
+        gustAnnouncementTimerRef.current = null;
+        if (gustAnnouncementIdRef.current !== announcementId) return;
+        gustAnnouncementActiveRef.current = false;
+        (targetEngine ?? engineRef.current)?.getTurnManager().setAnnouncementInputLocked(false);
+        dispatch({ type: "HIDE_GUST_ANNOUNCEMENT" });
+      }, GUST_ANNOUNCEMENT_DURATION_MS);
+    },
+    [gameMode, endurance],
+  );
+
   const goToSummary = useCallback(() => {
     clearCelebrationTimer();
     const eng = engineRef.current;
@@ -479,6 +542,18 @@ export function useGameSession({
       return;
     }
     const tm = engine.getTurnManager();
+    const resetGustAnnouncementTimers = () => {
+      if (gustAnnouncementTimerRef.current !== null) {
+        clearTimeout(gustAnnouncementTimerRef.current);
+        gustAnnouncementTimerRef.current = null;
+      }
+      if (gustLockTimerRef.current !== null) {
+        clearTimeout(gustLockTimerRef.current);
+        gustLockTimerRef.current = null;
+      }
+      gustAnnouncementActiveRef.current = false;
+      tm.setAnnouncementInputLocked(false);
+    };
     let stopRendering = () => {};
     let stopped = false;
     const stopExecution = () => {
@@ -491,6 +566,7 @@ export function useGameSession({
       }
       clearShopAiTimeout(); clearCelebrationTimer();
       if (zeusAnnouncementTimerRef.current !== null) clearTimeout(zeusAnnouncementTimerRef.current);
+      resetGustAnnouncementTimers();
       if (fireRejectionTimerRef.current !== null) clearTimeout(fireRejectionTimerRef.current);
       try { engine.stop(); tm.removeInputListeners(); }
       finally {
@@ -595,6 +671,8 @@ export function useGameSession({
       submitShotEarningsRef,
       roundEndFromNetworkRef,
       clearZeusAnnouncement,
+      showGustAnnouncement: (weather) => showGustAnnouncement(weather, engine),
+      clearGustAnnouncement: () => clearGustAnnouncement(engine),
       clearCelebrationTimer,
       goToSummary,
       releaseDeadTargets: (deadIds) => advisor.releaseDeadTargets(deadIds),
@@ -750,6 +828,7 @@ export function useGameSession({
         clearTimeout(zeusAnnouncementTimerRef.current);
         zeusAnnouncementTimerRef.current = null;
       }
+      resetGustAnnouncementTimers();
 
       tm.setFireIntentHandler(null);
       tm.onAuthoritativeShotSettled = undefined;
@@ -767,7 +846,7 @@ export function useGameSession({
       catch (error) { endurance.incident("exception", "SESSION_INITIALIZATION_FAILED", 0, String(error)); }
     }, 0);
     return () => { clearTimeout(timer); dispose?.(); };
-  }, [clearCelebrationTimer, clearShopAiTimeout, clearZeusAnnouncement, goToSummary, endurance]); // eslint-disable-line react-hooks/exhaustive-deps -- one engine per mounted game session
+  }, [clearCelebrationTimer, clearGustAnnouncement, clearShopAiTimeout, clearZeusAnnouncement, goToSummary, showGustAnnouncement, endurance]); // eslint-disable-line react-hooks/exhaustive-deps -- one engine per mounted game session
 
   // Global SPACE to skip round celebration fireworks
   useEffect(() => {
@@ -866,6 +945,7 @@ export function useGameSession({
 
   const handleNewGameFromSummary = (): void => {
     advisor.reset();
+    clearGustAnnouncement();
     if (gameMode === "online") {
       startShopPhase(shopRoundHost);
       return;
@@ -908,6 +988,7 @@ export function useGameSession({
   const handleNewGame = () => {
     advisor.reset();
     const engine = engineRef.current;
+    clearGustAnnouncement(engine ?? undefined);
     if (!engine) return;
 
     const rawNewPlayers = createDemoPlayers();
@@ -927,6 +1008,7 @@ export function useGameSession({
     try {
       engine.resetGame(newPlayers);
     } catch (error) {
+      clearGustAnnouncement(engine);
       gamePhaseRef.current = phaseBeforeReset;
       console.error("[Game] New match preparation failed", error);
       dispatch({ type: "SET_ROUND_PREPARATION_ERROR", reason: "EXHAUSTED" });
@@ -935,11 +1017,16 @@ export function useGameSession({
     engine.setRoundNumber(1);
 
     dispatch({ type: "RESET_GAME", newPlayers: [...engine.getTankManager().getPlayers()] });
+    clearGustAnnouncement(engine);
     shopPlayersRef.current = [];
     currentShopIndexRef.current = 0;
     clearCelebrationTimer();
     // RESET_GAME efface le HUD publié pendant resetGame.
     engine.getTurnManager().publishHud();
+    if (gameMode !== "online" && !endurance) {
+      const nextWeather = engine.getWeather();
+      if (nextWeather) showGustAnnouncement(nextWeather, engine);
+    }
   };
 
   const retryRoundPreparation = (): void => {

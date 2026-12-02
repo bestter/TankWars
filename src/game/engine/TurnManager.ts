@@ -85,8 +85,14 @@ export class TurnManager {
   /** Monotonic turn counter within the current combat round (not a match "manche"). */
   private turnNumber = 1;
   private isInputLocked = false;
+  private announcementInputLocked = false;
   private specialTurnLocked = false;
   private catchUpLocked = false;
+
+  /** Temporarily blocks local human controls during a brief HUD announcement without triggering shot-resolution state. */
+  public setAnnouncementInputLocked(locked: boolean): void {
+    this.announcementInputLocked = locked;
+  }
 
   public lockSpecialTurn(): void {
     this.specialTurnLocked = true;
@@ -192,6 +198,8 @@ export class TurnManager {
   // Callbacks pour le HUD React
   public onHudUpdate?: (info: CurrentTurnInfo) => void;
   public onTurnChange?: (player: Player, round: number) => void;
+  private onNextCycle?: () => void;
+  private readonly completedCyclePassages = new Set<string>();
 
   /** When true, nextTurn / AI turns are suppressed (match ended). Wired from GameEngine.gameOver. */
   private isMatchEnded: () => boolean = () => false;
@@ -472,7 +480,7 @@ export class TurnManager {
     // While this is true, isInputLocked remains set from the shot, preventing any new shots (human or AI).
     // We poll here (called at 120 Hz from GameEngine) so we advance exactly when stable.
     if (this.awaitingTankStabilization) {
-      if (!this.tankManager.anyTankIsFalling()) {
+      if (!this.tankManager.anyTankIsFalling() && (this.localPlayerId || !this.hasActiveProjectiles())) {
         this.clearAwaitingStabilization();
         this.clearSettlementSafetyTimeout();
         this.clearTurnLockSafetyTimeout();
@@ -528,6 +536,7 @@ export class TurnManager {
   public pauseForInterRound(): void {
     this.interRoundPaused = true;
     this.isInputLocked = true;
+    this.announcementInputLocked = false;
     this.settlingShotWasLocal = false;
     this.settlingAuthoritativeShot = null;
     this.isAwaitingFireAuthority = false;
@@ -572,7 +581,11 @@ export class TurnManager {
 
     // Seul un humain peut contrôler via clavier
     if (!player.isHuman) return;
-    if (this.isInputLocked || this.tankManager.anyTankIsFalling()) return;
+    if (
+      this.isInputLocked ||
+      this.announcementInputLocked ||
+      this.tankManager.anyTankIsFalling()
+    ) return;
 
     switch (event.key) {
       case "ArrowLeft":
@@ -618,7 +631,12 @@ export class TurnManager {
 
   /** Modifie l'angle du canon du joueur actuel */
   public adjustAngle(delta: number): void {
-    if ((this.specialTurnLocked || this.catchUpLocked || !this.isLocalHumanTurn())) return;
+    if (
+      this.specialTurnLocked ||
+      this.catchUpLocked ||
+      this.announcementInputLocked ||
+      !this.isLocalHumanTurn()
+    ) return;
     const player = this.getCurrentPlayer();
     if (!player) return;
 
@@ -633,7 +651,12 @@ export class TurnManager {
 
   /** Modifie la puissance du tir */
   public adjustPower(delta: number): void {
-    if ((this.specialTurnLocked || this.catchUpLocked || !this.isLocalHumanTurn())) return;
+    if (
+      this.specialTurnLocked ||
+      this.catchUpLocked ||
+      this.announcementInputLocked ||
+      !this.isLocalHumanTurn()
+    ) return;
     const player = this.getCurrentPlayer();
     if (!player) return;
 
@@ -661,6 +684,7 @@ export class TurnManager {
     if (!player.isHuman) return false;
     if (
       this.isInputLocked ||
+      this.announcementInputLocked ||
       this.interRoundPaused ||
       this.tankManager.anyTankIsFalling()
     )
@@ -913,7 +937,7 @@ export class TurnManager {
 
   /** Validate everything before changing anything; selecting the current weapon succeeds. */
   public applyAdvisorCommand(command: FireCommand): boolean {
-    if (!this.captureAdvisorState() || !ALL_WEAPON_IDS.includes(command.weaponId) ||
+    if (this.announcementInputLocked || !this.captureAdvisorState() || !ALL_WEAPON_IDS.includes(command.weaponId) ||
         !Number.isFinite(command.angle) || finalizeAdvancedAim(command).angle !== command.angle ||
         !Number.isInteger(command.power) || command.power < 1 || command.power > 99) return false;
     const player = this.getCurrentPlayer();
@@ -927,7 +951,7 @@ export class TurnManager {
   public selectWeapon(weaponId: WeaponId): boolean {
     if ((this.specialTurnLocked || this.catchUpLocked || !this.isLocalHumanTurn())) return false;
     const player = this.getCurrentPlayer();
-    if (!player || !player.isHuman || this.isInputLocked) return false;
+    if (!player || !player.isHuman || this.isInputLocked || this.announcementInputLocked) return false;
 
     const ammo = player.inventory[weaponId] ?? 0;
     if (weaponId !== "MISSILE" && ammo <= 0) return false;
@@ -942,7 +966,7 @@ export class TurnManager {
   public cycleWeapon(delta: 1 | -1): boolean {
     if ((this.specialTurnLocked || this.catchUpLocked || !this.isLocalHumanTurn())) return false;
     const player = this.getCurrentPlayer();
-    if (!player || !player.isHuman || this.isInputLocked) return false;
+    if (!player || !player.isHuman || this.isInputLocked || this.announcementInputLocked) return false;
 
     const available = ALL_WEAPON_IDS.filter(
       (id) => id === "MISSILE" || (player.inventory[id] ?? 0) > 0,
@@ -989,6 +1013,7 @@ export class TurnManager {
     if (this.interRoundPaused || this.specialTurnLocked || this.catchUpLocked) return;
     if (this.isMatchEnded()) return;
     if (this.isAwaitingEarningsRelease) return;
+    if (!this.localPlayerId && this.hasActiveProjectiles()) return;
 
     this.clearAwaitingStabilization();
     this.clearAwaitingServerTurnAfterShot();
@@ -997,6 +1022,7 @@ export class TurnManager {
 
     const players = this.tankManager.getPlayers();
     if (players.length === 0) return;
+    this.completeCyclePassage();
 
     let attempts = 0;
     const maxAttempts = players.length * 2;
@@ -1044,6 +1070,9 @@ export class TurnManager {
     );
     if (index < 0) return false;
 
+    // Zeus interrupts the rotation. Count the settled passage and defer the
+    // next cycle check until the special action has finished.
+    this.recordCyclePassage();
     this.invalidatePendingAITurn();
     this.clearAwaitingServerTurnAfterShot();
     this.firingShotPlayerIndex = null;
@@ -1359,8 +1388,10 @@ export class TurnManager {
   }
 
   /** Démarre le premier tour (appelé après setPlayers) */
-  public startFirstTurn(): void {
+  public startFirstTurn(onNextCycle?: () => void): void {
     console.log('[TurnManager] startFirstTurn: entering');
+    this.onNextCycle = onNextCycle;
+    this.completedCyclePassages.clear();
     this.currentPlayerIndex = 0;
     this.turnNumber = 1;
     this.settlingShotWasLocal = false;
@@ -1410,6 +1441,9 @@ export class TurnManager {
 
   /** Réinitialise complètement le gestionnaire de tours */
   public reset(): void {
+    this.onNextCycle = undefined;
+    this.completedCyclePassages.clear();
+    this.announcementInputLocked = false;
     this.specialTurnLocked = false;
     this.catchUpLocked = false;
     this.clearPhysicsSettlementTimeout();
@@ -1434,6 +1468,20 @@ export class TurnManager {
 
     // Invalidate any pending async AI activity
     this.invalidatePendingAITurn();
+  }
+
+  private recordCyclePassage(): void {
+    const player = this.getCurrentPlayer();
+    if (this.onNextCycle && player) this.completedCyclePassages.add(player.id);
+  }
+
+  private completeCyclePassage(): void {
+    if (!this.onNextCycle) return;
+    this.recordCyclePassage();
+    const alive = this.tankManager.getAlivePlayers();
+    if (alive.length < 2 || !alive.every(player => this.completedCyclePassages.has(player.id))) return;
+    this.completedCyclePassages.clear();
+    this.onNextCycle();
   }
 
   /**

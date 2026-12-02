@@ -10,6 +10,8 @@ import type {
 import type { FireRejectedReason } from "../game/online/protocol";
 
 export const ZEUS_ANNOUNCEMENT_DURATION_MS = 3_000;
+export const GUST_ANNOUNCEMENT_DURATION_MS = 3_500;
+export const GUST_ANNOUNCEMENT_LOCK_MS = 1_000;
 export const FIRE_REJECTION_DURATION_MS = 3_500;
 
 export interface EarningsOverlayState {
@@ -29,6 +31,12 @@ export interface ZeusAnnouncementState {
   appointmentId: number;
   playerName: string;
   displayedAt: number;
+}
+
+export interface GustAnnouncementState {
+  readonly announcementId: number;
+  readonly gustSpeed: number;
+  readonly displayedAt: number;
 }
 
 export interface PendingFireIntent {
@@ -91,6 +99,8 @@ export interface GameCanvasState {
   uiPlayers: Player[];
   earningsOverlay: EarningsOverlayState | null;
   zeusAnnouncement?: ZeusAnnouncementState | null;
+  gustAnnouncement?: GustAnnouncementState | null;
+  gustControlsLocked?: boolean;
   shopSession: ShopClientSessionState;
   lastAppliedShopEpoch: number;
   lastCompletedRoundNumber: number;
@@ -117,6 +127,9 @@ export type GameCanvasAction =
   | { type: "HIDE_EARNINGS" }
   | { type: "SHOW_ZEUS_ANNOUNCEMENT"; announcement: ZeusAnnouncementState }
   | { type: "HIDE_ZEUS_ANNOUNCEMENT" }
+  | { type: "SHOW_GUST_ANNOUNCEMENT"; announcement: GustAnnouncementState; lockControls: boolean }
+  | { type: "UNLOCK_GUST_CONTROLS"; announcementId: number }
+  | { type: "HIDE_GUST_ANNOUNCEMENT" }
   | { type: "START_CELEBRATION"; payload: { roundWinner: Player | null; roundResult: RoundResult; uiPlayers: Player[] } }
   | { type: "GO_TO_SUMMARY" }
   | {
@@ -211,6 +224,8 @@ export const INITIAL_STATE: GameCanvasState = {
   uiPlayers: [],
   earningsOverlay: null,
   zeusAnnouncement: null,
+  gustAnnouncement: null,
+  gustControlsLocked: false,
   shopSession: createEmptyShopSession(),
   lastAppliedShopEpoch: 0,
   lastCompletedRoundNumber: 0,
@@ -246,6 +261,24 @@ export function gameCanvasReducer(
       return { ...state, zeusAnnouncement: action.announcement };
     case "HIDE_ZEUS_ANNOUNCEMENT":
       return { ...state, zeusAnnouncement: null };
+    case "SHOW_GUST_ANNOUNCEMENT":
+      return {
+        ...state,
+        gustAnnouncement: action.announcement,
+        gustControlsLocked: action.lockControls,
+      };
+    case "UNLOCK_GUST_CONTROLS":
+      if (
+        !state.gustControlsLocked ||
+        (state.gustAnnouncement &&
+          state.gustAnnouncement.announcementId !== action.announcementId)
+      ) {
+        return state;
+      }
+      return { ...state, gustControlsLocked: false };
+    case "HIDE_GUST_ANNOUNCEMENT":
+      if (!state.gustAnnouncement && !state.gustControlsLocked) return state;
+      return { ...state, gustAnnouncement: null, gustControlsLocked: false };
     case "START_CELEBRATION":
       return {
         ...state,
@@ -261,6 +294,8 @@ export function gameCanvasReducer(
         uiPlayers: action.payload.uiPlayers,
         earningsOverlay: null,
         zeusAnnouncement: null,
+        gustAnnouncement: null,
+        gustControlsLocked: false,
         playerStatus: null,
       };
     case "GO_TO_SUMMARY":
@@ -280,6 +315,8 @@ export function gameCanvasReducer(
           uiPlayers: action.roster,
           currentShopIndex: 0,
           zeusAnnouncement: null,
+          gustAnnouncement: null,
+          gustControlsLocked: false,
           playerStatus: null,
           lastCompletedRoundNumber:
             action.completedRoundNumber ?? state.lastCompletedRoundNumber,
@@ -437,6 +474,8 @@ export function gameCanvasReducer(
         winner: action.winner,
         showNewGameButton: false,
         zeusAnnouncement: null,
+        gustAnnouncement: null,
+        gustControlsLocked: false,
         playerStatus: null,
         shopSession: createEmptyShopSession(),
         lastAppliedShopEpoch: 0,
@@ -466,6 +505,8 @@ export function gameCanvasReducer(
         currentShopIndex: 0,
         earningsOverlay: null,
         zeusAnnouncement: null,
+        gustAnnouncement: null,
+        gustControlsLocked: false,
         shopSession: createEmptyShopSession(),
         lastAppliedShopEpoch: 0,
         lastCompletedRoundNumber: 0,
@@ -495,6 +536,8 @@ export function gameCanvasReducer(
         lastSeenShotId: action.snapshot.lastSeenShotId ?? 0,
         pendingFireIntent: action.snapshot.pendingFireIntent ?? null,
         fireRejection: action.snapshot.fireRejection ?? null,
+        gustAnnouncement: null,
+        gustControlsLocked: false,
         playerStatus: null,
       };
     default:

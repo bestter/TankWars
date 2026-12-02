@@ -663,6 +663,53 @@ progress.retro-spinner:indeterminate::-moz-progress-bar {
   }
 }
 
+.gust-announcement {
+  position: absolute;
+  z-index: 40;
+  top: 26%;
+  left: 50%;
+  width: min(560px, calc(100% - 16px));
+  max-width: calc(100% - 16px);
+  box-sizing: border-box;
+  padding: 10px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  background: rgb(0 0 0 / 88%);
+  color: #ffffff;
+  font-family: "Courier New", monospace;
+  font-size: clamp(0.85rem, 0.72rem + 1.3vmin, 1.1rem);
+  font-weight: 700;
+  text-align: center;
+  pointer-events: none;
+  overflow-wrap: break-word;
+  transform: translate(-50%, -50%);
+}
+
+@supports (font-size: 1cqi) {
+  .gust-announcement {
+    font-size: clamp(0.85rem, 0.72rem + 1.3cqi, 1.1rem);
+  }
+}
+
+.gust-announcement--active {
+  border: 2px solid #ffff55;
+  color: #ffff55;
+  text-shadow: 0 0 8px rgb(255 255 85 / 35%);
+}
+
+.gust-announcement--calm {
+  border: 2px solid #55ffff;
+  color: #55ffff;
+}
+
+.gust-announcement-arrow {
+  font-size: 1.25em;
+  line-height: 1;
+}
+
 @keyframes zeus-announcement-in {
   from {
     opacity: 0;
@@ -675,6 +722,18 @@ progress.retro-spinner:indeterminate::-moz-progress-bar {
   }
 }
 
+@keyframes gust-announcement-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -54%);
+  }
+
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%);
+  }
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .fire-rejection-toast {
     animation: fire-rejection-in 150ms ease-out;
@@ -682,6 +741,10 @@ progress.retro-spinner:indeterminate::-moz-progress-bar {
 
   .zeus-announcement {
     animation: zeus-announcement-in 180ms steps(2, end);
+  }
+
+  .gust-announcement {
+    animation: gust-announcement-in 180ms ease-out;
   }
 }
 
@@ -1189,6 +1252,18 @@ progress.retro-spinner:indeterminate::-moz-progress-bar {
   align-items: center;
   justify-content: center;
   gap: 6px 10px;
+}
+
+.wind-banner-gust-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #ffff55; /* VGA_PALETTE.YELLOW */
+}
+
+.wind-banner-gust-arrow {
+  font-size: 18px;
+  line-height: 1;
 }
 
 .round-summary-row {

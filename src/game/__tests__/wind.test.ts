@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { airSpeedAtY, isLocalWeather, MAX_BASE_WIND_SPEED, MAX_GUST_SPEED, rollLocalWeather, formatWindDisplay, rollRoundWind, WIND_ACCEL_MIN, WIND_ACCEL_MAX } from '../wind';
+import { airSpeedAtY, isLocalWeather, LEGACY_MAX_GUST_SPEED, MAX_BASE_WIND_SPEED, MAX_GUST_SPEED, rollCycleWeather, rollLocalWeather, formatWindDisplay, rollRoundWind, WIND_ACCEL_MIN, WIND_ACCEL_MAX } from '../wind';
 import { secureRandom } from '../../utils/random';
 
 vi.mock('../../utils/random', () => ({
@@ -122,29 +122,97 @@ describe('rollRoundWind', () => {
 describe('local round weather', () => {
   it.each([
     { draws: [0, 0.5], base: 0, gust: 0 },
-    { draws: [0, 0.499, 0, 0.49], base: 0, gust: -1 },
-    { draws: [0, 0.499, 0.5, 0.5], base: 0, gust: 73.25 },
-    { draws: [0.1, 0.49, 0.5, 0.499, 0.5], base: -43.8, gust: -73.25 },
+    { draws: [0, 0.499, 0, ...Array<number>(6).fill(0)], base: 0, gust: -5 },
+    { draws: [0, 0.499, 0.5, ...Array<number>(6).fill(0.5)], base: 0, gust: 15 },
     { draws: [0.1, 0.5, 0.5, 0.5], base: 43.8, gust: 0 },
   ])('draws weather in order: $draws', ({ draws, base, gust }) => {
     let next = 0;
     const weather = rollLocalWeather(400, () => draws[next++]);
-    expect(weather).toEqual({ model: 'apex-gust-v1', baseSpeed: base, gustSpeed: gust, referenceY: 400 });
+    expect(weather).toEqual({ model: 'apex-gust-v2', baseSpeed: base, gustSpeed: gust, referenceY: 400 });
     expect(next).toBe(draws.length);
   });
 
   it.each([-1, 1])('bounds altitude and adds the gust in direction %s', (sign) => {
     const weather = { model: 'quadratic-v1' as const, baseSpeed: sign * MAX_BASE_WIND_SPEED,
-      gustSpeed: sign * MAX_GUST_SPEED, referenceY: 400 };
+      gustSpeed: sign * LEGACY_MAX_GUST_SPEED, referenceY: 400 };
     expect([450, 400, 200, 0, -10].map(y => airSpeedAtY(weather, y))).toEqual(
       [145, 145, 217.5, 435, 435].map(speed => sign * speed));
   });
+
+  it.each([
+    { baseSpeed: 0, min: 5, max: 25 },
+    { baseSpeed: 0.5, min: 5, max: 5 },
+    { baseSpeed: 5, min: 5, max: 25 },
+    { baseSpeed: 10, min: 5, max: 50 },
+    { baseSpeed: MAX_BASE_WIND_SPEED, min: 72.5, max: MAX_GUST_SPEED },
+  ])('samples the signed gust within [$min, $max] for base wind $baseSpeed', ({ baseSpeed, min, max }) => {
+    const roll = (direction: number, sample: number) => {
+      const draws = [0, direction, ...Array<number>(6).fill(sample)];
+      const rng = vi.fn(() => draws.shift()!);
+      const weather = rollCycleWeather({ baseSpeed, referenceY: 400 }, rng);
+      expect(rng).toHaveBeenCalledTimes(8);
+      expect(isLocalWeather(weather, 480)).toBe(true);
+      return weather.gustSpeed;
+    };
+    expect(roll(0.499, 0)).toBe(-min);
+    expect(roll(0.5, 0.999999)).toBeCloseTo(max, 2);
+  });
+
+  it('uses the peak of four three-sample means and clears the previous gust on a miss', () => {
+    const draws = [0, 0.499, ...[22, 24, 35, 38, 32, 25].map(sample => (sample - 5) / 45)];
+    const weather = rollCycleWeather({ baseSpeed: 10, referenceY: 400 }, () => draws.shift()!);
+    expect(weather.gustSpeed).toBe(-35);
+    const rng = vi.fn(() => 0.5);
+    expect(rollCycleWeather(weather, rng)).toEqual({ ...weather, gustSpeed: 0 });
+    expect(rng).toHaveBeenCalledOnce();
+    expect(weather.gustSpeed).toBe(-35);
+  });
+
+  it.each([
+    { baseSpeed: Number.NaN },
+    { baseSpeed: Number.POSITIVE_INFINITY },
+    { baseSpeed: 146 },
+    { referenceY: Number.NaN },
+    { referenceY: -1 },
+  ])('rejects invalid round weather input %j before drawing', (invalid) => {
+    const rng = vi.fn(() => 0.5);
+    expect(() => rollCycleWeather({ baseSpeed: 50, referenceY: 400, ...invalid }, rng)).toThrow(RangeError);
+    expect(rng).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { phase: 'presence', draws: [Number.NaN] },
+    { phase: 'direction', draws: [0, Number.POSITIVE_INFINITY] },
+    { phase: 'sampling', draws: [0, 0.5, 0.5, -0.1] },
+  ])('rejects an invalid draw during gust $phase without retrying', ({ draws }) => {
+    let index = 0;
+    const rng = vi.fn(() => draws[index++]);
+    expect(() => rollCycleWeather({ baseSpeed: 50, referenceY: 400 }, rng)).toThrow(RangeError);
+    expect(rng).toHaveBeenCalledTimes(draws.length);
+  });
+
+  it('rejects a bad base wind draw before selecting the first gust', () => {
+    const rng = vi.fn().mockReturnValueOnce(0.5).mockReturnValueOnce(0.5).mockReturnValueOnce(1);
+    expect(() => rollLocalWeather(400, rng)).toThrow(RangeError);
+    expect(rng).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, -1])(
+    'rejects invalid terrain reference %s in rollLocalWeather before drawing',
+    (referenceY) => {
+      const rng = vi.fn(() => 0.5);
+      expect(() => rollLocalWeather(referenceY, rng)).toThrow(RangeError);
+      expect(rng).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     { model: 'apex-gust-v1', baseSpeed: 0, gustSpeed: 0, referenceY: 400 },
     { model: 'apex-gust-v1', baseSpeed: 0, gustSpeed: -75, referenceY: 400 },
     { model: 'quadratic-v1', baseSpeed: 145, gustSpeed: 290, referenceY: 480 },
     { model: 'quadratic-v1', baseSpeed: -145, gustSpeed: 0, referenceY: 0 },
+    { model: 'apex-gust-v2', baseSpeed: -145, gustSpeed: 725, referenceY: 400 },
+    { model: 'apex-gust-v2', baseSpeed: 0.5, gustSpeed: -5, referenceY: 400 },
   ])('accepts valid local weather %j', (candidate) => {
     expect(isLocalWeather(candidate, 480)).toBe(true);
   });
@@ -158,11 +226,14 @@ describe('local round weather', () => {
     { model: 'apex-gust-v1', baseSpeed: 0, gustSpeed: Number.POSITIVE_INFINITY, referenceY: 400 },
     { model: 'apex-gust-v1', baseSpeed: 0, gustSpeed: 0, referenceY: Number.NaN },
     { model: 'apex-gust-v1', baseSpeed: MAX_BASE_WIND_SPEED + 0.1, gustSpeed: 0, referenceY: 400 },
-    { model: 'apex-gust-v1', baseSpeed: 0, gustSpeed: MAX_GUST_SPEED + 1, referenceY: 400 },
+    { model: 'apex-gust-v1', baseSpeed: 0, gustSpeed: LEGACY_MAX_GUST_SPEED + 1, referenceY: 400 },
     { model: 'apex-gust-v1', baseSpeed: 0, gustSpeed: 0.5, referenceY: 400 },
     { model: 'apex-gust-v1', baseSpeed: 10, gustSpeed: -10, referenceY: 400 },
     { model: 'apex-gust-v1', baseSpeed: 0, gustSpeed: 0, referenceY: -1 },
     { model: 'apex-gust-v1', baseSpeed: 0, gustSpeed: 0, referenceY: 481 },
+    { model: 'apex-gust-v2', baseSpeed: 0, gustSpeed: 26, referenceY: 400 },
+    { model: 'apex-gust-v2', baseSpeed: 10, gustSpeed: 4.99, referenceY: 400 },
+    { model: 'apex-gust-v2', baseSpeed: 145, gustSpeed: -726, referenceY: 400 },
   ])('rejects invalid local weather %j', (candidate) => {
     expect(isLocalWeather(candidate, 480)).toBe(false);
   });
