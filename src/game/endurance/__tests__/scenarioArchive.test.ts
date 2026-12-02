@@ -4,6 +4,7 @@ import reference from "../../../../Scripts/endurance/scenarios/issue-361-rock-cl
 import { validateScenario, prepareScenarioRound } from "../scenario";
 import { IndexedEnduranceStorage, validateSessionRecord } from "../storage";
 import { EnduranceSession } from "../session";
+import type { EnduranceEvent } from "../types";
 import { fixture } from "./helpers";
 import { GameEngine } from "../../engine/GameEngine";
 import { APEX_GUST_V1_RULES_ID, fingerprint, LINEAR_WIND_RULES_ID, QUADRATIC_WIND_RULES_ID, sealArchive, ShotRecorder } from "../../diagnostics/archive";
@@ -137,6 +138,9 @@ it.each([
       sawApexGust ||= projectiles.some(p => p.gustElapsed !== undefined && p.gustElapsed > 0 && p.gustElapsed < 0.5);
     };
     expect(engine.getTurnManager().tryFire()).toBe(true);
+    engine.getTurnManager().nextTurn();
+    expect(engine.getTurnManager().getCurrentPlayer()).toBe(actor);
+    expect(engine.getWeather()).toEqual(weather);
     const update = Reflect.get(engine, "update") as (dt: number) => void;
     for (let step = 0; step < 10000 && !engine.getPendingShotResult(); step++) update.call(engine, 1 / 120);
     expect(engine.getPendingShotResult()).not.toBeNull();
@@ -164,7 +168,7 @@ it("replays a generated first-cycle shot after the next weather roll", () => {
   const recorder = new ShotRecorder("weather-cycle");
   engine.diagnosticSink = input => recorder.record(input);
   let refuseShot = true;
-  const observer = { emit: (event: import("../types").EnduranceEvent) => {
+  const observer = { emit: (event: EnduranceEvent) => {
     if (event.kind === "shot" && refuseShot) return false;
     recorder.record({ kind: "combat", event });
     return true;

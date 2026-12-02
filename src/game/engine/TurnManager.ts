@@ -474,7 +474,7 @@ export class TurnManager {
     // While this is true, isInputLocked remains set from the shot, preventing any new shots (human or AI).
     // We poll here (called at 120 Hz from GameEngine) so we advance exactly when stable.
     if (this.awaitingTankStabilization) {
-      if (!this.tankManager.anyTankIsFalling()) {
+      if (!this.tankManager.anyTankIsFalling() && (this.localPlayerId || !this.hasActiveProjectiles())) {
         this.clearAwaitingStabilization();
         this.clearSettlementSafetyTimeout();
         this.clearTurnLockSafetyTimeout();
@@ -991,7 +991,7 @@ export class TurnManager {
     if (this.interRoundPaused || this.specialTurnLocked || this.catchUpLocked) return;
     if (this.isMatchEnded()) return;
     if (this.isAwaitingEarningsRelease) return;
-    if (this.onNextCycle && this.hasActiveProjectiles()) return;
+    if (!this.localPlayerId && this.hasActiveProjectiles()) return;
 
     this.clearAwaitingStabilization();
     this.clearAwaitingServerTurnAfterShot();

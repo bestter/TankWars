@@ -62,7 +62,10 @@ const MAX_LIGHT_WIND_GUST_SPEED = 25;
 export interface LocalWeather {
   readonly model: "quadratic-v1" | "apex-gust-v1" | "apex-gust-v2";
   readonly baseSpeed: number;
-  /** Signed maximum contribution at the ceiling, in px/s. */
+  /**
+   * Signed gust speed in px/s. Sets the ceiling airflow contribution in
+   * quadratic-v1 and scales the lateral pulse at the apex in apex-gust-v1/v2.
+   */
   readonly gustSpeed: number;
   /** Y of the lowest point on the initial terrain surface. */
   readonly referenceY: number;
@@ -70,11 +73,19 @@ export interface LocalWeather {
 
 export type BallisticWind = number | LocalWeather;
 
+function readLocalWeatherDraw(rng: () => number): number {
+  const draw = rng();
+  if (!Number.isFinite(draw) || draw < 0 || draw >= 1) {
+    throw new RangeError("Local weather RNG must return a value in [0, 1)");
+  }
+  return draw;
+}
+
 export function rollLocalWeather(referenceY: number, rng: () => number = secureRandom): LocalWeather {
   let baseSpeed = 0;
-  if (rng() >= CALM_CHANCE) {
-    const direction = rng() < 0.5 ? -1 : 1;
-    const r = rng();
+  if (readLocalWeatherDraw(rng) >= CALM_CHANCE) {
+    const direction = readLocalWeatherDraw(rng) < 0.5 ? -1 : 1;
+    const r = readLocalWeatherDraw(rng);
     baseSpeed = direction * Math.round((10 + r * r * (MAX_BASE_WIND_SPEED - 10)) * 10) / 10;
   }
 
@@ -95,13 +106,17 @@ export function rollCycleWeather(
   { baseSpeed, referenceY }: Pick<LocalWeather, "baseSpeed" | "referenceY">,
   rng: () => number = secureRandom,
 ): LocalWeather {
+  if (!Number.isFinite(baseSpeed) || Math.abs(baseSpeed) > MAX_BASE_WIND_SPEED ||
+      !Number.isFinite(referenceY) || referenceY < 0) {
+    throw new RangeError("Invalid base wind speed or terrain reference for local weather");
+  }
   const weather = { model: "apex-gust-v2", baseSpeed, referenceY } as const;
-  if (rng() >= GUST_CHANCE) return { ...weather, gustSpeed: 0 };
+  if (readLocalWeatherDraw(rng) >= GUST_CHANCE) return { ...weather, gustSpeed: 0 };
 
-  const direction = rng() < 0.5 ? -1 : 1;
+  const direction = readLocalWeatherDraw(rng) < 0.5 ? -1 : 1;
   const { min, max } = gustSpeedBounds(baseSpeed);
   // Six samples at 1 Hz yield four overlapping three-second averages.
-  const samples = Array.from({ length: 6 }, () => min + rng() * (max - min));
+  const samples = Array.from({ length: 6 }, () => min + readLocalWeatherDraw(rng) * (max - min));
   let peak = min;
   for (let i = 0; i < samples.length - 2; i++) {
     peak = Math.max(peak, (samples[i] + samples[i + 1] + samples[i + 2]) / 3);

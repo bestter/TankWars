@@ -115,6 +115,34 @@ describe("transactional local preparation", () => {
     expect(run()).toEqual(run());
   });
 
+  it("keeps the weather after a Zeus re-anchor while a surviving tank still needs its passage", () => {
+    const engine = prepareWeatherEngine();
+    const turns = engine.getTurnManager();
+    engine.setPlayers(fourPlayers());
+    const first = engine.getWeather();
+    const next = vi.fn(() => 0.5);
+    setRNG({ next });
+
+    turns.nextTurn(); // p2
+    turns.nextTurn(); // p3
+    turns.onSpecialTurn = player => player.id === "p1";
+    expect(turns.beginTurnAt("p1")).toBe(true);
+    expect(engine.getTankManager().applyZeusStrike("p1", "p2")).toBe(true);
+    turns.completeSpecialTurn(false);
+    expect(turns.getCurrentPlayer()?.id).toBe("p3");
+    expect(engine.getWeather()).toBe(first);
+    expect(next).not.toHaveBeenCalled();
+
+    turns.nextTurn();
+    expect(turns.getCurrentPlayer()?.id).toBe("p4");
+    expect(engine.getWeather()).toBe(first);
+    expect(next).not.toHaveBeenCalled();
+    turns.nextTurn();
+    expect(turns.getCurrentPlayer()?.id).toBe("p1");
+    expect(next).toHaveBeenCalledOnce();
+    engine.stop();
+  });
+
   it("clears local weather and initialRoundMap on resetGame without players", () => {
     vi.stubGlobal("window", { addEventListener: vi.fn(), removeEventListener: vi.fn() });
     const engine = new GameEngine(800, 480, { headless: true, windForce: 0 });

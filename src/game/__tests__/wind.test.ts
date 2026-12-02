@@ -169,6 +169,35 @@ describe('local round weather', () => {
   });
 
   it.each([
+    { baseSpeed: Number.NaN },
+    { baseSpeed: Number.POSITIVE_INFINITY },
+    { baseSpeed: 146 },
+    { referenceY: Number.NaN },
+    { referenceY: -1 },
+  ])('rejects invalid round weather input %j before drawing', (invalid) => {
+    const rng = vi.fn(() => 0.5);
+    expect(() => rollCycleWeather({ baseSpeed: 50, referenceY: 400, ...invalid }, rng)).toThrow(RangeError);
+    expect(rng).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { phase: 'presence', draws: [Number.NaN] },
+    { phase: 'direction', draws: [0, Number.POSITIVE_INFINITY] },
+    { phase: 'sampling', draws: [0, 0.5, 0.5, -0.1] },
+  ])('rejects an invalid draw during gust $phase without retrying', ({ draws }) => {
+    let index = 0;
+    const rng = vi.fn(() => draws[index++]);
+    expect(() => rollCycleWeather({ baseSpeed: 50, referenceY: 400 }, rng)).toThrow(RangeError);
+    expect(rng).toHaveBeenCalledTimes(draws.length);
+  });
+
+  it('rejects a bad base wind draw before selecting the first gust', () => {
+    const rng = vi.fn().mockReturnValueOnce(0.5).mockReturnValueOnce(0.5).mockReturnValueOnce(1);
+    expect(() => rollLocalWeather(400, rng)).toThrow(RangeError);
+    expect(rng).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
     { model: 'apex-gust-v1', baseSpeed: 0, gustSpeed: 0, referenceY: 400 },
     { model: 'apex-gust-v1', baseSpeed: 0, gustSpeed: -75, referenceY: 400 },
     { model: 'quadratic-v1', baseSpeed: 145, gustSpeed: 290, referenceY: 480 },
