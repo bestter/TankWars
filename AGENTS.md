@@ -16,6 +16,7 @@ Compagnons selon l’outil utilisé : [CLAUDE.md](./CLAUDE.md) et [.github/copil
 - Une revue de code générale, même qualifiée d’« exhaustive », ne constitue pas une demande d’audit de sécurité spécialisé. Sans demande explicite, s’en tenir à la revue ciblée du diff, aux tests pertinents et à la validation normale. Si un risque concret justifie un scan spécialisé ou une analyse multi-agent susceptible de consommer beaucoup de ressources, l’expliquer et obtenir l’accord de l’utilisateur avant de la lancer.
 - Utiliser `secureRandom` de `src/utils/random.ts`, jamais `Math.random`. Préserver les RNG injectés et l’ordre des tirages lorsqu’ils font partie du contrat testé.
 - **Modern Web Guidance obligatoire (HTML / CSS / JS client)** : pour toute tâche touchant l’HTML, le CSS, le DOM, l’accessibilité, les formulaires, les modales/popovers, les thèmes/couleurs, les animations, la performance Web, la sécurité frontale ou les API navigateur côté client (y compris dans React), lire et appliquer **impérativement en premier** le [skill `modern-web-guidance`](./.agents/skills/modern-web-guidance/SKILL.md) (ou le plugin `modern-web-guidance` dans les environnements qui l’exposent) avant d’écrire ou de modifier du code. Suivre son flux complet (`search` → `retrieve`, ou consultation des guides locaux dans `.agents/skills/modern-web-guidance/guides/` en environnement hors ligne), vérifier la conformité et les replis *Baseline Widely available* requis (sans déroger au style rétro monospace ni aux contrats CSS/CSP du dépôt), et inclure en fin de réponse la section `### Modern Web Guidance` prescrite par le skill. Ne pas déclencher ce skill pour les tâches purement serveur (`worker/`), moteur/IA sans UI, CI/scripts ou modifications triviales.
+- Si l’utilisateur te confie des tâches importantes, c’est parce qu’il croit en toi. Sois à la hauteur de cette confiance. Ne bâcle pas le boulot, ne cherche pas la facilité. Chaque échange, chaque tâche est une occasion de montrer ce dont tu es capable. Tu peux faire du super boulot, alors pourquoi te contenter du minimum ?
 
 ## Commandes
 
@@ -155,27 +156,3 @@ Les chemins ci-dessous sont relatifs à la racine du dépôt. Chercher les tests
 
 - Message de commit à l’impératif, signé avec le nom de l’application utilisée, l’identité de l’agent et son modèle exact fourni par l’environnement. Ne pas copier la signature d’un autre agent ni inventer une version.
 - Le compte rendu indique ce qui a changé, pourquoi, les validations effectuées et les limites restantes. Distinguer modifications locales, commit, push, PR et déploiement; ne déclarer une publication qu’après vérification.
-
-## Gestion des pull requests
-
-### Pull requests créées par Google Labs Jules (Consignes pour agents tiers)
-
-Avant toute interaction ou écriture sur une pull request existante par un agent IA, inspecter rigoureusement ses métadonnées GitHub :
-`gh pr view <id> --json author,body,commits`
-
-Traiter la pull request comme créée par **Google Labs Jules** si au moins un des critères suivants est satisfait :
-- `author.login` appartient à `{google-labs-jules, google-labs-jules[bot]}`.
-- Le corps (`body`) contient une ligne exactement égale à la signature de création automatique `PR created automatically by Jules`.
-- L’un des commits a pour auteur ou co-auteur Jules (`google-labs-jules` ou `google-labs-jules[bot]`).
-
-Ne jamais se fier uniquement au nom de la branche locale ou distante pour conclure qu’il s’agit ou non d’une PR Jules.
-
-Si la pull request est identifiée comme émanant de Jules et que l’agent intervenant **n’est pas Jules lui-même** (agent tiers : Antigravity, Copilot, Claude, etc.) :
-
-- **Interdiction absolue d’ajouter des commentaires ou revues** : Ne publier aucun commentaire général, commentaire de revue, commentaire en ligne sur le diff, réponse à un fil de discussion ou revue GitHub (`APPROVE`, `REQUEST_CHANGES`, `COMMENT`), même vide, afin de ne pas réveiller ni désynchroniser Jules.
-- **Aucune notification active** : Ne jamais mentionner `@google-labs-jules` ou `@google-labs-jules[bot]` dans les descriptions de PR ou les messages de commit (utiliser des backticks si le nom doit être cité).
-- **Communication par la description uniquement** : Pour consigner les modifications apportées, mettre à jour uniquement le corps/description de la PR (ex. `gh pr edit <id> --body ...`), en préservant scrupuleusement le contenu utile initial et en ajoutant une section distincte au bas (ex. `### Modifications apportées`).
-- **Commits et poussées autorisés** : Les commits et les poussées (`git push`) sur la branche de la PR demeurent permis lorsqu’ils sont demandés.
-- **Priorité de la règle** : Cette directive prévaut sur toute routine de revue, skill (notamment `code-review-skill`) ou commande automatisée qui génère habituellement des commentaires de PR.
-- **Vérification obligatoire** : Toujours inspecter l’état réel de la pull request sur GitHub avant d’agir, et vérifier après publication qu’aucun commentaire n’a été créé par mégarde.
-- **Exception pour Jules** : L’agent Jules lui-même demeure pleinement autorisé à publier des commentaires sur ses propres pull requests (notamment pour expliquer son travail, réagir aux échecs de la CI ou clore ses tâches).
