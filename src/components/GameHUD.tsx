@@ -11,6 +11,7 @@ import { WEAPON_I18N_KEYS, weaponShortLabel } from "./weaponShortLabel";
 export interface GameHUDProps {
   turnInfo: CurrentTurnInfo | null;
   gameMode?: "local" | "online";
+  controlsLocked?: boolean;
   /** Called when human clicks a weapon button. Parent wires to TurnManager.selectWeapon */
   onWeaponSelect?: (weaponId: WeaponId) => void;
 }
@@ -79,12 +80,16 @@ function TurnStatus({ turnInfo, gameMode }: Pick<GameHUDProps, "turnInfo" | "gam
   return <CombatWaitSpinner label={t(causeKey)} className={WAIT_CAUSE_CLASS[causeKey]} />;
 }
 
-function WeaponSelector({ turnInfo, onWeaponSelect }: Pick<GameHUDProps, "turnInfo" | "onWeaponSelect">) {
+function WeaponSelector({
+  turnInfo,
+  controlsLocked = false,
+  onWeaponSelect,
+}: Pick<GameHUDProps, "turnInfo" | "controlsLocked" | "onWeaponSelect">) {
   const { t } = useTranslation();
   const weaponGroupLabelId = useId();
   const currentWeapon = turnInfo?.currentWeapon;
   const inventory = turnInfo?.inventory ?? {};
-  const canInteract = !!turnInfo?.isHuman && !turnInfo.isInputLocked;
+  const canInteract = !!turnInfo?.isHuman && !turnInfo.isInputLocked && !controlsLocked;
 
   return (
     <div className="retro-hud-weapons" role="group" aria-labelledby={weaponGroupLabelId}>
@@ -149,7 +154,12 @@ function WeaponSelector({ turnInfo, onWeaponSelect }: Pick<GameHUDProps, "turnIn
   );
 }
 
-export const GameHUD = memo(function GameHUD({ turnInfo, gameMode, onWeaponSelect }: GameHUDProps) {
+export const GameHUD = memo(function GameHUD({
+  turnInfo,
+  gameMode,
+  controlsLocked = false,
+  onWeaponSelect,
+}: GameHUDProps) {
   const { t } = useTranslation();
   const currentWeapon = turnInfo?.currentWeapon;
 
@@ -175,7 +185,11 @@ export const GameHUD = memo(function GameHUD({ turnInfo, gameMode, onWeaponSelec
       </div>
 
       {/* === WEAPON + SELECTOR (clickable) === */}
-      <WeaponSelector turnInfo={turnInfo} onWeaponSelect={onWeaponSelect} />
+      <WeaponSelector
+        turnInfo={turnInfo}
+        controlsLocked={controlsLocked}
+        onWeaponSelect={onWeaponSelect}
+      />
       <TurnStatus turnInfo={turnInfo} gameMode={gameMode} />
 
       {/* Current weapon name (small) */}

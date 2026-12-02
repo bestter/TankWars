@@ -36,17 +36,21 @@ describe("WindBanner", () => {
   });
 
   it.each([
-    { baseSpeed: 0, gustSpeed: -73.25, baseLabel: "wind_dir_calm 0", gustLabel: "wind_dir_west 73", fills: [0, 73.25 / 290 * 100] },
-    { baseSpeed: 72.5, gustSpeed: 0, baseLabel: "wind_dir_east 73", gustLabel: "wind_dir_calm 0", fills: [50, 0] },
-    { baseSpeed: 0, gustSpeed: 0, baseLabel: "wind_dir_calm 0", gustLabel: "wind_dir_calm 0", fills: [0, 0] },
-    { baseSpeed: 72.5, gustSpeed: 290, baseLabel: "wind_dir_east 73", gustLabel: "wind_dir_east 290", fills: [50, 100] },
-  ])("shows both local readings with wind $baseSpeed and gust $gustSpeed", ({ baseSpeed, gustSpeed, baseLabel, gustLabel, fills }) => {
+    { baseSpeed: 0, gustSpeed: -73.25, baseLabel: "wind_dir_calm 0", gustLabel: "wind_dir_west 73", arrow: "←", fills: [0, 73.25 / 290 * 100] },
+    { baseSpeed: 72.5, gustSpeed: 0, baseLabel: "wind_dir_east 73", gustLabel: "wind_dir_calm 0", arrow: "—", fills: [50, 0] },
+    { baseSpeed: 0, gustSpeed: 0, baseLabel: "wind_dir_calm 0", gustLabel: "wind_dir_calm 0", arrow: "—", fills: [0, 0] },
+    { baseSpeed: 72.5, gustSpeed: 290, baseLabel: "wind_dir_east 73", gustLabel: "wind_dir_east 290", arrow: "→", fills: [50, 100] },
+  ])("shows both local readings with wind $baseSpeed and gust $gustSpeed", ({ baseSpeed, gustSpeed, baseLabel, gustLabel, arrow, fills }) => {
     render(<WindBanner windForce={0} weather={{ model: "apex-gust-v1", baseSpeed, gustSpeed, referenceY: 400 }} />);
 
     const visibleGust = `wind_gust_max ${gustLabel}`;
     const group = screen.getByRole("group", { name: `wind_base_label ${baseLabel}. ${visibleGust}` });
     expect(screen.getByText(`${Math.round(Math.abs(baseSpeed))} px/s`)).toBeVisible();
     expect(screen.getByText(visibleGust)).toBeVisible();
+    const gustArrow = group.querySelector(".wind-banner-gust-arrow");
+    expect(gustArrow).toBeVisible();
+    expect(gustArrow).toHaveTextContent(arrow);
+    expect(gustArrow).toHaveAttribute("aria-hidden", "true");
     const gauges = group.querySelectorAll<HTMLElement>(".wind-banner-gauge");
     expect(gauges).toHaveLength(2);
     gauges.forEach((gauge, index) => {
@@ -78,9 +82,12 @@ describe("WindBanner", () => {
     const { rerender } = render(<WindBanner windForce={0} weather={weather} />);
     const gustFill = () => document.querySelector<HTMLElement>(".wind-banner-gust .wind-banner-gauge-fill")?.style.width;
     expect(screen.getByRole("group", { name: /wind_dir_east 145.*wind_dir_west 363/ })).toBeVisible();
+    expect(screen.getByText("→")).toBeVisible();
+    expect(screen.getByText("←")).toBeVisible();
     expect(gustFill()).toBe("50%");
     rerender(<WindBanner windForce={0} weather={{ ...weather, gustSpeed: 0 }} />);
     expect(screen.getByRole("group", { name: /wind_dir_east 145.*wind_dir_calm 0/ })).toBeVisible();
+    expect(screen.getByText("—")).toBeVisible();
     expect(gustFill()).toBe("0%");
   });
 

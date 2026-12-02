@@ -499,4 +499,74 @@ describe("gameCanvasReducer", () => {
     expect(mismatch.playerStatus).toBe(armed.playerStatus);
     expect(mismatch.protocolMismatch).toEqual({ requiredVersion: 4, receivedVersion: 3 });
   });
+
+  it("handles gust announcement display, lock release, preservation across round transitions, and cleanup", () => {
+    const announcement = { announcementId: 1, gustSpeed: -180, displayedAt: 100 };
+    const shown = gameCanvasReducer(INITIAL_STATE, {
+      type: "SHOW_GUST_ANNOUNCEMENT",
+      announcement,
+      lockControls: true,
+    });
+    expect(shown.gustAnnouncement).toEqual(announcement);
+    expect(shown.gustControlsLocked).toBe(true);
+
+    // Stale announcementId does not unlock newer announcement
+    const ignoredUnlock = gameCanvasReducer(shown, {
+      type: "UNLOCK_GUST_CONTROLS",
+      announcementId: 999,
+    });
+    expect(ignoredUnlock).toBe(shown);
+
+    const unlocked = gameCanvasReducer(shown, {
+      type: "UNLOCK_GUST_CONTROLS",
+      announcementId: 1,
+    });
+    expect(unlocked.gustControlsLocked).toBe(false);
+    expect(unlocked.gustAnnouncement).toEqual(announcement);
+    expect(gameCanvasReducer(unlocked, { type: "UNLOCK_GUST_CONTROLS", announcementId: 1 })).toBe(unlocked);
+
+    // Preserved when FINISH_SHOP or ADVANCE_ROUND_FREE_WEAPONS runs after engine.startNextRound()
+    const players = [createMockPlayer("p1", "Alice"), createMockPlayer("p2", "Bob")];
+    const afterShop = gameCanvasReducer(shown, {
+      type: "FINISH_SHOP",
+      uiPlayers: players,
+      nextRoundNumber: 2,
+    });
+    expect(afterShop.gustAnnouncement).toEqual(announcement);
+    expect(afterShop.gustControlsLocked).toBe(true);
+
+    const afterFreeWeapons = gameCanvasReducer(shown, {
+      type: "ADVANCE_ROUND_FREE_WEAPONS",
+      uiPlayers: players,
+      nextRoundNumber: 2,
+    });
+    expect(afterFreeWeapons.gustAnnouncement).toEqual(announcement);
+    expect(afterFreeWeapons.gustControlsLocked).toBe(true);
+
+    // Cleared explicitly and on phase exits
+    const hidden = gameCanvasReducer(shown, { type: "HIDE_GUST_ANNOUNCEMENT" });
+    expect(hidden.gustAnnouncement).toBeNull();
+    expect(hidden.gustControlsLocked).toBe(false);
+    expect(gameCanvasReducer(hidden, { type: "HIDE_GUST_ANNOUNCEMENT" })).toBe(hidden);
+
+    const roundResult: RoundResult = {
+      damageDealt: {},
+      earningsByPlayer: {},
+      terrainDestroyed: 0,
+      survivors: ["p1"],
+    };
+    const cleared = [
+      gameCanvasReducer(shown, {
+        type: "START_CELEBRATION",
+        payload: { roundWinner: players[0], roundResult, uiPlayers: players },
+      }),
+      gameCanvasReducer(shown, { type: "START_SHOP", roster: players }),
+      gameCanvasReducer(shown, { type: "END_MATCH_FROM_SHOP", winner: players[0] }),
+      gameCanvasReducer(shown, { type: "RESET_GAME", newPlayers: players }),
+    ];
+    for (const next of cleared) {
+      expect(next.gustAnnouncement).toBeNull();
+      expect(next.gustControlsLocked).toBe(false);
+    }
+  });
 });

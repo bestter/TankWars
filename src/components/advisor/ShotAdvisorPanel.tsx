@@ -7,6 +7,7 @@ import type { AdvisorResult } from "../../game/entities/ai/advisorProtocol";
 
 export interface ShotAdvisorPanelProps {
   view: AdvisorView;
+  disabled?: boolean;
   request(): void;
   setObjective(objective: AdvisorObjective): void;
 }
@@ -58,7 +59,12 @@ function AdvisorStatusContent({ view }: { readonly view: AdvisorView }) {
   );
 }
 
-export function ShotAdvisorPanel({ view, request, setObjective }: ShotAdvisorPanelProps) {
+export function ShotAdvisorPanel({
+  view,
+  disabled = false,
+  request,
+  setObjective,
+}: ShotAdvisorPanelProps) {
   const { t } = useTranslation();
   const objectiveId = useId();
   const noTokensId = useId();
@@ -75,7 +81,7 @@ export function ShotAdvisorPanel({ view, request, setObjective }: ShotAdvisorPan
           <select
             id={objectiveId}
             value={view.objective}
-            disabled={isDepleted}
+            disabled={disabled || isDepleted}
             onChange={(event) => setObjective(event.target.value === "SURVIE" ? "SURVIE" : "OPTIMISER_PROFIT")}
           >
             <option value="OPTIMISER_PROFIT">{t("advisor_profit")}</option>
@@ -85,7 +91,7 @@ export function ShotAdvisorPanel({ view, request, setObjective }: ShotAdvisorPan
         <button
           type="button"
           onClick={request}
-          disabled={isCalculating || isDepleted}
+          disabled={disabled || isCalculating || isDepleted}
           aria-describedby={isDepleted ? noTokensId : undefined}
         >
           {t("advisor_title")}

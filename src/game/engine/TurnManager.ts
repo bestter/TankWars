@@ -85,8 +85,14 @@ export class TurnManager {
   /** Monotonic turn counter within the current combat round (not a match "manche"). */
   private turnNumber = 1;
   private isInputLocked = false;
+  private announcementInputLocked = false;
   private specialTurnLocked = false;
   private catchUpLocked = false;
+
+  /** Temporarily blocks local human controls during a brief HUD announcement without triggering shot-resolution state. */
+  public setAnnouncementInputLocked(locked: boolean): void {
+    this.announcementInputLocked = locked;
+  }
 
   public lockSpecialTurn(): void {
     this.specialTurnLocked = true;
@@ -530,6 +536,7 @@ export class TurnManager {
   public pauseForInterRound(): void {
     this.interRoundPaused = true;
     this.isInputLocked = true;
+    this.announcementInputLocked = false;
     this.settlingShotWasLocal = false;
     this.settlingAuthoritativeShot = null;
     this.isAwaitingFireAuthority = false;
@@ -574,7 +581,11 @@ export class TurnManager {
 
     // Seul un humain peut contrôler via clavier
     if (!player.isHuman) return;
-    if (this.isInputLocked || this.tankManager.anyTankIsFalling()) return;
+    if (
+      this.isInputLocked ||
+      this.announcementInputLocked ||
+      this.tankManager.anyTankIsFalling()
+    ) return;
 
     switch (event.key) {
       case "ArrowLeft":
@@ -620,7 +631,12 @@ export class TurnManager {
 
   /** Modifie l'angle du canon du joueur actuel */
   public adjustAngle(delta: number): void {
-    if ((this.specialTurnLocked || this.catchUpLocked || !this.isLocalHumanTurn())) return;
+    if (
+      this.specialTurnLocked ||
+      this.catchUpLocked ||
+      this.announcementInputLocked ||
+      !this.isLocalHumanTurn()
+    ) return;
     const player = this.getCurrentPlayer();
     if (!player) return;
 
@@ -635,7 +651,12 @@ export class TurnManager {
 
   /** Modifie la puissance du tir */
   public adjustPower(delta: number): void {
-    if ((this.specialTurnLocked || this.catchUpLocked || !this.isLocalHumanTurn())) return;
+    if (
+      this.specialTurnLocked ||
+      this.catchUpLocked ||
+      this.announcementInputLocked ||
+      !this.isLocalHumanTurn()
+    ) return;
     const player = this.getCurrentPlayer();
     if (!player) return;
 
@@ -663,6 +684,7 @@ export class TurnManager {
     if (!player.isHuman) return false;
     if (
       this.isInputLocked ||
+      this.announcementInputLocked ||
       this.interRoundPaused ||
       this.tankManager.anyTankIsFalling()
     )
@@ -929,7 +951,7 @@ export class TurnManager {
   public selectWeapon(weaponId: WeaponId): boolean {
     if ((this.specialTurnLocked || this.catchUpLocked || !this.isLocalHumanTurn())) return false;
     const player = this.getCurrentPlayer();
-    if (!player || !player.isHuman || this.isInputLocked) return false;
+    if (!player || !player.isHuman || this.isInputLocked || this.announcementInputLocked) return false;
 
     const ammo = player.inventory[weaponId] ?? 0;
     if (weaponId !== "MISSILE" && ammo <= 0) return false;
@@ -944,7 +966,7 @@ export class TurnManager {
   public cycleWeapon(delta: 1 | -1): boolean {
     if ((this.specialTurnLocked || this.catchUpLocked || !this.isLocalHumanTurn())) return false;
     const player = this.getCurrentPlayer();
-    if (!player || !player.isHuman || this.isInputLocked) return false;
+    if (!player || !player.isHuman || this.isInputLocked || this.announcementInputLocked) return false;
 
     const available = ALL_WEAPON_IDS.filter(
       (id) => id === "MISSILE" || (player.inventory[id] ?? 0) > 0,

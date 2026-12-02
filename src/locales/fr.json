@@ -240,6 +240,8 @@
   "wind_base_title": "VENT DE BASE",
   "wind_base_label": "Vent de base {{label}}, {{strength}} px/s",
   "wind_gust_max": "Bourrasque max. {{direction}}, {{strength}} px/s",
+  "gust_announcement_active": "BOURRASQUE : {{direction}} {{strength}} px/s",
+  "gust_announcement_calm": "BOURRASQUE : {{direction}} (0 px/s)",
   "combat_status_turn_player": "Tour {{turn}}, {{player}}",
   "wind_aria_label": "Vent {{label}} force {{strength}}",
   "wind_dir_calm": "CALME",

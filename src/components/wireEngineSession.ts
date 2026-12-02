@@ -29,6 +29,8 @@ export function wireEngineSessionCallbacks(opts: {
   readonly submitShotEarningsRef: MutableRefObject<(preview: ResolvedShotPreview) => void>;
   readonly roundEndFromNetworkRef: MutableRefObject<boolean>;
   readonly clearZeusAnnouncement: () => void;
+  readonly showGustAnnouncement?: (weather: import("../game/wind").LocalWeather) => void;
+  readonly clearGustAnnouncement?: () => void;
   readonly clearCelebrationTimer: () => void;
   readonly goToSummary: () => void;
   readonly releaseDeadTargets?: (deadIds: readonly string[]) => void;
@@ -41,7 +43,12 @@ export function wireEngineSessionCallbacks(opts: {
   const enduranceBlockId = opts.endurance?.block?.id;
   const tm = engine.getTurnManager();
 
-  engine.onWindChange = (wind, weather) => dispatch({ type: "SET_WIND", wind, weather });
+  engine.onWindChange = (wind, weather) => {
+    dispatch({ type: "SET_WIND", wind, weather });
+    if (opts.gameMode !== "online" && !opts.endurance && weather) {
+      opts.showGustAnnouncement?.(weather);
+    }
+  };
 
   tm.onShotSettled = () => {
     console.log(
@@ -77,6 +84,7 @@ export function wireEngineSessionCallbacks(opts: {
   };
 
   engine.onTurnHudUpdate = (info: CurrentTurnInfo) => {
+    if (info.isResolving) opts.clearGustAnnouncement?.();
     dispatch({ type: "SET_TURN_INFO", info });
     const visible = isAimingInspectionVisible({
       gamePhase: opts.gamePhaseRef.current,
@@ -169,6 +177,7 @@ export function wireEngineSessionCallbacks(opts: {
     if (opts.endurance && !opts.endurance.ready) return;
     if (opts.gamePhaseRef.current !== "COMBAT") return;
     opts.clearZeusAnnouncement();
+    opts.clearGustAnnouncement?.();
     opts.roundEndFromNetworkRef.current = false;
     tm.pauseForInterRound();
 

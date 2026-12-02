@@ -73,7 +73,10 @@ export function WindBanner({ windForce, weather }: WindBannerProps) {
       )}
       {weather && (
         <span className="wind-banner-gust">
-          <span style={{ color: VGA_PALETTE.YELLOW }}>{gustLabel}</span>
+          <span className="wind-banner-gust-label">
+            <span className="wind-banner-gust-arrow" aria-hidden="true">{gust.arrow}</span>
+            <span>{gustLabel}</span>
+          </span>
           <WindGauge
             strength={gust.direction === "CALM" ? 0 : gustSpeed}
             max={GUST_GAUGE_MAX[weather.model]}

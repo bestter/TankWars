@@ -7,7 +7,7 @@ import { makePlayer, makeTank, makeRoundMap } from "../../game/__tests__/helpers
 import type { Player } from "../../types/player";
 import { AIByProfileStrategy } from "../../game/entities/ai/AIByProfileStrategy";
 import { GameEngine, type ResolvedShotPreview } from "../../game/engine/GameEngine";
-import { createEmptyShopSession } from "../gameCanvasReducer";
+import { createEmptyShopSession, GUST_ANNOUNCEMENT_LOCK_MS } from "../gameCanvasReducer";
 import type { OnlineCanvasSnapshot } from "../../utils/onlineSession";
 
 vi.mock("../../utils/analytics", () => ({ trackEvent: vi.fn() }));
@@ -470,6 +470,7 @@ describe("local target lock across a match #375", () => {
     expect(FakeAdvisorWorker.posts).toHaveLength(1);
     expect(FakeAdvisorWorker.posts[0]).toMatchObject({ lockedTargetId: "cpu-1", objective: "OPTIMISER_PROFIT" });
     const before = engine.getTurnManager().getCurrentPlayer()?.tank.angle ?? 0;
+    act(() => { vi.advanceTimersByTime(GUST_ANNOUNCEMENT_LOCK_MS); });
     act(() => { live(sessionRef).handleAdjustAngle(4); });
     expect(engine.getTurnManager().getCurrentPlayer()?.tank.angle).toBe(before + 4);
     expect(FakeAdvisorWorker.posts).toHaveLength(1);

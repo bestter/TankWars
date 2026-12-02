@@ -240,6 +240,8 @@
   "wind_base_title": "BASE WIND",
   "wind_base_label": "Base wind {{label}}, {{strength}} px/s",
   "wind_gust_max": "Max gust {{direction}}, {{strength}} px/s",
+  "gust_announcement_active": "GUST: {{direction}} {{strength}} px/s",
+  "gust_announcement_calm": "GUST: {{direction}} (0 px/s)",
   "combat_status_turn_player": "Turn {{turn}}, {{player}}",
   "wind_aria_label": "Wind {{label}} strength {{strength}}",
   "wind_dir_calm": "CALM",
