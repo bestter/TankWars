@@ -630,7 +630,7 @@ export function GameCanvas({
         turnInfo={turnInfo}
         gameMode={gameMode}
         lockedTargetId={lockedTargetId}
-        lockDisabled={lockDisabled}
+        lockDisabled={lockDisabled || isGustControlsLocked}
         onToggleLock={advisor.toggleLock}
       />
 

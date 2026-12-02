@@ -1517,6 +1517,7 @@ describe("GameCanvas component", () => {
     session.state = {
       ...defaultSessionState,
       turnInfo: { ...defaultTurnInfo, inventory: { MISSILE: -1, GRENADE: 2 } },
+      playerStatus: livingStatus,
       gustAnnouncement: { announcementId: 1, gustSpeed: -142.4, displayedAt: Date.now() },
       gustControlsLocked: true,
     };
@@ -1540,6 +1541,10 @@ describe("GameCanvas component", () => {
     expect(screen.getByRole("button", { name: "advisor_title" }).hasAttribute("disabled")).toBe(true);
     expect(screen.getByRole("combobox").hasAttribute("disabled")).toBe(true);
 
+    const targetButton = screen.getByRole("button", { name: "player_status_lock_name_CPU 2" });
+    fireEvent.click(targetButton);
+    expect(session.advisor.toggleLock).not.toHaveBeenCalled();
+
     // Unlocking controls re-enables buttons while the banner remains visible
     session.state = {
       ...session.state,
@@ -1551,6 +1556,9 @@ describe("GameCanvas component", () => {
     expect(screen.getByRole("button", { name: /mobile_fire_btn/ }).hasAttribute("disabled")).toBe(false);
     expect(screen.getByRole("button", { name: "advisor_title" }).hasAttribute("disabled")).toBe(false);
     expect(screen.getByRole("combobox").hasAttribute("disabled")).toBe(false);
+
+    fireEvent.click(targetButton);
+    expect(session.advisor.toggleLock).toHaveBeenCalledExactlyOnceWith("p2");
 
     // Calm gust variant
     session.state = {
