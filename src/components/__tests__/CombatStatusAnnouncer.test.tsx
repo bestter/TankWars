@@ -551,4 +551,182 @@ describe("CombatStatusAnnouncer", () => {
     ]);
     observer.disconnect();
   });
+
+  it("announces ended gust once when transitioning from active gust to calm gust with the same non-zero base wind in FR and EN", async () => {
+    const p1: CurrentTurnInfo = { ...baseTurnInfo, playerId: "p1", playerName: "Player 1", turn: 1 };
+    const p2: CurrentTurnInfo = { ...baseTurnInfo, playerId: "p2", playerName: "CPU 2", turn: 2 };
+
+    // Cycle 1, Tour 1 : bourrasque active + vent de base non nul
+    const { rerender } = render(
+      <CombatStatusAnnouncer round={1} turnInfo={p1} wind={40} gustSpeed={-142.4} />,
+    );
+    const region = screen.getByRole("status");
+    expect(region.textContent).toBe(
+      "Tour 1, Player 1. Vent de base EST, 40 px/s. Bourrasque max. OUEST, 142 px/s",
+    );
+
+    // Transitions intra-tour (résolution + chute) : ne doivent pas perdre hadActiveGust
+    rerender(
+      <CombatStatusAnnouncer
+        round={1}
+        turnInfo={{ ...p1, isInputLocked: true, isResolving: true, tanksAreFalling: false }}
+        wind={40}
+        gustSpeed={-142.4}
+      />,
+    );
+    expect(region.textContent).toBe("Résolution du tir");
+
+    rerender(
+      <CombatStatusAnnouncer
+        round={1}
+        turnInfo={{ ...p1, isInputLocked: true, isResolving: true, tanksAreFalling: true }}
+        wind={40}
+        gustSpeed={-142.4}
+      />,
+    );
+    expect(region.textContent).toBe("Chute des tanks");
+
+    // Cycle 1, Tour 2 : même cycle actif
+    rerender(
+      <CombatStatusAnnouncer round={1} turnInfo={p2} wind={40} gustSpeed={-142.4} />,
+    );
+    expect(region.textContent).toBe(
+      "Tour 2, CPU 2. Vent de base EST, 40 px/s. Bourrasque max. OUEST, 142 px/s",
+    );
+
+    // Cycle 2, Tour 3 : la bourrasque cesse (gustSpeed = 0) mais le vent de base reste 40 EST
+    rerender(
+      <CombatStatusAnnouncer round={1} turnInfo={{ ...p1, turn: 3 }} wind={40} gustSpeed={0} />,
+    );
+    expect(region.textContent).toBe(
+      "Tour 3, Player 1. Vent de base EST, 40 px/s. Bourrasque terminée, 0 px/s",
+    );
+
+    // Aucune répétition lors de nouveaux rendus dans le même tour (visée / verrouillage sans résolution)
+    const record: MutationRecord[] = [];
+    const observer = new MutationObserver((mutations) => record.push(...mutations));
+    observer.observe(region, { characterData: true, childList: true, subtree: true });
+
+    rerender(
+      <CombatStatusAnnouncer
+        round={1}
+        turnInfo={{ ...p1, turn: 3, angle: 55, power: 65 }}
+        wind={40}
+        gustSpeed={0}
+      />,
+    );
+    rerender(
+      <CombatStatusAnnouncer
+        round={1}
+        turnInfo={{ ...p1, turn: 3, angle: 55, power: 65, isInputLocked: true, isResolving: false }}
+        wind={40}
+        gustSpeed={0}
+      />,
+    );
+    rerender(
+      <CombatStatusAnnouncer
+        round={1}
+        turnInfo={{ ...p1, turn: 3, angle: 55, power: 65, isInputLocked: false, isResolving: false }}
+        wind={40}
+        gustSpeed={0}
+      />,
+    );
+    await Promise.resolve();
+    expect([...record, ...observer.takeRecords()]).toHaveLength(0);
+    expect(region.textContent).toBe(
+      "Tour 3, Player 1. Vent de base EST, 40 px/s. Bourrasque terminée, 0 px/s",
+    );
+    observer.disconnect();
+
+    // Cycle 2, Tour 4 : même cycle calme -> ne répète plus "Bourrasque terminée, 0 px/s"
+    rerender(
+      <CombatStatusAnnouncer round={1} turnInfo={{ ...p2, turn: 4 }} wind={40} gustSpeed={0} />,
+    );
+    expect(region.textContent).toBe("Tour 4, CPU 2. Vent de base EST, 40 px/s");
+
+    // Cycle 3 actif -> Cycle 4 calme : annonce de nouveau la fin de bourrasque
+    rerender(
+      <CombatStatusAnnouncer round={1} turnInfo={{ ...p1, turn: 5 }} wind={40} gustSpeed={85} />,
+    );
+    expect(region.textContent).toBe(
+      "Tour 5, Player 1. Vent de base EST, 40 px/s. Bourrasque max. EST, 85 px/s",
+    );
+
+    rerender(
+      <CombatStatusAnnouncer round={1} turnInfo={{ ...p2, turn: 6 }} wind={40} gustSpeed={0} />,
+    );
+    expect(region.textContent).toBe(
+      "Tour 6, CPU 2. Vent de base EST, 40 px/s. Bourrasque terminée, 0 px/s",
+    );
+
+    // Vérification en anglais sur une nouvelle séquence actif -> calme
+    currentLang.lang = "en";
+    rerender(
+      <CombatStatusAnnouncer round={1} turnInfo={{ ...p1, turn: 7 }} wind={40} gustSpeed={90} />,
+    );
+    expect(region.textContent).toBe(
+      "Turn 7, Player 1. Base wind EAST, 40 px/s. Max gust EAST, 90 px/s",
+    );
+
+    rerender(
+      <CombatStatusAnnouncer round={1} turnInfo={{ ...p2, turn: 8 }} wind={40} gustSpeed={0} />,
+    );
+    expect(region.textContent).toBe(
+      "Turn 8, CPU 2. Base wind EAST, 40 px/s. Gust ended, 0 px/s",
+    );
+
+    const enRecord: MutationRecord[] = [];
+    const enObserver = new MutationObserver((mutations) => enRecord.push(...mutations));
+    enObserver.observe(region, { characterData: true, childList: true, subtree: true });
+    rerender(
+      <CombatStatusAnnouncer
+        round={1}
+        turnInfo={{ ...p2, turn: 8, angle: 70 }}
+        wind={40}
+        gustSpeed={0}
+      />,
+    );
+    await Promise.resolve();
+    expect([...enRecord, ...enObserver.takeRecords()]).toHaveLength(0);
+    enObserver.disconnect();
+
+    rerender(
+      <CombatStatusAnnouncer round={1} turnInfo={{ ...p1, turn: 9 }} wind={40} gustSpeed={0} />,
+    );
+    expect(region.textContent).toBe("Turn 9, Player 1. Base wind EAST, 40 px/s");
+  });
+
+  it("does not announce gust ended on calm round start, new round, non-increasing turn reset, or online mode", () => {
+    const p1: CurrentTurnInfo = { ...baseTurnInfo, playerId: "p1", playerName: "Player 1", turn: 1 };
+    const p2: CurrentTurnInfo = { ...baseTurnInfo, playerId: "p2", playerName: "CPU 2", turn: 2 };
+
+    // 1. Début de manche 1 au calme
+    const { rerender } = render(
+      <CombatStatusAnnouncer round={1} turnInfo={p1} wind={40} gustSpeed={0} />,
+    );
+    const region = screen.getByRole("status");
+    expect(region.textContent).toBe("Tour 1, Player 1. Vent de base EST, 40 px/s");
+
+    // 2. Bourrasque active en manche 1 puis passage à la manche 2 au calme
+    rerender(<CombatStatusAnnouncer round={1} turnInfo={p2} wind={40} gustSpeed={-60} />);
+    expect(region.textContent).toBe(
+      "Tour 2, CPU 2. Vent de base EST, 40 px/s. Bourrasque max. OUEST, 60 px/s",
+    );
+
+    rerender(<CombatStatusAnnouncer round={2} turnInfo={p1} wind={40} gustSpeed={0} />);
+    expect(region.textContent).toBe("Tour 1, Player 1. Vent de base EST, 40 px/s");
+
+    // 3. Redémarrage en manche 2 avec tour non croissant (turn = 1 après turn = 2)
+    rerender(<CombatStatusAnnouncer round={2} turnInfo={p2} wind={40} gustSpeed={60} />);
+    expect(region.textContent).toBe(
+      "Tour 2, CPU 2. Vent de base EST, 40 px/s. Bourrasque max. EST, 60 px/s",
+    );
+
+    rerender(<CombatStatusAnnouncer round={2} turnInfo={p1} wind={40} gustSpeed={0} />);
+    expect(region.textContent).toBe("Tour 1, Player 1. Vent de base EST, 40 px/s");
+
+    // 4. Mode en ligne (gustSpeed omis) : comportement inchangé
+    rerender(<CombatStatusAnnouncer round={2} turnInfo={p2} wind={40} />);
+    expect(region.textContent).toBe("Tour 2, CPU 2, vent EST force 40");
+  });
 });

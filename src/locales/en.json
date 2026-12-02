@@ -243,6 +243,7 @@
   "gust_announcement_active": "GUST: {{direction}} {{strength}} px/s",
   "gust_announcement_calm": "GUST: {{direction}} (0 px/s)",
   "combat_status_turn_player": "Turn {{turn}}, {{player}}",
+  "combat_status_gust_ended": "Gust ended, 0 px/s",
   "wind_aria_label": "Wind {{label}} strength {{strength}}",
   "wind_dir_calm": "CALM",
   "wind_dir_east": "EAST",

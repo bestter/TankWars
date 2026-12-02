@@ -1582,4 +1582,66 @@ describe("GameCanvas component", () => {
     rerender(<GameCanvas />);
     expect(document.querySelector(".gust-announcement")).toBeNull();
   });
+
+  it("announces ended gust once through CombatStatusAnnouncer when transitioning to a calm cycle and does not repeat when banner disappears", async () => {
+    const session = vi.mocked(useGameSession)({});
+    session.state = {
+      ...defaultSessionState,
+      wind: 0,
+      weather: { model: "apex-gust-v2", baseSpeed: 40, gustSpeed: -142.4, referenceY: 400 },
+      turnInfo: { ...defaultTurnInfo, turn: 1 },
+      gustAnnouncement: { announcementId: 1, gustSpeed: -142.4, displayedAt: Date.now() },
+      gustControlsLocked: true,
+    };
+    vi.mocked(useGameSession).mockReturnValue(session);
+
+    const { rerender } = render(<GameCanvas />);
+
+    const announcer = screen
+      .getAllByRole("status")
+      .find((el) => el.classList.contains("visually-hidden"));
+    expect(announcer).toBeDefined();
+    expect(announcer?.textContent).toBe("combat_status_turn_player. wind_base_label. wind_gust_max");
+
+    // Cycle suivant sans bourrasque avec le même vent de base non nul
+    session.state = {
+      ...session.state,
+      weather: { model: "apex-gust-v2", baseSpeed: 40, gustSpeed: 0, referenceY: 400 },
+      turnInfo: { ...defaultTurnInfo, turn: 3 },
+      gustAnnouncement: { announcementId: 2, gustSpeed: 0, displayedAt: Date.now() },
+      gustControlsLocked: true,
+    };
+    rerender(<GameCanvas />);
+
+    const banner = document.querySelector(".gust-announcement");
+    expect(banner?.getAttribute("aria-live")).toBe("off");
+    expect(announcer?.textContent).toBe(
+      "combat_status_turn_player. wind_base_label. combat_status_gust_ended",
+    );
+
+    const record: MutationRecord[] = [];
+    const observer = new MutationObserver((mutations) => record.push(...mutations));
+    observer.observe(announcer!, { characterData: true, childList: true, subtree: true });
+
+    // Déverrouillage à 1 s puis disparition de la bannière à 3,5 s dans le même tour
+    session.state = {
+      ...session.state,
+      gustControlsLocked: false,
+    };
+    rerender(<GameCanvas />);
+
+    session.state = {
+      ...session.state,
+      gustAnnouncement: null,
+    };
+    rerender(<GameCanvas />);
+    expect(document.querySelector(".gust-announcement")).toBeNull();
+
+    await Promise.resolve();
+    expect([...record, ...observer.takeRecords()]).toHaveLength(0);
+    expect(announcer?.textContent).toBe(
+      "combat_status_turn_player. wind_base_label. combat_status_gust_ended",
+    );
+    observer.disconnect();
+  });
 });
