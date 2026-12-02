@@ -8,11 +8,6 @@
 - TypeScript strict sans `any` et respect de [`.editorconfig`](../.editorconfig) (UTF-8, fins de ligne LF, indentation 2 espaces).
 - Avant d’éditer, vérifier `git status` et le diff existant. Privilégier des modifications chirurgicales et ciblées.
 
-## Gestion des pull requests
-
-- Pour toute interaction avec une pull request (notamment celles créées par Google Labs Jules), appliquer rigoureusement les directives de [Gestion des pull requests](../AGENTS.md#gestion-des-pull-requests).
-- En particulier : interdiction absolue de publier des commentaires, revues ou approbations sur les PR de Jules, ne jamais mentionner son identifiant, et communiquer exclusivement par la mise à jour du corps/description de la PR.
-
 ## Références selon la tâche
 
 - [Journaux et erreurs](../AGENTS.md#journaux-et-erreurs).
