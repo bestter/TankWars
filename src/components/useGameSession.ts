@@ -542,6 +542,18 @@ export function useGameSession({
       return;
     }
     const tm = engine.getTurnManager();
+    const resetGustAnnouncementTimers = () => {
+      if (gustAnnouncementTimerRef.current !== null) {
+        clearTimeout(gustAnnouncementTimerRef.current);
+        gustAnnouncementTimerRef.current = null;
+      }
+      if (gustLockTimerRef.current !== null) {
+        clearTimeout(gustLockTimerRef.current);
+        gustLockTimerRef.current = null;
+      }
+      gustAnnouncementActiveRef.current = false;
+      tm.setAnnouncementInputLocked(false);
+    };
     let stopRendering = () => {};
     let stopped = false;
     const stopExecution = () => {
@@ -554,16 +566,7 @@ export function useGameSession({
       }
       clearShopAiTimeout(); clearCelebrationTimer();
       if (zeusAnnouncementTimerRef.current !== null) clearTimeout(zeusAnnouncementTimerRef.current);
-      if (gustAnnouncementTimerRef.current !== null) {
-        clearTimeout(gustAnnouncementTimerRef.current);
-        gustAnnouncementTimerRef.current = null;
-      }
-      if (gustLockTimerRef.current !== null) {
-        clearTimeout(gustLockTimerRef.current);
-        gustLockTimerRef.current = null;
-      }
-      gustAnnouncementActiveRef.current = false;
-      tm.setAnnouncementInputLocked(false);
+      resetGustAnnouncementTimers();
       if (fireRejectionTimerRef.current !== null) clearTimeout(fireRejectionTimerRef.current);
       try { engine.stop(); tm.removeInputListeners(); }
       finally {
@@ -825,16 +828,7 @@ export function useGameSession({
         clearTimeout(zeusAnnouncementTimerRef.current);
         zeusAnnouncementTimerRef.current = null;
       }
-      if (gustAnnouncementTimerRef.current !== null) {
-        clearTimeout(gustAnnouncementTimerRef.current);
-        gustAnnouncementTimerRef.current = null;
-      }
-      if (gustLockTimerRef.current !== null) {
-        clearTimeout(gustLockTimerRef.current);
-        gustLockTimerRef.current = null;
-      }
-      gustAnnouncementActiveRef.current = false;
-      tm.setAnnouncementInputLocked(false);
+      resetGustAnnouncementTimers();
 
       tm.setFireIntentHandler(null);
       tm.onAuthoritativeShotSettled = undefined;
@@ -1023,6 +1017,7 @@ export function useGameSession({
     engine.setRoundNumber(1);
 
     dispatch({ type: "RESET_GAME", newPlayers: [...engine.getTankManager().getPlayers()] });
+    clearGustAnnouncement(engine);
     shopPlayersRef.current = [];
     currentShopIndexRef.current = 0;
     clearCelebrationTimer();

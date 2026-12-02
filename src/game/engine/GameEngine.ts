@@ -1049,9 +1049,9 @@ export class GameEngine {
     this.terrainImpactParticles.clear();
     this.resetZeusForRound();
 
+    this.turnManager.reset(); // réinitialise avant applyPreparedRound pour préserver un éventuel verrou d'annonce de la nouvelle manche
     this.applyPreparedRound(prepared);
     this.audio.resetSlideThrottle();
-    this.turnManager.reset(); // this sets internal round=1; caller in React can treat displayRound separately
     this.startRoundTurns(prepared.map.roundNumber, map === undefined);
 
     // Clear any round accumulators

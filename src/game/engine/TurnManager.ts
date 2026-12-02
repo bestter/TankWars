@@ -937,7 +937,7 @@ export class TurnManager {
 
   /** Validate everything before changing anything; selecting the current weapon succeeds. */
   public applyAdvisorCommand(command: FireCommand): boolean {
-    if (!this.captureAdvisorState() || !ALL_WEAPON_IDS.includes(command.weaponId) ||
+    if (this.announcementInputLocked || !this.captureAdvisorState() || !ALL_WEAPON_IDS.includes(command.weaponId) ||
         !Number.isFinite(command.angle) || finalizeAdvancedAim(command).angle !== command.angle ||
         !Number.isInteger(command.power) || command.power < 1 || command.power > 99) return false;
     const player = this.getCurrentPlayer();
@@ -1443,6 +1443,7 @@ export class TurnManager {
   public reset(): void {
     this.onNextCycle = undefined;
     this.completedCyclePassages.clear();
+    this.announcementInputLocked = false;
     this.specialTurnLocked = false;
     this.catchUpLocked = false;
     this.clearPhysicsSettlementTimeout();

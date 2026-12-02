@@ -186,6 +186,7 @@ function GustAnnouncementBanner({
     <div
       className={`gust-announcement ${isCalm ? "gust-announcement--calm" : "gust-announcement--active"}`}
       role="status"
+      // Annonce vocale déjà assurée par CombatStatusAnnouncer pour éviter les doublons
       aria-live="off"
     >
       {!isCalm && (

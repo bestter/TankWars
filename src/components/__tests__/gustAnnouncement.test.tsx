@@ -119,6 +119,54 @@ describe("TurnManager announcement input lock", () => {
       tm.removeInputListeners();
     }
   });
+
+  it("blocks applyAdvisorCommand during announcement lock and clears the lock on reset()", () => {
+    const terrain = new TerrainManager(800, 480);
+    terrain.generate();
+    const tanks = new TankManager();
+    tanks.setPlayers(twoHumans());
+    const tm = new TurnManager(tanks, terrain, vi.fn());
+    tm.startFirstTurn();
+
+    const p1 = tanks.getPlayers()[0];
+    const initialAngle = p1.tank.angle;
+    const initialPower = p1.tank.power;
+
+    tm.setAnnouncementInputLocked(true);
+    expect(tm.applyAdvisorCommand({ angle: 60, power: 70, weaponId: "GRENADE" })).toBe(false);
+    expect(p1.tank.angle).toBe(initialAngle);
+    expect(p1.tank.power).toBe(initialPower);
+    expect(p1.tank.currentWeapon).toBe("MISSILE");
+
+    tm.setAnnouncementInputLocked(false);
+    expect(tm.applyAdvisorCommand({ angle: 60, power: 70, weaponId: "GRENADE" })).toBe(true);
+    expect(p1.tank.angle).toBe(60);
+    expect(p1.tank.power).toBe(70);
+    expect(p1.tank.currentWeapon).toBe("GRENADE");
+
+    // reset() must clear announcementInputLocked
+    tm.setAnnouncementInputLocked(true);
+    tm.reset();
+    tm.startFirstTurn();
+    expect(tm.cycleWeapon(1)).toBe(true);
+  });
+
+  it("preserves announcement lock set by onWindChange during GameEngine.startNextRound()", () => {
+    const engine = new GameEngine(800, 480, { headless: true });
+    try {
+      engine.setPlayers(twoHumans());
+      engine.onWindChange = (_wind, weather) => {
+        if (weather) engine.getTurnManager().setAnnouncementInputLocked(true);
+      };
+      expect(engine.startNextRound(undefined, undefined, 2)).toBe(true);
+      expect(engine.getTurnManager().tryFire()).toBe(false);
+
+      engine.getTurnManager().setAnnouncementInputLocked(false);
+      expect(engine.getTurnManager().tryFire()).toBe(true);
+    } finally {
+      engine.stop();
+    }
+  });
 });
 
 describe("gust announcement lifecycle in useGameSession", () => {

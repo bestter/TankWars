@@ -5,6 +5,7 @@ import type { CurrentTurnInfo } from "../game/engine/TurnManager";
 import { trackEvent } from "../utils/analytics";
 import type { GamePhase } from "../types/game";
 import type { ZeusAppointment, ZeusStrikeResult } from "../game/zeus/zeusDomain";
+import type { LocalWeather } from "../game/wind";
 import { ZEUS_ANNOUNCEMENT_DURATION_MS, type GameCanvasAction } from "./gameCanvasReducer";
 import { copyLivingPlayerStatus, deadStatusPlayerIds, isAimingInspectionVisible } from "./playerStatus";
 import { buildOverlayAwards } from "./sessionPresentation";
@@ -29,7 +30,7 @@ export function wireEngineSessionCallbacks(opts: {
   readonly submitShotEarningsRef: MutableRefObject<(preview: ResolvedShotPreview) => void>;
   readonly roundEndFromNetworkRef: MutableRefObject<boolean>;
   readonly clearZeusAnnouncement: () => void;
-  readonly showGustAnnouncement?: (weather: import("../game/wind").LocalWeather) => void;
+  readonly showGustAnnouncement?: (weather: LocalWeather) => void;
   readonly clearGustAnnouncement?: () => void;
   readonly clearCelebrationTimer: () => void;
   readonly goToSummary: () => void;
