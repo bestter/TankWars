@@ -197,6 +197,15 @@ describe('local round weather', () => {
     expect(rng).toHaveBeenCalledTimes(3);
   });
 
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, -1])(
+    'rejects invalid terrain reference %s in rollLocalWeather before drawing',
+    (referenceY) => {
+      const rng = vi.fn(() => 0.5);
+      expect(() => rollLocalWeather(referenceY, rng)).toThrow(RangeError);
+      expect(rng).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     { model: 'apex-gust-v1', baseSpeed: 0, gustSpeed: 0, referenceY: 400 },
     { model: 'apex-gust-v1', baseSpeed: 0, gustSpeed: -75, referenceY: 400 },

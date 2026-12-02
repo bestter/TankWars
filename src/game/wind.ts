@@ -82,6 +82,9 @@ function readLocalWeatherDraw(rng: () => number): number {
 }
 
 export function rollLocalWeather(referenceY: number, rng: () => number = secureRandom): LocalWeather {
+  if (!Number.isFinite(referenceY) || referenceY < 0) {
+    throw new RangeError("Invalid base wind speed or terrain reference for local weather");
+  }
   let baseSpeed = 0;
   if (readLocalWeatherDraw(rng) >= CALM_CHANCE) {
     const direction = readLocalWeatherDraw(rng) < 0.5 ? -1 : 1;
