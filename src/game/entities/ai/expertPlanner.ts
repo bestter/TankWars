@@ -1,7 +1,7 @@
 import { possibleExpertThreatWeapons } from "./expertThreatWeapons";
 export { possibleExpertThreatWeapons } from "./expertThreatWeapons";
-import { chooseTransitionSafePlan, type TransitionSelectionTrace } from "./lethalTransition";
-import { advisorAdmissible, advisorSelectionReason, compareAdvisorOutcomes, type AdvisorObjective } from "./expertPolicy";
+import { chooseTransitionSafePlan, LethalTransitionDetector, type TransitionSelectionTrace } from "./lethalTransition";
+import { advisorAdmissible, advisorSelectionReason, compareAdvisorOutcomes, compareNeutralConsequences, type AdvisorObjective } from "./expertPolicy";
 import { playerProfileScore } from "./profileScore";
 import type { GameState } from "../../../types/game";
 import type { Player } from "../../../types/player";
@@ -339,12 +339,20 @@ export function chooseExpertPlan(
       candidateCount: ranked.length,
       selected: selected && traceCandidate(selected),
       selectionReason: selected && (lethalTransition.reason === "alternative-accepted"
-        ? (selected.primaryTargetId === lethalTransition.initialTargetId
-          ? (selected.result.destroyedIds.has(selected.primaryTargetId) ||
-             (selected.result.forecast !== undefined && !selected.result.forecast.survivors.includes(selected.primaryTargetId))
-            ? "élimination de la cible sans nouvelle menace provoquée"
-            : "tir mesuré sur la cible sans nouvelle menace provoquée")
-          : "autre cible sans nouvelle menace provoquée")
+        ? (lethalTransition.analysis?.reason === "single-existing-threat"
+          ? "élimination économique de la menace unique existante"
+          : selected.primaryTargetId === lethalTransition.initialTargetId
+            ? (selected.result.destroyedIds.has(selected.primaryTargetId) ||
+               (selected.result.forecast !== undefined && !selected.result.forecast.survivors.includes(selected.primaryTargetId))
+              ? "élimination de la cible sans nouvelle menace provoquée"
+              : "tir mesuré sur la cible sans nouvelle menace provoquée")
+            : "autre cible sans nouvelle menace provoquée")
+        : lethalTransition.reason === "deficit-rescue-accepted"
+          ? (lethalTransition.analysis?.reason === "single-existing-threat"
+            ? "secours déficitaire : élimination de la menace unique existante"
+            : lethalTransition.winningPass === "pass-2a"
+              ? "secours déficitaire létal pour éviter une SURVIE provoquée"
+              : "secours déficitaire non létal pour éviter une SURVIE provoquée")
         : advisorObjective && runnerUp
           ? advisorSelectionReason(selected.result, runnerUp.result, {
             objective: advisorObjective, neutralize: phase === "SURVIE",
@@ -440,6 +448,8 @@ export function chooseExpertPlan(
     }
   }
   const candidates: RankedPlan[] = [];
+  const extraPass1Candidates: RankedPlan[] = [];
+  const deficitCandidates: RankedPlan[] = [];
   let order = 0;
   for (const group of groups) {
     const targetAim = aim.forTarget(primaryTarget(group, state.players).id);
@@ -449,43 +459,73 @@ export function chooseExpertPlan(
     for (const weapon of shooterWeapons) {
       const result = evaluate(state, terrain, self, weapon, group, false,
         state.localShotContext.isFirstShotOfRound, cache, { mode: "own", aim: targetAim, selectionPolicy: "OPTIMISER_PROFIT", ...(advisorObjective && { advisor: { objective: advisorObjective } }) });
-      if (!isValidExpertShot(result)) continue;
-      const entries = [
-        result,
-        ...(result.nonCriticalAlternative ? [result.nonCriticalAlternative] : []),
-      ];
-      for (const entry of entries) {
-        if (advisorObjective &&
-            !advisorAdmissible({ objective: advisorObjective }, weapon, entry.profit, entry.shooterDestroyed)) continue;
-        if (weapon !== "MISSILE" && entry.profit < 0) {
-          if (entry === result && cache.diagnostics) recordUnprofitableExpertShot(cache, {
-            weaponId: weapon, targetIds: group.map((player) => player.id),
-            profit: entry.profit, shooterDestroyed: entry.shooterDestroyed,
-          });
-          continue;
+      const makeRanked = (entry: ValidExpertShotResult): RankedPlan => ({
+        kind: "evaluated", ...targetAim,
+        primaryTargetId: resolvePostSimulationPrimaryTarget(entry, group, state.players, self).id,
+        requestedPoint: entry.requestedPoint,
+        rawCommand: entry.rawCommand,
+        command: entry.command,
+        weaponId: weapon,
+        point: entry.destination,
+        policy: entry.policy,
+        targetIds: group.map((player) => player.id),
+        result: entry,
+        profileScore: advisorObjective === "OPTIMISER_PROFIT" ? entry.affectedProfileScore ?? 0 :
+          group.reduce((sum, player) => sum + playerProfileScore(player), 0),
+        nextTurnDelay: nextDelay(state, earliest),
+        nextTurnIndex: state.players.indexOf(earliest),
+        weaponOrder: ALL_WEAPON_IDS.indexOf(weapon),
+        order: order++,
+      });
+      const mainCommandKeys = new Set<string>();
+      if (isValidExpertShot(result)) {
+        const entries = [
+          result,
+          ...(result.nonCriticalAlternative ? [result.nonCriticalAlternative] : []),
+        ];
+        for (const entry of entries) {
+          if (advisorObjective &&
+              !advisorAdmissible({ objective: advisorObjective }, weapon, entry.profit, entry.shooterDestroyed)) continue;
+          if (weapon !== "MISSILE" && entry.profit < 0) {
+            if (entry === result && cache.diagnostics) recordUnprofitableExpertShot(cache, {
+              weaponId: weapon, targetIds: group.map((player) => player.id),
+              profit: entry.profit, shooterDestroyed: entry.shooterDestroyed,
+            });
+            continue;
+          }
+          mainCommandKeys.add(JSON.stringify([weapon, entry.command.angle, entry.command.power]));
+          candidates.push(makeRanked(entry));
         }
-        candidates.push({
-          kind: "evaluated", ...targetAim,
-          primaryTargetId: resolvePostSimulationPrimaryTarget(entry, group, state.players, self).id,
-          requestedPoint: entry.requestedPoint,
-          rawCommand: entry.rawCommand,
-          command: entry.command,
-          weaponId: weapon,
-          point: entry.destination,
-          policy: entry.policy,
-          targetIds: group.map((player) => player.id),
-          result: entry,
-          profileScore: advisorObjective === "OPTIMISER_PROFIT" ? entry.affectedProfileScore ?? 0 :
-            group.reduce((sum, player) => sum + playerProfileScore(player), 0),
-          nextTurnDelay: nextDelay(state, earliest),
-          nextTurnIndex: state.players.indexOf(earliest),
-          weaponOrder: ALL_WEAPON_IDS.indexOf(weapon),
-          order: order++,
-        });
+      }
+      const simulatedEntries: ValidExpertShotResult[] = [];
+      const seenLocalCommands = new Set<string>();
+      const pushSimulated = (entry: ValidExpertShotResult | undefined) => {
+        if (!entry) return;
+        const key = JSON.stringify([weapon, entry.command.angle, entry.command.power]);
+        if (seenLocalCommands.has(key)) return;
+        seenLocalCommands.add(key);
+        simulatedEntries.push(entry);
+      };
+      if (isValidExpertShot(result)) {
+        pushSimulated(result);
+        pushSimulated(result.nonCriticalAlternative);
+      }
+      for (const simulated of result.simulatedCandidates ?? []) {
+        pushSimulated(simulated);
+      }
+      for (const entry of simulatedEntries) {
+        const key = JSON.stringify([weapon, entry.command.angle, entry.command.power]);
+        if (mainCommandKeys.has(key)) continue;
+        if (entry.shooterDestroyed) continue;
+        if (weapon !== "MISSILE" && entry.profit < 0) {
+          deficitCandidates.push(makeRanked(entry));
+        } else if (!advisorObjective || advisorAdmissible({ objective: advisorObjective }, weapon, entry.profit, entry.shooterDestroyed)) {
+          extraPass1Candidates.push(makeRanked(entry));
+        }
       }
     }
   }
-  candidates.sort((a, b) => advisorObjective ?
+  const compareProfitPlan = (a: RankedPlan, b: RankedPlan): number => (advisorObjective ?
     compareAdvisorOutcomes(a.result, b.result, { objective: advisorObjective }) ||
     a.nextTurnDelay - b.nextTurnDelay || a.nextTurnIndex - b.nextTurnIndex ||
     a.weaponOrder - b.weaponOrder || a.order - b.order || a.result.pointOrder - b.result.pointOrder :
@@ -498,8 +538,28 @@ export function chooseExpertPlan(
     a.weaponOrder - b.weaponOrder ||
     a.order - b.order ||
     a.result.pointOrder - b.result.pointOrder);
-  const selection = chooseTransitionSafePlan(candidates, self, state, terrain,
-    advisorObjective !== "SURVIE" && (advisorObjective === "OPTIMISER_PROFIT" || self.aiProfile === "v4-smart"));
+  const compareDeficitPlan = (a: RankedPlan, b: RankedPlan): number =>
+    b.result.profit - a.result.profit ||
+    (advisorObjective
+      ? compareNeutralConsequences(a.result, b.result)
+      : compareExpertConsequences(a.result, b.result)) ||
+    a.nextTurnDelay - b.nextTurnDelay ||
+    a.nextTurnIndex - b.nextTurnIndex ||
+    a.weaponOrder - b.weaponOrder ||
+    a.order - b.order ||
+    a.result.pointOrder - b.result.pointOrder;
+  candidates.sort(compareProfitPlan);
+  const transitionApplicable = Boolean(advisorObjective || self.aiProfile === "v4-smart");
+  const detector = new LethalTransitionDetector(undefined, {
+    enforceSingleExistingThreat: true,
+    ...(lockedEnemy ? { scopedEnemyIds: new Set([lockedEnemy.id]) } : {}),
+  });
+  const selection = chooseTransitionSafePlan(candidates, self, state, terrain, transitionApplicable, detector, {
+    extraPass1Candidates,
+    deficitCandidates,
+    comparePass1: compareProfitPlan,
+    comparePass2: compareDeficitPlan,
+  });
   report(candidates.length > 0 ? "OPTIMISER_PROFIT" : "REPLI",
     candidates.length > 0 ? profitTransition : `${profitTransition}; aucun tir prévu admissible`,
     candidates, selection.choice, selection.trace);

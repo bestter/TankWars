@@ -417,4 +417,85 @@ describe("local advisor shared policies #273", () => {
       expect(rng).not.toHaveBeenCalled();
     },
   );
+
+  it("activates lethal-transition protection and reuses SURVIE afterState when SURVIE falls back to general search (#478)", () => {
+    const f = advisorFixture();
+    f.enemy.isHuman = true; // Protected opponent
+    f.enemy.tank.health = 100;
+    f.enemy.tank.shield = 40;
+    f.self.inventory = { NUKE: 1 };
+
+    const rng = vi.spyOn(random, "secureRandom").mockImplementation(() => { throw new Error("LIVE_RNG_USED"); });
+
+    // Confirm captureAfterState: true even in SURVIE objective
+    const cache = evaluator.createExpertForecastCache(true);
+    const resolveSpy = vi.spyOn(physical, "resolvePhysicalShot");
+    evaluator.evaluateExpertShot(
+      f.state, f.terrain, f.self, "MISSILE", [f.enemy], true, true, cache,
+      { mode: "own", aim: createIdealExpertAim().forTarget(f.enemy.id), selectionPolicy: "SURVIE", advisor: { objective: "SURVIE", neutralize: true } },
+    );
+    const callsAfterSurvie = resolveSpy.mock.calls.length;
+    expect(callsAfterSurvie).toBeGreaterThan(0);
+
+    const reusedProfit = evaluator.evaluateExpertShot(
+      f.state, f.terrain, f.self, "MISSILE", [f.enemy], false, true, cache,
+      { mode: "own", aim: createIdealExpertAim().forTarget(f.enemy.id), selectionPolicy: "OPTIMISER_PROFIT", advisor: { objective: "SURVIE" } },
+    );
+    expect(resolveSpy).toHaveBeenCalledTimes(callsAfterSurvie);
+    expect(evaluator.isValidExpertShot(reusedProfit)).toBe(true);
+    if (evaluator.isValidExpertShot(reusedProfit)) {
+      expect(physical.getForecastAfterState(reusedProfit.forecast!)).toBeDefined();
+    }
+
+    // Full chooseExpertPlan in SURVIE when no immediate threat exists -> transitions to OPTIMISER_PROFIT with chooseTransitionSafePlan active
+    vi.restoreAllMocks();
+    vi.spyOn(random, "secureRandom").mockImplementation(() => { throw new Error("LIVE_RNG_USED"); });
+    const analyzeSpy = vi.spyOn(LethalTransitionDetector.prototype, "analyze")
+      .mockReturnValueOnce({ status: "risk", reason: "provoked-survival", initial: null, after: null, reply: null })
+      .mockReturnValueOnce({ status: "safe", reason: "target-destroyed", initial: null, after: null, reply: null });
+
+    const evaluate: typeof evaluator.evaluateExpertShot = (_s, _t, shooter, weapon, targets, kill) => {
+      if (shooter.id !== "self") return invalid; // No immediate threat -> falls through to general search
+      if (kill) return invalid;
+      if (weapon === "MISSILE") {
+        const risky = {
+          ...valid(80, false, 0),
+          command: { angle: 45, power: 50 },
+          rawCommand: { angle: 45, power: 50 },
+          destroyedIds: new Set<string>(),
+          forecast: { ...complete(false), survivors: ["self", "enemy"], profit: 80 },
+        };
+        const suicidal = {
+          ...valid(90, true, 1),
+          command: { angle: 47, power: 52 },
+          rawCommand: { angle: 47, power: 52 },
+          forecast: { ...complete(true), survivors: ["enemy"], profit: 90 },
+        };
+        return { ...risky, simulatedCandidates: [risky, suicidal] };
+      }
+      if (weapon === "NUKE") {
+        const safeNuke = {
+          ...valid(-340, false, 1),
+          command: { angle: 58, power: 75 },
+          rawCommand: { angle: 58, power: 75 },
+          primaryTargetId: targets[0].id,
+          forecast: { ...complete(false), survivors: ["self"], profit: -340 },
+        };
+        return { ...invalid, simulatedCandidates: [safeNuke] };
+      }
+      return invalid;
+    };
+
+    let trace: import("../expertPlanner").ExpertDecisionTrace | undefined;
+    const plan = chooseExpertPlan(
+      f.self, f.state, f.terrain, createIdealExpertAim(), evaluate,
+      (value) => { trace = value; }, evaluator.createExpertForecastCache(), "SURVIE",
+    );
+    expect(plan?.weaponId).toBe("NUKE");
+    expect(plan?.result?.shooterDestroyed).toBe(false);
+    expect(analyzeSpy).toHaveBeenCalledTimes(2); // Suicidal MISSILE skipped, NUKE rescued in Pass 2
+    expect(trace?.lethalTransition?.reason).toBe("deficit-rescue-accepted");
+    expect(trace?.lethalTransition?.winningPass).toBe("pass-2a");
+    expect(rng).not.toHaveBeenCalled();
+  });
 });

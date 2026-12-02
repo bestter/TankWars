@@ -34,6 +34,8 @@ interface ExpertShotBase {
   readonly pointOrder: number;
   /** Available for development diagnostics without repeating the physical forecast. */
   readonly forecast?: DecisionForecast;
+  /** All distinct simulated proposals for this (group, weapon) before advisor/economic filtering. */
+  readonly simulatedCandidates?: readonly ValidExpertShotResult[];
 }
 
 /** Retained in production too: corruption must use this proposal's raw command. */
@@ -335,10 +337,10 @@ function* expertProposals(
       let forecast = cache.physics.get(physicsKey);
       if (!forecast) {
         forecast = state.localShotContext
-          // A failed EXPERT survival attempt can lend this exact forecast to the profit plan.
+          // A failed EXPERT or advisor survival attempt can lend this exact forecast to the general plan.
           // Retain its physical state up front, including when another group shares the command.
           ? forecastPhysicalShot(state, terrain, shooter, weaponId, command, isFirstShotOfRound,
-              mode === "own" && context.selectionPolicy !== undefined && context.advisor?.objective !== "SURVIE")
+              mode === "own" && context.selectionPolicy !== undefined)
           : { ...resolvePhysicalShot(state, terrain, shooter, weaponId, command), profit: null };
         cache.physics.set(physicsKey, forecast);
       }
@@ -381,6 +383,7 @@ export function evaluateExpertShot(
   let best = INVALID;
   let bestNonCritical = INVALID;
   const optimizeProfit = context.mode === "own" && context.selectionPolicy === "OPTIMISER_PROFIT";
+  const simulatedByCommand = optimizeProfit ? new Map<string, ValidExpertShotResult>() : null;
   const advisor = context.mode === "own" ? context.advisor : undefined;
   const isBetterCandidate = (candidate: ValidExpertShotResult, current: ExpertShotResult): boolean => {
     if (!isValidExpertShot(current)) return true;
@@ -440,6 +443,12 @@ export function evaluateExpertShot(
         affectedProfileScore: affectedProfileScore(forecast, shooter, state.players),
       }),
     };
+    if (simulatedByCommand) {
+      const commandKey = JSON.stringify([weaponId, candidate.command.angle, candidate.command.power]);
+      if (!simulatedByCommand.has(commandKey)) {
+        simulatedByCommand.set(commandKey, candidate);
+      }
+    }
     if (advisor && !advisorAdmissible(advisor, weaponId, candidate.profit, candidate.shooterDestroyed)) {
       if (observation) observation.status = "advisor-policy"; continue;
     }
@@ -455,17 +464,26 @@ export function evaluateExpertShot(
       bestNonCritical = candidate;
     }
   }
-  if (
-    optimizeProfit &&
-    isValidExpertShot(best) &&
-    best.forecast &&
-    hasCriticalProtectedSurvivor(best.forecast, state, shooter.id) &&
-    isValidExpertShot(bestNonCritical) &&
-    (bestNonCritical.command.angle !== best.command.angle || bestNonCritical.command.power !== best.command.power)
-  ) {
-    return { ...best, nonCriticalAlternative: bestNonCritical };
+  const simulatedCandidates = simulatedByCommand && simulatedByCommand.size > 0
+    ? [...simulatedByCommand.values()]
+    : undefined;
+  if (isValidExpertShot(best)) {
+    if (
+      optimizeProfit &&
+      best.forecast &&
+      hasCriticalProtectedSurvivor(best.forecast, state, shooter.id) &&
+      isValidExpertShot(bestNonCritical) &&
+      (bestNonCritical.command.angle !== best.command.angle || bestNonCritical.command.power !== best.command.power)
+    ) {
+      return {
+        ...best,
+        nonCriticalAlternative: bestNonCritical,
+        ...(simulatedCandidates ? { simulatedCandidates } : {}),
+      };
+    }
+    return simulatedCandidates ? { ...best, simulatedCandidates } : best;
   }
-  return best;
+  return simulatedCandidates ? { ...INVALID, simulatedCandidates } : best;
 }
 
 interface ExpertFallbackBase {

@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DECISION_CONSOLE_MAX_LINE, writeDecisionConsole } from "../decisionConsole";
+import { summarizeExpertDecision } from "../../game/entities/ai/expertDecisionLog";
+import type { ExpertDecisionTrace } from "../../game/entities/ai/expertPlanner";
 
 const label = "[AI EXPERT] Décision";
 function readExport(lines: readonly string[]) {
@@ -71,5 +73,98 @@ describe("browser decision console export", () => {
     const log = vi.spyOn(console, "info").mockImplementation(() => {});
     writeDecisionConsole(label, { reason: "test" });
     expect(log).not.toHaveBeenCalled();
+  });
+
+  it("summarizes single-existing-threat, deficit-rescue-accepted and runnerUp = C0 without full physical state", () => {
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    const trace: ExpertDecisionTrace = {
+      phase: "OPTIMISER_PROFIT",
+      transitionReason: "aucune menace létale prévue",
+      threats: [],
+      survivalCandidateCount: 0,
+      availableWeapons: ["MISSILE", "NUKE"],
+      candidateCount: 1,
+      selectionReason: "secours déficitaire : élimination de la menace unique existante",
+      runnerUp: {
+        weaponId: "MISSILE",
+        targetIds: ["other"],
+        primaryTargetId: "other",
+        point: { x: 650, y: 336 },
+        pointOrder: 0,
+        profit: 90,
+        humanDestroyedCount: 0,
+        humanDamageMilli: 0,
+        aiDestroyedCount: 0,
+        aiDamageMilli: 15_000,
+        ammunitionCost: 0,
+        predictedShooterReward: 90,
+        shooterDestroyed: false,
+        destroyedIds: [],
+        profileScore: 0.1,
+        nextTurnDelay: 1,
+        requestedPoint: { x: 650, y: 336 },
+        attempts: 1,
+        offset: 0,
+        predictedCommand: { angle: 35, power: 60 },
+        rawCommand: { angle: 35, power: 60 },
+      },
+      bestByWeapon: [],
+      lethalTransition: {
+        reason: "deficit-rescue-accepted",
+        winningPass: "pass-2a",
+        round: 2,
+        turn: 5,
+        initialTargetId: "other",
+        finalTargetId: "target",
+        initialWeaponId: "MISSILE",
+        finalWeaponId: "NUKE",
+        initialCommand: { angle: 35, power: 60 },
+        finalCommand: { angle: 52, power: 72 },
+        analysis: {
+          status: "risk",
+          reason: "single-existing-threat",
+          singleExistingThreatId: "target",
+          riskyVictimIds: ["target"],
+          initial: { status: "found", weaponId: "MISSILE", weapons: ["MISSILE"], stock: { MISSILE: 0 }, searches: 1, forecasts: 1, elapsedMs: 0 },
+          after: null,
+          reply: null,
+        },
+        alternatives: [{
+          targetId: "target",
+          weaponId: "NUKE",
+          pass: "pass-2a",
+          accepted: true,
+          analysis: { status: "safe", reason: "target-destroyed", initial: null, after: null, reply: null },
+        }],
+      },
+    };
+    const summary = summarizeExpertDecision(trace);
+    const details = { ...trace, shooterId: "expert" };
+    writeDecisionConsole(label, summary, details);
+    const exported = readExport(log.mock.calls.map(([line]) => line));
+    expect(exported.status).toBe(0);
+    expect(exported.data.complete).toBe(true);
+    expect(exported.data.decisions[0].summary).toMatchObject({
+      selectionReason: "secours déficitaire : élimination de la menace unique existante",
+      lethalTransition: {
+        reason: "deficit-rescue-accepted",
+        winningPass: "pass-2a",
+        initialWeaponId: "MISSILE",
+        finalWeaponId: "NUKE",
+        analysis: {
+          status: "risk",
+          reason: "single-existing-threat",
+          singleExistingThreatId: "target",
+          riskyVictimIds: ["target"],
+        },
+        alternatives: [{ targetId: "target", weaponId: "NUKE", pass: "pass-2a", accepted: true }],
+      },
+    });
+    expect((exported.data.decisions[0].details as { runnerUp?: { weaponId: string } }).runnerUp?.weaponId).toBe("MISSILE");
+    const rawText = JSON.stringify(exported.data.decisions[0]);
+    expect(rawText).not.toContain('"players"');
+    expect(rawText).not.toContain('"heights"');
+    expect(rawText).not.toContain('"copiedTerrain"');
+    expect(rawText).not.toContain('"forecast"');
   });
 });
