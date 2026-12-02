@@ -22,7 +22,7 @@ import type { GameCanvasState, GustAnnouncementState } from "./gameCanvasReducer
 import type { WeaponId } from "../types/weapon";
 import type { ShopItemId } from "../game/shop/shopTransaction";
 import { CombatStatusAnnouncer } from "./CombatStatusAnnouncer";
-import { formatWindDisplay } from "../game/wind";
+import { formatWindDisplay, type LocalWeather } from "../game/wind";
 import { getWindDirectionKey } from "./windI18n";
 import { getTerrainCursor, isAdvisorOpenForTurn } from "./combatWaitStatus";
 import { ProtocolMismatchDialog, SessionErrorDialog } from "./RecoveryDialogs";
@@ -150,7 +150,7 @@ function CombatHudOverlay({
   readonly round: number;
   readonly gamePhase: GameCanvasState["gamePhase"];
   readonly wind: number;
-  readonly weather?: import("../game/wind").LocalWeather;
+  readonly weather?: LocalWeather;
   readonly turnInfo: GameCanvasState["turnInfo"];
   readonly controlsLocked?: boolean;
   readonly onWeaponSelect: (weaponId: WeaponId) => void;

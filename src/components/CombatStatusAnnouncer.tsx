@@ -87,20 +87,6 @@ export const CombatStatusAnnouncer = memo(function CombatStatusAnnouncer({
     if (isNewTurn) {
       const windInfo = formatWindDisplay(wind);
       let announcement: string;
-      if (windInfo.direction === "CALM") {
-        announcement = t("combat_status_turn_calm", {
-          turn,
-          player: playerName,
-        });
-      } else {
-        announcement = t("combat_status_turn_wind", {
-          turn,
-          player: playerName,
-          direction: t(getWindDirectionKey(windInfo)),
-          strength: windInfo.strength,
-        });
-      }
-
       let hadActiveGust = false;
 
       if (gustSpeed !== undefined) {
@@ -129,6 +115,18 @@ export const CombatStatusAnnouncer = memo(function CombatStatusAnnouncer({
         ]
           .filter(Boolean)
           .join(". ");
+      } else if (windInfo.direction === "CALM") {
+        announcement = t("combat_status_turn_calm", {
+          turn,
+          player: playerName,
+        });
+      } else {
+        announcement = t("combat_status_turn_wind", {
+          turn,
+          player: playerName,
+          direction: t(getWindDirectionKey(windInfo)),
+          strength: windInfo.strength,
+        });
       }
 
       trackingRef.current = {
