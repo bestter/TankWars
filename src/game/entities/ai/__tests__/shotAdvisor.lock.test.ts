@@ -209,7 +209,10 @@ describe("local advisor target lock #375", () => {
     expect(rng).not.toHaveBeenCalled();
   });
 
-  it("replaces a risky locked command with an already simulated safe command toward the same target", () => {
+  it.each([
+    { objective: "OPTIMISER_PROFIT", candidateCount: 2 },
+    { objective: "SURVIE", candidateCount: 1 },
+  ] as const)("checks an already simulated safe arc under $objective with $candidateCount initial candidates", ({ objective, candidateCount }) => {
     const f = trio();
     const own: string[][] = [];
     const analyze = vi.spyOn(LethalTransitionDetector.prototype, "analyze").mockImplementation((candidate: TransitionCandidate) => {
@@ -236,15 +239,18 @@ describe("local advisor target lock #375", () => {
         aiDamageMilli: 500,
         forecast: { ...resolution([{ id: "b", healthDamageMilli: 500 }], ["a", "b", "c"]), profit: 20 },
       });
-      return { ...risky, nonCriticalAlternative: safe };
+      return { ...risky, nonCriticalAlternative: safe, simulatedCandidates: [risky, safe] };
     };
     let trace: ExpertDecisionTrace | undefined;
     const plan = chooseExpertPlan(f.self, f.state, f.terrain, createIdealExpertAim(), evaluate,
-      (value) => { trace = value; }, evaluator.createExpertForecastCache(), "OPTIMISER_PROFIT", "b");
+      (value) => { trace = value; }, evaluator.createExpertForecastCache(), objective, "b");
     expect(own).toEqual([["b"]]);
     expect(plan?.targetIds).toEqual(["b"]);
     expect(plan?.command).toEqual({ angle: 70, power: 40 });
-    expect(trace?.lethalTransition?.reason).toBe("alternative-accepted");
+    expect(trace?.lethalTransition).toMatchObject({ reason: "alternative-accepted", winningPass: "pass-1" });
+    expect(trace?.candidateCount).toBe(candidateCount);
+    expect(trace?.targets?.find((target) => target.playerId === "b")?.candidateCount).toBe(candidateCount);
+    expect(trace?.runnerUp?.predictedCommand).toEqual({ angle: 45, power: 50 });
     expect(analyze.mock.calls[0]?.[0].result?.forecast?.damage.some((event) => event.victimId === "c")).toBe(true);
   });
 

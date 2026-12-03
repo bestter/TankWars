@@ -483,7 +483,8 @@ export function chooseExpertPlan(
       if (isValidExpertShot(result)) {
         const entries = [
           result,
-          ...(result.nonCriticalAlternative ? [result.nonCriticalAlternative] : []),
+          // In advisor SURVIE, capture exposes this arc for the safety pass only.
+          ...(advisorObjective !== "SURVIE" && result.nonCriticalAlternative ? [result.nonCriticalAlternative] : []),
         ];
         for (const entry of entries) {
           if (advisorObjective &&
