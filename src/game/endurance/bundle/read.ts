@@ -1,4 +1,4 @@
-import { APEX_GUST_V1_RULES_ID, emptyArchive, LINEAR_WIND_RULES_ID, QUADRATIC_WIND_RULES_ID, RULES_ID, sealArchive } from "../../diagnostics/archive";
+import { emptyArchive, sealArchive, SUPPORTED_BUNDLE_RULES_IDS } from "../../diagnostics/archive";
 import { validateArchive, object } from "../../diagnostics/validate";
 import type { ArchiveRecord, ShotArchive, TerrainRecord } from "../../diagnostics/types";
 import type { BundleManifest, CataloguePage, FileReference, Location } from "./format";
@@ -9,7 +9,7 @@ import { identity, jsonBytes, lines, readBytes, readJson, safePath, sha256, type
 export async function readManifest(disk: BundleDisk): Promise<BundleManifest> {
   const value = await readJson(disk, "manifest.json");
   if (!object(value) || value.format !== "tankwars-endurance-bundle" || value.schemaVersion !== 1) throw new Error("UNSUPPORTED_BUNDLE_SCHEMA");
-  if ((value.rules !== RULES_ID && value.rules !== APEX_GUST_V1_RULES_ID && value.rules !== QUADRATIC_WIND_RULES_ID && value.rules !== LINEAR_WIND_RULES_ID) ||
+  if (typeof value.rules !== "string" || !SUPPORTED_BUNDLE_RULES_IDS.has(value.rules) ||
     !object(value.session) || typeof value.session.id !== "string" ||
     typeof value.session.build !== "string" || typeof value.session.gameVersion !== "string" || !object(value.journal) ||
     value.journal.sessionId !== value.session.id || !Number.isSafeInteger(value.journal.persisted) || Number(value.journal.persisted) < 0 ||

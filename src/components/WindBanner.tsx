@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { formatWindDisplay, LEGACY_MAX_GUST_SPEED, MAX_BASE_WIND_SPEED, MAX_GUST_SPEED, WIND_ACCEL_MAX, type LocalWeather } from "../game/wind";
+import { APEX_GUST_V2_MAX_SPEED, formatWindDisplay, LEGACY_MAX_GUST_SPEED, MAX_BASE_WIND_SPEED, MAX_GUST_SPEED, WIND_ACCEL_MAX, type LocalWeather } from "../game/wind";
 import { VGA_PALETTE } from "../types/game";
 import { getWindDirectionKey } from "./windI18n";
 
@@ -11,7 +11,8 @@ export interface WindBannerProps {
 const GUST_GAUGE_MAX: Record<LocalWeather["model"], number> = {
   "quadratic-v1": LEGACY_MAX_GUST_SPEED,
   "apex-gust-v1": LEGACY_MAX_GUST_SPEED,
-  "apex-gust-v2": MAX_GUST_SPEED,
+  "apex-gust-v2": APEX_GUST_V2_MAX_SPEED,
+  "apex-gust-v3": MAX_GUST_SPEED,
 };
 
 function getGaugeColor(fill: number) {

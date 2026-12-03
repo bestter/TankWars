@@ -72,10 +72,13 @@ describe('projectileMotion', () => {
       expect(motion.gustElapsed).toBe(0.5);
     });
 
-    it('does not push a shot that stays near its launch altitude', () => {
+    it.each([
+      { model: 'apex-gust-v1', gustSpeed: 290 },
+      { model: 'apex-gust-v3', gustSpeed: 25 },
+    ] as const)('does not push a low shot with $model weather', ({ model, gustSpeed }) => {
       const motion = launchFromBarrel(400, 365, 1, 40);
       const calm = { ...motion };
-      const weather = { model: 'apex-gust-v1' as const, baseSpeed: 0, gustSpeed: 290, referenceY: 365 };
+      const weather = { model, baseSpeed: 0, gustSpeed, referenceY: 365 };
       for (let step = 0; step < 90; step++) {
         advanceProjectile(motion, BALLISTICS_DT, 220, weather);
         advanceProjectile(calm, BALLISTICS_DT, 220, { ...weather, gustSpeed: 0 });
@@ -104,6 +107,28 @@ describe('projectileMotion', () => {
       expect(motion).toEqual(original);
       expect(motion.x).toBeLessThan(noGust.x);
       expect(motion.gustElapsed).toBe(0.5);
+    });
+
+    it.each([-75, 75])('adds the calibrated v3 impulse for a gust of %s px/s', (gustSpeed) => {
+      const motion = launchFromBarrel(400, 365, 90, 40);
+      const weather = { model: 'apex-gust-v3' as const, baseSpeed: 145, gustSpeed, referenceY: 365 };
+      let impulse = 0;
+      while (motion.vy < 0) {
+        const withoutGust = { ...motion };
+        advanceProjectile(withoutGust, BALLISTICS_DT, 220, { ...weather, gustSpeed: 0 });
+        advanceProjectile(motion, BALLISTICS_DT, 220, weather);
+        const change = motion.vx - withoutGust.vx;
+        if (motion.vy < 0) expect(change).toBe(0);
+        impulse += change;
+      }
+      for (let step = 0; step < 60; step++) {
+        const withoutGust = { ...motion };
+        advanceProjectile(withoutGust, BALLISTICS_DT, 220, { ...weather, gustSpeed: 0 });
+        advanceProjectile(motion, BALLISTICS_DT, 220, weather);
+        impulse += motion.vx - withoutGust.vx;
+      }
+      expect(motion.gustElapsed).toBe(0.5);
+      expect(impulse).toBeCloseTo(100 * gustSpeed / 290, 10);
     });
 
     it('uses only relative-air quadratic drag, including in still air at low speed', () => {

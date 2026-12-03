@@ -77,7 +77,7 @@ describe("WindBanner", () => {
     expect(parseFloat(innerBar.props.style.width)).toBeCloseTo(25 / 52 * 100);
   });
 
-  it("updates the accessible gust reading and gauge before the next aim", () => {
+  it("keeps the v2 gauge scale and updates the accessible gust reading", () => {
     const weather = { model: "apex-gust-v2" as const, baseSpeed: 145, gustSpeed: -362.5, referenceY: 400 };
     const { rerender } = render(<WindBanner windForce={0} weather={weather} />);
     const gustFill = () => document.querySelector<HTMLElement>(".wind-banner-gust .wind-banner-gauge-fill")?.style.width;
@@ -89,6 +89,19 @@ describe("WindBanner", () => {
     expect(screen.getByRole("group", { name: /wind_dir_east 145.*wind_dir_calm 0/ })).toBeVisible();
     expect(screen.getByText("—")).toBeVisible();
     expect(gustFill()).toBe("0%");
+  });
+
+  it.each([
+    { model: "apex-gust-v3", gustSpeed: 0, fill: "0%" },
+    { model: "apex-gust-v3", gustSpeed: -37.5, fill: "50%" },
+    { model: "apex-gust-v3", gustSpeed: 37.5, fill: "50%" },
+    { model: "apex-gust-v3", gustSpeed: -75, fill: "100%" },
+    { model: "apex-gust-v3", gustSpeed: 75, fill: "100%" },
+    { model: "quadratic-v1", gustSpeed: 145, fill: "50%" },
+  ] as const)("fills $fill for gust $gustSpeed in $model", ({ model, gustSpeed, fill }) => {
+    render(<WindBanner windForce={0} weather={{ model, baseSpeed: 145, gustSpeed, referenceY: 400 }} />);
+    const gauge = screen.getByRole("group").querySelector<HTMLElement>(".wind-banner-gust .wind-banner-gauge-fill");
+    expect(gauge?.style.width).toBe(fill);
   });
 
   it("caps extremely large values to bar width 120", () => {

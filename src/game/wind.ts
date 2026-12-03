@@ -51,20 +51,23 @@ export function formatWindDisplay(force: number): WindDisplay {
 }
 
 export const MAX_BASE_WIND_SPEED = 145;
+/** Historical gust speed limit (290 px/s) and reference for calibrating the apex impulse. */
 export const LEGACY_MAX_GUST_SPEED = 2 * MAX_BASE_WIND_SPEED;
 const MAX_GUST_WIND_MULTIPLIER = 5;
-export const MAX_GUST_SPEED = MAX_GUST_WIND_MULTIPLIER * MAX_BASE_WIND_SPEED;
+export const APEX_GUST_V2_MAX_SPEED = MAX_GUST_WIND_MULTIPLIER * MAX_BASE_WIND_SPEED;
+/** Absolute gust speed cap for apex-gust-v3 generation, validation, and the HUD gauge. */
+export const MAX_GUST_SPEED = 75;
 export const GUST_CHANCE = 0.5;
 export const QUADRATIC_DRAG = 0.00055;
 const MIN_GUST_SPEED = 5;
 const MAX_LIGHT_WIND_GUST_SPEED = 25;
 
 export interface LocalWeather {
-  readonly model: "quadratic-v1" | "apex-gust-v1" | "apex-gust-v2";
+  readonly model: "quadratic-v1" | "apex-gust-v1" | "apex-gust-v2" | "apex-gust-v3";
   readonly baseSpeed: number;
   /**
    * Signed gust speed in px/s. Sets the ceiling airflow contribution in
-   * quadratic-v1 and scales the lateral pulse at the apex in apex-gust-v1/v2.
+   * quadratic-v1 and scales the lateral pulse at the apex in the apex-gust models.
    */
   readonly gustSpeed: number;
   /** Y of the lowest point on the initial terrain surface. */
@@ -95,13 +98,21 @@ export function rollLocalWeather(referenceY: number, rng: () => number = secureR
   return rollCycleWeather({ baseSpeed, referenceY }, rng);
 }
 
-function gustSpeedBounds(baseSpeed: number): { min: number; max: number } {
+function gustSpeedBounds(
+  baseSpeed: number,
+  model: "apex-gust-v2" | "apex-gust-v3",
+): { min: number; max: number } {
   const magnitude = Math.abs(baseSpeed);
-  if (magnitude >= 10) return { min: 0.5 * magnitude, max: MAX_GUST_WIND_MULTIPLIER * magnitude };
+  const scaledSpeed = MAX_GUST_WIND_MULTIPLIER * magnitude;
+  if (magnitude >= 10) {
+    return model === "apex-gust-v2"
+      ? { min: 0.5 * magnitude, max: scaledSpeed }
+      : { min: MIN_GUST_SPEED, max: Math.min(MAX_GUST_SPEED, scaledSpeed) };
+  }
   return {
     min: MIN_GUST_SPEED,
     max: magnitude === 0 ? MAX_LIGHT_WIND_GUST_SPEED :
-      Math.max(MIN_GUST_SPEED, Math.min(MAX_LIGHT_WIND_GUST_SPEED, MAX_GUST_WIND_MULTIPLIER * magnitude)),
+      Math.max(MIN_GUST_SPEED, Math.min(MAX_LIGHT_WIND_GUST_SPEED, scaledSpeed)),
   };
 }
 
@@ -113,11 +124,11 @@ export function rollCycleWeather(
       !Number.isFinite(referenceY) || referenceY < 0) {
     throw new RangeError("Invalid base wind speed or terrain reference for local weather");
   }
-  const weather = { model: "apex-gust-v2", baseSpeed, referenceY } as const;
+  const weather = { model: "apex-gust-v3", baseSpeed, referenceY } as const;
   if (readLocalWeatherDraw(rng) >= GUST_CHANCE) return { ...weather, gustSpeed: 0 };
 
   const direction = readLocalWeatherDraw(rng) < 0.5 ? -1 : 1;
-  const { min, max } = gustSpeedBounds(baseSpeed);
+  const { min, max } = gustSpeedBounds(baseSpeed, weather.model);
   // Six samples at 1 Hz yield four overlapping three-second averages.
   const samples = Array.from({ length: 6 }, () => min + readLocalWeatherDraw(rng) * (max - min));
   let peak = min;
@@ -137,8 +148,8 @@ const WEATHER_KEYS = new Set(["model", "baseSpeed", "gustSpeed", "referenceY"]);
 function isValidGustSpeed(model: LocalWeather["model"], baseSpeed: number, gustSpeed: number): boolean {
   if (gustSpeed === 0) return true;
   const magnitude = Math.abs(gustSpeed);
-  if (model === "apex-gust-v2") {
-    const { min, max } = gustSpeedBounds(baseSpeed);
+  if (model === "apex-gust-v2" || model === "apex-gust-v3") {
+    const { min, max } = gustSpeedBounds(baseSpeed, model);
     return magnitude >= min && magnitude <= max;
   }
   return magnitude >= 1 && magnitude <= LEGACY_MAX_GUST_SPEED &&
@@ -150,7 +161,7 @@ export function isLocalWeather(value: unknown, height: number): value is LocalWe
   const record = value as Record<string, unknown>;
   const { model, baseSpeed, gustSpeed, referenceY } = record;
   return Object.keys(record).every((key) => WEATHER_KEYS.has(key)) &&
-    (model === "quadratic-v1" || model === "apex-gust-v1" || model === "apex-gust-v2") &&
+    (model === "quadratic-v1" || model === "apex-gust-v1" || model === "apex-gust-v2" || model === "apex-gust-v3") &&
     typeof baseSpeed === "number" && Number.isFinite(baseSpeed) && Math.abs(baseSpeed) <= MAX_BASE_WIND_SPEED &&
     typeof gustSpeed === "number" && Number.isFinite(gustSpeed) && isValidGustSpeed(model, baseSpeed, gustSpeed) &&
     typeof referenceY === "number" && Number.isFinite(referenceY) && referenceY >= 0 && referenceY <= height;

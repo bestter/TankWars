@@ -10,8 +10,9 @@ import type { JournalEntry } from "../journal";
 import { indexEntry, renderReport } from "../bundle/report";
 import { GameEngine } from "../../engine/GameEngine";
 import { makePlayer, makeTank, makeRoundMap } from "../../__tests__/helpers";
-import { ShotRecorder, fingerprint, LINEAR_WIND_RULES_ID, RULES_ID } from "../../diagnostics/archive";
+import { APEX_GUST_V2_RULES_ID, emptyArchive, fingerprint, LEGACY_SHIELD_RULES_ID, LINEAR_WIND_RULES_ID, RULES_ID, ShotRecorder } from "../../diagnostics/archive";
 import { replayShot } from "../../diagnostics/replay";
+import { validateArchive } from "../../diagnostics/validate";
 import type { ArchiveRecord } from "../../diagnostics/types";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { IndexedEnduranceStorage } from "../storage";
@@ -157,12 +158,16 @@ describe("progressive endurance bundle", () => {
     expect([...disk.files.keys()].some(path => path.startsWith(`derived/${first.generation}/`))).toBe(false);
   });
   it.each([
-    { format: "current", rules: RULES_ID },
-    { format: "v0.17.1", rules: LINEAR_WIND_RULES_ID },
-  ])("extracts and replays a real $format shot across parts with an earlier terrain dependency", async ({ rules }) => {
+    { format: "current with linear wind", rules: RULES_ID, weather: undefined },
+    { format: "v0.17.1", rules: LINEAR_WIND_RULES_ID, weather: undefined },
+    { format: "apex-gust-v3", rules: RULES_ID, weather: { model: "apex-gust-v3", baseSpeed: 145, gustSpeed: -75, referenceY: 300 } },
+    { format: "apex-gust-v2", rules: APEX_GUST_V2_RULES_ID, weather: { model: "apex-gust-v2", baseSpeed: -145, gustSpeed: 725, referenceY: 300 } },
+    { format: "apex-gust-v2 in a v3 bundle", rules: RULES_ID, weather: { model: "apex-gust-v2", baseSpeed: -145, gustSpeed: 725, referenceY: 300 } },
+  ] as const)("extracts and replays a real $format shot across parts with an earlier terrain dependency", async ({ rules, weather }) => {
     const engine = new GameEngine(800, 480, { headless: true }), recorder = new ShotRecorder("test-session");
     recorder.context("Bloc d’essai numéro 1");
-    engine.setPlayers([makePlayer({ id: "a", tank: makeTank("ta", 120, 300) }), makePlayer({ id: "b", tank: makeTank("tb", 420, 300) })], { ...makeRoundMap(), wind: 20 });
+    engine.setPlayers([makePlayer({ id: "a", tank: makeTank("ta", 120, 300) }), makePlayer({ id: "b", tank: makeTank("tb", 420, 300) })],
+      { ...makeRoundMap(), wind: weather ? 0 : 20, weather });
     engine.diagnosticSink = input => recorder.record(input);
     const observer = { emit: (event: import("../types").EnduranceEvent) => { recorder.record({ kind: "combat", event }); return true; } };
     engine.combatObserver = observer; engine.getTurnManager().combatObserver = observer;
@@ -171,7 +176,11 @@ describe("progressive endurance bundle", () => {
     const update = Reflect.get(engine, "update") as (dt: number) => void;
     for (let i = 0; i < 10000 && !engine.getPendingShotResult(); i++) update.call(engine, 1 / 120);
     const original = recorder.export(); engine.stop();
-    const key = original.records.find(r => r.input.kind === "pre-shot")!.shotKey!;
+    const shot = original.records.find(r => r.input.kind === "pre-shot");
+    if (weather) expect(shot?.input).toMatchObject({ snapshot: { state: { weather } } });
+    const key = shot!.shotKey!;
+    expect(replayShot(validateArchive(original), key))
+      .toMatchObject({ complete: true, physicalDivergence: null, economicDivergence: null });
     const records: ArchiveRecord[] = [];
     for (const record of original.records) {
       records.push(structuredClone(record));
@@ -182,9 +191,10 @@ describe("progressive endurance bundle", () => {
     const rows = records.map((record, i) => entry(i + 1, { kind: "archive", write: { record, terrains: [] } }));
     const input = source(rows); input.terrain = async id => original.terrains.find(t => t.id === id)!;
     const disk = new MemoryDisk(); const manifest = await buildBundle(input, disk, { partSizeMiB: 1 });
-    if (rules === LINEAR_WIND_RULES_ID) {
-      // The map uses linear wind. Recreate the v0.17.1 header without changing the captured records.
-      await disk.write("manifest.json", one(jsonBytes({ ...manifest, rules, session: { ...manifest.session, gameVersion: "0.17.1" } })));
+    expect(manifest.rules).toBe(RULES_ID);
+    if (rules !== RULES_ID) {
+      const gameVersion = rules === LINEAR_WIND_RULES_ID ? "0.17.1" : "0.17.6";
+      await disk.write("manifest.json", one(jsonBytes({ ...manifest, rules, session: { ...manifest.session, gameVersion } })));
     }
     expect([...disk.files.keys()].filter(p => p.startsWith("captures/")).length).toBeGreaterThanOrEqual(3);
     const hash = await identity(key);
@@ -260,6 +270,14 @@ describe("progressive endurance bundle", () => {
     await expect(readManifest(disk)).rejects.toThrow("INVALID_BUNDLE_MANIFEST");
     const copy2 = { ...raw, captureFirst: -1 };
     await disk.write("manifest.json", one(jsonBytes(copy2)));
+    await expect(readManifest(disk)).rejects.toThrow("INVALID_BUNDLE_MANIFEST");
+  });
+  it("accepts legacy shield rules for standalone archives only", async () => {
+    const disk = new MemoryDisk();
+    const manifest = await buildBundle(source([]), disk);
+    const rules = LEGACY_SHIELD_RULES_ID;
+    expect(validateArchive({ ...emptyArchive(manifest.session.id), rules }).rules).toBe(rules);
+    await disk.write("manifest.json", one(jsonBytes({ ...manifest, rules })));
     await expect(readManifest(disk)).rejects.toThrow("INVALID_BUNDLE_MANIFEST");
   });
   it("detects cycle in shot index pages in extractShot", async () => {

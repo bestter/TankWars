@@ -30,14 +30,14 @@ describe("transactional local preparation", () => {
 
     engine.randomizeWindForRound();
 
-    expect(engine.getWeather()).toMatchObject({ model: "apex-gust-v2", referenceY: 480 });
+    expect(engine.getWeather()).toMatchObject({ model: "apex-gust-v3", referenceY: 480 });
     expect(next).toHaveBeenCalledTimes(4);
   });
 
   it("publishes the same weather to the HUD, advisor and AI throughout each full cycle", () => {
     const engine = prepareWeatherEngine();
     const rollFirst = vi.spyOn(wind, "rollLocalWeather").mockImplementation((referenceY) =>
-      ({ model: "apex-gust-v2", baseSpeed: 50, gustSpeed: -75, referenceY }));
+      ({ model: "apex-gust-v3", baseSpeed: 50, gustSpeed: -75, referenceY }));
     const executeTurn = vi.fn<AIEngine["executeTurn"]>(() => new Promise(() => {}));
     engine.setAIEngine({ executeTurn });
     const turns = engine.getTurnManager();
@@ -47,8 +47,8 @@ describe("transactional local preparation", () => {
     players[1].isHuman = false;
     engine.resetGame(players);
     const first = engine.getWeather()!;
-    const second = { ...first, gustSpeed: 0 };
-    const next = vi.fn(() => 0.5);
+    const second = { ...first, gustSpeed: 40 };
+    const next = vi.fn(() => 0.5).mockReturnValueOnce(0);
     setRNG({ next });
 
     for (let index = 0; index < 8; index++) {
@@ -60,7 +60,7 @@ describe("transactional local preparation", () => {
       } else {
         expect(turns.captureAdvisorState()?.weather).toEqual(expected);
       }
-      expect(next).toHaveBeenCalledTimes(index < 4 ? 0 : 1);
+      expect(next).toHaveBeenCalledTimes(index < 4 ? 0 : 8);
       if (index < 7) turns.nextTurn();
     }
     expect(rollFirst).toHaveBeenCalledOnce();
