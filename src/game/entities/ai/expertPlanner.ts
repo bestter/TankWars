@@ -1,6 +1,6 @@
 import { possibleExpertThreatWeapons } from "./expertThreatWeapons";
 export { possibleExpertThreatWeapons } from "./expertThreatWeapons";
-import { chooseTransitionSafePlan, LethalTransitionDetector, type TransitionSelectionTrace } from "./lethalTransition";
+import { chooseTransitionSafePlan, LethalTransitionDetector, transitionCommandKey, type TransitionSelectionTrace } from "./lethalTransition";
 import { advisorAdmissible, advisorSelectionReason, compareAdvisorOutcomes, compareNeutralConsequences, type AdvisorObjective } from "./expertPolicy";
 import { playerProfileScore } from "./profileScore";
 import type { GameState } from "../../../types/game";
@@ -477,8 +477,6 @@ export function chooseExpertPlan(
         weaponOrder: ALL_WEAPON_IDS.indexOf(weapon),
         order: order++,
       });
-      const commandKey = (w: WeaponId, cmd: { readonly angle: number; readonly power: number }) =>
-        `${w}:${cmd.angle}:${cmd.power}`;
       const mainCommandKeys = new Set<string>();
       if (isValidExpertShot(result)) {
         const entries = [
@@ -496,14 +494,14 @@ export function chooseExpertPlan(
             });
             continue;
           }
-          mainCommandKeys.add(commandKey(weapon, entry.command));
+          mainCommandKeys.add(transitionCommandKey(weapon, entry.command));
           candidates.push(makeRanked(entry));
         }
       }
       const seenLocalCommands = new Set<string>(mainCommandKeys);
       const considerSimulated = (entry: ValidExpertShotResult | undefined) => {
         if (!entry || entry.shooterDestroyed) return;
-        const key = commandKey(weapon, entry.command);
+        const key = transitionCommandKey(weapon, entry.command);
         if (seenLocalCommands.has(key)) return;
         seenLocalCommands.add(key);
         if (weapon !== "MISSILE" && entry.profit < 0) {

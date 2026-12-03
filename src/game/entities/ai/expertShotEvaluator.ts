@@ -13,7 +13,7 @@ import { compareExpertConsequences, type ExpertConsequences } from "./expertCons
 import type { BulldozerThreatSearch } from "./bulldozerThreat";
 
 import { resolvePhysicalShot, retainForecastAfterState, FORECAST_SHOT_ID, FORECAST_MAX_STEPS, type PhysicalResolution } from "./physicalShotForecast";
-import { hasCriticalProtectedSurvivor } from "./lethalTransition";
+import { hasCriticalProtectedSurvivor, transitionCommandKey } from "./lethalTransition";
 import { TERRAIN_MATERIAL } from "../../../types/terrain";
 import { materialBoundaryPoints, bulldozerPoint } from "./materialCandidates";
 import { hasAppliedPhysicalDamage, hasPhysicalEffect } from "./localMaterialPlanner";
@@ -381,6 +381,7 @@ export function evaluateExpertShot(
     return INVALID;
   }
   let best = INVALID;
+  let bestIsCritical = false;
   let bestNonCritical = INVALID;
   const optimizeProfit = context.mode === "own" && context.selectionPolicy === "OPTIMISER_PROFIT";
   const simulatedByCommand = optimizeProfit ? new Map<string, ValidExpertShotResult>() : null;
@@ -444,7 +445,7 @@ export function evaluateExpertShot(
       }),
     };
     if (simulatedByCommand) {
-      const commandKey = `${weaponId}:${candidate.command.angle}:${candidate.command.power}`;
+      const commandKey = transitionCommandKey(weaponId, candidate.command);
       if (!simulatedByCommand.has(commandKey)) {
         simulatedByCommand.set(commandKey, candidate);
       }
@@ -453,14 +454,17 @@ export function evaluateExpertShot(
       if (observation) observation.status = "advisor-policy"; continue;
     }
     if (observation) observation.status = "ranked-candidate";
-    if (isBetterCandidate(candidate, best)) {
+    const improvesBest = isBetterCandidate(candidate, best);
+    const improvesNonCritical = optimizeProfit && isBetterCandidate(candidate, bestNonCritical);
+    const isCritical =
+      optimizeProfit && (improvesBest || improvesNonCritical)
+        ? hasCriticalProtectedSurvivor(forecast, state, shooter.id)
+        : false;
+    if (improvesBest) {
       best = candidate;
+      bestIsCritical = isCritical;
     }
-    if (
-      optimizeProfit &&
-      !hasCriticalProtectedSurvivor(forecast, state, shooter.id) &&
-      isBetterCandidate(candidate, bestNonCritical)
-    ) {
+    if (improvesNonCritical && !isCritical) {
       bestNonCritical = candidate;
     }
   }
@@ -470,8 +474,7 @@ export function evaluateExpertShot(
   if (isValidExpertShot(best)) {
     if (
       optimizeProfit &&
-      best.forecast &&
-      hasCriticalProtectedSurvivor(best.forecast, state, shooter.id) &&
+      bestIsCritical &&
       isValidExpertShot(bestNonCritical) &&
       (bestNonCritical.command.angle !== best.command.angle || bestNonCritical.command.power !== best.command.power)
     ) {

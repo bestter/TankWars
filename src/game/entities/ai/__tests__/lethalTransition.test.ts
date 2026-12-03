@@ -1422,5 +1422,48 @@ describe("new lethal transition #352", () => {
       expect(search).toHaveBeenCalledTimes(1);
       expect(detector.counters.cacheHits).toBe(cacheHitsBefore);
     });
+
+    it("hasCriticalProtectedSurvivor ignores health-zero (isDead: false) protected players", () => {
+      const f = fixture(100);
+      const zeroHpProtected = makePlayer({
+        id: "zero-hp", isHuman: true, inventory: {},
+        tank: makeTank("zero-hp", 500, 336, { isDead: false, health: 0 }),
+      });
+      f.state.players = [f.self, f.target, zeroHpProtected];
+
+      const baseRes = resolvePhysicalShot(f.state, f.terrain, f.self, "MISSILE", { angle: 45, power: 50 }, { captureAfterState: true });
+      if (!baseRes.complete) throw new Error("Expected complete baseRes");
+      const forecast = retainForecastAfterState<physical.PhysicalResolution>(baseRes, {
+        ...baseRes,
+        survivors: [f.self.id, zeroHpProtected.id],
+        damage: [{
+          shotId: FORECAST_SHOT_ID, munitionId: 0, shooterId: f.self.id, victimId: zeroHpProtected.id,
+          weaponId: "MISSILE", source: "projectile", classification: "indirect",
+          healthDamageMilli: 1_000, shieldLostMilli: 0, shieldAbsorbedMilli: 0,
+        }],
+      });
+      expect(hasCriticalProtectedSurvivor(forecast, f.state, f.self.id)).toBe(false);
+    });
+
+    it("ignores deficit BULLDOZER candidates in Pass 2 even if passed directly in deficitCandidates", () => {
+      const f = fixture(100);
+      const c0 = makeMockCandidate(f.target.id, "MISSILE", 45, 50, 80, [f.self.id, f.target.id]);
+      const deficitBulldozer = makeMockCandidate(f.target.id, "BULLDOZER", 5, 50, -50, [f.self.id]);
+
+      const detector = new LethalTransitionDetector();
+      const analyzeSpy = vi.spyOn(detector, "analyze").mockReturnValueOnce({
+        status: "risk", reason: "provoked-survival", riskyVictimIds: [f.target.id],
+        initial: searched("absent"), after: searched("found"), reply: null,
+      });
+
+      const selection = chooseTransitionSafePlan(
+        [c0], f.self, f.state, f.terrain, true, detector,
+        { deficitCandidates: [deficitBulldozer] },
+      );
+      expect(selection.choice).toBe(c0);
+      expect(selection.trace.reason).toBe("initial-retained-no-alternative");
+      expect(selection.trace.alternatives).toEqual([]);
+      expect(analyzeSpy).toHaveBeenCalledTimes(1);
+    });
   });
 });
