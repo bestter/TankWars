@@ -560,6 +560,116 @@ describe("SNIPER safety net #479", () => {
       expect(result.trace.alternatives.at(-1)).toMatchObject({ accepted: true, choice: { targetId: "c" } });
     }
   });
+
+  it.each([false, true])("keeps initial refusals immutable during continuation and assigns accurate traces to ranked alternatives, thirdCandidate=%s", thirdCandidate => {
+    const f = transitionFixture(2);
+    f.self.inventory = { BULLET: 1, DRILLER: thirdCandidate ? 1 : 0 };
+    f.target.isHuman = true;
+    vi.spyOn(random, "secureRandom").mockReturnValue(0.25);
+    distinctArcs();
+    vi.spyOn(physical, "resolvePhysicalShot").mockImplementation((_state, _terrain, _self, weapon, command) => {
+      if (weapon === "BULLET" && command.angle === 40) return targetKill("c", "BULLET", 60_000, ["s"]);
+      if (weapon === "BULLET" && command.angle === 70) return fallbackForecast("c", "BULLET", 2_000, { survivors: ["s", "c"] });
+      if (weapon === "DRILLER" && command.angle === 43) {
+        return {
+          complete: true,
+          survivors: ["s", "c"],
+          support: [{ playerId: "c", x: 400, before: 336, after: 360 }],
+          steps: 1,
+          humanDamageMilli: 1_000,
+          aiDamageMilli: 0,
+          humanDestroyedCount: 0,
+          aiDestroyedCount: 0,
+          hits: [{ shotId: 1, munitionId: 0, x: 380, y: 336, weaponId: "DRILLER" }],
+          damage: [{
+            shotId: 1, munitionId: 0, shooterId: "s", victimId: "c", weaponId: "DRILLER",
+            source: "fall", classification: "indirect", healthDamageMilli: 1_000, shieldLostMilli: 0, shieldAbsorbedMilli: 0,
+          }],
+          destruction: [],
+        };
+      }
+      if (weapon === "DRILLER") return fallbackForecast("c", "DRILLER", 0, { survivors: ["s", "c"] });
+      return fallbackForecast("c", "MISSILE", 0, { hits: [], damage: [], survivors: ["s", "c"] });
+    });
+    const detector = new LethalTransitionDetector();
+    vi.spyOn(detector, "analyze")
+      .mockReturnValueOnce(analysis("risk"))
+      .mockReturnValueOnce({ ...analysis("safe"), reason: "no-new-threat" });
+
+    const result = chooseSniperTransitionShot(f.self, f.target, f.state, f.terrain, 3, true, detector);
+    expect(result.trace.continuation.attempted).toBe(true);
+    expect(result.trace.initial.selection.refusals.some(refusal => refusal.weaponId === "MISSILE")).toBe(false);
+    expect(result.choice.command.angle).toBe(70);
+    expect(result.choice.trace.refusals.some(refusal => refusal.weaponId === "MISSILE")).toBe(false);
+    if (thirdCandidate) {
+      expect(result.choice.trace.selectionReason).toBe("perte réelle supérieure");
+      expect(result.choice.trace.runnerUp).toMatchObject({ weaponId: "DRILLER", command: { angle: 43 }, loss: 1_000 });
+    } else {
+      expect(result.choice.trace.selectionReason).toBe("seul candidat");
+      expect(result.choice.trace.runnerUp).toBeUndefined();
+    }
+  });
+
+  it("short-circuits analyze on non-lethal threat-primary and records non-useful primary on unique threat", () => {
+    const f = transitionFixture(3);
+    const simple = f.others[0];
+    simple.tank.position.x = 400;
+    f.target.tank.position.x = 650;
+    f.self.inventory.BULLET = 1;
+    vi.spyOn(random, "secureRandom").mockReturnValue(0.25);
+    distinctArcs();
+    vi.spyOn(physical, "resolvePhysicalShot").mockImplementation((_state, _terrain, _self, weapon, command) => {
+      if (command.angle === 40 || command.angle === 70) return fallbackForecast(simple.id, weapon);
+      if (weapon === "MISSILE" && command.angle === 50) return targetKill("c", weapon, 60_000, ["s", "a0"]);
+      return fallbackForecast("c", weapon, 1_000, { survivors: ["s", "c", "a0"] });
+    });
+    const detector = new LethalTransitionDetector(undefined, { enforceSingleExistingThreat: true });
+    const analyzeSpy = vi.spyOn(detector, "analyze").mockImplementation(candidate => {
+      if (candidate.primaryTargetId === "a0") return { ...analysis("risk"), reason: "single-existing-threat", singleExistingThreatId: "c" };
+      if (candidate.weaponId === "MISSILE") return { ...analysis("safe"), reason: "target-destroyed" };
+      return analysis("risk");
+    });
+
+    const result = chooseSniperTransitionShot(f.self, simple, f.state, f.terrain, 3, true, detector);
+    expect(result.trace.reason).toBe("single-existing-threat-accepted");
+    expect(result.choice.weaponId).toBe("MISSILE");
+    expect(result.trace.alternatives[0]).toMatchObject({
+      choice: { targetId: "c", weaponId: "BULLET", command: { angle: 50 } },
+      accepted: false,
+      analysis: null,
+    });
+    expect(analyzeSpy.mock.calls.some(([candidate]) => candidate.primaryTargetId === "c" && candidate.weaponId === "BULLET")).toBe(false);
+
+    f.self.inventory.BULLET = 0;
+    vi.spyOn(physical, "resolvePhysicalShot").mockImplementation((_state, _terrain, _self, weapon, command) => {
+      if (command.angle === 40 || command.angle === 70) return fallbackForecast(simple.id, weapon);
+      return fallbackForecast("c", weapon, 0, { hits: [], damage: [], survivors: ["s", "c", "a0"] });
+    });
+    const noPrincipalResult = chooseSniperTransitionShot(f.self, simple, f.state, f.terrain, 3, true, detector);
+    expect(noPrincipalResult.trace.reason).toBe("initial-retained-no-alternative");
+    expect(noPrincipalResult.trace.alternatives[0]).toMatchObject({
+      choice: { targetId: "c", reason: "missile-surviving" },
+      accepted: false,
+      analysis: null,
+    });
+  });
+
+  it.each(["self", "dead"] as const)("ignores invalid singleExistingThreatId pointing to %s", kind => {
+    const f = transitionFixture(3);
+    const dead = makePlayer({ id: "dead", tank: makeTank("dead", 850, 336, { isDead: true }) });
+    f.state.players.push(dead);
+    const invalidId = kind === "self" ? f.self.id : dead.id;
+    const rng = vi.spyOn(random, "secureRandom");
+    const pick = vi.spyOn(selection, "chooseSniperPhysicalShot").mockReturnValue(usefulChoice("bullet"));
+    const detector = new LethalTransitionDetector();
+    vi.spyOn(detector, "analyze").mockReturnValue({ ...analysis("risk"), reason: "single-existing-threat", singleExistingThreatId: invalidId });
+
+    const result = chooseSniperTransitionShot(f.self, f.target, f.state, f.terrain, 3, true, detector);
+    expect(result.trace.reason).toBe("initial-retained-no-alternative");
+    expect(result.target).toBe(f.target);
+    expect(pick).toHaveBeenCalledTimes(1);
+    expect(rng).not.toHaveBeenCalled();
+  });
 });
 
 describe("SNIPER virtual alternatives and random sequence", () => {

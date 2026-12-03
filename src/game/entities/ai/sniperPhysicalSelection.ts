@@ -526,6 +526,7 @@ export function chooseSniperPhysicalShot(
 
     const lethal: { found: SearchResult; forecast: PhysicalResolution; loss: number }[] = [];
     const useful: typeof lethal = [];
+    const targetIds = new Set([target.id]);
     for (let i = initialMissileUsed; i < allMissileArcs.length; i++) {
       if (i >= SNIPER_SEARCH_LIMITS.missile || searches >= SNIPER_SEARCH_LIMITS.total) break;
       const { point, variant } = allMissileArcs[i];
@@ -536,7 +537,7 @@ export function chooseSniperPhysicalShot(
       if (refusal) note("MISSILE", point, variant, refusal, found.command, forecast);
       else if (targetDestroyed(forecast, self, target, "MISSILE")) {
         lethal.push({ found, forecast, loss: targetLoss(forecast, self, target, "MISSILE") });
-      } else if (missileUseful(forecast, self, target)) {
+      } else if (hasPhysicalEffect(forecast, self, targetIds)) {
         useful.push({ found, forecast, loss: targetLoss(forecast, self, target, "MISSILE") });
       } else note("MISSILE", point, variant, "sans effet", found.command, forecast);
     }
@@ -563,7 +564,7 @@ export function chooseSniperPhysicalShot(
           trace: {
             selectionReason: reason,
             admissible: tracing ? [summarize("MISSILE", found)] : [],
-            refusals,
+            refusals: [...refusals],
             searches,
             solverCalls,
             ballisticCacheHits,
@@ -586,26 +587,44 @@ export function chooseSniperPhysicalShot(
     };
   };
 
+  const initialRefusals = [...refusals];
+  const baseTrace = {
+    admissible: tracing ? ranked.map((candidate) => summarize(candidate.weaponId, candidate)) : [],
+    refusals: initialRefusals,
+    searches,
+    solverCalls,
+    ballisticCacheHits,
+    forecasts,
+    cacheHits,
+  };
   const result: SniperPhysicalChoice = {
     ...choice,
     trace: {
       selectionReason,
       ...(runnerUp ? { runnerUp } : {}),
-      admissible: tracing ? ranked.map((candidate) => summarize(candidate.weaponId, candidate)) : [],
-      refusals,
-      searches,
-      solverCalls,
-      ballisticCacheHits,
-      forecasts,
-      cacheHits,
+      ...baseTrace,
     },
   };
   if (retainedForecast) choiceForecasts.set(result, retainedForecast);
   if (runner) {
-    rankedChoices.set(result, [runner, ...otherRanked].map(({ weaponId, point, variant, rawCommand, command, forecast }) => {
-      const alternative: SniperPhysicalChoice = { weaponId, point, variant, rawCommand, command, certified: true,
-        reason: weaponId === "BULLET" ? "bullet" : "driller", trace: result.trace };
-      if (forecast) retainSniperChoiceForecast(alternative, forecast);
+    const rest = [runner, ...otherRanked];
+    rankedChoices.set(result, rest.map((candidate, index) => {
+      const next = rest[index + 1];
+      const alternative: SniperPhysicalChoice = {
+        weaponId: candidate.weaponId,
+        point: candidate.point,
+        variant: candidate.variant,
+        rawCommand: candidate.rawCommand,
+        command: candidate.command,
+        certified: true,
+        reason: candidate.weaponId === "BULLET" ? "bullet" : "driller",
+        trace: {
+          selectionReason: rankedReason(candidate, next),
+          ...(tracing && next ? { runnerUp: summarize(next.weaponId, next) } : {}),
+          ...baseTrace,
+        },
+      };
+      if (candidate.forecast) retainSniperChoiceForecast(alternative, candidate.forecast);
       return alternative;
     }));
   }

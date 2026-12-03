@@ -97,9 +97,15 @@ export function chooseSniperTransitionShot(self: Player, initialTarget: Player, 
       const lethal = !forecast.survivors.includes(base.target.id);
       if ((required === "lethal" && !lethal) || (required === "non-lethal" && lethal)) continue;
       const alternative = { ...base, choice };
+      if (required === "threat-primary" && !lethal) {
+        if (markCommand(alternative)) {
+          alternatives.push({ choice: summary(alternative), accepted: false, analysis: null });
+        }
+        continue;
+      }
       if (!markCommand(alternative)) continue;
       const evaluated = analyze(alternative);
-      const accepted = evaluated.status === "safe" && (required !== "threat-primary" || lethal);
+      const accepted = evaluated.status === "safe";
       if (initialLethalContinuation) {
         continuation.analysis = evaluated;
         continuation.accepted = accepted;
@@ -137,10 +143,14 @@ export function chooseSniperTransitionShot(self: Player, initialTarget: Player, 
   const uniqueThreatId = confirmedRisk ? analysis.singleExistingThreatId : undefined;
   if (confirmedRisk) reason = "initial-retained-no-alternative";
   if (uniqueThreatId && uniqueThreatId !== initialTarget.id) {
-    const threat = state.players.find(player => player.id === uniqueThreatId);
+    const threat = state.players.find(
+      player => player.id === uniqueThreatId && player.id !== self.id && !player.tank.isDead,
+    );
     if (threat) {
       const base = evaluateOther(threat);
-      replacement = tryChoices(base, usefulPrincipal(base), "threat-primary") ??
+      const principal = usefulPrincipal(base);
+      if (!principal.length) alternatives.push({ choice: summary(base), accepted: false, analysis: null });
+      replacement = tryChoices(base, principal, "threat-primary") ??
         tryChoices(base, getSniperRankedAlternatives(base.choice), "lethal") ??
         tryChoices(base, runContinuation(base)?.lethalCandidates.map(candidate => candidate.choice) ?? [], "lethal");
       if (replacement) {
@@ -196,6 +206,7 @@ export function chooseSniperTransitionShot(self: Player, initialTarget: Player, 
     }
   }
   const selected = replacement ?? initial;
+  // Preserve the French alias explication alongside explanation as required by #479 diagnostics.
   return { ...selected, trace: { reason, explanation, explication: explanation, continuation, initial: summary(initial), final: summary(selected), analysis, alternatives, fallbackTargets,
     shooterStock: { MISSILE: self.inventory.MISSILE ?? 0, BULLET: self.inventory.BULLET ?? 0, DRILLER: self.inventory.DRILLER ?? 0 },
     selectionCounters, detectionCounters: { ...detector.counters }, extraAmplitude, elapsedMs: performance.now() - started } };
