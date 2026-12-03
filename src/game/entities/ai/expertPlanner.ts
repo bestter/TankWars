@@ -477,6 +477,8 @@ export function chooseExpertPlan(
         weaponOrder: ALL_WEAPON_IDS.indexOf(weapon),
         order: order++,
       });
+      const commandKey = (w: WeaponId, cmd: { readonly angle: number; readonly power: number }) =>
+        `${w}:${cmd.angle}:${cmd.power}`;
       const mainCommandKeys = new Set<string>();
       if (isValidExpertShot(result)) {
         const entries = [
@@ -493,35 +495,28 @@ export function chooseExpertPlan(
             });
             continue;
           }
-          mainCommandKeys.add(JSON.stringify([weapon, entry.command.angle, entry.command.power]));
+          mainCommandKeys.add(commandKey(weapon, entry.command));
           candidates.push(makeRanked(entry));
         }
       }
-      const simulatedEntries: ValidExpertShotResult[] = [];
-      const seenLocalCommands = new Set<string>();
-      const pushSimulated = (entry: ValidExpertShotResult | undefined) => {
-        if (!entry) return;
-        const key = JSON.stringify([weapon, entry.command.angle, entry.command.power]);
+      const seenLocalCommands = new Set<string>(mainCommandKeys);
+      const considerSimulated = (entry: ValidExpertShotResult | undefined) => {
+        if (!entry || entry.shooterDestroyed) return;
+        const key = commandKey(weapon, entry.command);
         if (seenLocalCommands.has(key)) return;
         seenLocalCommands.add(key);
-        simulatedEntries.push(entry);
-      };
-      if (isValidExpertShot(result)) {
-        pushSimulated(result);
-        pushSimulated(result.nonCriticalAlternative);
-      }
-      for (const simulated of result.simulatedCandidates ?? []) {
-        pushSimulated(simulated);
-      }
-      for (const entry of simulatedEntries) {
-        const key = JSON.stringify([weapon, entry.command.angle, entry.command.power]);
-        if (mainCommandKeys.has(key)) continue;
-        if (entry.shooterDestroyed) continue;
         if (weapon !== "MISSILE" && entry.profit < 0) {
           deficitCandidates.push(makeRanked(entry));
         } else if (!advisorObjective || advisorAdmissible({ objective: advisorObjective }, weapon, entry.profit, entry.shooterDestroyed)) {
           extraPass1Candidates.push(makeRanked(entry));
         }
+      };
+      if (isValidExpertShot(result)) {
+        considerSimulated(result);
+        considerSimulated(result.nonCriticalAlternative);
+      }
+      for (const simulated of result.simulatedCandidates ?? []) {
+        considerSimulated(simulated);
       }
     }
   }

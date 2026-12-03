@@ -9,7 +9,7 @@ import * as evaluator from "../expertShotEvaluator";
 import * as bulldozerThreat from "../bulldozerThreat";
 import * as physical from "../physicalShotForecast";
 import * as random from "../../../../utils/random";
-import { LethalTransitionDetector, searchLethalThreat, type TransitionCandidate } from "../lethalTransition";
+import { LethalTransitionDetector, type TransitionCandidate } from "../lethalTransition";
 import * as lethalTransitionModule from "../lethalTransition";
 import { ORDINARY_AIM_POLICY } from "../aimSearch";
 import type { ExpertFallbackChoice } from "../expertShotEvaluator";
@@ -450,6 +450,7 @@ describe("local advisor target lock #375", () => {
       vi.restoreAllMocks();
       const evaluate: typeof evaluator.evaluateExpertShot = (_s, _t, shooter, weapon, targets, kill) => {
         if (shooter.id !== "a") return invalid;
+        expect(targets.map((p) => p.id)).toEqual(["b"]);
         if (kill) return invalid;
         if (weapon === "MISSILE") {
           return aimed("b", 50, {
@@ -466,7 +467,6 @@ describe("local advisor target lock #375", () => {
           });
           return { ...invalid, simulatedCandidates: [safeKill] };
         }
-        expect(targets.map((p) => p.id)).toEqual(["b"]);
         return invalid;
       };
       vi.spyOn(LethalTransitionDetector.prototype, "analyze").mockImplementation((cand) =>
@@ -484,7 +484,6 @@ describe("local advisor target lock #375", () => {
       expect(plan?.targetIds).toEqual(["b"]);
       expect(trace?.lockedTargetId).toBe("b");
       expect(trace?.lethalTransition?.reason).toBe("deficit-rescue-accepted");
-      expect(searchLethalThreat).toBeDefined();
     },
   );
 });

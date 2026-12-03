@@ -22,8 +22,12 @@ export function summarizeExpertDecision(trace: ExpertDecisionTrace | undefined) 
       finalTargetId: transition.finalTargetId,
       ...(transition.initialWeaponId ? { initialWeaponId: transition.initialWeaponId } : {}),
       ...(transition.finalWeaponId ? { finalWeaponId: transition.finalWeaponId } : {}),
-      ...(transition.initialCommand ? { initialCommand: transition.initialCommand } : {}),
-      ...(transition.finalCommand ? { finalCommand: transition.finalCommand } : {}),
+      ...(transition.initialCommand
+        ? { initialCommand: { angle: transition.initialCommand.angle, power: transition.initialCommand.power } }
+        : {}),
+      ...(transition.finalCommand
+        ? { finalCommand: { angle: transition.finalCommand.angle, power: transition.finalCommand.power } }
+        : {}),
       analysis: analysis && {
         status: analysis.status,
         reason: analysis.reason,

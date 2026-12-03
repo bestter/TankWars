@@ -446,10 +446,11 @@ describe("local advisor shared policies #273", () => {
     if (evaluator.isValidExpertShot(reusedProfit)) {
       expect(physical.getForecastAfterState(reusedProfit.forecast!)).toBeDefined();
     }
+    expect(rng).not.toHaveBeenCalled();
 
     // Full chooseExpertPlan in SURVIE when no immediate threat exists -> transitions to OPTIMISER_PROFIT with chooseTransitionSafePlan active
     vi.restoreAllMocks();
-    vi.spyOn(random, "secureRandom").mockImplementation(() => { throw new Error("LIVE_RNG_USED"); });
+    const rngAfterRestore = vi.spyOn(random, "secureRandom").mockImplementation(() => { throw new Error("LIVE_RNG_USED"); });
     const analyzeSpy = vi.spyOn(LethalTransitionDetector.prototype, "analyze")
       .mockReturnValueOnce({ status: "risk", reason: "provoked-survival", initial: null, after: null, reply: null })
       .mockReturnValueOnce({ status: "safe", reason: "target-destroyed", initial: null, after: null, reply: null });
@@ -496,6 +497,6 @@ describe("local advisor shared policies #273", () => {
     expect(analyzeSpy).toHaveBeenCalledTimes(2); // Suicidal MISSILE skipped, NUKE rescued in Pass 2
     expect(trace?.lethalTransition?.reason).toBe("deficit-rescue-accepted");
     expect(trace?.lethalTransition?.winningPass).toBe("pass-2a");
-    expect(rng).not.toHaveBeenCalled();
+    expect(rngAfterRestore).not.toHaveBeenCalled();
   });
 });

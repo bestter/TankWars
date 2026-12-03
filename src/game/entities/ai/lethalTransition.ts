@@ -16,6 +16,17 @@ function isProtectedPlayer(player: Player): boolean {
   return player.isHuman || player.aiProfile === "v4-smart";
 }
 
+function isLivingPlayer(player: Player): boolean {
+  return !player.tank.isDead && player.tank.health > 0;
+}
+
+function transitionCommandKey(
+  weaponId: WeaponId,
+  command: { readonly angle: number; readonly power: number },
+): string {
+  return `${weaponId}:${command.angle}:${command.power}`;
+}
+
 function isPhysicallyAffectedByForecast(
   forecast: PhysicalResolution,
   shooterId: string,
@@ -145,7 +156,12 @@ export type TransitionResolutionPass = "pass-1" | "pass-2a" | "pass-2b";
 
 export interface LethalTransitionDetectorOptions {
   readonly enforceSingleExistingThreat?: boolean;
+  readonly collectAllRiskyVictims?: boolean;
   readonly scopedEnemyIds?: ReadonlySet<string>;
+}
+
+export interface TransitionAnalyzeOptions {
+  readonly collectAllRiskyVictims?: boolean;
 }
 
 export interface TransitionAnalysis {
@@ -202,13 +218,19 @@ export interface TransitionSafePlanOptions<T extends TransitionCandidate = Trans
 /** State identity and oriented pair are both part of this decision-local cache. */
 export class LethalTransitionDetector {
   private readonly cache = new WeakMap<GameState, WeakMap<TerrainManager, Map<string, ThreatSearchResult>>>();
+  private readonly singleThreatCache = new WeakMap<
+    GameState,
+    WeakMap<TerrainManager, Map<string, { target: Player; result: ThreatSearchResult } | null>>
+  >();
   readonly counters = { searches: 0, forecasts: 0, cacheHits: 0 };
   private readonly search: typeof searchLethalThreat;
   private readonly enforceSingleExistingThreat: boolean;
+  private readonly collectAllRiskyVictims: boolean;
   private readonly scopedEnemyIds?: ReadonlySet<string>;
   constructor(search = searchLethalThreat, options: LethalTransitionDetectorOptions = {}) {
     this.search = search;
     this.enforceSingleExistingThreat = options.enforceSingleExistingThreat ?? false;
+    this.collectAllRiskyVictims = options.collectAllRiskyVictims ?? this.enforceSingleExistingThreat;
     this.scopedEnemyIds = options.scopedEnemyIds;
   }
   private threat(state: GameState, terrain: TerrainManager, actor: Player, target: Player): ThreatSearchResult {
@@ -230,20 +252,39 @@ export class LethalTransitionDetector {
     terrain: TerrainManager,
     self: Player,
   ): { target: Player; result: ThreatSearchResult } | null {
+    let terrains = this.singleThreatCache.get(state);
+    if (!terrains) { terrains = new WeakMap(); this.singleThreatCache.set(state, terrains); }
+    let byActor = terrains.get(terrain);
+    if (!byActor) { byActor = new Map(); terrains.set(terrain, byActor); }
+    if (byActor.has(self.id)) return byActor.get(self.id) ?? null;
+
     let found: { target: Player; result: ThreatSearchResult } | null = null;
     for (const player of state.players) {
-      if (player.id === self.id || player.tank.isDead || !isProtectedPlayer(player)) continue;
+      if (player.id === self.id || !isLivingPlayer(player) || !isProtectedPlayer(player)) continue;
       if (this.scopedEnemyIds && !this.scopedEnemyIds.has(player.id)) continue;
       const result = this.threat(state, terrain, self, player);
-      if (result.status === "unknown") return null;
+      if (result.status === "unknown") {
+        byActor.set(self.id, null);
+        return null;
+      }
       if (result.status === "found") {
-        if (found) return null;
+        if (found) {
+          byActor.set(self.id, null);
+          return null;
+        }
         found = { target: player, result };
       }
     }
+    byActor.set(self.id, found);
     return found;
   }
-  analyze(candidate: TransitionCandidate, self: Player, state: GameState, terrain: TerrainManager): TransitionAnalysis {
+  analyze(
+    candidate: TransitionCandidate,
+    self: Player,
+    state: GameState,
+    terrain: TerrainManager,
+    analyzeOptions?: TransitionAnalyzeOptions,
+  ): TransitionAnalysis {
     let initial: ThreatSearchResult | null = null, after: ThreatSearchResult | null = null;
     const reply: ThreatSearchResult | null = null;
     const conclude = (
@@ -266,11 +307,11 @@ export class LethalTransitionDetector {
     const survivorIds = new Set(forecast.survivors);
     const afterPlayersById = new Map(stabilized?.state.players.map((player) => [player.id, player]) ?? []);
     const protectedSurvivors: Player[] = [];
-    if (primary && primary.id !== self.id && !primary.tank.isDead && isProtectedPlayer(primary) && survivorIds.has(primary.id)) {
+    if (primary && primary.id !== self.id && isLivingPlayer(primary) && isProtectedPlayer(primary) && survivorIds.has(primary.id)) {
       protectedSurvivors.push(primary);
     }
     for (const player of state.players) {
-      if (player.id === self.id || player.id === primary?.id || player.tank.isDead || !isProtectedPlayer(player)) {
+      if (player.id === self.id || player.id === primary?.id || !isLivingPlayer(player) || !isProtectedPlayer(player)) {
         continue;
       }
       if (!survivorIds.has(player.id)) continue;
@@ -281,13 +322,7 @@ export class LethalTransitionDetector {
         protectedSurvivors.push(player);
       }
     }
-    if (!survivorIds.has(self.id)) {
-      if (protectedSurvivors.length === 0) {
-        if (!primary || !isProtectedPlayer(primary)) return conclude("safe", "target-type");
-        return conclude("safe", "target-destroyed");
-      }
-      return conclude("safe", "shooter-destroyed");
-    }
+    if (!survivorIds.has(self.id)) return conclude("safe", "shooter-destroyed");
     if (this.enforceSingleExistingThreat) {
       const singleThreat = this.findSingleExistingThreat(state, terrain, self);
       if (singleThreat && survivorIds.has(singleThreat.target.id)) {
@@ -303,11 +338,20 @@ export class LethalTransitionDetector {
       return conclude("safe", "target-destroyed");
     }
 
+    const collectAll = analyzeOptions?.collectAllRiskyVictims ?? this.collectAllRiskyVictims;
     const actor = afterPlayersById.get(self.id);
-    let firstRisk: TransitionAnalysis | null = null;
+    const firstRiskState: { value: TransitionAnalysis | null } = { value: null };
     const riskyVictimIds: string[] = [];
     let firstSafe: TransitionAnalysis | null = null;
     let firstUnknown: TransitionAnalysis | null = null;
+    const recordRisk = (targetId: string): TransitionAnalysis | null => {
+      if (!collectAll) {
+        return conclude("risk", "provoked-survival", { riskyVictimIds: [targetId] });
+      }
+      firstRiskState.value ??= conclude("risk", "provoked-survival");
+      riskyVictimIds.push(targetId);
+      return null;
+    };
 
     for (const target of protectedSurvivors) {
       initial = null;
@@ -326,15 +370,15 @@ export class LethalTransitionDetector {
       if (isCriticalSurvivor) {
         initial = this.threat(state, terrain, self, target);
         if (initial.status === "found") {
-          firstRisk ??= conclude("risk", "provoked-survival");
-          riskyVictimIds.push(target.id);
+          const immediate = recordRisk(target.id);
+          if (immediate) return immediate;
           continue;
         }
         if (initial.status === "absent") {
           after = this.threat(stabilized.state, stabilized.terrain, actor, victim);
           if (after.status === "found" || this.search === searchLethalThreat) {
-            firstRisk ??= conclude("risk", "provoked-survival");
-            riskyVictimIds.push(target.id);
+            const immediate = recordRisk(target.id);
+            if (immediate) return immediate;
             continue;
           }
           if (after.status === "unknown") {
@@ -345,8 +389,8 @@ export class LethalTransitionDetector {
           continue;
         }
         if (this.search === searchLethalThreat) {
-          firstRisk ??= conclude("risk", "provoked-survival");
-          riskyVictimIds.push(target.id);
+          const immediate = recordRisk(target.id);
+          if (immediate) return immediate;
           continue;
         }
         firstUnknown ??= conclude("unknown", initial.cause ?? "initial-unknown");
@@ -375,24 +419,18 @@ export class LethalTransitionDetector {
         firstUnknown ??= conclude("unknown", after.cause ?? "after-unknown");
         continue;
       }
-      firstRisk ??= conclude("risk", "provoked-survival");
-      riskyVictimIds.push(target.id);
+      const immediate = recordRisk(target.id);
+      if (immediate) return immediate;
     }
 
-    if (firstRisk) {
+    if (firstRiskState.value) {
       return {
-        ...firstRisk,
+        ...firstRiskState.value,
         ...(riskyVictimIds.length > 0 ? { riskyVictimIds } : {}),
       };
     }
     return firstUnknown ?? firstSafe ?? conclude("safe", "no-new-threat");
   }
-}
-
-function isSuicidalCandidate(candidate: TransitionCandidate, selfId: string): boolean {
-  if (candidate.result?.shooterDestroyed === true) return true;
-  const forecast = candidate.result?.forecast;
-  return Boolean(forecast?.complete && !forecast.survivors.includes(selfId));
 }
 
 /** Candidates arrive in their existing ranking. Never search a fallback or a lesser variant. */
@@ -432,32 +470,32 @@ export function chooseTransitionSafePlan<T extends TransitionCandidate>(
     },
   });
   if (!applicable || !initial) return finish(initial, "not-applicable");
-  const analysis = detector.analyze(initial, self, state, terrain);
+  const analysis = detector.analyze(initial, self, state, terrain, {
+    collectAllRiskyVictims: (options.deficitCandidates?.length ?? 0) > 0,
+  });
   if (analysis.status !== "risk") return finish(initial, "initial-retained", analysis);
 
   const initialTargetId = initial.primaryTargetId;
   const isSingleExistingThreat = analysis.reason === "single-existing-threat";
   const requiredKillId = isSingleExistingThreat ? (analysis.singleExistingThreatId ?? initialTargetId) : undefined;
   const livingPlayerIds = new Set(
-    state.players.filter((player) => !player.tank.isDead).map((player) => player.id),
+    state.players.filter(isLivingPlayer).map((player) => player.id),
   );
-  const seenCommands = new Set<string>([
-    JSON.stringify([initial.weaponId, initial.command.angle, initial.command.power]),
-  ]);
+  const seenCommands = new Set<string>([transitionCommandKey(initial.weaponId, initial.command)]);
 
   // Passe 1 : commandes économiques rentables déjà simulées, non suicidaires, sans blocage par cible.
   const pass1Pool = [...candidates.slice(1), ...(options.extraPass1Candidates ?? [])];
   if (options.comparePass1) pass1Pool.sort(options.comparePass1);
   for (const candidate of pass1Pool) {
-    const cmdKey = JSON.stringify([candidate.weaponId, candidate.command.angle, candidate.command.power]);
+    const cmdKey = transitionCommandKey(candidate.weaponId, candidate.command);
     if (seenCommands.has(cmdKey)) continue;
     const forecast = candidate.result?.forecast;
     if (candidate.certified === false || !forecast?.complete) continue;
-    if (isSuicidalCandidate(candidate, self.id)) continue;
+    const survivorIds = new Set(forecast.survivors);
+    if (candidate.result?.shooterDestroyed === true || !survivorIds.has(self.id)) continue;
     if (candidate.primaryTargetId !== initialTargetId && !livingPlayerIds.has(candidate.primaryTargetId)) {
       continue;
     }
-    const survivorIds = new Set(forecast.survivors);
     if (requiredKillId && survivorIds.has(requiredKillId)) continue;
     if (
       !requiredKillId &&
@@ -468,7 +506,7 @@ export function chooseTransitionSafePlan<T extends TransitionCandidate>(
       continue;
     }
     seenCommands.add(cmdKey);
-    const evaluated = detector.analyze(candidate, self, state, terrain);
+    const evaluated = detector.analyze(candidate, self, state, terrain, { collectAllRiskyVictims: false });
     const accepted = evaluated.status === "safe" && (!requiredKillId || !survivorIds.has(requiredKillId));
     alternatives.push({
       targetId: candidate.primaryTargetId,
@@ -486,8 +524,8 @@ export function chooseTransitionSafePlan<T extends TransitionCandidate>(
     const comparePass2 = options.comparePass2 ?? ((a: T, b: T) => (b.result?.profit ?? 0) - (a.result?.profit ?? 0));
     const sortedDeficit = [...rawDeficit].sort(comparePass2);
     const seenPass2 = new Set(seenCommands);
-    const pass2a: T[] = [];
-    const pass2b: T[] = [];
+    const pass2a: { candidate: T; survivorIds: ReadonlySet<string> }[] = [];
+    const pass2b: { candidate: T; survivorIds: ReadonlySet<string> }[] = [];
     const riskyIds = analysis.riskyVictimIds && analysis.riskyVictimIds.length > 0
       ? analysis.riskyVictimIds
       : [initialTargetId];
@@ -498,29 +536,31 @@ export function chooseTransitionSafePlan<T extends TransitionCandidate>(
       if (profit === undefined || profit >= 0) continue;
       const forecast = candidate.result?.forecast;
       if (candidate.certified === false || !forecast?.complete) continue;
-      if (isSuicidalCandidate(candidate, self.id)) continue;
+      const survivorIds = new Set(forecast.survivors);
+      if (candidate.result?.shooterDestroyed === true || !survivorIds.has(self.id)) continue;
       if (candidate.primaryTargetId !== initialTargetId && !livingPlayerIds.has(candidate.primaryTargetId)) {
         continue;
       }
-      const cmdKey = JSON.stringify([candidate.weaponId, candidate.command.angle, candidate.command.power]);
+      const cmdKey = transitionCommandKey(candidate.weaponId, candidate.command);
       if (seenPass2.has(cmdKey)) continue;
       seenPass2.add(cmdKey);
 
-      const survivorIds = new Set(forecast.survivors);
       if (requiredKillId) {
-        if (!survivorIds.has(requiredKillId)) pass2a.push(candidate);
+        if (!survivorIds.has(requiredKillId)) pass2a.push({ candidate, survivorIds });
       } else if (riskyIds.some((id) => !survivorIds.has(id))) {
-        pass2a.push(candidate);
+        pass2a.push({ candidate, survivorIds });
       } else {
-        pass2b.push(candidate);
+        pass2b.push({ candidate, survivorIds });
       }
     }
 
-    const evaluateDeficitPool = (pool: readonly T[], pass: "pass-2a" | "pass-2b") => {
-      for (const candidate of pool) {
-        const forecast = candidate.result!.forecast!;
-        const evaluated = detector.analyze(candidate, self, state, terrain);
-        const accepted = evaluated.status === "safe" && (!requiredKillId || !forecast.survivors.includes(requiredKillId));
+    const evaluateDeficitPool = (
+      pool: readonly { candidate: T; survivorIds: ReadonlySet<string> }[],
+      pass: "pass-2a" | "pass-2b",
+    ) => {
+      for (const { candidate, survivorIds } of pool) {
+        const evaluated = detector.analyze(candidate, self, state, terrain, { collectAllRiskyVictims: false });
+        const accepted = evaluated.status === "safe" && (!requiredKillId || !survivorIds.has(requiredKillId));
         alternatives.push({
           targetId: candidate.primaryTargetId,
           weaponId: candidate.weaponId,

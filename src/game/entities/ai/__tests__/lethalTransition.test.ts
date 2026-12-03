@@ -134,7 +134,7 @@ describe("new lethal transition #352", () => {
     if (branch === "target-type") { f.target.isHuman = false; f.target.aiProfile = "v3-sniper"; }
     const forecast = a.result!.forecast;
     const proposal = branch === "target-dead" || branch === "self-dead" ? { ...a, result: { ...a.result!, forecast: {
-      ...candidate(f).result!.forecast!, survivors: branch === "target-dead" ? [] : [f.target.id],
+      ...candidate(f).result!.forecast!, survivors: branch === "target-dead" ? [f.self.id] : [f.target.id],
     } } } : branch === "uncertified" ? { ...a, result: undefined } : a;
     const analysis = new LethalTransitionDetector(search).analyze(proposal, f.self, f.state, f.terrain);
     expect(analysis.after).toBeNull(); expect(analysis.reply).toBeNull();
@@ -464,9 +464,15 @@ describe("new lethal transition #352", () => {
       expect(selection.trace.reason).toBe("initial-retained-no-alternative");
       expect(spy).toHaveBeenCalledTimes(1);
 
-      // Initially suicidal C0 remains safe/shooter-destroyed
+      // Initially suicidal C0 (including when target also dies) always remains safe/shooter-destroyed
       const realAnalysis = new LethalTransitionDetector().analyze(suicidalLethal, f.self, f.state, f.terrain);
-      expect(realAnalysis).toMatchObject({ status: "safe", reason: "target-destroyed" });
+      expect(realAnalysis).toMatchObject({ status: "safe", reason: "shooter-destroyed" });
+      const nonSuicidalLethal: TransitionCandidate = {
+        ...suicidalLethal,
+        result: { shooterDestroyed: false, forecast: { ...suicidalLethal.result!.forecast!, survivors: [f.self.id] } },
+      };
+      expect(new LethalTransitionDetector().analyze(nonSuicidalLethal, f.self, f.state, f.terrain))
+        .toMatchObject({ status: "safe", reason: "target-destroyed" });
       const survivingVictimSuicide: TransitionCandidate = {
         ...suicidalLethal,
         result: { forecast: { ...suicidalLethal.result!.forecast!, survivors: [f.target.id] } },
@@ -1241,6 +1247,180 @@ describe("new lethal transition #352", () => {
       );
       expect(pass1LethalSel.choice).toBe(profitableLethal);
       expect(pass1LethalSel.trace.winningPass).toBe("pass-1");
+    });
+
+    it("preserves safe/shooter-destroyed in OPTIMISER_PROFIT traces when C0 destroys both shooter and protected target", () => {
+      const f = fixture(100);
+      f.state.players = [f.self, f.target];
+      const mutualKillResult: ValidExpertShotResult = {
+        kind: "evaluated",
+        primaryTargetId: f.target.id,
+        attempts: 0,
+        offset: 0,
+        requestedPoint: { x: 400, y: 336 },
+        destination: { x: 400, y: 336, kind: "tank" },
+        policy: { variant: "full", penalizeProximity: false },
+        pointOrder: 0,
+        command: { angle: 45, power: 50 },
+        rawCommand: { angle: 45, power: 50 },
+        profit: 120,
+        shooterDestroyed: true,
+        destroyedIds: new Set([f.self.id, f.target.id]),
+        humanDestroyedCount: 1,
+        humanDamageMilli: 60_000,
+        aiDestroyedCount: 0,
+        aiDamageMilli: 0,
+        forecast: {
+          ...makeForecast([], {
+            humanDestroyedCount: 1,
+            humanDamageMilli: 60_000,
+            destruction: [
+              { shotId: FORECAST_SHOT_ID, shooterId: f.self.id, victimId: f.self.id, weaponId: "MISSILE", cause: "health-zero" },
+              { shotId: FORECAST_SHOT_ID, shooterId: f.self.id, victimId: f.target.id, weaponId: "MISSILE", cause: "health-zero" },
+            ],
+          }),
+          profit: 120,
+        },
+      };
+
+      for (const advisorObjective of [undefined, "OPTIMISER_PROFIT"] as const) {
+        if (advisorObjective) f.self.isHuman = true;
+        else f.self.isHuman = false;
+        let trace: ExpertDecisionTrace | undefined;
+        const plan = chooseExpertPlan(
+          f.self,
+          f.state,
+          f.terrain,
+          createIdealExpertAim(),
+          (_s, _t, shooter, weapon) => (shooter.id === f.self.id && weapon === "MISSILE"
+            ? mutualKillResult
+            : { destination: -1, profit: 0, destroyedIds: new Set(), shooterDestroyed: false, pointOrder: -1 }),
+          (t) => { trace = t; },
+          createExpertForecastCache(true),
+          advisorObjective,
+        );
+        expect(plan?.command).toEqual({ angle: 45, power: 50 });
+        expect(trace?.lethalTransition?.reason).toBe("initial-retained");
+        expect(trace?.lethalTransition?.analysis).toMatchObject({
+          status: "safe",
+          reason: "shooter-destroyed",
+        });
+        expect(summarizeExpertDecision(trace).lethalTransition?.analysis).toMatchObject({
+          status: "safe",
+          reason: "shooter-destroyed",
+        });
+      }
+    });
+
+    it("stops at the first provoked-survival victim by default (SNIPER) while collecting all risky victims for Pass 2a", () => {
+      const f = fixture(100);
+      const secondProtected = makePlayer({
+        id: "second", isHuman: false, aiProfile: "v4-smart", inventory: {},
+        tank: makeTank("second", 415, 336, { health: 60 }),
+      });
+      f.state.players = [f.self, f.target, secondProtected];
+
+      const baseRes = resolvePhysicalShot(f.state, f.terrain, f.self, "MISSILE", { angle: 45, power: 50 }, { captureAfterState: true });
+      if (!baseRes.complete) throw new Error("Expected complete baseRes");
+      const after = getForecastAfterState(baseRes)!;
+      after.state.players.find((p) => p.id === f.target.id)!.tank.health = 20;
+      after.state.players.find((p) => p.id === secondProtected.id)!.tank.health = 20;
+
+      const c0Forecast = retainForecastAfterState<physical.PhysicalResolution>(baseRes, {
+        ...baseRes,
+        survivors: [f.self.id, f.target.id, secondProtected.id],
+        damage: [
+          {
+            shotId: FORECAST_SHOT_ID, munitionId: 0, shooterId: f.self.id, victimId: f.target.id,
+            weaponId: "MISSILE", source: "projectile", classification: "direct",
+            healthDamageMilli: 40_000, shieldLostMilli: 0, shieldAbsorbedMilli: 0,
+          },
+          {
+            shotId: FORECAST_SHOT_ID, munitionId: 0, shooterId: f.self.id, victimId: secondProtected.id,
+            weaponId: "MISSILE", source: "projectile", classification: "indirect",
+            healthDamageMilli: 40_000, shieldLostMilli: 0, shieldAbsorbedMilli: 0,
+          },
+        ],
+      });
+      const c0: TransitionCandidate = {
+        primaryTargetId: f.target.id,
+        weaponId: "MISSILE",
+        command: { angle: 45, power: 50 },
+        certified: true,
+        result: { profit: 80, shooterDestroyed: false, forecast: c0Forecast },
+      };
+
+      // 1) Default detector (SNIPER): stops immediately at first victim (`target`), never searches `second`
+      const sniperSearchedIds: string[] = [];
+      const sniperSearch = vi.fn<typeof searchLethalThreat>((_s, _t, _a, victim) => {
+        sniperSearchedIds.push(victim.id);
+        return searched("found");
+      });
+      const sniperAnalysis = new LethalTransitionDetector(sniperSearch).analyze(c0, f.self, f.state, f.terrain);
+      expect(sniperAnalysis).toMatchObject({ status: "risk", reason: "provoked-survival" });
+      expect(sniperSearchedIds).toEqual([f.target.id]);
+      expect(sniperSearch).toHaveBeenCalledTimes(1);
+
+      // 2) EXPERT / Advisor with deficitCandidates: collects both risky victims so Pass 2a kills `second` ahead of Pass 2b non-lethal DRILLER
+      const expertSearch = vi.fn<typeof searchLethalThreat>((state) =>
+        searched(state === f.state ? "absent" : "found"));
+      const expertDetector = new LethalTransitionDetector(expertSearch, { enforceSingleExistingThreat: true });
+      const nonLethalDriller = makeMockCandidate(
+        f.target.id, "DRILLER", 48, 52, -40, [f.self.id, f.target.id, secondProtected.id],
+      );
+      const nukeKillingSecond = makeMockCandidate(
+        secondProtected.id, "NUKE", 55, 65, -340, [f.self.id, f.target.id],
+      );
+
+      // Mock analyze only on Pass 2 alternatives (or let real detector evaluate them with absent threats):
+      const realAnalyze = expertDetector.analyze.bind(expertDetector);
+      vi.spyOn(expertDetector, "analyze").mockImplementation((cand, self, state, terrain, opts) => {
+        if (cand === c0) return realAnalyze(cand, self, state, terrain, opts);
+        return { status: "safe", reason: "no-new-threat", initial: null, after: null, reply: null };
+      });
+
+      const selection = chooseTransitionSafePlan(
+        [c0], f.self, f.state, f.terrain, true, expertDetector,
+        { deficitCandidates: [nonLethalDriller, nukeKillingSecond] },
+      );
+      expect(selection.trace.analysis?.riskyVictimIds).toEqual([f.target.id, secondProtected.id]);
+      expect(selection.choice).toBe(nukeKillingSecond);
+      expect(selection.trace.reason).toBe("deficit-rescue-accepted");
+      expect(selection.trace.winningPass).toBe("pass-2a");
+    });
+
+    it("ignores health-zero (isDead: false) opponents in single-existing-threat and memoizes singleThreatCache across alternatives", () => {
+      const f = fixture(100);
+      f.target.tank.health = 100;
+      f.target.tank.shield = 26;
+      const zeroHpProtected = makePlayer({
+        id: "zero-hp", isHuman: true, inventory: {},
+        tank: makeTank("zero-hp", 600, 336, { isDead: false, health: 0 }),
+      });
+      f.state.players = [f.self, f.target, zeroHpProtected];
+
+      const search = vi.fn<typeof searchLethalThreat>((_s, _t, _a, target) =>
+        searched(target.id === f.target.id ? "found" : "absent"));
+      const detector = new LethalTransitionDetector(search, { enforceSingleExistingThreat: true });
+
+      const c0 = makeMockCandidate(f.other.id, "MISSILE", 30, 50, 80, [f.self.id, f.target.id]);
+      const alt1 = makeMockCandidate(f.other.id, "MISSILE", 32, 52, 70, [f.self.id, f.target.id]);
+      const alt2 = makeMockCandidate(f.other.id, "MISSILE", 34, 54, 60, [f.self.id, f.target.id]);
+
+      const firstAnalysis = detector.analyze(c0, f.self, f.state, f.terrain);
+      expect(firstAnalysis).toMatchObject({
+        status: "risk",
+        reason: "single-existing-threat",
+        singleExistingThreatId: f.target.id,
+      });
+      // Only f.target was searched (zeroHpProtected was skipped because health <= 0)
+      expect(search).toHaveBeenCalledTimes(1);
+      const cacheHitsBefore = detector.counters.cacheHits;
+
+      detector.analyze(alt1, f.self, f.state, f.terrain);
+      detector.analyze(alt2, f.self, f.state, f.terrain);
+      expect(search).toHaveBeenCalledTimes(1);
+      expect(detector.counters.cacheHits).toBe(cacheHitsBefore);
     });
   });
 });

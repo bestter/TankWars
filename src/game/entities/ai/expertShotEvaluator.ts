@@ -444,7 +444,7 @@ export function evaluateExpertShot(
       }),
     };
     if (simulatedByCommand) {
-      const commandKey = JSON.stringify([weaponId, candidate.command.angle, candidate.command.power]);
+      const commandKey = `${weaponId}:${candidate.command.angle}:${candidate.command.power}`;
       if (!simulatedByCommand.has(commandKey)) {
         simulatedByCommand.set(commandKey, candidate);
       }
