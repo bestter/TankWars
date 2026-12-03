@@ -122,10 +122,9 @@ export function getSniperChoiceForecast(choice: SniperPhysicalChoice): PhysicalR
 
 export interface SniperContinuationOutcome {
   readonly success: boolean;
-  readonly candidate?: {
-    readonly choice: SniperPhysicalChoice;
-    readonly forecast: PhysicalResolution;
-  };
+  readonly candidate?: SniperContinuationCandidate;
+  readonly lethalCandidates: readonly SniperContinuationCandidate[];
+  readonly usefulCandidates: readonly SniperContinuationCandidate[];
   readonly counters: {
     readonly searches: number;
     readonly solverCalls: number;
@@ -133,6 +132,17 @@ export interface SniperContinuationOutcome {
     readonly forecasts: number;
     readonly cacheHits: number;
   };
+}
+
+interface SniperContinuationCandidate {
+  readonly choice: SniperPhysicalChoice;
+  readonly forecast: PhysicalResolution;
+}
+
+const rankedChoices = new WeakMap<SniperPhysicalChoice, readonly SniperPhysicalChoice[]>();
+
+export function getSniperRankedAlternatives(choice: SniperPhysicalChoice): readonly SniperPhysicalChoice[] {
+  return rankedChoices.get(choice) ?? [];
 }
 
 const sniperChoiceContinuations = new WeakMap<SniperPhysicalChoice, () => SniperContinuationOutcome>();
@@ -253,20 +263,6 @@ export function prefer(candidate: { destroyed: boolean; loss: number; weaponId: 
   if (candidate.loss !== current.loss) return candidate.loss > current.loss;
   if (candidate.weaponId !== current.weaponId) return candidate.weaponId === "BULLET";
   return false;
-}
-
-function pickBest(ranked: readonly RankedCandidate[]): { best: RankedCandidate; runner?: RankedCandidate } {
-  let best = ranked[0];
-  let runner: RankedCandidate | undefined;
-  for (const candidate of ranked.slice(1)) {
-    if (prefer(candidate, best)) {
-      if (!runner || prefer(best, runner)) runner = best;
-      best = candidate;
-    } else if (!runner || prefer(candidate, runner)) {
-      runner = candidate;
-    }
-  }
-  return { best, runner };
 }
 
 function rankedReason(best: RankedCandidate, runner: RankedCandidate | undefined): SniperSelectionReason {
@@ -448,12 +444,11 @@ export function chooseSniperPhysicalShot(
   let selectionReason: SniperSelectionReason;
   let runnerUp: SniperCandidateSummary | undefined;
   let usedMissile = 0;
-  if (ranked.length > 0) {
-    const picked = pickBest(ranked);
-    const best = picked.best;
+  const [best, runner, ...otherRanked] = ranked.toSorted((a, b) => prefer(a, b) ? -1 : prefer(b, a) ? 1 : 0);
+  if (best) {
     retainedForecast = best.forecast;
-    selectionReason = rankedReason(best, picked.runner);
-    if (tracing && picked.runner) runnerUp = summarize(picked.runner.weaponId, picked.runner);
+    selectionReason = rankedReason(best, runner);
+    if (tracing && runner) runnerUp = summarize(runner.weaponId, runner);
     choice = {
       weaponId: best.weaponId,
       point: best.point,
@@ -519,7 +514,8 @@ export function chooseSniperPhysicalShot(
   let continuationConsumed = false;
   const runContinuation = (): SniperContinuationOutcome => {
     if (continuationConsumed) {
-      return { success: false, counters: { searches: 0, solverCalls: 0, ballisticCacheHits: 0, forecasts: 0, cacheHits: 0 } };
+      return { success: false, lethalCandidates: [], usefulCandidates: [],
+        counters: { searches: 0, solverCalls: 0, ballisticCacheHits: 0, forecasts: 0, cacheHits: 0 } };
     }
     continuationConsumed = true;
     const startSearches = searches;
@@ -528,30 +524,21 @@ export function chooseSniperPhysicalShot(
     const startForecasts = forecasts;
     const startCacheHits = cacheHits;
 
-    const lethalCandidates: { found: SearchResult; loss: number }[] = [];
-    let currentMissileUsed = initialMissileUsed;
+    const lethal: { found: SearchResult; forecast: PhysicalResolution; loss: number }[] = [];
+    const useful: typeof lethal = [];
     for (let i = initialMissileUsed; i < allMissileArcs.length; i++) {
-      if (currentMissileUsed >= SNIPER_SEARCH_LIMITS.missile || searches >= SNIPER_SEARCH_LIMITS.total) break;
-      currentMissileUsed += 1;
+      if (i >= SNIPER_SEARCH_LIMITS.missile || searches >= SNIPER_SEARCH_LIMITS.total) break;
       const { point, variant } = allMissileArcs[i];
       const found = searchOne(point, "MISSILE", variant);
-      if (!found.forecast || !found.forecast.complete) continue;
-      if (!found.forecast.survivors.includes(self.id)) {
-        note("MISSILE", point, variant, "tireur détruit", found.command, found.forecast);
-        continue;
-      }
-      if (!targetDestroyed(found.forecast, self, target, "MISSILE")) {
-        note("MISSILE", point, variant,
-          sniperFallbackRefusal(found.forecast, self, target, "MISSILE") ?? "sans effet", found.command, found.forecast);
-        continue;
-      }
-      if (sniperFallbackRefusal(found.forecast, self, target, "MISSILE") !== null) {
-        note("MISSILE", point, variant,
-          sniperFallbackRefusal(found.forecast, self, target, "MISSILE")!, found.command, found.forecast);
-        continue;
-      }
-      const loss = targetLoss(found.forecast, self, target, "MISSILE");
-      lethalCandidates.push({ found, loss });
+      const forecast = found.forecast;
+      if (!forecast?.complete) continue;
+      const refusal = sniperFallbackRefusal(forecast, self, target, "MISSILE");
+      if (refusal) note("MISSILE", point, variant, refusal, found.command, forecast);
+      else if (targetDestroyed(forecast, self, target, "MISSILE")) {
+        lethal.push({ found, forecast, loss: targetLoss(forecast, self, target, "MISSILE") });
+      } else if (missileUseful(forecast, self, target)) {
+        useful.push({ found, forecast, loss: targetLoss(forecast, self, target, "MISSILE") });
+      } else note("MISSILE", point, variant, "sans effet", found.command, forecast);
     }
 
     const counters = {
@@ -562,38 +549,39 @@ export function chooseSniperPhysicalShot(
       cacheHits: cacheHits - startCacheHits,
     };
 
-    if (lethalCandidates.length === 0) {
-      return { success: false, counters };
-    }
-
-    let best = lethalCandidates[0];
-    for (const cand of lethalCandidates.slice(1)) {
-      if (cand.loss > best.loss) best = cand;
-    }
-
-    const continuationChoice: SniperPhysicalChoice = {
-      weaponId: "MISSILE",
-      point: best.found.point,
-      variant: best.found.variant,
-      rawCommand: best.found.rawCommand,
-      command: best.found.command,
-      certified: true,
-      reason: "missile-useful",
-      trace: {
-        selectionReason: "destruction de la cible",
-        admissible: tracing ? [summarize("MISSILE", best.found)] : [],
-        refusals,
-        searches,
-        solverCalls,
-        ballisticCacheHits,
-        forecasts,
-        cacheHits,
-      },
+    const choicesByLoss = (candidates: typeof lethal, reason: SniperSelectionReason) => {
+      candidates.sort((a, b) => b.loss - a.loss);
+      return candidates.map(({ found, forecast }) => {
+        const continuationChoice: SniperPhysicalChoice = {
+          weaponId: "MISSILE",
+          point: found.point,
+          variant: found.variant,
+          rawCommand: found.rawCommand,
+          command: found.command,
+          certified: true,
+          reason: "missile-useful",
+          trace: {
+            selectionReason: reason,
+            admissible: tracing ? [summarize("MISSILE", found)] : [],
+            refusals,
+            searches,
+            solverCalls,
+            ballisticCacheHits,
+            forecasts,
+            cacheHits,
+          },
+        };
+        retainSniperChoiceForecast(continuationChoice, forecast);
+        return { choice: continuationChoice, forecast };
+      });
     };
-    choiceForecasts.set(continuationChoice, best.found.forecast!);
+    const lethalCandidates = choicesByLoss(lethal, "destruction de la cible");
+    const usefulCandidates = choicesByLoss(useful, "repli utile");
     return {
-      success: true,
-      candidate: { choice: continuationChoice, forecast: best.found.forecast! },
+      success: lethalCandidates.length > 0,
+      candidate: lethalCandidates[0],
+      lethalCandidates,
+      usefulCandidates,
       counters,
     };
   };
@@ -613,6 +601,14 @@ export function chooseSniperPhysicalShot(
     },
   };
   if (retainedForecast) choiceForecasts.set(result, retainedForecast);
+  if (runner) {
+    rankedChoices.set(result, [runner, ...otherRanked].map(({ weaponId, point, variant, rawCommand, command, forecast }) => {
+      const alternative: SniperPhysicalChoice = { weaponId, point, variant, rawCommand, command, certified: true,
+        reason: weaponId === "BULLET" ? "bullet" : "driller", trace: result.trace };
+      if (forecast) retainSniperChoiceForecast(alternative, forecast);
+      return alternative;
+    }));
+  }
   sniperChoiceContinuations.set(result, runContinuation);
   return result;
 }

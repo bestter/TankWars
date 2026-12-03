@@ -3,13 +3,15 @@ import type { Player } from "../../../types/player";
 import { secureRandom } from "../../../utils/random";
 import type { TerrainManager } from "../../engine/Terrain";
 import { calculateImpactOffsetMagnitude } from "./fallibleAim";
-import { LethalTransitionDetector, type TransitionAnalysis } from "./lethalTransition";
+import { LethalTransitionDetector, transitionCommandKey, type TransitionAnalysis } from "./lethalTransition";
 import { solveSniperAim } from "./sniperAim";
 import { searchSniperFallbacks } from "./sniperFallbackSelection";
 import {
   chooseSniperPhysicalShot,
   continueSniperSameTargetLethal,
   getSniperChoiceForecast,
+  getSniperRankedAlternatives,
+  type SniperContinuationOutcome,
   type SniperPhysicalChoice,
 } from "./sniperPhysicalSelection";
 
@@ -31,7 +33,7 @@ function summary(value: VirtualChoice) {
 /** Virtual attempts never mutate memory, the current weapon or hit reaction. */
 export function chooseSniperTransitionShot(self: Player, initialTarget: Player, state: GameState,
   terrain: TerrainManager, initialAttempts: number, observe = false,
-  detector = new LethalTransitionDetector(),
+  detector = new LethalTransitionDetector(undefined, { enforceSingleExistingThreat: true, collectAllRiskyVictims: false }),
 ) {
   const started = performance.now();
   let amplitude = initialAttempts < 3 ? secureRandom() : undefined;
@@ -48,14 +50,14 @@ export function chooseSniperTransitionShot(self: Player, initialTarget: Player, 
     primaryTargetId: value.target.id, weaponId: value.choice.weaponId, command: value.choice.command,
     certified: value.choice.certified,
     result: { forecast: getSniperChoiceForecast(value.choice), rawCommand: value.choice.rawCommand },
-  }, self, state, terrain);
+  }, self, state, terrain, { collectAllRiskyVictims: false });
   const initial = evaluate(initialTarget, initialAttempts);
   const selectionCounters = { searches: initial.choice.trace.searches, solverCalls: initial.choice.trace.solverCalls,
     ballisticCacheHits: initial.choice.trace.ballisticCacheHits, forecasts: initial.choice.trace.forecasts, cacheHits: initial.choice.trace.cacheHits };
   const analysis = analyze(initial);
   const alternatives: { choice: ReturnType<typeof summary>; accepted: boolean; analysis: TransitionAnalysis | null }[] = [];
-  let selected = initial;
   let reason = "initial-retained";
+  let explanation: string | undefined;
   let fallbackTargets: ReturnType<typeof searchSniperFallbacks>["evaluations"] = [];
   const getOthers = () => state.players.filter(player => player.id !== self.id && player.id !== initialTarget.id && !player.tank.isDead)
     .toSorted((a, b) => Number(a.isHuman) - Number(b.isHuman) || a.tank.health - b.tank.health);
@@ -63,39 +65,108 @@ export function chooseSniperTransitionShot(self: Player, initialTarget: Player, 
     if (amplitude === undefined) { amplitude = secureRandom(); extraAmplitude = amplitude; }
     return amplitude;
   };
-  let continuation: {
+  const continuation: {
     attempted: boolean;
     accepted: boolean;
     analysis?: TransitionAnalysis | null;
     counters?: typeof selectionCounters;
   } = { attempted: false, accepted: false };
 
-  if (analysis.status === "risk") {
-    const outcome = continueSniperSameTargetLethal(initial.choice);
-    if (outcome) {
-      continuation = {
-        attempted: true,
-        accepted: outcome.success,
-        analysis: outcome.success ? { status: "safe", reason: "target-destroyed", initial: null, after: null, reply: null } : null,
-        counters: outcome.counters,
-      };
-      for (const key of Object.keys(selectionCounters) as (keyof typeof selectionCounters)[]) {
-        selectionCounters[key] += outcome.counters[key];
+  const addCounters = (counters: typeof selectionCounters) => {
+    for (const key of Object.keys(selectionCounters) as (keyof typeof selectionCounters)[]) {
+      selectionCounters[key] += counters[key];
+    }
+  };
+  const seenByTarget = new Map<string, Set<string>>();
+  const markCommand = ({ target, choice }: VirtualChoice) => {
+    const key = transitionCommandKey(choice.weaponId, choice.command);
+    const seen = seenByTarget.get(target.id);
+    if (seen?.has(key)) return false;
+    if (seen) seen.add(key);
+    else seenByTarget.set(target.id, new Set([key]));
+    return true;
+  };
+  markCommand(initial);
+
+  const tryChoices = (base: VirtualChoice, choices: readonly SniperPhysicalChoice[],
+    required: "lethal" | "non-lethal" | "useful" | "threat-primary", initialLethalContinuation = false,
+  ): VirtualChoice | undefined => {
+    for (const choice of choices) {
+      const forecast = getSniperChoiceForecast(choice);
+      if (!choice.certified || !forecast?.complete || !forecast.survivors.includes(self.id)) continue;
+      const lethal = !forecast.survivors.includes(base.target.id);
+      if ((required === "lethal" && !lethal) || (required === "non-lethal" && lethal)) continue;
+      const alternative = { ...base, choice };
+      if (!markCommand(alternative)) continue;
+      const evaluated = analyze(alternative);
+      const accepted = evaluated.status === "safe" && (required !== "threat-primary" || lethal);
+      if (initialLethalContinuation) {
+        continuation.analysis = evaluated;
+        continuation.accepted = accepted;
       }
-      if (outcome.success && outcome.candidate) {
-        selected = {
-          target: initialTarget,
-          attempts: initialAttempts,
-          offsetDirection: initial.offsetDirection,
-          offset: initial.offset,
-          choice: outcome.candidate.choice,
-        };
-        reason = "same-target-lethal-accepted";
+      if (!initialLethalContinuation || !accepted) {
+        alternatives.push({ choice: summary(alternative), accepted, analysis: evaluated });
+      }
+      if (accepted) return alternative;
+    }
+  };
+  const evaluateOther = (target: Player) => {
+    ensureAmplitude();
+    const alternative = evaluate(target, 1);
+    addCounters(alternative.choice.trace);
+    return alternative;
+  };
+  const usefulPrincipal = ({ choice }: VirtualChoice) =>
+    ["bullet", "driller", "missile-useful"].includes(choice.reason) ? [choice] : [];
+
+  const runContinuation = (base: VirtualChoice): SniperContinuationOutcome | null => {
+    const outcome = continueSniperSameTargetLethal(base.choice);
+    if (outcome) {
+      addCounters(outcome.counters);
+      if (base === initial) {
+        continuation.attempted = true;
+        continuation.analysis = null;
+        continuation.counters = outcome.counters;
+      }
+    }
+    return outcome;
+  };
+
+  let replacement: VirtualChoice | undefined;
+  const confirmedRisk = analysis.status === "risk";
+  const uniqueThreatId = confirmedRisk ? analysis.singleExistingThreatId : undefined;
+  if (confirmedRisk) reason = "initial-retained-no-alternative";
+  if (uniqueThreatId && uniqueThreatId !== initialTarget.id) {
+    const threat = state.players.find(player => player.id === uniqueThreatId);
+    if (threat) {
+      const base = evaluateOther(threat);
+      replacement = tryChoices(base, usefulPrincipal(base), "threat-primary") ??
+        tryChoices(base, getSniperRankedAlternatives(base.choice), "lethal") ??
+        tryChoices(base, runContinuation(base)?.lethalCandidates.map(candidate => candidate.choice) ?? [], "lethal");
+      if (replacement) {
+        reason = "single-existing-threat-accepted";
+        explanation = "élimination de la menace existante unique";
+      }
+    }
+  } else if (confirmedRisk) {
+    const ranked = getSniperRankedAlternatives(initial.choice);
+    replacement = tryChoices(initial, ranked, "lethal");
+    const outcome = replacement ? null : runContinuation(initial);
+    replacement ??= tryChoices(initial, outcome?.lethalCandidates.map(candidate => candidate.choice) ?? [], "lethal", true);
+    if (replacement) {
+      reason = "same-target-lethal-accepted";
+      explanation = uniqueThreatId ? "élimination de la menace existante unique" : "élimination de la cible initiale";
+    } else if (!uniqueThreatId) {
+      replacement = tryChoices(initial, ranked, "non-lethal") ??
+        tryChoices(initial, outcome?.usefulCandidates.map(candidate => candidate.choice) ?? [], "non-lethal");
+      if (replacement) {
+        reason = "alternative-accepted";
+        explanation = "tir mesuré sur la cible sans nouvelle menace provoquée";
       }
     }
   }
 
-  if (reason !== "same-target-lethal-accepted") {
+  if (!replacement && !uniqueThreatId) {
     if (["missile-surviving", "missile-ordinary"].includes(initial.choice.reason)) {
       const fallback = searchSniperFallbacks(self, getOthers(), state, terrain, target => {
         const x = target.tank.position.x;
@@ -106,33 +177,25 @@ export function chooseSniperTransitionShot(self: Player, initialTarget: Player, 
       for (const candidate of fallback.candidates) {
         const alternative: VirtualChoice = { target: candidate.target, attempts: 1, offset: candidate.offset,
           offsetDirection: candidate.offsetDirection, choice: fallback.withBullet(candidate) };
+        if (!markCommand(alternative)) continue;
         const evaluated = analyze(alternative);
         const accepted = evaluated.status !== "risk";
         alternatives.push({ choice: summary(alternative), accepted, analysis: evaluated });
-        if (accepted) { selected = alternative; reason = "fallback-target-accepted"; break; }
+        if (accepted) { replacement = alternative; reason = "fallback-target-accepted"; break; }
       }
-      for (const key of Object.keys(selectionCounters) as (keyof typeof selectionCounters)[]) {
-        selectionCounters[key] += fallback.counters[key];
-      }
-    } else if (analysis.status === "risk") {
-      reason = "initial-retained-no-alternative";
+      addCounters(fallback.counters);
+    } else if (confirmedRisk) {
       for (const target of getOthers()) {
-        ensureAmplitude();
-        const alternative = evaluate(target, 1);
-        selectionCounters.searches += alternative.choice.trace.searches;
-        selectionCounters.solverCalls += alternative.choice.trace.solverCalls;
-        selectionCounters.ballisticCacheHits += alternative.choice.trace.ballisticCacheHits;
-        selectionCounters.forecasts += alternative.choice.trace.forecasts;
-        selectionCounters.cacheHits += alternative.choice.trace.cacheHits;
-        const useful = ["bullet", "driller", "missile-useful"].includes(alternative.choice.reason);
-        const evaluated = useful && alternative.choice.certified ? analyze(alternative) : null;
-        const accepted = evaluated?.status === "safe";
-        alternatives.push({ choice: summary(alternative), accepted, analysis: evaluated });
-        if (accepted) { selected = alternative; reason = "alternative-accepted"; break; }
+        const base = evaluateOther(target);
+        const principal = usefulPrincipal(base);
+        if (!principal.length) alternatives.push({ choice: summary(base), accepted: false, analysis: null });
+        replacement = tryChoices(base, principal, "useful") ??
+          tryChoices(base, getSniperRankedAlternatives(base.choice), "useful");
+        if (replacement) { reason = "alternative-accepted"; break; }
       }
     }
   }
-  const explanation = reason === "same-target-lethal-accepted" ? "élimination de la cible initiale" : undefined;
+  const selected = replacement ?? initial;
   return { ...selected, trace: { reason, explanation, explication: explanation, continuation, initial: summary(initial), final: summary(selected), analysis, alternatives, fallbackTargets,
     shooterStock: { MISSILE: self.inventory.MISSILE ?? 0, BULLET: self.inventory.BULLET ?? 0, DRILLER: self.inventory.DRILLER ?? 0 },
     selectionCounters, detectionCounters: { ...detector.counters }, extraAmplitude, elapsedMs: performance.now() - started } };

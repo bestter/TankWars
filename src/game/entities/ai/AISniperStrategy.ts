@@ -22,7 +22,8 @@ import { maybeGaffe } from "./fallibleAim";
 import { consumeHitReaction, getHitReactionIntensity } from "./hitReaction";
 
 type SniperMemory = AimMemory;
-type TargetRule = "mémoire" | "ia la plus faible" | "humain le plus faible" | "alternative sans nouvelle transition" | "repli vers un autre tank";
+type TargetRule = "mémoire" | "ia la plus faible" | "humain le plus faible" | "alternative sans nouvelle transition" |
+  "repli vers un autre tank" | "élimination menace existante unique";
 
 function logSniperDecision(build: () => object): void {
   if (!import.meta.env.DEV) return;
@@ -157,7 +158,8 @@ export class AISniperStrategy implements AIEngine {
 
     const nextAttempts = memory.currentTargetId === target.id ? memory.currentTargetAttempts + 1 : 1;
     const selected = chooseSniperTransitionShot(self, target, gameState, terrainManager, nextAttempts, Boolean(this.onDecisionObserved));
-    if (selected.target !== target) targetRule = selected.trace.reason === "fallback-target-accepted"
+    if (selected.trace.reason === "single-existing-threat-accepted") targetRule = "élimination menace existante unique";
+    else if (selected.target !== target) targetRule = selected.trace.reason === "fallback-target-accepted"
       ? "repli vers un autre tank" : "alternative sans nouvelle transition";
     target = selected.target;
     const { attempts, offsetDirection, offset, choice } = selected;
