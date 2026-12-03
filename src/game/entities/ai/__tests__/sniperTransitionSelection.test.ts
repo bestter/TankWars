@@ -503,6 +503,7 @@ describe("SNIPER safety net #479", () => {
     expect(detector.mock.calls.every(call => call[4]?.collectAllRiskyVictims === false)).toBe(true);
     const diagnostics = JSON.stringify(observations[0].diagnostics);
     expect(diagnostics).toContain("single-existing-threat-accepted");
+    expect(diagnostics).toContain('"targetRule":"élimination menace existante unique"');
     expect(diagnostics).not.toMatch(/"players"|"heights"|"copiedTerrain"|"forecast"/);
     if (dev) expect(info).toHaveBeenCalledWith("[AI SNIPER] Décision",
       expect.stringContaining('"targetRule":"élimination menace existante unique"'));

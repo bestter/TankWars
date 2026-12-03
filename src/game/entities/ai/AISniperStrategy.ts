@@ -206,7 +206,7 @@ export class AISniperStrategy implements AIEngine {
     observation?.step("gaffe", before, command, { chance: gaffeChance, occurred: gaffeOccurred });
     const fired = perturbed ? finalizeAdvancedAim(command) : choice.command;
     observation?.step("finalize", command, fired);
-    observation?.finish({ ...fired, weaponId }, choice.reason, { ...choice.trace, certified: choice.certified,
+    observation?.finish({ ...fired, weaponId }, choice.reason, { ...choice.trace, targetRule, certified: choice.certified,
       rawCommand: choice.rawCommand, predictedCommand: choice.command, variant: choice.variant,
       lethalTransition: selected.trace });
     logSniperDecision(() => ({ ...sniperDecisionPayload(
