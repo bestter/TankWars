@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { airSpeedAtY, isLocalWeather, LEGACY_MAX_GUST_SPEED, MAX_BASE_WIND_SPEED, MAX_GUST_SPEED, rollCycleWeather, rollLocalWeather, formatWindDisplay, rollRoundWind, WIND_ACCEL_MIN, WIND_ACCEL_MAX } from '../wind';
+import { airSpeedAtY, isLocalWeather, LEGACY_MAX_GUST_SPEED, MAX_BASE_WIND_SPEED, rollCycleWeather, rollLocalWeather, formatWindDisplay, rollRoundWind, WIND_ACCEL_MIN, WIND_ACCEL_MAX } from '../wind';
 import { secureRandom } from '../../utils/random';
 
 vi.mock('../../utils/random', () => ({
@@ -128,7 +128,7 @@ describe('local round weather', () => {
   ])('draws weather in order: $draws', ({ draws, base, gust }) => {
     let next = 0;
     const weather = rollLocalWeather(400, () => draws[next++]);
-    expect(weather).toEqual({ model: 'apex-gust-v2', baseSpeed: base, gustSpeed: gust, referenceY: 400 });
+    expect(weather).toEqual({ model: 'apex-gust-v3', baseSpeed: base, gustSpeed: gust, referenceY: 400 });
     expect(next).toBe(draws.length);
   });
 
@@ -144,7 +144,9 @@ describe('local round weather', () => {
     { baseSpeed: 0.5, min: 5, max: 5 },
     { baseSpeed: 5, min: 5, max: 25 },
     { baseSpeed: 10, min: 5, max: 50 },
-    { baseSpeed: MAX_BASE_WIND_SPEED, min: 72.5, max: MAX_GUST_SPEED },
+    { baseSpeed: 15, min: 5, max: 75 },
+    { baseSpeed: 145, min: 5, max: 75 },
+    { baseSpeed: -145, min: 5, max: 75 },
   ])('samples the signed gust within [$min, $max] for base wind $baseSpeed', ({ baseSpeed, min, max }) => {
     const roll = (direction: number, sample: number) => {
       const draws = [0, direction, ...Array<number>(6).fill(sample)];
@@ -152,10 +154,22 @@ describe('local round weather', () => {
       const weather = rollCycleWeather({ baseSpeed, referenceY: 400 }, rng);
       expect(rng).toHaveBeenCalledTimes(8);
       expect(isLocalWeather(weather, 480)).toBe(true);
+      expect(weather.model).toBe('apex-gust-v3');
       return weather.gustSpeed;
     };
     expect(roll(0.499, 0)).toBe(-min);
-    expect(roll(0.5, 0.999999)).toBeCloseTo(max, 2);
+    expect(roll(0.5, 0)).toBe(min);
+    expect(roll(0.5, 1 - Number.EPSILON)).toBeCloseTo(max, 10);
+    expect(roll(0.499, 1 - Number.EPSILON)).toBeCloseTo(-max, 10);
+    for (const gustSpeed of [-max, -min, 0, min, max]) {
+      expect(isLocalWeather({ model: 'apex-gust-v3', baseSpeed, gustSpeed, referenceY: 400 }, 480)).toBe(true);
+    }
+  });
+
+  it('rolls a 40 px/s gust at maximum base wind with six midpoint samples', () => {
+    const draws = [0, 0.5, ...Array<number>(6).fill(0.5)];
+    expect(rollCycleWeather({ baseSpeed: 145, referenceY: 400 }, () => draws.shift()!).gustSpeed).toBe(40);
+    expect(draws).toHaveLength(0);
   });
 
   it('uses the peak of four three-sample means and clears the previous gust on a miss', () => {
@@ -212,6 +226,7 @@ describe('local round weather', () => {
     { model: 'quadratic-v1', baseSpeed: 145, gustSpeed: 290, referenceY: 480 },
     { model: 'quadratic-v1', baseSpeed: -145, gustSpeed: 0, referenceY: 0 },
     { model: 'apex-gust-v2', baseSpeed: -145, gustSpeed: 725, referenceY: 400 },
+    { model: 'apex-gust-v2', baseSpeed: 145, gustSpeed: -72.5, referenceY: 400 },
     { model: 'apex-gust-v2', baseSpeed: 0.5, gustSpeed: -5, referenceY: 400 },
   ])('accepts valid local weather %j', (candidate) => {
     expect(isLocalWeather(candidate, 480)).toBe(true);
@@ -234,6 +249,12 @@ describe('local round weather', () => {
     { model: 'apex-gust-v2', baseSpeed: 0, gustSpeed: 26, referenceY: 400 },
     { model: 'apex-gust-v2', baseSpeed: 10, gustSpeed: 4.99, referenceY: 400 },
     { model: 'apex-gust-v2', baseSpeed: 145, gustSpeed: -726, referenceY: 400 },
+    { model: 'apex-gust-v2', baseSpeed: 145, gustSpeed: 72.49, referenceY: 400 },
+    { model: 'apex-gust-v3', baseSpeed: 0, gustSpeed: 26, referenceY: 400 },
+    { model: 'apex-gust-v3', baseSpeed: 0.5, gustSpeed: 5.01, referenceY: 400 },
+    { model: 'apex-gust-v3', baseSpeed: 10, gustSpeed: 4.99, referenceY: 400 },
+    { model: 'apex-gust-v3', baseSpeed: 10, gustSpeed: -50.01, referenceY: 400 },
+    { model: 'apex-gust-v3', baseSpeed: -145, gustSpeed: 75.01, referenceY: 400 },
   ])('rejects invalid local weather %j', (candidate) => {
     expect(isLocalWeather(candidate, 480)).toBe(false);
   });

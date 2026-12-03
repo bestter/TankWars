@@ -1,12 +1,18 @@
-import { isLocalWeather } from "../wind";
+import { isLocalWeather, type LocalWeather } from "../wind";
 import { GUST_DURATION } from "../engine/projectileMotion";
 import { isPlayers } from "../online/protocol";
 import { ALL_WEAPON_IDS } from "../../types/weapon";
-import { APEX_GUST_V1_RULES_ID, canonical, fingerprint, LEGACY_SHIELD_RULES_ID, LINEAR_WIND_RULES_ID, QUADRATIC_WIND_RULES_ID, RULES_ID, sealArchive } from "./archive";
+import { APEX_GUST_V1_RULES_ID, APEX_GUST_V2_RULES_ID, canonical, fingerprint, LEGACY_SHIELD_RULES_ID, LINEAR_WIND_RULES_ID, QUADRATIC_WIND_RULES_ID, RULES_ID, sealArchive } from "./archive";
 import type { ShotArchive, StoredState } from "./types";
 
 const PROJECTILE_KEYS = new Set(["shotId", "munitionId", "x", "y", "vx", "vy", "weaponId", "ownerId", "ownerColor", "isSubmunition", "lastVy", "initialAngle", "initialPower", "bounceCount", "hasLeftOwnerHitbox", "gustAscent", "gustElapsed"]);
 const EVENT_KINDS = new Set(["pre-shot", "projectile-launched", "settled", "current", "interrupted", "impact", "combat", "advisor", "boundary"]);
+const WEATHER_COMPATIBILITY: Record<LocalWeather["model"], readonly string[]> = {
+  "quadratic-v1": [QUADRATIC_WIND_RULES_ID, APEX_GUST_V1_RULES_ID, APEX_GUST_V2_RULES_ID, RULES_ID],
+  "apex-gust-v1": [APEX_GUST_V1_RULES_ID, APEX_GUST_V2_RULES_ID, RULES_ID],
+  "apex-gust-v2": [APEX_GUST_V2_RULES_ID, RULES_ID],
+  "apex-gust-v3": [RULES_ID],
+};
 
 export function object(v: unknown): v is Record<string, unknown> { return typeof v === "object" && v !== null && !Array.isArray(v); }
 function requireValue(ok: unknown, code: string): asserts ok { if (!ok) throw new Error(code); }
@@ -68,7 +74,7 @@ function state(v: unknown): asserts v is StoredState {
 /** Validate all dependencies before any TerrainManager is constructed. */
 export function validateArchive(value: unknown): ShotArchive {
   requireValue(object(value) && value.format === "tankwars-shot-archive" && value.schemaVersion === 1, "UNSUPPORTED_ARCHIVE_SCHEMA");
-  requireValue(value.rules === RULES_ID || value.rules === APEX_GUST_V1_RULES_ID || value.rules === QUADRATIC_WIND_RULES_ID ||
+  requireValue(value.rules === RULES_ID || value.rules === APEX_GUST_V2_RULES_ID || value.rules === APEX_GUST_V1_RULES_ID || value.rules === QUADRATIC_WIND_RULES_ID ||
     value.rules === LINEAR_WIND_RULES_ID || value.rules === LEGACY_SHIELD_RULES_ID, "INCOMPATIBLE_PHYSICS_RULES");
   requireValue(typeof value.gameVersion === "string" && typeof value.build === "string" && typeof value.sessionId === "string" &&
     integer(value.firstSequence) && integer(value.lastSequence) && integer(value.evicted) && typeof value.complete === "boolean" &&
@@ -103,9 +109,7 @@ export function validateArchive(value: unknown): ShotArchive {
       requireValue(input.requestId === undefined || integer(input.requestId), "INVALID_CAPTURE_REQUEST_ID");
       state(input.snapshot);
       const model = input.snapshot.state.weather?.model;
-      requireValue(!model || value.rules === RULES_ID ||
-        (model !== "apex-gust-v2" && value.rules === APEX_GUST_V1_RULES_ID) ||
-        (model === "quadratic-v1" && value.rules === QUADRATIC_WIND_RULES_ID), "INCOMPATIBLE_PHYSICS_RULES");
+      requireValue(!model || WEATHER_COMPATIBILITY[model].includes(value.rules), "INCOMPATIBLE_PHYSICS_RULES");
       const terrain = terrains.get(input.snapshot.terrainId);
       requireValue(terrain && terrain.width === input.snapshot.width && terrain.height === input.snapshot.height, "MISSING_TERRAIN_REFERENCE");
       if (input.kind === "pre-shot") {

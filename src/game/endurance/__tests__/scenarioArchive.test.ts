@@ -7,7 +7,7 @@ import { EnduranceSession } from "../session";
 import type { EnduranceEvent } from "../types";
 import { fixture } from "./helpers";
 import { GameEngine } from "../../engine/GameEngine";
-import { APEX_GUST_V1_RULES_ID, fingerprint, LINEAR_WIND_RULES_ID, QUADRATIC_WIND_RULES_ID, sealArchive, ShotRecorder } from "../../diagnostics/archive";
+import { APEX_GUST_V1_RULES_ID, APEX_GUST_V2_RULES_ID, fingerprint, LEGACY_SHIELD_RULES_ID, LINEAR_WIND_RULES_ID, QUADRATIC_WIND_RULES_ID, RULES_ID, sealArchive, ShotRecorder } from "../../diagnostics/archive";
 import { validateArchive } from "../../diagnostics/validate";
 import { replayShot } from "../../diagnostics/replay";
 import { buildBundle } from "../bundle/build";
@@ -99,10 +99,15 @@ it("persists initial terrain before firing, deduplicates modified terrain, repla
 });
 
 it.each([
-  { model: "quadratic-v1", baseSpeed: 0, gustSpeed: 145, rules: QUADRATIC_WIND_RULES_ID },
-  { model: "apex-gust-v1", baseSpeed: 0, gustSpeed: 145, rules: APEX_GUST_V1_RULES_ID },
-  { model: "apex-gust-v2", baseSpeed: 145, gustSpeed: -410 },
-] as const)("keeps imposed $model weather across cycles and replays it after terrain damage", async ({ model, baseSpeed, gustSpeed, ...legacy }) => {
+  { model: "quadratic-v1", baseSpeed: 0, gustSpeed: 145,
+    accepted: [QUADRATIC_WIND_RULES_ID, APEX_GUST_V1_RULES_ID, APEX_GUST_V2_RULES_ID, RULES_ID] },
+  { model: "apex-gust-v1", baseSpeed: 0, gustSpeed: 145,
+    accepted: [APEX_GUST_V1_RULES_ID, APEX_GUST_V2_RULES_ID, RULES_ID] },
+  { model: "apex-gust-v2", baseSpeed: -145, gustSpeed: 725, accepted: [APEX_GUST_V2_RULES_ID, RULES_ID] },
+  { model: "apex-gust-v3", baseSpeed: 145, gustSpeed: -75, accepted: [RULES_ID] },
+] satisfies { model: wind.LocalWeather["model"]; baseSpeed: number; gustSpeed: number; accepted: string[] }[])(
+  "keeps imposed $model weather across cycles and replays it after terrain damage",
+  async ({ model, baseSpeed, gustSpeed, accepted }) => {
   const f = fixture();
   const { wind: legacyWind, ...mapFields } = reference;
   expect(legacyWind).toBeTypeOf("number");
@@ -146,24 +151,39 @@ it.each([
     expect(engine.getPendingShotResult()).not.toBeNull();
     expect(sawApexGust).toBe(model !== "quadratic-v1");
     const archive = validateArchive(await run.exportArchive());
+    expect(archive.rules).toBe(RULES_ID);
     const shot = archive.records.find(record => record.input.kind === "pre-shot");
     expect(shot?.input).toMatchObject({ snapshot: { state: { weather } } });
-    expect(replayShot(archive, shot!.shotKey!)).toMatchObject({ complete: true, physicalDivergence: null });
+    const key = shot!.shotKey!;
+    const successfulReplay = { complete: true, physicalDivergence: null, economicDivergence: null };
+    for (const rules of [LEGACY_SHIELD_RULES_ID, LINEAR_WIND_RULES_ID, QUADRATIC_WIND_RULES_ID, APEX_GUST_V1_RULES_ID, APEX_GUST_V2_RULES_ID, RULES_ID]) {
+      const capture = sealArchive({ ...archive, rules });
+      if (accepted.includes(rules)) {
+        expect(replayShot(validateArchive(capture), key)).toMatchObject(successfulReplay);
+      } else {
+        expect(() => validateArchive(capture)).toThrow("INCOMPATIBLE_PHYSICS_RULES");
+      }
+    }
     const disk = new MemoryDisk();
     const manifest = await buildBundle(await run.bundleSource(), disk);
+    expect(manifest.rules).toBe(RULES_ID);
     expect(manifest.terrain).toMatchObject({ schemaVersion: 2, weather });
-    if ("rules" in legacy) {
-      disk.files.set("manifest.json", jsonBytes({ ...manifest, rules: legacy.rules }));
+    const extracted = await extractShot(disk, key);
+    expect(replayShot(extracted, key)).toMatchObject(successfulReplay);
+    const historical = accepted[0];
+    if (historical !== RULES_ID) {
+      disk.files.set("manifest.json", jsonBytes({ ...manifest, rules: historical }));
+      const extractedHistorical = await extractShot(disk, key);
+      expect(extractedHistorical.rules).toBe(historical);
+      expect(replayShot(extractedHistorical, key)).toMatchObject(successfulReplay);
     }
-    const extracted = await extractShot(disk, shot!.shotKey!);
-    expect(replayShot(extracted, shot!.shotKey!)).toMatchObject({ complete: true, physicalDivergence: null });
   } finally { await run.stop(); engine.stop(); storage.close(); }
 });
 
-it("replays a generated first-cycle shot after the next weather roll", () => {
+it("replays both generated shots across a cycle weather change", () => {
   setRNG(createSeededRNG(18));
   vi.spyOn(wind, "rollLocalWeather").mockImplementation(referenceY =>
-    ({ model: "apex-gust-v2", baseSpeed: 70, gustSpeed: -320, referenceY }));
+    ({ model: "apex-gust-v3", baseSpeed: 70, gustSpeed: -75, referenceY }));
   const engine = new GameEngine(800, 480, { headless: true });
   const recorder = new ShotRecorder("weather-cycle");
   engine.diagnosticSink = input => recorder.record(input);
@@ -180,12 +200,13 @@ it("replays a generated first-cycle shot after the next weather roll", () => {
   try {
     engine.setPlayers(Array.from({ length: 4 }, (_, index) =>
       makePlayer({ id: `p${index}`, tank: makeTank(`t${index}`, 120 + 180 * index, 300) })));
-    const first = engine.getWeather();
+    const first = engine.getWeather()!;
     for (let i = 0; i < 3; i++) turns.nextTurn();
     const actor = turns.getCurrentPlayer()!;
     actor.tank.angle = 75;
     actor.tank.power = 65;
-    setRNG({ next: () => 0.5 });
+    const draws = [0, 0.5, ...Array<number>(6).fill(0.5)];
+    setRNG({ next: () => draws.shift() ?? 0.5 });
     turns.tryFire();
     expect(engine.getActiveProjectiles()).toHaveLength(0);
     expect(turns.getCurrentPlayer()).toBe(actor);
@@ -198,10 +219,23 @@ it("replays a generated first-cycle shot after the next weather roll", () => {
     const update = Reflect.get(engine, "update") as (dt: number) => void;
     for (let step = 0; step < 10000 && !engine.getPendingShotResult(); step++) update.call(engine, 1 / 120);
     expect(engine.getPendingShotResult()).not.toBeNull();
-    expect(engine.getWeather()).toEqual({ ...first, gustSpeed: 0 });
+    const second = { ...first, gustSpeed: 40 };
+    expect(engine.getWeather()).toEqual(second);
+    expect(draws).toHaveLength(0);
+    const nextActor = turns.getCurrentPlayer()!;
+    nextActor.tank.angle = 75;
+    nextActor.tank.power = 65;
+    expect(turns.tryFire()).toBe(true);
+    for (let step = 0; step < 10000 && !engine.getPendingShotResult(); step++) update.call(engine, 1 / 120);
+    expect(engine.getPendingShotResult()).not.toBeNull();
     const archive = validateArchive(recorder.export());
-    const shot = archive.records.find(record => record.input.kind === "pre-shot");
-    expect(shot?.input).toMatchObject({ snapshot: { state: { weather: first } } });
-    expect(replayShot(archive, shot!.shotKey!)).toMatchObject({ complete: true, physicalDivergence: null });
+    const shots = archive.records.filter(record => record.input.kind === "pre-shot");
+    expect(shots.map(shot => shot.input)).toMatchObject([
+      { snapshot: { state: { weather: first } } },
+      { snapshot: { state: { weather: second } } },
+    ]);
+    for (const shot of shots) {
+      expect(replayShot(archive, shot.shotKey!)).toMatchObject({ complete: true, physicalDivergence: null, economicDivergence: null });
+    }
   } finally { engine.stop(); }
 });

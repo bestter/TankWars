@@ -29,7 +29,8 @@ export const LEGACY_SHIELD_RULES_ID = `local-physics-0.13.3/${fingerprint(WEAPON
 export const LINEAR_WIND_RULES_ID = LEGACY_SHIELD_RULES_ID + "/reinforced-shield";
 export const QUADRATIC_WIND_RULES_ID = LINEAR_WIND_RULES_ID + "/quadratic-weather-v1";
 export const APEX_GUST_V1_RULES_ID = QUADRATIC_WIND_RULES_ID + "/apex-gust-v1";
-export const RULES_ID = QUADRATIC_WIND_RULES_ID + "/apex-gust-v2";
+export const APEX_GUST_V2_RULES_ID = QUADRATIC_WIND_RULES_ID + "/apex-gust-v2";
+export const RULES_ID = QUADRATIC_WIND_RULES_ID + "/apex-gust-v3";
 
 export function sealArchive(archive: ShotArchive): ShotArchive {
   return { ...archive, integrity: fingerprint({ ...archive, integrity: undefined,

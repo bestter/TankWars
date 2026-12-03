@@ -437,8 +437,8 @@ export class GameEngine {
   private startRoundTurns(roundNumber: number, generated: boolean): void {
     this.turnManager.setRoundNumber(roundNumber);
     // The prepared map already holds the first cycle's weather.
-    this.turnManager.startFirstTurn(generated && this.weather?.model === "apex-gust-v2" ? () => {
-      if (this.roundCombatActive && this.weather?.model === "apex-gust-v2") {
+    this.turnManager.startFirstTurn(generated && this.weather?.model === "apex-gust-v3" ? () => {
+      if (this.roundCombatActive && this.weather?.model === "apex-gust-v3") {
         this.setWindForce(0, rollCycleWeather(this.weather));
       }
     } : undefined);
