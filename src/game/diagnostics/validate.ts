@@ -2,7 +2,7 @@ import { isLocalWeather, type LocalWeather } from "../wind";
 import { GUST_DURATION } from "../engine/projectileMotion";
 import { isPlayers } from "../online/protocol";
 import { ALL_WEAPON_IDS } from "../../types/weapon";
-import { APEX_GUST_V1_RULES_ID, APEX_GUST_V2_RULES_ID, canonical, fingerprint, LEGACY_SHIELD_RULES_ID, LINEAR_WIND_RULES_ID, QUADRATIC_WIND_RULES_ID, RULES_ID, sealArchive } from "./archive";
+import { APEX_GUST_V1_RULES_ID, APEX_GUST_V2_RULES_ID, canonical, fingerprint, QUADRATIC_WIND_RULES_ID, RULES_ID, sealArchive, SUPPORTED_ARCHIVE_RULES_IDS } from "./archive";
 import type { ShotArchive, StoredState } from "./types";
 
 const PROJECTILE_KEYS = new Set(["shotId", "munitionId", "x", "y", "vx", "vy", "weaponId", "ownerId", "ownerColor", "isSubmunition", "lastVy", "initialAngle", "initialPower", "bounceCount", "hasLeftOwnerHitbox", "gustAscent", "gustElapsed"]);
@@ -74,8 +74,7 @@ function state(v: unknown): asserts v is StoredState {
 /** Validate all dependencies before any TerrainManager is constructed. */
 export function validateArchive(value: unknown): ShotArchive {
   requireValue(object(value) && value.format === "tankwars-shot-archive" && value.schemaVersion === 1, "UNSUPPORTED_ARCHIVE_SCHEMA");
-  requireValue(value.rules === RULES_ID || value.rules === APEX_GUST_V2_RULES_ID || value.rules === APEX_GUST_V1_RULES_ID || value.rules === QUADRATIC_WIND_RULES_ID ||
-    value.rules === LINEAR_WIND_RULES_ID || value.rules === LEGACY_SHIELD_RULES_ID, "INCOMPATIBLE_PHYSICS_RULES");
+  requireValue(typeof value.rules === "string" && SUPPORTED_ARCHIVE_RULES_IDS.has(value.rules), "INCOMPATIBLE_PHYSICS_RULES");
   requireValue(typeof value.gameVersion === "string" && typeof value.build === "string" && typeof value.sessionId === "string" &&
     integer(value.firstSequence) && integer(value.lastSequence) && integer(value.evicted) && typeof value.complete === "boolean" &&
     (value.error === null || typeof value.error === "string") && Array.isArray(value.records) && Array.isArray(value.terrains) &&

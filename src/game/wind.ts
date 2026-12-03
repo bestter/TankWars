@@ -51,9 +51,11 @@ export function formatWindDisplay(force: number): WindDisplay {
 }
 
 export const MAX_BASE_WIND_SPEED = 145;
+/** Historical gust speed limit (290 px/s) and reference for calibrating the apex impulse. */
 export const LEGACY_MAX_GUST_SPEED = 2 * MAX_BASE_WIND_SPEED;
 const MAX_GUST_WIND_MULTIPLIER = 5;
 export const APEX_GUST_V2_MAX_SPEED = MAX_GUST_WIND_MULTIPLIER * MAX_BASE_WIND_SPEED;
+/** Absolute gust speed cap for apex-gust-v3 generation, validation, and the HUD gauge. */
 export const MAX_GUST_SPEED = 75;
 export const GUST_CHANCE = 0.5;
 export const QUADRATIC_DRAG = 0.00055;

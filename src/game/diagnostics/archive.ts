@@ -32,6 +32,18 @@ export const APEX_GUST_V1_RULES_ID = QUADRATIC_WIND_RULES_ID + "/apex-gust-v1";
 export const APEX_GUST_V2_RULES_ID = QUADRATIC_WIND_RULES_ID + "/apex-gust-v2";
 export const RULES_ID = QUADRATIC_WIND_RULES_ID + "/apex-gust-v3";
 
+export const SUPPORTED_BUNDLE_RULES_IDS: ReadonlySet<string> = new Set([
+  RULES_ID,
+  APEX_GUST_V2_RULES_ID,
+  APEX_GUST_V1_RULES_ID,
+  QUADRATIC_WIND_RULES_ID,
+  LINEAR_WIND_RULES_ID,
+]);
+export const SUPPORTED_ARCHIVE_RULES_IDS: ReadonlySet<string> = new Set([
+  ...SUPPORTED_BUNDLE_RULES_IDS,
+  LEGACY_SHIELD_RULES_ID,
+]);
+
 export function sealArchive(archive: ShotArchive): ShotArchive {
   return { ...archive, integrity: fingerprint({ ...archive, integrity: undefined,
     records: archive.records.map(r => r.integrity), terrains: archive.terrains.map(t => t.id) }) };

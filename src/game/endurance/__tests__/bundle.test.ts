@@ -10,7 +10,7 @@ import type { JournalEntry } from "../journal";
 import { indexEntry, renderReport } from "../bundle/report";
 import { GameEngine } from "../../engine/GameEngine";
 import { makePlayer, makeTank, makeRoundMap } from "../../__tests__/helpers";
-import { APEX_GUST_V2_RULES_ID, ShotRecorder, fingerprint, LINEAR_WIND_RULES_ID, RULES_ID } from "../../diagnostics/archive";
+import { APEX_GUST_V2_RULES_ID, emptyArchive, fingerprint, LEGACY_SHIELD_RULES_ID, LINEAR_WIND_RULES_ID, RULES_ID, ShotRecorder } from "../../diagnostics/archive";
 import { replayShot } from "../../diagnostics/replay";
 import { validateArchive } from "../../diagnostics/validate";
 import type { ArchiveRecord } from "../../diagnostics/types";
@@ -270,6 +270,14 @@ describe("progressive endurance bundle", () => {
     await expect(readManifest(disk)).rejects.toThrow("INVALID_BUNDLE_MANIFEST");
     const copy2 = { ...raw, captureFirst: -1 };
     await disk.write("manifest.json", one(jsonBytes(copy2)));
+    await expect(readManifest(disk)).rejects.toThrow("INVALID_BUNDLE_MANIFEST");
+  });
+  it("accepts legacy shield rules for standalone archives only", async () => {
+    const disk = new MemoryDisk();
+    const manifest = await buildBundle(source([]), disk);
+    const rules = LEGACY_SHIELD_RULES_ID;
+    expect(validateArchive({ ...emptyArchive(manifest.session.id), rules }).rules).toBe(rules);
+    await disk.write("manifest.json", one(jsonBytes({ ...manifest, rules })));
     await expect(readManifest(disk)).rejects.toThrow("INVALID_BUNDLE_MANIFEST");
   });
   it("detects cycle in shot index pages in extractShot", async () => {
