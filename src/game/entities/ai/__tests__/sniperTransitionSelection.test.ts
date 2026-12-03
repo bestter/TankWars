@@ -663,5 +663,71 @@ describe("SNIPER virtual alternatives and random sequence", () => {
       expect(gaffeStep?.parameters.chance).toBe(ADVANCED_GAFFES["v3-sniper"].chance);
       expect(JSON.stringify(observations[0].diagnostics)).toContain("same-target-lethal-accepted");
     });
+
+    it("stops analyzing C0 at the first provoked-survival protected victim without searching additional collateral survivors", () => {
+      const f = transitionFixture(3, 100);
+      f.self.inventory = {};
+      f.target.isHuman = true;
+      f.target.tank.health = 60;
+      f.others[0].aiProfile = "v4-smart";
+      f.others[0].tank.position.x = 415; // Collateral protected survivor within blast radius
+      f.others[0].tank.health = 60;
+
+      // Ensure C0 hits both `c` and `a0` and leaves both alive in provoked-survival
+      const baseForecast = physical.resolvePhysicalShot(
+        f.state, f.terrain, f.self, "MISSILE", { angle: 45, power: 50 }, { captureAfterState: true },
+      );
+      if (!baseForecast.complete) throw new Error("Expected complete baseForecast");
+      const after = physical.getForecastAfterState(baseForecast)!;
+      after.state.players.find((p) => p.id === "c")!.tank.health = 25;
+      after.state.players.find((p) => p.id === "a0")!.tank.health = 25;
+
+      const multiVictimForecast = physical.retainForecastAfterState<physical.PhysicalResolution>(baseForecast, {
+        ...baseForecast,
+        survivors: ["s", "c", "a0"],
+        hits: [{ shotId: physical.FORECAST_SHOT_ID, munitionId: 0, x: 400, y: 330, weaponId: "MISSILE", directTargetId: "c" }],
+        damage: [
+          {
+            shotId: physical.FORECAST_SHOT_ID, munitionId: 0, shooterId: "s", victimId: "c",
+            weaponId: "MISSILE", source: "projectile", classification: "direct",
+            healthDamageMilli: 35_000, shieldLostMilli: 0, shieldAbsorbedMilli: 0,
+          },
+          {
+            shotId: physical.FORECAST_SHOT_ID, munitionId: 0, shooterId: "s", victimId: "a0",
+            weaponId: "MISSILE", source: "projectile", classification: "indirect",
+            healthDamageMilli: 35_000, shieldLostMilli: 0, shieldAbsorbedMilli: 0,
+          },
+        ],
+      });
+
+      vi.spyOn(aim, "solveSniperAim").mockReturnValue({ command: { angle: 45, power: 50 }, complete: true });
+      vi.spyOn(physical, "resolvePhysicalShot").mockReturnValue(multiVictimForecast);
+      vi.spyOn(random, "secureRandom").mockReturnValue(0.25);
+
+      const searchedByShot: string[] = [];
+      const search = vi.fn<typeof searchLethalThreat>((state, _terrain, _actor, victim) => {
+        searchedByShot.push(victim.id);
+        return {
+          status: state === f.state ? "absent" : "found",
+          weapons: ["MISSILE"],
+          stock: {},
+          searches: 1,
+          forecasts: 1,
+          elapsedMs: 0,
+        };
+      });
+      const detector = new LethalTransitionDetector(search);
+      const result = chooseSniperTransitionShot(f.self, f.target, f.state, f.terrain, 3, true, detector);
+
+      // Initial C0 hit `c` and `a0`, stopped immediately at `c` (2 searches: initial + after),
+      // then alternative on `a0` stopped immediately at `a0` (2 searches: initial + after).
+      // Neither analysis searched the second protected survivor!
+      expect(searchedByShot).toEqual(["c", "c", "a0", "a0"]);
+      expect(detector.counters.searches).toBe(4);
+      expect(detector.counters.forecasts).toBe(4);
+      expect(result.trace.reason).toBe("initial-retained-no-alternative");
+      expect(result.target).toBe(f.target);
+      expect(result.choice.command).toEqual(result.trace.initial.command);
+    });
   });
 });

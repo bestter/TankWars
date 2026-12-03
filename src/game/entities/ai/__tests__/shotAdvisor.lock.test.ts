@@ -10,6 +10,7 @@ import * as bulldozerThreat from "../bulldozerThreat";
 import * as physical from "../physicalShotForecast";
 import * as random from "../../../../utils/random";
 import { LethalTransitionDetector, type TransitionCandidate } from "../lethalTransition";
+import * as lethalTransitionModule from "../lethalTransition";
 import { ORDINARY_AIM_POLICY } from "../aimSearch";
 import type { ExpertFallbackChoice } from "../expertShotEvaluator";
 
@@ -208,7 +209,10 @@ describe("local advisor target lock #375", () => {
     expect(rng).not.toHaveBeenCalled();
   });
 
-  it("replaces a risky locked command with an already simulated safe command toward the same target", () => {
+  it.each([
+    { objective: "OPTIMISER_PROFIT", candidateCount: 2 },
+    { objective: "SURVIE", candidateCount: 1 },
+  ] as const)("checks an already simulated safe arc under $objective with $candidateCount initial candidates", ({ objective, candidateCount }) => {
     const f = trio();
     const own: string[][] = [];
     const analyze = vi.spyOn(LethalTransitionDetector.prototype, "analyze").mockImplementation((candidate: TransitionCandidate) => {
@@ -235,15 +239,18 @@ describe("local advisor target lock #375", () => {
         aiDamageMilli: 500,
         forecast: { ...resolution([{ id: "b", healthDamageMilli: 500 }], ["a", "b", "c"]), profit: 20 },
       });
-      return { ...risky, nonCriticalAlternative: safe };
+      return { ...risky, nonCriticalAlternative: safe, simulatedCandidates: [risky, safe] };
     };
     let trace: ExpertDecisionTrace | undefined;
     const plan = chooseExpertPlan(f.self, f.state, f.terrain, createIdealExpertAim(), evaluate,
-      (value) => { trace = value; }, evaluator.createExpertForecastCache(), "OPTIMISER_PROFIT", "b");
+      (value) => { trace = value; }, evaluator.createExpertForecastCache(), objective, "b");
     expect(own).toEqual([["b"]]);
     expect(plan?.targetIds).toEqual(["b"]);
     expect(plan?.command).toEqual({ angle: 70, power: 40 });
-    expect(trace?.lethalTransition?.reason).toBe("alternative-accepted");
+    expect(trace?.lethalTransition).toMatchObject({ reason: "alternative-accepted", winningPass: "pass-1" });
+    expect(trace?.candidateCount).toBe(candidateCount);
+    expect(trace?.targets?.find((target) => target.playerId === "b")?.candidateCount).toBe(candidateCount);
+    expect(trace?.runnerUp?.predictedCommand).toEqual({ angle: 45, power: 50 });
     expect(analyze.mock.calls[0]?.[0].result?.forecast?.damage.some((event) => event.victimId === "c")).toBe(true);
   });
 
@@ -376,4 +383,113 @@ describe("local advisor target lock #375", () => {
     const zeroPlain = calculateShotAdvice(f.snapshot, "OPTIMISER_PROFIT");
     expect(calculateShotAdvice(f.snapshot, "OPTIMISER_PROFIT", undefined, "b")).toEqual(zeroPlain);
   });
+
+  it.each(["SURVIE", "OPTIMISER_PROFIT"] as const)(
+    "scopes single-existing-threat to locked target B under %s while still rejecting collateral risk on unlocked C (#478)",
+    (objective) => {
+      const f = trio({ NUKE: 1 });
+      f.locked.isHuman = false;
+      f.locked.aiProfile = "v4-smart"; // Protected locked target B
+      f.locked.tank.health = 100;
+      f.locked.tank.shield = 26;
+      f.other.isHuman = true; // Protected unlocked target C
+      f.other.tank.health = 100;
+      f.other.tank.shield = 40;
+
+      // Real searchLethalThreat spy: both B and C are threatened initially; scoped lock restricts single-existing-threat check to B only
+      const searchSpy = vi.spyOn(lethalTransitionModule, "searchLethalThreat").mockImplementation((_s, _t, _a, target) => ({
+        status: target.id === "b" || target.id === "c" ? "found" : "absent",
+        weapons: ["MISSILE"],
+        stock: {},
+        searches: 1,
+        forecasts: 1,
+        elapsedMs: 0,
+      }));
+      const baseDetector = new LethalTransitionDetector(searchSpy, {
+        enforceSingleExistingThreat: true,
+        scopedEnemyIds: new Set(["b"]),
+      });
+      // Non-lethal hit on B -> B is treated as single-existing-threat within lock scope despite C also being threatened
+      const nonLethalOnB: TransitionCandidate = {
+        primaryTargetId: "b",
+        weaponId: "MISSILE",
+        command: { angle: 45, power: 50 },
+        certified: true,
+        result: { forecast: { ...resolution([{ id: "b", healthDamageMilli: 1000 }], ["a", "b", "c"]) } },
+      };
+      expect(baseDetector.analyze(nonLethalOnB, f.self, f.state, f.terrain)).toMatchObject({
+        status: "risk",
+        reason: "single-existing-threat",
+        singleExistingThreatId: "b",
+      });
+
+      // Lethal on B that also drops unlocked protected C to critical (< 35 HP) -> collateral provoked-survival must STILL be rejected!
+      const baseRes = physical.resolvePhysicalShot(f.state, f.terrain, f.self, "MISSILE", { angle: 45, power: 50 }, { captureAfterState: true });
+      if (!baseRes.complete) throw new Error("Expected complete baseRes");
+      const afterC = physical.getForecastAfterState(baseRes)!.state.players.find((p) => p.id === "c")!;
+      afterC.tank.health = 10;
+      afterC.tank.shield = 0;
+      const lethalWithCollateralRisk: TransitionCandidate = {
+        primaryTargetId: "b",
+        weaponId: "NUKE",
+        command: { angle: 55, power: 70 },
+        certified: true,
+        result: {
+          forecast: physical.retainForecastAfterState<physical.PhysicalResolution>(baseRes, {
+            ...baseRes,
+            survivors: ["a", "c"],
+            damage: [{
+              shotId: physical.FORECAST_SHOT_ID, munitionId: 0, shooterId: "a", victimId: "c",
+              weaponId: "NUKE", source: "projectile", classification: "indirect",
+              healthDamageMilli: 90_000, shieldLostMilli: 40_000, shieldAbsorbedMilli: 0,
+            }],
+            destruction: [{ shotId: physical.FORECAST_SHOT_ID, shooterId: "a", victimId: "b", weaponId: "NUKE", cause: "health-zero" }],
+          }),
+        },
+      };
+      expect(baseDetector.analyze(lethalWithCollateralRisk, f.self, f.state, f.terrain)).toMatchObject({
+        status: "risk",
+        reason: "provoked-survival",
+      });
+
+      // End-to-end chooseExpertPlan with lock "b" under both SURVIE and OPTIMISER_PROFIT stays locked on "b"
+      vi.restoreAllMocks();
+      const evaluate: typeof evaluator.evaluateExpertShot = (_s, _t, shooter, weapon, targets, kill) => {
+        if (shooter.id !== "a") return invalid;
+        expect(targets.map((p) => p.id)).toEqual(["b"]);
+        if (kill) return invalid;
+        if (weapon === "MISSILE") {
+          return aimed("b", 50, {
+            destroyedIds: new Set(),
+            forecast: { ...resolution([{ id: "b", healthDamageMilli: 1000 }], ["a", "b", "c"]), profit: 50 },
+          });
+        }
+        if (weapon === "NUKE") {
+          const safeKill = aimed("b", -300, {
+            command: { angle: 58, power: 75 },
+            rawCommand: { angle: 58, power: 75 },
+            destroyedIds: new Set(["b"]),
+            forecast: { ...resolution([{ id: "b", healthDamageMilli: 100_000 }], ["a", "c"]), profit: -300 },
+          });
+          return { ...invalid, simulatedCandidates: [safeKill] };
+        }
+        return invalid;
+      };
+      vi.spyOn(LethalTransitionDetector.prototype, "analyze").mockImplementation((cand) =>
+        cand.weaponId === "MISSILE"
+          ? { status: "risk", reason: "single-existing-threat", singleExistingThreatId: "b", riskyVictimIds: ["b"], initial: null, after: null, reply: null }
+          : { status: "safe", reason: "target-destroyed", initial: null, after: null, reply: null },
+      );
+
+      let trace: ExpertDecisionTrace | undefined;
+      const plan = chooseExpertPlan(
+        f.self, f.state, f.terrain, createIdealExpertAim(), evaluate,
+        (t) => { trace = t; }, evaluator.createExpertForecastCache(), objective, "b",
+      );
+      expect(plan?.weaponId).toBe("NUKE");
+      expect(plan?.targetIds).toEqual(["b"]);
+      expect(trace?.lockedTargetId).toBe("b");
+      expect(trace?.lethalTransition?.reason).toBe("deficit-rescue-accepted");
+    },
+  );
 });
