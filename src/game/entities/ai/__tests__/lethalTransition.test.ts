@@ -128,7 +128,7 @@ describe("new lethal transition #352", () => {
     expect(directed.mock.calls[1].slice(2)).toEqual([expect.objectContaining({ id: "self" }), expect.objectContaining({ id: "target" })]);
   });
 
-  it.each(["existing", "unknown", "target-type", "target-dead", "self-dead", "uncertified"])("short circuits %s (default mode for SNIPER)", (branch) => {
+  it.each(["existing", "unknown", "target-type", "target-dead", "self-dead", "uncertified"])("short circuits %s in the default mode", (branch) => {
     const f = fixture(), a = candidate(f);
     const search = vi.fn().mockReturnValue(searched(branch === "existing" ? "found" : "unknown"));
     if (branch === "target-type") { f.target.isHuman = false; f.target.aiProfile = "v3-sniper"; }
@@ -142,7 +142,7 @@ describe("new lethal transition #352", () => {
     expect(forecast).toBeDefined();
   });
 
-  it("distinguishes default Sniper existing-threat from enforceSingleExistingThreat mode", () => {
+  it("distinguishes default existing-threat from enforceSingleExistingThreat mode", () => {
     const f = fixture(100);
     f.target.tank.health = 100;
     f.target.tank.shield = 26;
@@ -153,7 +153,7 @@ describe("new lethal transition #352", () => {
     });
     const searchSingle = vi.fn<typeof searchLethalThreat>().mockReturnValue(searched("found"));
 
-    // Par défaut (SNIPER) : reste safe/existing-threat
+    // Par défaut, reste safe/existing-threat.
     expect(new LethalTransitionDetector(searchSingle).analyze(proposal, f.self, f.state, f.terrain)).toMatchObject({
       status: "safe", reason: "existing-threat",
     });
@@ -596,7 +596,7 @@ describe("new lethal transition #352", () => {
       expect(search).toHaveBeenCalledTimes(1);
     });
 
-    it("preserves safe/existing-threat by default (SNIPER) when initial threat is found and protected target survives with >= 35 effective HP", () => {
+    it("preserves safe/existing-threat by default when initial threat is found and protected target survives with >= 35 effective HP", () => {
       const f = fixture(100);
       f.target.tank.health = 100;
       f.target.tank.shield = 26;
@@ -1312,7 +1312,7 @@ describe("new lethal transition #352", () => {
       }
     });
 
-    it("stops at the first provoked-survival victim by default (SNIPER) while collecting all risky victims for Pass 2a", () => {
+    it("stops at the first provoked-survival victim by default while collecting all risky victims for Pass 2a", () => {
       const f = fixture(100);
       const secondProtected = makePlayer({
         id: "second", isHuman: false, aiProfile: "v4-smart", inventory: {},
@@ -1350,16 +1350,16 @@ describe("new lethal transition #352", () => {
         result: { profit: 80, shooterDestroyed: false, forecast: c0Forecast },
       };
 
-      // 1) Default detector (SNIPER): stops immediately at first victim (`target`), never searches `second`
-      const sniperSearchedIds: string[] = [];
-      const sniperSearch = vi.fn<typeof searchLethalThreat>((_s, _t, _a, victim) => {
-        sniperSearchedIds.push(victim.id);
+      // 1) The default detector stops at the first victim.
+      const defaultSearchedIds: string[] = [];
+      const defaultSearch = vi.fn<typeof searchLethalThreat>((_s, _t, _a, victim) => {
+        defaultSearchedIds.push(victim.id);
         return searched("found");
       });
-      const sniperAnalysis = new LethalTransitionDetector(sniperSearch).analyze(c0, f.self, f.state, f.terrain);
-      expect(sniperAnalysis).toMatchObject({ status: "risk", reason: "provoked-survival" });
-      expect(sniperSearchedIds).toEqual([f.target.id]);
-      expect(sniperSearch).toHaveBeenCalledTimes(1);
+      const defaultAnalysis = new LethalTransitionDetector(defaultSearch).analyze(c0, f.self, f.state, f.terrain);
+      expect(defaultAnalysis).toMatchObject({ status: "risk", reason: "provoked-survival" });
+      expect(defaultSearchedIds).toEqual([f.target.id]);
+      expect(defaultSearch).toHaveBeenCalledTimes(1);
 
       // 2) EXPERT / Advisor with deficitCandidates: collects both risky victims so Pass 2a kills `second` ahead of Pass 2b non-lethal DRILLER
       const expertSearch = vi.fn<typeof searchLethalThreat>((state) =>

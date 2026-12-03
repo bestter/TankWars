@@ -475,9 +475,11 @@ describe("AI fallibility contracts", () => {
     });
     const enemy = makePlayer({
       id: "enemy",
+      isHuman: false,
+      aiProfile: "v1-random",
       tank: makeTank("enemy-tank", 400, 336),
     });
-    // Isolate first-attempt selection while keeping the solver and physics real.
+    // A SIMPLE opponent isolates physical ranking from the protected-opponent safety net.
     const offset = vi.spyOn(fallible, "calculateImpactOffsetMagnitude").mockReturnValue(0);
     vi.spyOn(fallible, "maybeGaffe").mockReturnValue(false);
     const gameState = makeGameState(
