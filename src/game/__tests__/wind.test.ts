@@ -279,6 +279,23 @@ describe('local round weather', () => {
     },
   );
 
+  it('rejects a numeric string as a previous gust before drawing', () => {
+    const rng = vi.fn(() => 0);
+
+    // @ts-expect-error The runtime guard also checks calls that bypass TypeScript.
+    expect(() => rollCycleWeather({ baseSpeed: 10, gustSpeed: '-20', referenceY: 400 }, rng)).toThrow(RangeError);
+    expect(rng).not.toHaveBeenCalled();
+  });
+
+  it.each(['quadratic-v1', 'apex-gust-v1', 'apex-gust-v2'] as const)(
+    'rejects historical model %s before drawing even if the gust fits v3', (model) => {
+      const rng = vi.fn(() => 0);
+
+      // @ts-expect-error Historical models must also be rejected at runtime.
+      expect(() => rollCycleWeather({ model, baseSpeed: 10, gustSpeed: 20, referenceY: 400 }, rng)).toThrow(RangeError);
+      expect(rng).not.toHaveBeenCalled();
+    });
+
   it.each([
     { model: 'apex-gust-v1', baseSpeed: 0, gustSpeed: 0, referenceY: 400 },
     { model: 'apex-gust-v1', baseSpeed: 0, gustSpeed: -75, referenceY: 400 },

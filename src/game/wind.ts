@@ -75,6 +75,8 @@ export interface LocalWeather {
   readonly referenceY: number;
 }
 
+type ApexGustV3Weather = LocalWeather & { readonly model: "apex-gust-v3" };
+
 export type BallisticWind = number | LocalWeather;
 
 function readLocalWeatherDraw(rng: () => number): number {
@@ -118,18 +120,21 @@ function gustSpeedBounds(
 }
 
 export function rollCycleWeather(
-  { baseSpeed, referenceY, gustSpeed: previousGustSpeed = 0 }:
-    Pick<LocalWeather, "baseSpeed" | "referenceY"> & { readonly gustSpeed?: number },
+  { model = "apex-gust-v3", baseSpeed, referenceY, gustSpeed: previousGustSpeed = 0 }:
+    Pick<ApexGustV3Weather, "baseSpeed" | "referenceY"> & Partial<Pick<ApexGustV3Weather, "model" | "gustSpeed">>,
   rng: () => number = secureRandom,
-): LocalWeather {
+): ApexGustV3Weather {
+  if (model !== "apex-gust-v3") {
+    throw new RangeError("Invalid model for cycle weather");
+  }
   if (!Number.isFinite(baseSpeed) || Math.abs(baseSpeed) > MAX_BASE_WIND_SPEED ||
       !Number.isFinite(referenceY) || referenceY < 0) {
     throw new RangeError("Invalid base wind speed or terrain reference for local weather");
   }
-  const weather = { model: "apex-gust-v3", baseSpeed, referenceY } as const;
-  if (!isValidGustSpeed(weather.model, baseSpeed, previousGustSpeed)) {
+  if (!Number.isFinite(previousGustSpeed) || !isValidGustSpeed(model, baseSpeed, previousGustSpeed)) {
     throw new RangeError("Invalid previous gust speed for local weather");
   }
+  const weather = { model, baseSpeed, referenceY } as const;
   if (readLocalWeatherDraw(rng) >= GUST_CHANCE) return { ...weather, gustSpeed: 0 };
   if (previousGustSpeed !== 0 && readLocalWeatherDraw(rng) < GUST_REPEAT_CHANCE) {
     return { ...weather, gustSpeed: previousGustSpeed };

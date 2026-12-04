@@ -192,7 +192,7 @@ Le test physique de la fixture reconstruite mesure MISSILE **149.5° / 57** → 
 Documentation #362 : Codex — GPT-6.
 
 
-## Bourrasque par cycle / Gusts per cycle (#473, #481, v0.17.7)
+## Bourrasque par cycle / Gusts per cycle (#473, #481, #482, v0.17.8)
 
 **FR.** L’endurance générée utilise `apex-gust-v3`. Le vent de base et le Y de référence du terrain initial sont tirés ou établis à la préparation de la manche. Le premier cycle reçoit sa bourrasque à cette même étape. La météo est renouvelée après un passage de chaque tank encore admissible, avant la prochaine visée. Une élimination retire le tank du cycle et un réancrage de Zeus laisse la météo courante en place jusqu’à la fin de son action. Les scénarios importés gardent leur météo imposée toute la manche. Le journal de début de manche conserve la météo initiale et les captures de tir conservent la météo active au moment du tir. La bannière temporaire d’annonce de bourrasque et son blocage d’1 s s’appliquent uniquement en partie locale interactive et sont désactivés en endurance.
 

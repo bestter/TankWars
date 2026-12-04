@@ -79,7 +79,10 @@ describe("transactional local preparation", () => {
   it("draws the new round's first gust without using the previous round's active gust", () => {
     const engine = prepareWeatherEngine();
     const rollLocalWeather = wind.rollLocalWeather;
-    const nextRoundDraw = vi.fn(() => 0.5).mockReturnValueOnce(0).mockReturnValueOnce(0);
+    const nextRoundDraw = vi.fn(() => 0.5)
+      .mockReturnValueOnce(0) // Calm base wind
+      .mockReturnValueOnce(0) // Gust present
+      .mockReturnValueOnce(0.499); // West for a fresh gust, or a repeat if the old gust leaks
     vi.spyOn(wind, "rollLocalWeather")
       .mockImplementationOnce(referenceY => ({ model: "apex-gust-v3", baseSpeed: 0, gustSpeed: -25, referenceY }))
       .mockImplementation(referenceY => rollLocalWeather(referenceY, nextRoundDraw));
@@ -87,7 +90,7 @@ describe("transactional local preparation", () => {
     engine.setPlayers(fourPlayers());
     expect(engine.getWeather()?.gustSpeed).toBe(-25);
     expect(engine.startNextRound(undefined, undefined, 2)).toBe(true);
-    expect(engine.getWeather()?.gustSpeed).toBe(15);
+    expect(engine.getWeather()?.gustSpeed).toBe(-15);
     expect(nextRoundDraw).toHaveBeenCalledTimes(9);
     engine.stop();
   });

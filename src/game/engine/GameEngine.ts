@@ -439,7 +439,8 @@ export class GameEngine {
     // The prepared map already holds the first cycle's weather.
     this.turnManager.startFirstTurn(generated && this.weather?.model === "apex-gust-v3" ? () => {
       if (this.roundCombatActive && this.weather?.model === "apex-gust-v3") {
-        this.setWindForce(0, rollCycleWeather(this.weather));
+        const { model, baseSpeed, referenceY, gustSpeed } = this.weather;
+        this.setWindForce(0, rollCycleWeather({ model, baseSpeed, referenceY, gustSpeed }));
       }
     } : undefined);
     this.turnManager.setupInputListeners();
