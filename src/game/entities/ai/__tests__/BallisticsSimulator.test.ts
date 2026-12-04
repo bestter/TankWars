@@ -455,7 +455,10 @@ describe("BallisticsSimulator", () => {
     // Three angles (35, 40, 45) across 10 power iterations = 3 cos/sin calls instead of 30.
     expect(cosSpy).toHaveBeenCalledTimes(3);
     expect(sinSpy).toHaveBeenCalledTimes(3);
+    cosSpy.mockRestore();
+    sinSpy.mockRestore();
 
+    const firstSnapshot = { ...first };
     const weather = { model: "apex-gust-v1" as const, baseSpeed: 30, gustSpeed: -40, referenceY: sy };
     const second = searchBallisticSolution({
       ...searchConfig(terrain),
@@ -475,11 +478,15 @@ describe("BallisticsSimulator", () => {
     });
 
     expect(second).not.toBe(first);
+    expect(first).toEqual(firstSnapshot);
     expect(first.angle).toBeGreaterThanOrEqual(35);
     expect(first.angle).toBeLessThanOrEqual(45);
     expect(second.complete).toBe(true);
     const checkGrenade = simulateSmartShot(550, sy, second.angle, second.power, weather, 260, terrain, "GRENADE");
     expect(checkGrenade.complete).toBe(true);
     expect(Math.abs(checkGrenade.landX - 180)).toBeLessThan(20);
+    const expectedErr =
+      Math.abs(checkGrenade.landX - 180) + Math.abs(checkGrenade.landY - (sy - 6)) * 0.35;
+    expect(second.err).toBeCloseTo(expectedErr, 10);
   });
 });

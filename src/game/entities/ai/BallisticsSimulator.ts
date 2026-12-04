@@ -9,14 +9,14 @@ import { GRENADE_MAX_BOUNCES, grenadeBounceParams } from "../../../types/terrain
 
 import type { BallisticWind } from "../../wind";
 import {
-  BALLISTICS_BASE_SPEED,
   BALLISTICS_DT,
   BALLISTICS_DRAG,
-  BARREL_LENGTH,
-  BARREL_START_Y_OFFSET,
+  createBarrelLaunchGeometry,
+  createEmptyBallisticMotion,
   launchFromBarrel,
   advanceProjectile,
   projectileOutOfBounds,
+  resetMotionFromBarrel,
   type BallisticMotion,
 } from "../../engine/projectileMotion";
 import { insideTankHitbox, TANK_HITBOX_WIDTH, TANK_HITBOX_HEIGHT } from "../../combatConstants";
@@ -69,12 +69,22 @@ function buildBulldozerTrajectory(
     minNearDistSq < Number.POSITIVE_INFINITY
       ? Math.hypot(bestNearDx, bestNearDy)
       : Number.POSITIVE_INFINITY;
+  if (targetId !== undefined) {
+    return {
+      x: motion.x,
+      y: motion.y,
+      vx: motion.vx,
+      terminal,
+      targetId,
+      steps,
+      nearDistance,
+    };
+  }
   return {
     x: motion.x,
     y: motion.y,
     vx: motion.vx,
     terminal,
-    ...(targetId !== undefined ? { targetId } : {}),
     steps,
     nearDistance,
   };
@@ -146,7 +156,7 @@ export function* searchDirectBulldozerSolutions(config: DirectBulldozerConfig): 
       angle: Math.max(6, Math.min(174, angle)), power: Math.max(25, Math.min(95, power)),
     });
     // Pack finalized (angle in [0, 180] rounded to 0.1°, integer power in [1, 99]) without string allocation.
-    const key = Math.round(command.angle * 10) * 100 + command.power;
+    const key = Math.round(command.angle * 10) * 128 + command.power;
     if (seen.has(key)) return null;
     seen.add(key);
     return { command, trajectory: simulateDirectBulldozerTrajectory(config, command) };
@@ -230,32 +240,6 @@ interface BallisticSearchScratch {
   readonly best: BallisticSearchResult;
 }
 
-function setBallisticMotion(
-  motion: BallisticMotion,
-  startX: number,
-  startY: number,
-  cos: number,
-  sin: number,
-  power: number,
-  numericWind: boolean,
-  unitVx: number,
-  unitVy: number,
-): void {
-  motion.x = startX;
-  motion.y = startY;
-  motion.gustAscent = undefined;
-  motion.gustElapsed = undefined;
-  if (numericWind) {
-    // Preserve (cos * BASE_SPEED) * power order from launchFromBarrel(..., 1).
-    motion.vx = unitVx * power;
-    motion.vy = unitVy * power;
-    return;
-  }
-  const speed = power * BALLISTICS_BASE_SPEED;
-  motion.vx = cos * speed;
-  motion.vy = -sin * speed;
-}
-
 function initShotMotion(
   motion: BallisticMotion,
   sx: number,
@@ -264,23 +248,8 @@ function initShotMotion(
   power: number,
   wind: BallisticWind,
 ): void {
-  const radians = (angleDeg * Math.PI) / 180;
-  const cos = Math.cos(radians);
-  const sin = Math.sin(radians);
-  const startX = sx + cos * BARREL_LENGTH;
-  const startY = sy - BARREL_START_Y_OFFSET - sin * BARREL_LENGTH;
-  const numericWind = typeof wind === "number";
-  setBallisticMotion(
-    motion,
-    startX,
-    startY,
-    cos,
-    sin,
-    power,
-    numericWind,
-    numericWind ? cos * BALLISTICS_BASE_SPEED : 0,
-    numericWind ? -sin * BALLISTICS_BASE_SPEED : 0,
-  );
+  const geometry = createBarrelLaunchGeometry(sx, sy, angleDeg);
+  resetMotionFromBarrel(motion, geometry, power, typeof wind === "number");
 }
 
 function stepBallisticMotion(motion: BallisticMotion, gravity: number, wind: BallisticWind): void {
@@ -329,8 +298,8 @@ function runBallisticTrajectory(
         const surfaceY = terrain.getHeightAt(motion.x);
         motion.y = surfaceY - 1.2;
         bounceCount++;
-        const bounce = terrain.getMaterialAt(motion.x);
-        const bounceParams = grenadeBounceParams(bounce, NEUTRAL_BOUNCE_RNG);
+        const material = terrain.getMaterialAt(motion.x);
+        const bounceParams = grenadeBounceParams(material, NEUTRAL_BOUNCE_RNG);
 
         const speed = Math.hypot(motion.vx, motion.vy);
         const shouldExplode =
@@ -381,7 +350,7 @@ export function simulateShot(
   terrain: TerrainManager,
   maxSteps: number = BALLISTICS_MAX_STEPS,
 ): ShotResult {
-  const motion: BallisticMotion = { x: 0, y: 0, vx: 0, vy: 0 };
+  const motion = createEmptyBallisticMotion();
   initShotMotion(motion, sx, sy, angleDeg, power, wind);
   const out: ShotResult = { landX: 0, landY: 0, hitTerrainEarly: false, complete: false, steps: 0 };
   runBallisticTrajectory(motion, wind, gravity, terrain, maxSteps, false, out);
@@ -400,7 +369,7 @@ export function simulateSmartShot(
   weaponId: WeaponId,
   maxSteps: number = BALLISTICS_MAX_STEPS,
 ): ShotResult {
-  const motion: BallisticMotion = { x: 0, y: 0, vx: 0, vy: 0 };
+  const motion = createEmptyBallisticMotion();
   initShotMotion(motion, sx, sy, angleDeg, power, wind);
   const out: ShotResult = { landX: 0, landY: 0, hitTerrainEarly: false, complete: false, steps: 0 };
   runBallisticTrajectory(motion, wind, gravity, terrain, maxSteps, weaponId === "GRENADE", out);
@@ -449,19 +418,13 @@ function evaluateAnglePower(
   if (iterations > 0) {
     const budget = config.maxSteps ?? BALLISTICS_MAX_STEPS;
     // Angle, barrel tip, and unit velocity are constant across all power bisection steps.
-    const radians = (angle * Math.PI) / 180;
-    const cos = Math.cos(radians);
-    const sin = Math.sin(radians);
-    const startX = config.sx + cos * BARREL_LENGTH;
-    const startY = config.sy - BARREL_START_Y_OFFSET - sin * BARREL_LENGTH;
+    const geometry = createBarrelLaunchGeometry(config.sx, config.sy, angle);
     const numericWind = typeof config.wind === "number";
-    const unitVx = numericWind ? cos * BALLISTICS_BASE_SPEED : 0;
-    const unitVy = numericWind ? -sin * BALLISTICS_BASE_SPEED : 0;
     const { motion, shot } = scratch;
 
     for (let iter = 0; iter < iterations; iter++) {
       const p = (lo + hi) / 2;
-      setBallisticMotion(motion, startX, startY, cos, sin, p, numericWind, unitVx, unitVy);
+      resetMotionFromBarrel(motion, geometry, p, numericWind);
 
       runBallisticTrajectory(motion, config.wind, config.gravity, config.terrain, budget, isGrenade, shot);
 
@@ -516,7 +479,7 @@ export function searchBallisticSolution(
   config: BallisticSearchConfig,
 ): BallisticSearchResult {
   const scratch: BallisticSearchScratch = {
-    motion: { x: 0, y: 0, vx: 0, vy: 0, gustAscent: undefined, gustElapsed: undefined },
+    motion: createEmptyBallisticMotion(),
     shot: { landX: 0, landY: 0, hitTerrainEarly: false, complete: false, steps: 0 },
     best: {
       angle: config.projectFallbackToCone
