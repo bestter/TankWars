@@ -435,7 +435,7 @@ describe("BallisticsSimulator", () => {
     expect(result.landY).toBeLessThan(terrain.height + 120);
   });
 
-  it("reuses scratch state safely across consecutive searches and hoists angle trig across power iterations", () => {
+  it("isolates consecutive searches while reusing scratch state and hoisting angle trig within a search", () => {
     const terrain = flatTerrain(800, 480, 0.72);
     const sy = 480 * 0.72 - 15;
     const cosSpy = vi.spyOn(Math, "cos");

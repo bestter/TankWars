@@ -11,13 +11,16 @@ import type { BallisticWind } from "../../wind";
 import {
   BALLISTICS_DT,
   BALLISTICS_DRAG,
-  createBarrelLaunchGeometry,
   createEmptyBallisticMotion,
+  createEmptyBarrelLaunchGeometry,
+  fillBarrelLaunchGeometry,
   launchFromBarrel,
   advanceProjectile,
   projectileOutOfBounds,
+  resetMotionFromAngle,
   resetMotionFromBarrel,
   type BallisticMotion,
+  type BarrelLaunchGeometry,
 } from "../../engine/projectileMotion";
 import { insideTankHitbox, TANK_HITBOX_WIDTH, TANK_HITBOX_HEIGHT } from "../../combatConstants";
 import type { Player } from "../../../types/player";
@@ -235,21 +238,10 @@ export interface BallisticSearchResult {
 }
 
 interface BallisticSearchScratch {
+  readonly geometry: BarrelLaunchGeometry;
   readonly motion: BallisticMotion;
   readonly shot: ShotResult;
   readonly best: BallisticSearchResult;
-}
-
-function initShotMotion(
-  motion: BallisticMotion,
-  sx: number,
-  sy: number,
-  angleDeg: number,
-  power: number,
-  wind: BallisticWind,
-): void {
-  const geometry = createBarrelLaunchGeometry(sx, sy, angleDeg);
-  resetMotionFromBarrel(motion, geometry, power, typeof wind === "number");
 }
 
 function stepBallisticMotion(motion: BallisticMotion, gravity: number, wind: BallisticWind): void {
@@ -351,7 +343,7 @@ export function simulateShot(
   maxSteps: number = BALLISTICS_MAX_STEPS,
 ): ShotResult {
   const motion = createEmptyBallisticMotion();
-  initShotMotion(motion, sx, sy, angleDeg, power, wind);
+  resetMotionFromAngle(motion, sx, sy, angleDeg, power, typeof wind === "number");
   const out: ShotResult = { landX: 0, landY: 0, hitTerrainEarly: false, complete: false, steps: 0 };
   runBallisticTrajectory(motion, wind, gravity, terrain, maxSteps, false, out);
   return out;
@@ -370,7 +362,7 @@ export function simulateSmartShot(
   maxSteps: number = BALLISTICS_MAX_STEPS,
 ): ShotResult {
   const motion = createEmptyBallisticMotion();
-  initShotMotion(motion, sx, sy, angleDeg, power, wind);
+  resetMotionFromAngle(motion, sx, sy, angleDeg, power, typeof wind === "number");
   const out: ShotResult = { landX: 0, landY: 0, hitTerrainEarly: false, complete: false, steps: 0 };
   runBallisticTrajectory(motion, wind, gravity, terrain, maxSteps, weaponId === "GRENADE", out);
   return out;
@@ -418,9 +410,9 @@ function evaluateAnglePower(
   if (iterations > 0) {
     const budget = config.maxSteps ?? BALLISTICS_MAX_STEPS;
     // Angle, barrel tip, and unit velocity are constant across all power bisection steps.
-    const geometry = createBarrelLaunchGeometry(config.sx, config.sy, angle);
+    const { geometry, motion, shot } = scratch;
+    fillBarrelLaunchGeometry(geometry, config.sx, config.sy, angle);
     const numericWind = typeof config.wind === "number";
-    const { motion, shot } = scratch;
 
     for (let iter = 0; iter < iterations; iter++) {
       const p = (lo + hi) / 2;
@@ -479,6 +471,7 @@ export function searchBallisticSolution(
   config: BallisticSearchConfig,
 ): BallisticSearchResult {
   const scratch: BallisticSearchScratch = {
+    geometry: createEmptyBarrelLaunchGeometry(),
     motion: createEmptyBallisticMotion(),
     shot: { landX: 0, landY: 0, hitTerrainEarly: false, complete: false, steps: 0 },
     best: {

@@ -21,39 +21,42 @@ export interface BallisticMotion {
 }
 
 export interface BarrelLaunchGeometry {
-  readonly startX: number;
-  readonly startY: number;
-  readonly cos: number;
-  readonly sin: number;
-  readonly unitVx: number;
-  readonly unitVy: number;
+  startX: number;
+  startY: number;
+  cos: number;
+  sin: number;
+  unitVx: number;
+  unitVy: number;
 }
 
 export function createEmptyBallisticMotion(): BallisticMotion {
   return { x: 0, y: 0, vx: 0, vy: 0, gustAscent: undefined, gustElapsed: undefined };
 }
 
-export function createBarrelLaunchGeometry(
+export function createEmptyBarrelLaunchGeometry(): BarrelLaunchGeometry {
+  return { startX: 0, startY: 0, cos: 0, sin: 0, unitVx: 0, unitVy: 0 };
+}
+
+export function fillBarrelLaunchGeometry(
+  out: BarrelLaunchGeometry,
   sx: number,
   sy: number,
   angleDeg: number,
-): BarrelLaunchGeometry {
+): void {
   const radians = (angleDeg * Math.PI) / 180;
   const cos = Math.cos(radians);
   const sin = Math.sin(radians);
-  return {
-    startX: sx + cos * BARREL_LENGTH,
-    startY: sy - BARREL_START_Y_OFFSET - sin * BARREL_LENGTH,
-    cos,
-    sin,
-    unitVx: cos * BALLISTICS_BASE_SPEED,
-    unitVy: -sin * BALLISTICS_BASE_SPEED,
-  };
+  out.startX = sx + cos * BARREL_LENGTH;
+  out.startY = sy - BARREL_START_Y_OFFSET - sin * BARREL_LENGTH;
+  out.cos = cos;
+  out.sin = sin;
+  out.unitVx = cos * BALLISTICS_BASE_SPEED;
+  out.unitVy = -sin * BALLISTICS_BASE_SPEED;
 }
 
 export function resetMotionFromBarrel(
   motion: BallisticMotion,
-  geometry: BarrelLaunchGeometry,
+  geometry: Readonly<BarrelLaunchGeometry>,
   power: number,
   preserveUnitOrder: boolean,
 ): void {
@@ -71,14 +74,41 @@ export function resetMotionFromBarrel(
   motion.vy = -geometry.sin * speed;
 }
 
+export function resetMotionFromAngle(
+  motion: BallisticMotion,
+  sx: number,
+  sy: number,
+  angleDeg: number,
+  power: number,
+  preserveUnitOrder: boolean,
+): void {
+  const radians = (angleDeg * Math.PI) / 180;
+  const cos = Math.cos(radians);
+  const sin = Math.sin(radians);
+  motion.x = sx + cos * BARREL_LENGTH;
+  motion.y = sy - BARREL_START_Y_OFFSET - sin * BARREL_LENGTH;
+  motion.gustAscent = undefined;
+  motion.gustElapsed = undefined;
+  if (preserveUnitOrder) {
+    motion.vx = (cos * BALLISTICS_BASE_SPEED) * power;
+    motion.vy = (-sin * BALLISTICS_BASE_SPEED) * power;
+    return;
+  }
+  const speed = power * BALLISTICS_BASE_SPEED;
+  motion.vx = cos * speed;
+  motion.vy = -sin * speed;
+}
+
 export function launchFromBarrel(sx: number, sy: number, angle: number, power = 1): BallisticMotion {
-  const radians = angle * Math.PI / 180;
+  const radians = (angle * Math.PI) / 180;
+  const cos = Math.cos(radians);
+  const sin = Math.sin(radians);
   const speed = power * BALLISTICS_BASE_SPEED;
   return {
-    x: sx + Math.cos(radians) * BARREL_LENGTH,
-    y: sy - BARREL_START_Y_OFFSET - Math.sin(radians) * BARREL_LENGTH,
-    vx: Math.cos(radians) * speed,
-    vy: -Math.sin(radians) * speed,
+    x: sx + cos * BARREL_LENGTH,
+    y: sy - BARREL_START_Y_OFFSET - sin * BARREL_LENGTH,
+    vx: cos * speed,
+    vy: -sin * speed,
   };
 }
 
