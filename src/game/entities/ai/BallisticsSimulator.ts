@@ -8,7 +8,17 @@ import type { WeaponId } from "../../../types/weapon";
 import { GRENADE_MAX_BOUNCES, grenadeBounceParams } from "../../../types/terrain";
 
 import type { BallisticWind } from "../../wind";
-import { BALLISTICS_DT, BALLISTICS_DRAG, launchFromBarrel, advanceProjectile, projectileOutOfBounds, type BallisticMotion } from "../../engine/projectileMotion";
+import {
+  BALLISTICS_BASE_SPEED,
+  BALLISTICS_DT,
+  BALLISTICS_DRAG,
+  BARREL_LENGTH,
+  BARREL_START_Y_OFFSET,
+  launchFromBarrel,
+  advanceProjectile,
+  projectileOutOfBounds,
+  type BallisticMotion,
+} from "../../engine/projectileMotion";
 import { insideTankHitbox, TANK_HITBOX_WIDTH, TANK_HITBOX_HEIGHT } from "../../combatConstants";
 import type { Player } from "../../../types/player";
 import { finalizeAdvancedAim, type AimCommand } from "./aimCorruption";
@@ -44,34 +54,82 @@ export interface DirectBulldozerTrajectory {
   readonly nearDistance: number;
 }
 
+const NEUTRAL_BOUNCE_RNG = (): number => 0.5;
+
+function buildBulldozerTrajectory(
+  motion: Readonly<BallisticMotion>,
+  terminal: DirectBulldozerTrajectory["terminal"],
+  steps: number,
+  minNearDistSq: number,
+  bestNearDx: number,
+  bestNearDy: number,
+  targetId?: string,
+): DirectBulldozerTrajectory {
+  const nearDistance =
+    minNearDistSq < Number.POSITIVE_INFINITY
+      ? Math.hypot(bestNearDx, bestNearDy)
+      : Number.POSITIVE_INFINITY;
+  return {
+    x: motion.x,
+    y: motion.y,
+    vx: motion.vx,
+    terminal,
+    ...(targetId !== undefined ? { targetId } : {}),
+    steps,
+    nearDistance,
+  };
+}
+
 /** Pure first-event trace, with the same owner guard and roster order as combat. */
 export function simulateDirectBulldozerTrajectory(
   config: DirectBulldozerConfig, command: Readonly<AimCommand>,
 ): DirectBulldozerTrajectory {
   const { shooter, target, players, terrain, wind, gravity } = config;
-  const motion = launchFromBarrel(shooter.tank.position.x, shooter.tank.position.y, command.angle, command.power);
+  const shooterPos = shooter.tank.position;
+  const shooterId = shooter.id;
+  const targetPos = target.tank.position;
+  const playerCount = players.length;
+  const motion = launchFromBarrel(shooterPos.x, shooterPos.y, command.angle, command.power);
   let hasLeftOwnerHitbox = false;
-  let nearDistance = Number.POSITIVE_INFINITY;
+  let minNearDistSq = Number.POSITIVE_INFINITY;
+  let bestNearDx = 0;
+  let bestNearDy = 0;
   for (let step = 1; step <= BALLISTICS_MAX_STEPS; step++) {
     advanceProjectile(motion, BALLISTICS_DT, gravity, wind);
     if (projectileOutOfBounds(motion, terrain.width, terrain.height)) {
-      return { ...motion, terminal: "out-of-bounds", steps: step, nearDistance };
+      return buildBulldozerTrajectory(motion, "out-of-bounds", step, minNearDistSq, bestNearDx, bestNearDy);
     }
-    const position = target.tank.position;
-    nearDistance = Math.min(nearDistance, Math.hypot(
-      Math.max(0, Math.abs(motion.x - position.x) - TANK_HITBOX_WIDTH / 2),
-      Math.max(0, position.y - TANK_HITBOX_HEIGHT - motion.y, motion.y - position.y),
-    ));
-    if (!insideTankHitbox(motion.x, motion.y, shooter.tank.position)) hasLeftOwnerHitbox = true;
-    const hit = players.find((player) => !player.tank.isDead &&
-      (player.id !== shooter.id || hasLeftOwnerHitbox) &&
-      insideTankHitbox(motion.x, motion.y, player.tank.position));
-    if (hit) return { ...motion, terminal: "tank", targetId: hit.id, steps: step, nearDistance };
+    const dx = Math.max(0, Math.abs(motion.x - targetPos.x) - TANK_HITBOX_WIDTH / 2);
+    const dy = Math.max(0, targetPos.y - TANK_HITBOX_HEIGHT - motion.y, motion.y - targetPos.y);
+    const distSq = dx * dx + dy * dy;
+    if (distSq < minNearDistSq) {
+      minNearDistSq = distSq;
+      bestNearDx = dx;
+      bestNearDy = dy;
+    }
+    if (!hasLeftOwnerHitbox && !insideTankHitbox(motion.x, motion.y, shooterPos)) {
+      hasLeftOwnerHitbox = true;
+    }
+    let hitId: string | undefined;
+    for (let i = 0; i < playerCount; i++) {
+      const player = players[i];
+      if (
+        !player.tank.isDead &&
+        (player.id !== shooterId || hasLeftOwnerHitbox) &&
+        insideTankHitbox(motion.x, motion.y, player.tank.position)
+      ) {
+        hitId = player.id;
+        break;
+      }
+    }
+    if (hitId !== undefined) {
+      return buildBulldozerTrajectory(motion, "tank", step, minNearDistSq, bestNearDx, bestNearDy, hitId);
+    }
     if (terrain.checkCollision(motion.x, motion.y)) {
-      return { ...motion, terminal: "terrain", steps: step, nearDistance };
+      return buildBulldozerTrajectory(motion, "terrain", step, minNearDistSq, bestNearDx, bestNearDy);
     }
   }
-  return { ...motion, terminal: "incomplete", steps: BALLISTICS_MAX_STEPS, nearDistance };
+  return buildBulldozerTrajectory(motion, "incomplete", BALLISTICS_MAX_STEPS, minNearDistSq, bestNearDx, bestNearDy);
 }
 
 /** Coarse candidates first, then near-AABB seeds in their original traversal order. */
@@ -81,13 +139,14 @@ export function* searchDirectBulldozerSolutions(config: DirectBulldozerConfig): 
   const right = config.target.tank.position.x > config.shooter.tank.position.x;
   const minimum = right ? 15 : 95;
   const maximum = right ? 85 : 165;
-  const seen = new Set<string>();
+  const seen = new Set<number>();
   const seeds: AimCommand[] = [];
   function trial(angle: number, power: number) {
     const command = finalizeAdvancedAim({
       angle: Math.max(6, Math.min(174, angle)), power: Math.max(25, Math.min(95, power)),
     });
-    const key = `${command.angle}:${command.power}`;
+    // Pack finalized (angle in [0, 180] rounded to 0.1°, integer power in [1, 99]) without string allocation.
+    const key = Math.round(command.angle * 10) * 100 + command.power;
     if (seen.has(key)) return null;
     seen.add(key);
     return { command, trajectory: simulateDirectBulldozerTrajectory(config, command) };
@@ -165,16 +224,63 @@ export interface BallisticSearchResult {
   complete: boolean;
 }
 
-function createShotMotion(
+interface BallisticSearchScratch {
+  readonly motion: BallisticMotion;
+  readonly shot: ShotResult;
+  readonly best: BallisticSearchResult;
+}
+
+function setBallisticMotion(
+  motion: BallisticMotion,
+  startX: number,
+  startY: number,
+  cos: number,
+  sin: number,
+  power: number,
+  numericWind: boolean,
+  unitVx: number,
+  unitVy: number,
+): void {
+  motion.x = startX;
+  motion.y = startY;
+  motion.gustAscent = undefined;
+  motion.gustElapsed = undefined;
+  if (numericWind) {
+    // Preserve (cos * BASE_SPEED) * power order from launchFromBarrel(..., 1).
+    motion.vx = unitVx * power;
+    motion.vy = unitVy * power;
+    return;
+  }
+  const speed = power * BALLISTICS_BASE_SPEED;
+  motion.vx = cos * speed;
+  motion.vy = -sin * speed;
+}
+
+function initShotMotion(
+  motion: BallisticMotion,
   sx: number,
   sy: number,
   angleDeg: number,
   power: number,
   wind: BallisticWind,
-): BallisticMotion {
-  if (typeof wind !== "number") return launchFromBarrel(sx, sy, angleDeg, power);
-  const launch = launchFromBarrel(sx, sy, angleDeg, 1);
-  return { x: launch.x, y: launch.y, vx: launch.vx * power, vy: launch.vy * power };
+): void {
+  const radians = (angleDeg * Math.PI) / 180;
+  const cos = Math.cos(radians);
+  const sin = Math.sin(radians);
+  const startX = sx + cos * BARREL_LENGTH;
+  const startY = sy - BARREL_START_Y_OFFSET - sin * BARREL_LENGTH;
+  const numericWind = typeof wind === "number";
+  setBallisticMotion(
+    motion,
+    startX,
+    startY,
+    cos,
+    sin,
+    power,
+    numericWind,
+    numericWind ? cos * BALLISTICS_BASE_SPEED : 0,
+    numericWind ? -sin * BALLISTICS_BASE_SPEED : 0,
+  );
 }
 
 function stepBallisticMotion(motion: BallisticMotion, gravity: number, wind: BallisticWind): void {
@@ -194,60 +300,19 @@ function stepBallisticMotion(motion: BallisticMotion, gravity: number, wind: Bal
   advanceProjectile(motion, BALLISTICS_DT, gravity, wind);
 }
 
-/** Standard projectile trajectory (missile, driller, bullet, etc.). */
-export function simulateShot(
-  sx: number,
-  sy: number,
-  angleDeg: number,
-  power: number,
+/**
+ * Integrates one trajectory in place into `out` so inner ballistic searches
+ * avoid per-iteration motion and result allocations.
+ */
+function runBallisticTrajectory(
+  motion: BallisticMotion,
   wind: BallisticWind,
   gravity: number,
   terrain: TerrainManager,
-  maxSteps: number = BALLISTICS_MAX_STEPS,
-): ShotResult {
-  const motion = createShotMotion(sx, sy, angleDeg, power, wind);
-  let landX = motion.x;
-  let landY = motion.y;
-  let hitEarly = false;
-  let complete = false;
-  let steps = 0;
-
-  for (let step = 0; step < maxSteps; step++) {
-    steps = step + 1;
-    stepBallisticMotion(motion, gravity, wind);
-
-    if (terrain.checkCollision(motion.x, motion.y)) {
-      landX = motion.x;
-      landY = motion.y;
-      hitEarly = true;
-      complete = true;
-      break;
-    }
-    if (motion.x < -80 || motion.x > terrain.width + 80 || motion.y > terrain.height + 120) {
-      complete = true;
-      break;
-    }
-
-    landX = motion.x;
-    landY = motion.y;
-  }
-
-  return { landX, landY, hitTerrainEarly: hitEarly, complete, steps };
-}
-
-/** Grenade bounce + cluster-aware trajectory for Expert AI weapon selection. */
-export function simulateSmartShot(
-  sx: number,
-  sy: number,
-  angleDeg: number,
-  power: number,
-  wind: BallisticWind,
-  gravity: number,
-  terrain: TerrainManager,
-  weaponId: WeaponId,
-  maxSteps: number = BALLISTICS_MAX_STEPS,
-): ShotResult {
-  const motion = createShotMotion(sx, sy, angleDeg, power, wind);
+  maxSteps: number,
+  isGrenade: boolean,
+  out: ShotResult,
+): void {
   let landX = motion.x;
   let landY = motion.y;
   let hitEarly = false;
@@ -255,26 +320,21 @@ export function simulateSmartShot(
   let bounceCount = 0;
   let steps = 0;
 
-  const isGrenade = weaponId === "GRENADE";
-
   for (let step = 0; step < maxSteps; step++) {
     steps = step + 1;
-    const prevVy = motion.vy;
     stepBallisticMotion(motion, gravity, wind);
-
-    // Cluster apex split is a no-op in search (central submunition continues)
-    void (weaponId === "CLUSTER" && prevVy < 0 && motion.vy >= 0);
 
     if (terrain.checkCollision(motion.x, motion.y)) {
       if (isGrenade) {
         const surfaceY = terrain.getHeightAt(motion.x);
         motion.y = surfaceY - 1.2;
         bounceCount++;
-        const bounce = grenadeBounceParams(terrain.getMaterialAt(motion.x), () => 0.5);
+        const bounce = terrain.getMaterialAt(motion.x);
+        const bounceParams = grenadeBounceParams(bounce, NEUTRAL_BOUNCE_RNG);
 
         const speed = Math.hypot(motion.vx, motion.vy);
         const shouldExplode =
-          bounce.explodeOnContact ||
+          bounceParams.explodeOnContact ||
           bounceCount >= GRENADE_MAX_BOUNCES ||
           speed < 3.2 ||
           Math.abs(motion.vy) < 2.0;
@@ -284,8 +344,8 @@ export function simulateSmartShot(
           complete = true;
           break;
         }
-        motion.vy = -motion.vy * bounce.restitution;
-        motion.vx *= bounce.friction;
+        motion.vy = -motion.vy * bounceParams.restitution;
+        motion.vx *= bounceParams.friction;
       } else {
         landX = motion.x;
         landY = motion.y;
@@ -303,7 +363,48 @@ export function simulateSmartShot(
     landY = motion.y;
   }
 
-  return { landX, landY, hitTerrainEarly: hitEarly, complete, steps };
+  out.landX = landX;
+  out.landY = landY;
+  out.hitTerrainEarly = hitEarly;
+  out.complete = complete;
+  out.steps = steps;
+}
+
+/** Standard projectile trajectory (missile, driller, bullet, etc.). */
+export function simulateShot(
+  sx: number,
+  sy: number,
+  angleDeg: number,
+  power: number,
+  wind: BallisticWind,
+  gravity: number,
+  terrain: TerrainManager,
+  maxSteps: number = BALLISTICS_MAX_STEPS,
+): ShotResult {
+  const motion: BallisticMotion = { x: 0, y: 0, vx: 0, vy: 0 };
+  initShotMotion(motion, sx, sy, angleDeg, power, wind);
+  const out: ShotResult = { landX: 0, landY: 0, hitTerrainEarly: false, complete: false, steps: 0 };
+  runBallisticTrajectory(motion, wind, gravity, terrain, maxSteps, false, out);
+  return out;
+}
+
+/** Grenade bounce + cluster-aware trajectory for Expert AI weapon selection. */
+export function simulateSmartShot(
+  sx: number,
+  sy: number,
+  angleDeg: number,
+  power: number,
+  wind: BallisticWind,
+  gravity: number,
+  terrain: TerrainManager,
+  weaponId: WeaponId,
+  maxSteps: number = BALLISTICS_MAX_STEPS,
+): ShotResult {
+  const motion: BallisticMotion = { x: 0, y: 0, vx: 0, vy: 0 };
+  initShotMotion(motion, sx, sy, angleDeg, power, wind);
+  const out: ShotResult = { landX: 0, landY: 0, hitTerrainEarly: false, complete: false, steps: 0 };
+  runBallisticTrajectory(motion, wind, gravity, terrain, maxSteps, weaponId === "GRENADE", out);
+  return out;
 }
 
 function computeShotError(res: ShotResult, config: BallisticSearchConfig): number {
@@ -335,59 +436,60 @@ function computeShotError(res: ShotResult, config: BallisticSearchConfig): numbe
 function evaluateAnglePower(
   angle: number,
   config: BallisticSearchConfig,
-): { power: number; err: number; complete: boolean } {
+  isGrenade: boolean,
+  scratch: BallisticSearchScratch,
+): void {
+  const iterations = config.powerIterations;
   let lo = config.powerLo;
   let hi = config.powerHi;
   let bestPower = (lo + hi) / 2;
   let bestErr = 999999;
   let bestComplete = false;
-  const budget = config.maxSteps ?? BALLISTICS_MAX_STEPS;
 
-  for (let iter = 0; iter < config.powerIterations; iter++) {
-    const p = (lo + hi) / 2;
-    const res =
-      config.weaponId &&
-      (config.weaponId === "GRENADE" || config.weaponId === "CLUSTER")
-        ? simulateSmartShot(
-            config.sx,
-            config.sy,
-            angle,
-            p,
-            config.wind,
-            config.gravity,
-            config.terrain,
-            config.weaponId,
-            budget,
-          )
-        : simulateShot(
-            config.sx,
-            config.sy,
-            angle,
-            p,
-            config.wind,
-            config.gravity,
-            config.terrain,
-            budget,
-          );
+  if (iterations > 0) {
+    const budget = config.maxSteps ?? BALLISTICS_MAX_STEPS;
+    // Angle, barrel tip, and unit velocity are constant across all power bisection steps.
+    const radians = (angle * Math.PI) / 180;
+    const cos = Math.cos(radians);
+    const sin = Math.sin(radians);
+    const startX = config.sx + cos * BARREL_LENGTH;
+    const startY = config.sy - BARREL_START_Y_OFFSET - sin * BARREL_LENGTH;
+    const numericWind = typeof config.wind === "number";
+    const unitVx = numericWind ? cos * BALLISTICS_BASE_SPEED : 0;
+    const unitVy = numericWind ? -sin * BALLISTICS_BASE_SPEED : 0;
+    const { motion, shot } = scratch;
 
-    const err = computeShotError(res, config);
-    // A truncated endpoint must not displace a resolved trajectory.
-    if ((res.complete && !bestComplete) || (res.complete === bestComplete && err < bestErr)) {
-      bestErr = err;
-      bestPower = p;
-      bestComplete = res.complete;
-    }
+    for (let iter = 0; iter < iterations; iter++) {
+      const p = (lo + hi) / 2;
+      setBallisticMotion(motion, startX, startY, cos, sin, p, numericWind, unitVx, unitVy);
 
-    if (res.landX < config.tx) {
-      if (config.isRight) lo = p;
-      else hi = p;
-    } else {
-      if (config.isRight) hi = p;
-      else lo = p;
+      runBallisticTrajectory(motion, config.wind, config.gravity, config.terrain, budget, isGrenade, shot);
+
+      const err = computeShotError(shot, config);
+      // A truncated endpoint must not displace a resolved trajectory.
+      if ((shot.complete && !bestComplete) || (shot.complete === bestComplete && err < bestErr)) {
+        bestErr = err;
+        bestPower = p;
+        bestComplete = shot.complete;
+      }
+
+      if (shot.landX < config.tx) {
+        if (config.isRight) lo = p;
+        else hi = p;
+      } else {
+        if (config.isRight) hi = p;
+        else lo = p;
+      }
     }
   }
 
-  return { power: bestPower, err: bestErr, complete: bestComplete };
+  const { best } = scratch;
+  if ((bestComplete && !best.complete) || (bestComplete === best.complete && bestErr < best.err)) {
+    best.angle = angle;
+    best.power = bestPower;
+    best.err = bestErr;
+    best.complete = bestComplete;
+  }
 }
 
 function sweepAngles(
@@ -395,21 +497,16 @@ function sweepAngles(
   step: number,
   from: number,
   to: number,
-  seed: BallisticSearchResult,
-): BallisticSearchResult {
-  let best = seed;
-
+  isGrenade: boolean,
+  scratch: BallisticSearchScratch,
+): void {
+  const { best } = scratch;
   for (let a = from; a <= to; a += step) {
-    const { power, err, complete } = evaluateAnglePower(a, config);
-    if ((complete && !best.complete) || (complete === best.complete && err < best.err)) {
-      best = { angle: a, power, err, complete };
-    }
+    evaluateAnglePower(a, config, isGrenade, scratch);
     if (best.complete && config.earlyExitError != null && best.err <= config.earlyExitError) {
       break;
     }
   }
-
-  return best;
 }
 
 /**
@@ -418,22 +515,27 @@ function sweepAngles(
 export function searchBallisticSolution(
   config: BallisticSearchConfig,
 ): BallisticSearchResult {
-  const fallback = {
-    angle: config.projectFallbackToCone
-      ? Math.max(config.aMin, Math.min(config.aMax, config.isRight ? 55 : 125))
-      : config.isRight ? 55 : 125,
-    power: 60,
-    err: 999999,
-    complete: false,
+  const scratch: BallisticSearchScratch = {
+    motion: { x: 0, y: 0, vx: 0, vy: 0, gustAscent: undefined, gustElapsed: undefined },
+    shot: { landX: 0, landY: 0, hitTerrainEarly: false, complete: false, steps: 0 },
+    best: {
+      angle: config.projectFallbackToCone
+        ? Math.max(config.aMin, Math.min(config.aMax, config.isRight ? 55 : 125))
+        : config.isRight ? 55 : 125,
+      power: 60,
+      err: 999999,
+      complete: false,
+    },
   };
+  const isGrenade = config.weaponId === "GRENADE";
 
-  let best = sweepAngles(config, config.coarseStep, config.aMin, config.aMax, fallback);
+  sweepAngles(config, config.coarseStep, config.aMin, config.aMax, isGrenade, scratch);
 
   if (config.fineStep > 0 && config.fineWindow > 0) {
-    const fineMin = Math.max(config.aMin, best.angle - config.fineWindow);
-    const fineMax = Math.min(config.aMax, best.angle + config.fineWindow);
-    best = sweepAngles(config, config.fineStep, fineMin, fineMax, best);
+    const fineMin = Math.max(config.aMin, scratch.best.angle - config.fineWindow);
+    const fineMax = Math.min(config.aMax, scratch.best.angle + config.fineWindow);
+    sweepAngles(config, config.fineStep, fineMin, fineMax, isGrenade, scratch);
   }
 
-  return best;
+  return scratch.best;
 }
