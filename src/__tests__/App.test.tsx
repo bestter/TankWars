@@ -108,7 +108,8 @@ describe('App component (State and Lifecycle integration)', () => {
       expect(screen.getByRole('button', { name: '4', pressed: true })).toBeDefined();
       expect(screen.getByDisplayValue('Capitaine')).toBeDefined();
       expect(screen.getByRole('checkbox', { name: 'menu_free_weapons', checked: true })).toBeDefined();
-      expect(screen.getByRole('checkbox', { name: 'menu_free_advisor', checked: true })).toBeDefined();
+      const freeAdvisorCheckbox = screen.getByRole('checkbox', { name: 'menu_free_advisor', checked: true }) as HTMLInputElement;
+      expect(freeAdvisorCheckbox.disabled).toBe(true);
       expect(colors.getByRole('button', { name: 'color_select_label', pressed: true })).toBe(customColor);
     };
 
@@ -342,14 +343,14 @@ describe('App component (State and Lifecycle integration)', () => {
     expect(screen.getByTestId('game-canvas-mock')).toBeDefined();
     expect(screen.getByText('Player Count: 2')).toBeDefined();
     expect(screen.getByText('Mode: local')).toBeDefined();
-    expect(screen.getByText('FreeAdvisor: false')).toBeDefined();
+    expect(screen.getByText('FreeAdvisor: true')).toBeDefined();
   });
 
-  it('propagates freeAdvisor=true to GameCanvas when only free advisor is checked', () => {
+  it('propagates freeAdvisor=false to GameCanvas when free advisor is unchecked', () => {
     render(<App />);
     fireEvent.click(screen.getByRole('checkbox', { name: 'menu_free_advisor' }));
     fireEvent.click(screen.getByRole('button', { name: 'start_battle_button' }));
-    expect(screen.getByText('FreeAdvisor: true')).toBeDefined();
+    expect(screen.getByText('FreeAdvisor: false')).toBeDefined();
   });
 
   it('unmounts GameCanvas and returns to MainMenu when onReturnToMenu is triggered', () => {
