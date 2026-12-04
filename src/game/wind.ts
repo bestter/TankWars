@@ -58,6 +58,7 @@ export const APEX_GUST_V2_MAX_SPEED = MAX_GUST_WIND_MULTIPLIER * MAX_BASE_WIND_S
 /** Absolute gust speed cap for apex-gust-v3 generation, validation, and the HUD gauge. */
 export const MAX_GUST_SPEED = 75;
 export const GUST_CHANCE = 0.5;
+const GUST_REPEAT_CHANCE = 0.5;
 export const QUADRATIC_DRAG = 0.00055;
 const MIN_GUST_SPEED = 5;
 const MAX_LIGHT_WIND_GUST_SPEED = 25;
@@ -73,6 +74,8 @@ export interface LocalWeather {
   /** Y of the lowest point on the initial terrain surface. */
   readonly referenceY: number;
 }
+
+type ApexGustV3Weather = LocalWeather & { readonly model: "apex-gust-v3" };
 
 export type BallisticWind = number | LocalWeather;
 
@@ -117,15 +120,25 @@ function gustSpeedBounds(
 }
 
 export function rollCycleWeather(
-  { baseSpeed, referenceY }: Pick<LocalWeather, "baseSpeed" | "referenceY">,
+  { model = "apex-gust-v3", baseSpeed, referenceY, gustSpeed: previousGustSpeed = 0 }:
+    Pick<ApexGustV3Weather, "baseSpeed" | "referenceY"> & Partial<Pick<ApexGustV3Weather, "model" | "gustSpeed">>,
   rng: () => number = secureRandom,
-): LocalWeather {
+): ApexGustV3Weather {
+  if (model !== "apex-gust-v3") {
+    throw new RangeError("Invalid model for cycle weather");
+  }
   if (!Number.isFinite(baseSpeed) || Math.abs(baseSpeed) > MAX_BASE_WIND_SPEED ||
       !Number.isFinite(referenceY) || referenceY < 0) {
     throw new RangeError("Invalid base wind speed or terrain reference for local weather");
   }
-  const weather = { model: "apex-gust-v3", baseSpeed, referenceY } as const;
+  if (!Number.isFinite(previousGustSpeed) || !isValidGustSpeed(model, baseSpeed, previousGustSpeed)) {
+    throw new RangeError("Invalid previous gust speed for local weather");
+  }
+  const weather = { model, baseSpeed, referenceY } as const;
   if (readLocalWeatherDraw(rng) >= GUST_CHANCE) return { ...weather, gustSpeed: 0 };
+  if (previousGustSpeed !== 0 && readLocalWeatherDraw(rng) < GUST_REPEAT_CHANCE) {
+    return { ...weather, gustSpeed: previousGustSpeed };
+  }
 
   const direction = readLocalWeatherDraw(rng) < 0.5 ? -1 : 1;
   const { min, max } = gustSpeedBounds(baseSpeed, weather.model);

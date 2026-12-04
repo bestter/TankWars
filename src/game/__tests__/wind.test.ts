@@ -182,6 +182,65 @@ describe('local round weather', () => {
     expect(weather.gustSpeed).toBe(-35);
   });
 
+  it('draws a fresh gust after a gap, even with nonzero base wind', () => {
+    const previous = { baseSpeed: 10, gustSpeed: -35, referenceY: 400 };
+    const absent = rollCycleWeather(previous, () => 0.5);
+    const rng = vi.fn(() => 0.5).mockReturnValueOnce(0);
+
+    expect(rollCycleWeather(absent, rng).gustSpeed).toBe(27.5);
+    expect(rng).toHaveBeenCalledTimes(8);
+  });
+
+  it('treats negative zero as no previous gust', () => {
+    const rng = vi.fn(() => 0.5).mockReturnValueOnce(0);
+
+    expect(rollCycleWeather({ baseSpeed: 0, gustSpeed: -0, referenceY: 400 }, rng).gustSpeed).toBe(15);
+    expect(rng).toHaveBeenCalledTimes(8);
+  });
+
+  it('copies the exact signed gust into a new weather object for consecutive repeats', () => {
+    const previous = Object.freeze({ model: 'apex-gust-v3' as const, baseSpeed: 10,
+      gustSpeed: -22.375, referenceY: 400 });
+    const rng = vi.fn(() => 0.499);
+
+    const firstRepeat = rollCycleWeather(previous, rng);
+    expect(firstRepeat).toEqual(previous);
+    expect(firstRepeat).not.toBe(previous);
+    expect(rng).toHaveBeenCalledTimes(2);
+
+    const secondRepeat = rollCycleWeather(firstRepeat, rng);
+    expect(secondRepeat).toEqual(previous);
+    expect(secondRepeat).not.toBe(firstRepeat);
+    expect(rng).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([
+    { baseSpeed: 0, gustSpeed: 12, expected: -15 },
+    { baseSpeed: -50, gustSpeed: 37, expected: -40 },
+  ])('draws a fresh gust in the opposite direction at the repeat threshold with base wind $baseSpeed',
+    ({ baseSpeed, gustSpeed, expected }) => {
+      const rng = vi.fn(() => 0.5).mockReturnValueOnce(0).mockReturnValueOnce(0.5).mockReturnValueOnce(0);
+
+      expect(rollCycleWeather({ baseSpeed, gustSpeed, referenceY: 400 }, rng).gustSpeed).toBe(expected);
+      expect(rng).toHaveBeenCalledTimes(9);
+    });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, -50.01, 4.99])(
+    'rejects a previous gust of %s before drawing', (gustSpeed) => {
+      const rng = vi.fn(() => 0.5);
+
+      expect(() => rollCycleWeather({ baseSpeed: 10, gustSpeed, referenceY: 400 }, rng)).toThrow(RangeError);
+      expect(rng).not.toHaveBeenCalled();
+    });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, -0.1, 1])(
+    'rejects a repeat draw of %s without retrying', (draw) => {
+      const rng = vi.fn(() => 0).mockReturnValueOnce(0).mockReturnValueOnce(draw);
+
+      expect(() => rollCycleWeather({ baseSpeed: 10, gustSpeed: -20, referenceY: 400 }, rng)).toThrow(RangeError);
+      expect(rng).toHaveBeenCalledTimes(2);
+    });
+
   it.each([
     { baseSpeed: Number.NaN },
     { baseSpeed: Number.POSITIVE_INFINITY },
@@ -219,6 +278,23 @@ describe('local round weather', () => {
       expect(rng).not.toHaveBeenCalled();
     },
   );
+
+  it('rejects a numeric string as a previous gust before drawing', () => {
+    const rng = vi.fn(() => 0);
+
+    // @ts-expect-error The runtime guard also checks calls that bypass TypeScript.
+    expect(() => rollCycleWeather({ baseSpeed: 10, gustSpeed: '-20', referenceY: 400 }, rng)).toThrow(RangeError);
+    expect(rng).not.toHaveBeenCalled();
+  });
+
+  it.each(['quadratic-v1', 'apex-gust-v1', 'apex-gust-v2'] as const)(
+    'rejects historical model %s before drawing even if the gust fits v3', (model) => {
+      const rng = vi.fn(() => 0);
+
+      // @ts-expect-error Historical models must also be rejected at runtime.
+      expect(() => rollCycleWeather({ model, baseSpeed: 10, gustSpeed: 20, referenceY: 400 }, rng)).toThrow(RangeError);
+      expect(rng).not.toHaveBeenCalled();
+    });
 
   it.each([
     { model: 'apex-gust-v1', baseSpeed: 0, gustSpeed: 0, referenceY: 400 },

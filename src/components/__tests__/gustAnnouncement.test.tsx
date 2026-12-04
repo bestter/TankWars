@@ -14,6 +14,7 @@ import { TurnManager } from "../../game/engine/TurnManager";
 import { createSeededRNG, resetRNG, setRNG } from "../../utils/random";
 import { fixture } from "../../game/endurance/__tests__/helpers";
 import type { EnduranceSession } from "../../game/endurance/session";
+import * as wind from "../../game/wind";
 
 vi.mock("../../utils/analytics", () => ({ trackEvent: vi.fn() }));
 
@@ -190,7 +191,10 @@ describe("gust announcement lifecycle in useGameSession", () => {
     resetRNG();
   });
 
-  it("shows gust banner on local start, locks inputs for 1s, auto-hides at 3.5s, and re-announces on cycle renewal", () => {
+  it("shows the gust banner for 3.5s and locks controls for 1s on local start and on an identical repeat", () => {
+    const gustSpeed = -22.375;
+    vi.spyOn(wind, "rollLocalWeather").mockImplementation(referenceY =>
+      ({ model: "apex-gust-v3", baseSpeed: 50, gustSpeed, referenceY }));
     const capturedEngines: GameEngine[] = [];
     const origSetPlayers = GameEngine.prototype.setPlayers;
     vi.spyOn(GameEngine.prototype, "setPlayers").mockImplementation(function (this: GameEngine, ...args) {
@@ -204,6 +208,7 @@ describe("gust announcement lifecycle in useGameSession", () => {
     // 1. Round start: banner visible + controls locked for 1s
     expect(sessionRef.current?.state.gustAnnouncement).toMatchObject({
       announcementId: 1,
+      gustSpeed,
     });
     expect(sessionRef.current?.state.gustControlsLocked).toBe(true);
     act(() => {
@@ -225,16 +230,20 @@ describe("gust announcement lifecycle in useGameSession", () => {
     expect(sessionRef.current?.state.gustAnnouncement).toBeNull();
     expect(sessionRef.current?.state.gustControlsLocked).toBe(false);
 
-    // 4. Advance a full cycle (2 players) -> triggers cycle renewal + new announcement + 1s lock
+    // 4. Advance a full cycle with two draws below 0.5: presence and repeat.
     const engine = capturedEngines[0];
     expect(engine).toBeDefined();
+    const next = vi.fn(() => 0);
+    setRNG({ next });
     act(() => {
       engine.getTurnManager().nextTurn();
       engine.getTurnManager().nextTurn();
     });
     expect(sessionRef.current?.state.gustAnnouncement).toMatchObject({
       announcementId: 2,
+      gustSpeed,
     });
+    expect(next).toHaveBeenCalledTimes(2);
     expect(sessionRef.current?.state.gustControlsLocked).toBe(true);
     act(() => {
       sessionRef.current?.handleFire();
@@ -248,6 +257,10 @@ describe("gust announcement lifecycle in useGameSession", () => {
     expect(sessionRef.current?.state.gustAnnouncement).toMatchObject({
       announcementId: 2,
     });
+    act(() => {
+      vi.advanceTimersByTime(GUST_ANNOUNCEMENT_DURATION_MS - GUST_ANNOUNCEMENT_LOCK_MS);
+    });
+    expect(sessionRef.current?.state.gustAnnouncement).toBeNull();
   });
 
   it("dismisses the gust banner immediately when the first shot enters resolution before 3.5s", () => {

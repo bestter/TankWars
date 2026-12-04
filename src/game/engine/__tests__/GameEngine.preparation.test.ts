@@ -34,7 +34,12 @@ describe("transactional local preparation", () => {
     expect(next).toHaveBeenCalledTimes(4);
   });
 
-  it("publishes the same weather to the HUD, advisor and AI throughout each full cycle", () => {
+  it.each([
+    { renewal: "repeated", repeatDraw: 0.499, gustSpeed: -75, cycleDraws: 2 },
+    { renewal: "fresh", repeatDraw: 0.5, gustSpeed: 40, cycleDraws: 9 },
+  ])("publishes $renewal weather to the HUD, advisor and AI throughout each full cycle", ({
+    repeatDraw, gustSpeed, cycleDraws,
+  }) => {
     const engine = prepareWeatherEngine();
     const rollFirst = vi.spyOn(wind, "rollLocalWeather").mockImplementation((referenceY) =>
       ({ model: "apex-gust-v3", baseSpeed: 50, gustSpeed: -75, referenceY }));
@@ -47,8 +52,8 @@ describe("transactional local preparation", () => {
     players[1].isHuman = false;
     engine.resetGame(players);
     const first = engine.getWeather()!;
-    const second = { ...first, gustSpeed: 40 };
-    const next = vi.fn(() => 0.5).mockReturnValueOnce(0);
+    const second = { ...first, gustSpeed };
+    const next = vi.fn(() => 0.5).mockReturnValueOnce(0).mockReturnValueOnce(repeatDraw);
     setRNG({ next });
 
     for (let index = 0; index < 8; index++) {
@@ -60,13 +65,33 @@ describe("transactional local preparation", () => {
       } else {
         expect(turns.captureAdvisorState()?.weather).toEqual(expected);
       }
-      expect(next).toHaveBeenCalledTimes(index < 4 ? 0 : 8);
+      expect(next).toHaveBeenCalledTimes(index < 4 ? 0 : cycleDraws);
       if (index < 7) turns.nextTurn();
     }
     expect(rollFirst).toHaveBeenCalledOnce();
     expect(executeTurn).toHaveBeenCalledTimes(2);
     expect(hud.mock.calls).toEqual([[0, first], [0, second]]);
+    expect(engine.getWeather()).not.toBe(first);
     expect(engine.getInitialRoundMap()?.weather).toEqual(first);
+    engine.stop();
+  });
+
+  it("draws the new round's first gust without using the previous round's active gust", () => {
+    const engine = prepareWeatherEngine();
+    const rollLocalWeather = wind.rollLocalWeather;
+    const nextRoundDraw = vi.fn(() => 0.5)
+      .mockReturnValueOnce(0) // Calm base wind
+      .mockReturnValueOnce(0) // Gust present
+      .mockReturnValueOnce(0.499); // West for a fresh gust, or a repeat if the old gust leaks
+    vi.spyOn(wind, "rollLocalWeather")
+      .mockImplementationOnce(referenceY => ({ model: "apex-gust-v3", baseSpeed: 0, gustSpeed: -25, referenceY }))
+      .mockImplementation(referenceY => rollLocalWeather(referenceY, nextRoundDraw));
+
+    engine.setPlayers(fourPlayers());
+    expect(engine.getWeather()?.gustSpeed).toBe(-25);
+    expect(engine.startNextRound(undefined, undefined, 2)).toBe(true);
+    expect(engine.getWeather()?.gustSpeed).toBe(-15);
+    expect(nextRoundDraw).toHaveBeenCalledTimes(9);
     engine.stop();
   });
 
