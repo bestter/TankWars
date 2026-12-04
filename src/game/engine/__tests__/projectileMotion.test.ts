@@ -2,6 +2,11 @@ import { QUADRATIC_DRAG } from '../../wind';
 import { describe, it, expect } from 'vitest';
 import {
   launchFromBarrel,
+  createEmptyBallisticMotion,
+  createEmptyBarrelLaunchGeometry,
+  fillBarrelLaunchGeometry,
+  resetMotionFromAngle,
+  resetMotionFromBarrel,
   advanceProjectile,
   BALLISTICS_DT,
   projectileOutOfBounds,
@@ -46,6 +51,63 @@ describe('projectileMotion', () => {
       const motion = launchFromBarrel(100, 100, 0, 2);
 
       expect(motion.vx).toBeCloseTo(BALLISTICS_BASE_SPEED * 2);
+    });
+  });
+
+  describe('fillBarrelLaunchGeometry, resetMotionFromBarrel, and resetMotionFromAngle', () => {
+    it('matches launchFromBarrel in standard and unit-order modes and clears gust state', () => {
+      const motion = createEmptyBallisticMotion();
+      expect(Object.keys(motion)).toEqual(['x', 'y', 'vx', 'vy', 'gustAscent', 'gustElapsed']);
+
+      const weather = { model: 'apex-gust-v1' as const, baseSpeed: 20, gustSpeed: -40, referenceY: 365 };
+      const geom = createEmptyBarrelLaunchGeometry();
+      fillBarrelLaunchGeometry(geom, 170, 365, 61);
+      resetMotionFromBarrel(motion, geom, 62, false);
+      const fresh = launchFromBarrel(170, 365, 61, 62);
+      expect(motion.x).toBe(fresh.x);
+      expect(motion.y).toBe(fresh.y);
+      expect(motion.vx).toBe(fresh.vx);
+      expect(motion.vy).toBe(fresh.vy);
+
+      for (let step = 0; step < 200; step++) {
+        advanceProjectile(motion, BALLISTICS_DT, 220, weather);
+      }
+      expect(motion.gustAscent).toBeDefined();
+      expect(motion.gustElapsed).toBeDefined();
+
+      resetMotionFromBarrel(motion, geom, 62, true);
+      const unit = launchFromBarrel(170, 365, 61, 1);
+      expect(motion.x).toBe(unit.x);
+      expect(motion.y).toBe(unit.y);
+      expect(motion.vx).toBe(unit.vx * 62);
+      expect(motion.vy).toBe(unit.vy * 62);
+      expect(motion.gustAscent).toBeUndefined();
+      expect(motion.gustElapsed).toBeUndefined();
+
+      for (let step = 0; step < 200; step++) {
+        advanceProjectile(motion, BALLISTICS_DT, 220, weather);
+      }
+      expect(motion.gustAscent).toBeDefined();
+      expect(motion.gustElapsed).toBeDefined();
+
+      resetMotionFromAngle(motion, 170, 365, 61, 62, false);
+      expect(motion.x).toBe(fresh.x);
+      expect(motion.y).toBe(fresh.y);
+      expect(motion.vx).toBe(fresh.vx);
+      expect(motion.vy).toBe(fresh.vy);
+      expect(motion.gustAscent).toBeUndefined();
+      expect(motion.gustElapsed).toBeUndefined();
+
+      for (let step = 0; step < 200; step++) {
+        advanceProjectile(motion, BALLISTICS_DT, 220, weather);
+      }
+      resetMotionFromAngle(motion, 170, 365, 61, 62, true);
+      expect(motion.x).toBe(unit.x);
+      expect(motion.y).toBe(unit.y);
+      expect(motion.vx).toBe(unit.vx * 62);
+      expect(motion.vy).toBe(unit.vy * 62);
+      expect(motion.gustAscent).toBeUndefined();
+      expect(motion.gustElapsed).toBeUndefined();
     });
   });
 
