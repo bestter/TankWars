@@ -180,7 +180,10 @@ it.each([
   } finally { await run.stop(); engine.stop(); storage.close(); }
 });
 
-it("replays both generated shots across a cycle weather change", () => {
+it.each([
+  { renewal: "repeat", draws: [0, 0], gustSpeed: -75 },
+  { renewal: "fresh draw", draws: [0, 0.5, 0.5, ...Array<number>(6).fill(0.5)], gustSpeed: 40 },
+])("replays both generated shots across a cycle gust $renewal", ({ draws, gustSpeed }) => {
   setRNG(createSeededRNG(18));
   vi.spyOn(wind, "rollLocalWeather").mockImplementation(referenceY =>
     ({ model: "apex-gust-v3", baseSpeed: 70, gustSpeed: -75, referenceY }));
@@ -205,8 +208,9 @@ it("replays both generated shots across a cycle weather change", () => {
     const actor = turns.getCurrentPlayer()!;
     actor.tank.angle = 75;
     actor.tank.power = 65;
-    const draws = [0, 0.5, ...Array<number>(6).fill(0.5)];
-    setRNG({ next: () => draws.shift() ?? 0.5 });
+    const next = vi.fn(() => 0.5);
+    for (const draw of draws) next.mockReturnValueOnce(draw);
+    setRNG({ next });
     turns.tryFire();
     expect(engine.getActiveProjectiles()).toHaveLength(0);
     expect(turns.getCurrentPlayer()).toBe(actor);
@@ -219,9 +223,10 @@ it("replays both generated shots across a cycle weather change", () => {
     const update = Reflect.get(engine, "update") as (dt: number) => void;
     for (let step = 0; step < 10000 && !engine.getPendingShotResult(); step++) update.call(engine, 1 / 120);
     expect(engine.getPendingShotResult()).not.toBeNull();
-    const second = { ...first, gustSpeed: 40 };
+    const second = { ...first, gustSpeed };
     expect(engine.getWeather()).toEqual(second);
-    expect(draws).toHaveLength(0);
+    expect(engine.getWeather()).not.toBe(first);
+    expect(next).toHaveBeenCalledTimes(draws.length);
     const nextActor = turns.getCurrentPlayer()!;
     nextActor.tank.angle = 75;
     nextActor.tank.power = 65;
@@ -229,6 +234,7 @@ it("replays both generated shots across a cycle weather change", () => {
     for (let step = 0; step < 10000 && !engine.getPendingShotResult(); step++) update.call(engine, 1 / 120);
     expect(engine.getPendingShotResult()).not.toBeNull();
     const archive = validateArchive(recorder.export());
+    expect(archive.rules).toBe(RULES_ID);
     const shots = archive.records.filter(record => record.input.kind === "pre-shot");
     expect(shots.map(shot => shot.input)).toMatchObject([
       { snapshot: { state: { weather: first } } },
