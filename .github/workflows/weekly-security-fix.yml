@@ -1,0 +1,581 @@
+name: Weekly Security Fix
+
+on:
+  schedule:
+    # Chaque mercredi à 11:17 UTC (06:17 HNE / 07:17 HAE), après njsscan.yml (mardi 23:37 UTC).
+    - cron: '17 11 * * 3'
+  workflow_dispatch:
+    inputs:
+      focus:
+        description: 'Zone ou type de faille à prioriser (optionnel)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-security-fix
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  preflight:
+    name: Preflight & Base SHA Lock
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      should_run: '${{ steps.gate.outputs.should_run }}'
+      channel: '${{ steps.gate.outputs.channel }}'
+      base_sha: '${{ steps.gate.outputs.base_sha }}'
+      repo_private: '${{ steps.gate.outputs.repo_private }}'
+      require_encryption: '${{ steps.gate.outputs.require_encryption }}'
+      patch_public_key_b64: '${{ steps.gate.outputs.patch_public_key_b64 }}'
+
+    steps:
+      - name: Checkout default branch
+        uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Lock base SHA and evaluate private disclosure channel
+        id: gate
+        env:
+          REPO_PRIVATE: '${{ github.event.repository.private }}'
+          PRIVATE_SECURITY_REPO: '${{ vars.PRIVATE_SECURITY_REPO }}'
+          HAS_GEMINI_API_KEY: '${{ secrets.GEMINI_API_KEY != '''' }}'
+          HAS_ADVISORY_TOKEN: '${{ secrets.SECURITY_ADVISORY_TOKEN != '''' }}'
+          HAS_PRIVATE_REPO_TOKEN: '${{ secrets.PRIVATE_SECURITY_TOKEN != '''' }}'
+          HAS_PATCH_PRIVATE_KEY: '${{ secrets.SECURITY_PATCH_PRIVATE_KEY != '''' }}'
+          PATCH_PRIVATE_KEY: '${{ secrets.SECURITY_PATCH_PRIVATE_KEY }}'
+        run: |
+          set -euo pipefail
+          BASE_SHA="$(git -c core.hooksPath=/dev/null rev-parse HEAD)"
+          if [[ ! "${BASE_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error title=Invalid base SHA::Impossible de fixer le SHA de base."
+            exit 1
+          fi
+
+          DECISION_JSON="$(node Scripts/weekly-security-publish.mjs \
+            --mode check-channel \
+            --repo-private "${REPO_PRIVATE}" \
+            --has-gemini-key "${HAS_GEMINI_API_KEY}" \
+            --has-advisory-token "${HAS_ADVISORY_TOKEN}" \
+            --private-repo "${PRIVATE_SECURITY_REPO}" \
+            --has-private-repo-token "${HAS_PRIVATE_REPO_TOKEN}" \
+            --has-patch-private-key "${HAS_PATCH_PRIVATE_KEY}")"
+
+          SHOULD_RUN="$(jq -r '.shouldRun' <<< "${DECISION_JSON}")"
+          CHANNEL="$(jq -r '.channel' <<< "${DECISION_JSON}")"
+          REASON="$(jq -r '.reason' <<< "${DECISION_JSON}")"
+          REQUIRE_ENCRYPTION="$(jq -r '.requireEncryption' <<< "${DECISION_JSON}")"
+
+          PUB_B64=""
+          if [[ "${SHOULD_RUN}" == "true" && "${HAS_PATCH_PRIVATE_KEY}" == "true" ]]; then
+            KEY_FILE="$(mktemp -p "${RUNNER_TEMP}" patch-priv.XXXXXXXXXX)"
+            trap 'rm -f "${KEY_FILE}"' EXIT
+            chmod 600 "${KEY_FILE}"
+            printf '%s' "${PATCH_PRIVATE_KEY}" > "${KEY_FILE}"
+            PUB_B64="$(node Scripts/weekly-security-pr.mjs --mode derive-public-key --private-key-file "${KEY_FILE}")"
+          fi
+
+          echo "base_sha=${BASE_SHA}" >> "${GITHUB_OUTPUT}"
+          echo "repo_private=${REPO_PRIVATE}" >> "${GITHUB_OUTPUT}"
+          echo "should_run=${SHOULD_RUN}" >> "${GITHUB_OUTPUT}"
+          echo "channel=${CHANNEL}" >> "${GITHUB_OUTPUT}"
+          echo "require_encryption=${REQUIRE_ENCRYPTION}" >> "${GITHUB_OUTPUT}"
+          echo "patch_public_key_b64=${PUB_B64}" >> "${GITHUB_OUTPUT}"
+
+          if [[ "${SHOULD_RUN}" != "true" ]]; then
+            echo "::notice title=Audit de sécurité hebdomadaire arrêté::Exécution arrêtée avant publication (${REASON})."
+            if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+              {
+                echo "### Statut de l'audit hebdomadaire"
+                echo ""
+                echo "Exécution arrêtée avant analyse et publication (statut : \`${REASON}\`)."
+                echo ""
+                echo "Sur un dépôt public, un canal de divulgation privé conforme à \`SECURITY.md\` et le transport chiffré des correctifs sont requis."
+              } >> "${GITHUB_STEP_SUMMARY}"
+            fi
+          fi
+
+  audit:
+    name: Unprivileged Security Audit
+    needs: preflight
+    if: needs.preflight.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      has_patch: '${{ steps.seal_bundle.outputs.has_patch }}'
+
+    steps:
+      - name: Checkout locked base SHA
+        uses: actions/checkout@v5
+        with:
+          ref: '${{ needs.preflight.outputs.base_sha }}'
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify base SHA and preserve trusted verifier
+        env:
+          BASE_SHA: '${{ needs.preflight.outputs.base_sha }}'
+        run: |
+          set -euo pipefail
+          HEAD_SHA="$(git -c core.hooksPath=/dev/null rev-parse HEAD)"
+          if [[ "${HEAD_SHA}" != "${BASE_SHA}" ]]; then
+            echo "::error title=Base SHA mismatch::HEAD ne correspond pas au SHA de base verrouillé."
+            exit 1
+          fi
+          mkdir -p "${RUNNER_TEMP}/trusted-verifier"
+          cp Scripts/weekly-security-pr.mjs "${RUNNER_TEMP}/trusted-verifier/weekly-security-pr.mjs"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies and Gemini CLI
+        env:
+          GEMINI_CLI_VERSION: '${{ vars.GEMINI_CLI_VERSION }}'
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          VERSION_INPUT="${GEMINI_CLI_VERSION:-0.71.1}"
+          if [[ ! "${VERSION_INPUT}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ && "${VERSION_INPUT}" != "latest" ]]; then
+            echo "::error title=Invalid Gemini CLI version::Format de version GEMINI_CLI_VERSION invalide."
+            exit 1
+          fi
+          npm install --global --ignore-scripts --no-audit --no-fund "@google/gemini-cli@${VERSION_INPUT}"
+
+      - name: Prepare audit context without external untrusted PR titles
+        env:
+          GH_TOKEN: '${{ github.token }}'
+          GITHUB_REPOSITORY: '${{ github.repository }}'
+          GITHUB_RUN_ID: '${{ github.run_id }}'
+          FOCUS_INPUT: '${{ inputs.focus }}'
+        run: |
+          set -euo pipefail
+          OPEN_PRS_FILE="${RUNNER_TEMP}/open-prs.json"
+          if ! gh api --hostname github.com "repos/${GITHUB_REPOSITORY}/pulls?state=open&per_page=50" \
+            --jq '[.[] | select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR") | {number, title, headRefName: .head.ref}]' > "${OPEN_PRS_FILE}"; then
+            echo "::error title=Open PR lookup failed::Impossible de vérifier les PR ouvertes avant l'audit."
+            exit 1
+          fi
+          OPEN_PRS_FILE="${OPEN_PRS_FILE}" node -e '
+            const fs = require("node:fs");
+            const focus = String(process.env.FOCUS_INPUT ?? "")
+              .replace(/[\u0000-\u001f\u007f]/g, " ")
+              .replace(/\s+/g, " ")
+              .trim()
+              .slice(0, 200);
+            const openPrs = JSON.parse(fs.readFileSync(process.env.OPEN_PRS_FILE, "utf8"));
+            fs.mkdirSync(".gemini", { recursive: true });
+            fs.writeFileSync(".gemini/settings.json", JSON.stringify({
+              model: { maxSessionTurns: 40 },
+              context: { fileName: ["AGENTS.md", "SECURITY.md"] },
+              telemetry: { enabled: false },
+              tools: { exclude: ["web_fetch", "google_web_search"] }
+            }, null, 2) + "\n");
+            fs.writeFileSync(".gemini/context.json", JSON.stringify({
+              repository: process.env.GITHUB_REPOSITORY,
+              run_id: process.env.GITHUB_RUN_ID,
+              run_date_utc: new Date().toISOString(),
+              focus,
+              open_pull_requests: Array.isArray(openPrs) ? openPrs : []
+            }, null, 2) + "\n");
+          '
+
+      - name: Run Gemini CLI security audit without GitHub credentials
+        env:
+          GEMINI_API_KEY: '${{ secrets.GEMINI_API_KEY }}'
+          GEMINI_MODEL: '${{ vars.GEMINI_MODEL }}'
+          GEMINI_CLI_TRUST_WORKSPACE: 'true'
+          GITHUB_TOKEN: ''
+          GH_TOKEN: ''
+          REPO_PRIVATE: '${{ needs.preflight.outputs.repo_private }}'
+        run: |
+          set -euo pipefail
+          PROMPT=$(cat <<'PROMPT_EOF'
+          Tu effectues l'audit de sécurité hebdomadaire automatisé de TankWars (`bestter/TankWars`).
+
+          1. Lis `.gemini/context.json` pour consulter `focus` (s'il est non vide) et `open_pull_requests` (afin de ne pas dupliquer un travail déjà ouvert par les mainteneurs).
+          2. Appuie-toi sur `SECURITY.md` et `AGENTS.md` pour auditer les vulnérabilités de code et frontières de confiance prioritaires :
+             - Cloudflare Worker et Durable Objects (`worker/src/index.ts`, `worker/src/game-room.ts`, `worker/src/rate-limiter.ts`, `worker/src/tokenComparison.ts`).
+             - Contrats et session en ligne client (`src/game/online/`, `src/utils/online*.ts`, `src/components/online/`, `src/components/useOnlineLobby.ts`).
+             - Surface frontale / PWA (`public/sw.js`, `public/_headers`, `index.html`, `src/components/`, `src/utils/`), en conservant `'unsafe-inline'` dans `style-src` (`csp.test.ts`).
+             - Outils locaux et archives (`Scripts/`, `src/game/diagnostics/`, `src/game/endurance/`).
+          3. Sélectionne AU PLUS UNE seule faille de sécurité concrète et bien délimitée. Si aucune nouvelle faille prioritaire n'est trouvée, ne modifie aucun fichier.
+          4. Si tu corriges une faille :
+             - Respecte TypeScript strict (aucun `any`, validation depuis `unknown`), `secureRandom`, et `.editorconfig`.
+             - Interdiction absolue de modifier `.git/`, `.github/`, `AGENTS.md`, `CLAUDE.md`, `.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.grok/`, `.jules/`, `package.json`, `package-lock.json`, `skills-lock.json`, `vite.config.ts`, `vitest.config.ts`, `eslint.config.js`, `doctor.config.json`, `knip.json`, `tsconfig*.json`, `worker/tsconfig.json`, `worker/wrangler.toml`, ni aucun fichier `Scripts/weekly-security-*`.
+             - Ajoute ou mets à jour des tests de régression ciblés (`__tests__/`) sans décrire de détails sensibles dans les noms publics s'ils peuvent être exécutés sur un runner public, tout en vérifiant rigoureusement l'invariant corrigé.
+             - Exécute `npm run lint`, `npm run build` et `npm run test` pour vérifier tes modifications.
+             - N'exécute JAMAIS `git commit`, `git switch`, `git checkout`, `git push` ni `gh`.
+             - Écris `.gemini/pr-summary.json` contenant exactement un objet JSON valide avec les clés `commitTitle`, `prTitle`, `severity` (`critical|high|medium|low`), `vulnerability`, `fixSummary` et `testsSummary`.
+          PROMPT_EOF
+          )
+          set +e
+          gemini --yolo --prompt "${PROMPT}" --output-format json > "${RUNNER_TEMP}/gemini-stdout.json" 2> "${RUNNER_TEMP}/gemini-stderr.log"
+          GEMINI_EXIT=$?
+          set -e
+          if [[ ${GEMINI_EXIT} -ne 0 ]]; then
+            echo "::error title=Audit Gemini CLI échoué::L'exécution de Gemini CLI s'est terminée avec le code ${GEMINI_EXIT}."
+            exit 1
+          fi
+          echo "Audit Gemini CLI terminé."
+
+      - name: Extract patch and seal encrypted audit bundle
+        id: seal_bundle
+        env:
+          BASE_SHA: '${{ needs.preflight.outputs.base_sha }}'
+          PUBLIC_KEY_B64: '${{ needs.preflight.outputs.patch_public_key_b64 }}'
+          REQUIRE_ENCRYPTION: '${{ needs.preflight.outputs.require_encryption }}'
+        run: |
+          set -euo pipefail
+          HEAD_SHA="$(git -c core.hooksPath=/dev/null rev-parse HEAD)"
+          if [[ "${HEAD_SHA}" != "${BASE_SHA}" ]]; then
+            echo "::error title=Unexpected Git state::L'état HEAD a changé pendant l'audit."
+            exit 1
+          fi
+
+          mkdir -p "${RUNNER_TEMP}/audit-raw" "${RUNNER_TEMP}/audit-check" "${RUNNER_TEMP}/audit-sealed"
+          if [[ -f ".gemini/pr-summary.json" ]]; then
+            cp ".gemini/pr-summary.json" "${RUNNER_TEMP}/audit-raw/pr-summary.json"
+          fi
+          rm -rf .gemini .geminiignore gemini-artifacts results.sarif
+
+          git -c core.hooksPath=/dev/null status --porcelain=v1 --untracked-files=all -z > "${RUNNER_TEMP}/audit-raw/status.z"
+
+          node "${RUNNER_TEMP}/trusted-verifier/weekly-security-pr.mjs" \
+            --mode audit-check \
+            --status-z-file "${RUNNER_TEMP}/audit-raw/status.z" \
+            --out-dir "${RUNNER_TEMP}/audit-check" \
+            --base-sha "${BASE_SHA}"
+
+          HAS_CHANGES="$(jq -r '.hasChanges' "${RUNNER_TEMP}/audit-check/public-status.json")"
+          if [[ "${HAS_CHANGES}" != "true" ]]; then
+            echo "has_patch=false" >> "${GITHUB_OUTPUT}"
+            echo "Audit terminé : aucune modification proposée."
+            if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+              {
+                echo "### Statut de l'audit hebdomadaire"
+                echo ""
+                echo "Aucune modification proposée lors de cette exécution."
+              } >> "${GITHUB_STEP_SUMMARY}"
+            fi
+            exit 0
+          fi
+
+          if [[ -s "${RUNNER_TEMP}/audit-check/untracked-paths.z" ]]; then
+            git -c core.hooksPath=/dev/null add -N --pathspec-from-file="${RUNNER_TEMP}/audit-check/untracked-paths.z" --pathspec-file-nul
+          fi
+
+          git -c core.hooksPath=/dev/null -c core.quotePath=false diff --no-ext-diff --binary --full-index "${BASE_SHA}" > "${RUNNER_TEMP}/audit-raw/fix.patch"
+
+          SEAL_ARGS=(
+            --mode seal
+            --patch-file "${RUNNER_TEMP}/audit-raw/fix.patch"
+            --out-dir "${RUNNER_TEMP}/audit-sealed"
+            --base-sha "${BASE_SHA}"
+            --require-encryption "${REQUIRE_ENCRYPTION}"
+          )
+          if [[ -n "${PUBLIC_KEY_B64}" ]]; then
+            SEAL_ARGS+=(--public-key-b64 "${PUBLIC_KEY_B64}")
+          fi
+          if [[ -f "${RUNNER_TEMP}/audit-raw/pr-summary.json" ]]; then
+            SEAL_ARGS+=(--summary-json-file "${RUNNER_TEMP}/audit-raw/pr-summary.json")
+          fi
+          if [[ -f "${RUNNER_TEMP}/gemini-stdout.json" ]]; then
+            SEAL_ARGS+=(--gemini-stdout-file "${RUNNER_TEMP}/gemini-stdout.json")
+          fi
+
+          node "${RUNNER_TEMP}/trusted-verifier/weekly-security-pr.mjs" "${SEAL_ARGS[@]}"
+          echo "has_patch=true" >> "${GITHUB_OUTPUT}"
+          echo "Correctif préparé et scellé pour vérification isolée."
+
+      - name: Upload sealed audit bundle
+        if: steps.seal_bundle.outputs.has_patch == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: weekly-audit-bundle
+          path: '${{ runner.temp }}/audit-sealed/audit-bundle.enc'
+          retention-days: 1
+          if-no-files-found: error
+
+  verify:
+    name: Isolated Static & Test Verification
+    needs: [preflight, audit]
+    if: needs.preflight.outputs.should_run == 'true' && needs.audit.outputs.has_patch == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout locked base SHA
+        uses: actions/checkout@v5
+        with:
+          ref: '${{ needs.preflight.outputs.base_sha }}'
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Preserve trusted verifier from base SHA
+        env:
+          BASE_SHA: '${{ needs.preflight.outputs.base_sha }}'
+        run: |
+          set -euo pipefail
+          HEAD_SHA="$(git -c core.hooksPath=/dev/null rev-parse HEAD)"
+          if [[ "${HEAD_SHA}" != "${BASE_SHA}" ]]; then
+            echo "::error title=Base SHA mismatch::HEAD ne correspond pas au SHA de base verrouillé."
+            exit 1
+          fi
+          mkdir -p "${RUNNER_TEMP}/trusted-verifier"
+          cp Scripts/weekly-security-pr.mjs "${RUNNER_TEMP}/trusted-verifier/weekly-security-pr.mjs"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install clean baseline dependencies
+        env:
+          REPO_PRIVATE: '${{ needs.preflight.outputs.repo_private }}'
+        run: |
+          set -euo pipefail
+          if [[ "${REPO_PRIVATE}" == "true" ]]; then
+            npm ci --ignore-scripts
+          else
+            npm ci --ignore-scripts > "${RUNNER_TEMP}/verify-install.log" 2>&1
+            echo "Dépendances de référence installées."
+          fi
+
+      - name: Download sealed audit bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: weekly-audit-bundle
+          path: '${{ runner.temp }}/verify-sealed'
+
+      - name: Decrypt audit bundle without executing patch
+        env:
+          BASE_SHA: '${{ needs.preflight.outputs.base_sha }}'
+          REQUIRE_ENCRYPTION: '${{ needs.preflight.outputs.require_encryption }}'
+          PATCH_PRIVATE_KEY: '${{ secrets.SECURITY_PATCH_PRIVATE_KEY }}'
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/verify-input"
+          UNSEAL_ARGS=(
+            --mode unseal-verify
+            --bundle-file "${RUNNER_TEMP}/verify-sealed/audit-bundle.enc"
+            --out-dir "${RUNNER_TEMP}/verify-input"
+            --base-sha "${BASE_SHA}"
+            --require-encryption "${REQUIRE_ENCRYPTION}"
+          )
+          if [[ -n "${PATCH_PRIVATE_KEY}" ]]; then
+            KEY_FILE="$(mktemp -p "${RUNNER_TEMP}" verify-key.XXXXXXXXXX)"
+            trap 'rm -f "${KEY_FILE}"' EXIT
+            chmod 600 "${KEY_FILE}"
+            printf '%s' "${PATCH_PRIVATE_KEY}" > "${KEY_FILE}"
+            UNSEAL_ARGS+=(--private-key-file "${KEY_FILE}")
+          fi
+          node "${RUNNER_TEMP}/trusted-verifier/weekly-security-pr.mjs" "${UNSEAL_ARGS[@]}"
+
+      - name: Apply patch and run checks without secrets
+        env:
+          BASE_SHA: '${{ needs.preflight.outputs.base_sha }}'
+          REPO_PRIVATE: '${{ needs.preflight.outputs.repo_private }}'
+          GITHUB_TOKEN: ''
+          GH_TOKEN: ''
+        run: |
+          set -euo pipefail
+          git -c core.hooksPath=/dev/null apply --check "${RUNNER_TEMP}/verify-input/fix.patch"
+          git -c core.hooksPath=/dev/null apply "${RUNNER_TEMP}/verify-input/fix.patch"
+
+          git -c core.hooksPath=/dev/null status --porcelain=v1 --untracked-files=all -z > "${RUNNER_TEMP}/verify-status.z"
+          node "${RUNNER_TEMP}/trusted-verifier/weekly-security-pr.mjs" \
+            --mode verify-status \
+            --status-z-file "${RUNNER_TEMP}/verify-status.z" \
+            --base-sha "${BASE_SHA}"
+
+          git -c core.hooksPath=/dev/null switch --no-track -c verify-local "${BASE_SHA}"
+          git -c core.hooksPath=/dev/null add -A -- .
+          git -c core.hooksPath=/dev/null diff --cached --check
+          git -c core.hooksPath=/dev/null -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "verify: isolated check" >/dev/null
+
+          run_checked_step() {
+            local label="$1"
+            shift
+            if [[ "${REPO_PRIVATE}" == "true" ]]; then
+              "$@"
+            else
+              if ! "$@" > "${RUNNER_TEMP}/verify-step.log" 2>&1; then
+                echo "::error title=Verification failed::Échec de vérification à l'étape : ${label}."
+                if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+                  {
+                    echo "### Échec de la vérification isolée"
+                    echo ""
+                    echo "Étape en échec : \`${label}\`."
+                  } >> "${GITHUB_STEP_SUMMARY}"
+                fi
+                exit 1
+              fi
+            fi
+            echo "${label}: OK"
+          }
+
+          run_checked_step "lint" npm run lint
+          run_checked_step "build" npm run build
+          run_checked_step "test" npm run test
+          run_checked_step "react-doctor" npx --yes react-doctor@latest --verbose --scope changed --blocking warning --base "${BASE_SHA}" -y --no-score --no-supply-chain --max-duration 60
+          run_checked_step "diff-check" git -c core.hooksPath=/dev/null diff --check "${BASE_SHA}...HEAD"
+
+          if [[ -n "$(git -c core.hooksPath=/dev/null status --porcelain --untracked-files=all)" ]]; then
+            echo "::error title=Dirty working tree::La vérification isolée a laissé des fichiers non suivis."
+            exit 1
+          fi
+
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            {
+              echo "### Vérification isolée réussie"
+              echo ""
+              echo "Lint, build, tests, React Doctor et hygiène du diff validés sans jeton d'écriture."
+            } >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+  publish:
+    name: Privileged Private Publication
+    needs: [preflight, audit, verify]
+    if: needs.preflight.outputs.should_run == 'true' && needs.audit.outputs.has_patch == 'true' && needs.verify.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Checkout locked base SHA
+        uses: actions/checkout@v5
+        with:
+          ref: '${{ needs.preflight.outputs.base_sha }}'
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Preserve trusted verifier and publisher from base SHA
+        env:
+          BASE_SHA: '${{ needs.preflight.outputs.base_sha }}'
+        run: |
+          set -euo pipefail
+          HEAD_SHA="$(git -c core.hooksPath=/dev/null rev-parse HEAD)"
+          if [[ "${HEAD_SHA}" != "${BASE_SHA}" ]]; then
+            echo "::error title=Base SHA mismatch::HEAD ne correspond pas au SHA de base verrouillé."
+            exit 1
+          fi
+          mkdir -p "${RUNNER_TEMP}/trusted-verifier"
+          cp Scripts/weekly-security-pr.mjs "${RUNNER_TEMP}/trusted-verifier/weekly-security-pr.mjs"
+          cp Scripts/weekly-security-publish.mjs "${RUNNER_TEMP}/trusted-verifier/weekly-security-publish.mjs"
+
+      - name: Download sealed audit bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: weekly-audit-bundle
+          path: '${{ runner.temp }}/publish-sealed'
+
+      - name: Decrypt audit bundle
+        env:
+          BASE_SHA: '${{ needs.preflight.outputs.base_sha }}'
+          REQUIRE_ENCRYPTION: '${{ needs.preflight.outputs.require_encryption }}'
+          PATCH_PRIVATE_KEY: '${{ secrets.SECURITY_PATCH_PRIVATE_KEY }}'
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/publish-input"
+          UNSEAL_ARGS=(
+            --mode unseal-publish
+            --bundle-file "${RUNNER_TEMP}/publish-sealed/audit-bundle.enc"
+            --out-dir "${RUNNER_TEMP}/publish-input"
+            --base-sha "${BASE_SHA}"
+            --require-encryption "${REQUIRE_ENCRYPTION}"
+          )
+          if [[ -n "${PATCH_PRIVATE_KEY}" ]]; then
+            KEY_FILE="$(mktemp -p "${RUNNER_TEMP}" pub-key.XXXXXXXXXX)"
+            trap 'rm -f "${KEY_FILE}"' EXIT
+            chmod 600 "${KEY_FILE}"
+            printf '%s' "${PATCH_PRIVATE_KEY}" > "${KEY_FILE}"
+            UNSEAL_ARGS+=(--private-key-file "${KEY_FILE}")
+          fi
+          node "${RUNNER_TEMP}/trusted-verifier/weekly-security-pr.mjs" "${UNSEAL_ARGS[@]}"
+
+      - name: Apply verified patch locally without loading repo code
+        id: local_commit
+        env:
+          BASE_SHA: '${{ needs.preflight.outputs.base_sha }}'
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/publish-out"
+          git -c core.hooksPath=/dev/null apply --check "${RUNNER_TEMP}/publish-input/fix.patch"
+          git -c core.hooksPath=/dev/null apply "${RUNNER_TEMP}/publish-input/fix.patch"
+          git -c core.hooksPath=/dev/null status --porcelain=v1 --untracked-files=all -z > "${RUNNER_TEMP}/publish-input/status.z"
+
+          BUILD_ARGS=(
+            --mode build-private-payload
+            --status-z-file "${RUNNER_TEMP}/publish-input/status.z"
+            --patch-file "${RUNNER_TEMP}/publish-input/fix.patch"
+            --out-dir "${RUNNER_TEMP}/publish-out"
+            --base-sha "${BASE_SHA}"
+            --gemini-stdout-file "${RUNNER_TEMP}/publish-input/models.json"
+          )
+          if [[ -f "${RUNNER_TEMP}/publish-input/summary.json" ]]; then
+            BUILD_ARGS+=(--summary-json-file "${RUNNER_TEMP}/publish-input/summary.json")
+          fi
+          node "${RUNNER_TEMP}/trusted-verifier/weekly-security-pr.mjs" "${BUILD_ARGS[@]}"
+
+          BRANCH_NAME="$(jq -r '.branchName' "${RUNNER_TEMP}/publish-out/private-payload.json")"
+          git -c core.hooksPath=/dev/null switch --no-track -c "${BRANCH_NAME}" "${BASE_SHA}"
+          git -c core.hooksPath=/dev/null add -A -- .
+          git -c core.hooksPath=/dev/null diff --cached --check
+          git -c core.hooksPath=/dev/null -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -F "${RUNNER_TEMP}/publish-out/commit-message.txt" >/dev/null
+
+          LOCAL_COMMIT_OID="$(git -c core.hooksPath=/dev/null rev-parse HEAD)"
+          LOCAL_TREE_OID="$(git -c core.hooksPath=/dev/null rev-parse HEAD^{tree})"
+          echo "local_commit_oid=${LOCAL_COMMIT_OID}" >> "${GITHUB_OUTPUT}"
+          echo "local_tree_oid=${LOCAL_TREE_OID}" >> "${GITHUB_OUTPUT}"
+
+      - name: Publish idempotently to private disclosure channel
+        env:
+          GITHUB_REPOSITORY: '${{ github.repository }}'
+          PRIVATE_SECURITY_REPO: '${{ vars.PRIVATE_SECURITY_REPO }}'
+          REPO_PRIVATE: '${{ needs.preflight.outputs.repo_private }}'
+          LOCAL_COMMIT_OID: '${{ steps.local_commit.outputs.local_commit_oid }}'
+          LOCAL_TREE_OID: '${{ steps.local_commit.outputs.local_tree_oid }}'
+          SECURITY_ADVISORY_TOKEN: '${{ secrets.SECURITY_ADVISORY_TOKEN }}'
+          PRIVATE_SECURITY_TOKEN: '${{ secrets.PRIVATE_SECURITY_TOKEN }}'
+          SELF_REPO_TOKEN: '${{ needs.preflight.outputs.channel == ''self-repo'' && (secrets.PR_TOKEN || github.token) || '''' }}'
+        run: |
+          set -euo pipefail
+          RESULT_JSON="$(node "${RUNNER_TEMP}/trusted-verifier/weekly-security-publish.mjs" \
+            --mode publish \
+            --payload-file "${RUNNER_TEMP}/publish-out/private-payload.json" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --base-branch main \
+            --local-commit-oid "${LOCAL_COMMIT_OID}" \
+            --local-tree-oid "${LOCAL_TREE_OID}" \
+            --private-repo "${PRIVATE_SECURITY_REPO}")"
+          echo "${RESULT_JSON}"
+
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            {
+              echo "### Publication privée effectuée"
+              echo ""
+              echo "Canal : \`$(jq -r '.channel' <<< "${RESULT_JSON}")\` — Statut : \`$(jq -r '.status' <<< "${RESULT_JSON}")\`."
+            } >> "${GITHUB_STEP_SUMMARY}"
+          fi
