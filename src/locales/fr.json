@@ -102,7 +102,7 @@
   "btn_next_round": "Manche suivante →",
   "menu_free_weapons": "Mode armes gratuites",
   "menu_free_weapons_desc": "Munitions complétées au début de chaque manche, boutique sautée",
-  "menu_free_advisor": "Mode facile: conseiller gratuit",
+  "menu_free_advisor": "Mode facile : conseiller gratuit",
   "menu_free_advisor_desc": "Consultations illimitées du conseiller de tir sans jeton (inclus avec les armes gratuites)",
   "round_summary_balance": "Solde : {{amount}} $",
   "round_survivors_free_weapons": "Survivants cette manche : {{alive}} / {{total}}",

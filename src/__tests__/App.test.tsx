@@ -108,7 +108,8 @@ describe('App component (State and Lifecycle integration)', () => {
       expect(screen.getByRole('button', { name: '4', pressed: true })).toBeDefined();
       expect(screen.getByDisplayValue('Capitaine')).toBeDefined();
       expect(screen.getByRole('checkbox', { name: 'menu_free_weapons', checked: true })).toBeDefined();
-      expect(screen.getByRole('checkbox', { name: 'menu_free_advisor', checked: true })).toBeDefined();
+      const freeAdvisorCheckbox = screen.getByRole('checkbox', { name: 'menu_free_advisor', checked: true }) as HTMLInputElement;
+      expect(freeAdvisorCheckbox.disabled).toBe(true);
       expect(colors.getByRole('button', { name: 'color_select_label', pressed: true })).toBe(customColor);
     };
 
