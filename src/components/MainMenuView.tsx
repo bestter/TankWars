@@ -117,22 +117,6 @@ export function MainMenuView({
 
           <div style={{ margin: "10px 0 14px", textAlign: "left", fontSize: 13 }}>
             <div>
-              <label className="retro-checkbox-label" htmlFor={freeWeaponsId} style={{ cursor: "pointer", color: "#FFFF55" }}>
-                <input
-                  id={freeWeaponsId}
-                  type="checkbox"
-                  checked={freeWeapons}
-                  aria-describedby={freeWeaponsDescId}
-                  onChange={(e) => onFreeWeaponsChange(e.target.checked)}
-                  style={{ cursor: "pointer", accentColor: "#FFFF55" }}
-                />
-                <span>{t("menu_free_weapons")}</span>
-              </label>
-              <div id={freeWeaponsDescId} style={{ color: "#AAAAAA", fontSize: 11, marginLeft: 22, marginTop: 2 }}>
-                {t("menu_free_weapons_desc")}
-              </div>
-            </div>
-            <div style={{ marginTop: 8 }}>
               <label
                 className={`retro-checkbox-label${freeWeapons ? " retro-checkbox-label--disabled" : ""}`}
                 htmlFor={freeAdvisorId}
@@ -151,6 +135,22 @@ export function MainMenuView({
               </label>
               <div id={freeAdvisorDescId} style={{ color: "#AAAAAA", fontSize: 11, marginLeft: 22, marginTop: 2 }}>
                 {t("menu_free_advisor_desc")}
+              </div>
+            </div>
+            <div style={{ marginTop: 8 }}>
+              <label className="retro-checkbox-label" htmlFor={freeWeaponsId} style={{ cursor: "pointer", color: "#FFFF55" }}>
+                <input
+                  id={freeWeaponsId}
+                  type="checkbox"
+                  checked={freeWeapons}
+                  aria-describedby={freeWeaponsDescId}
+                  onChange={(e) => onFreeWeaponsChange(e.target.checked)}
+                  style={{ cursor: "pointer", accentColor: "#FFFF55" }}
+                />
+                <span>{t("menu_free_weapons")}</span>
+              </label>
+              <div id={freeWeaponsDescId} style={{ color: "#AAAAAA", fontSize: 11, marginLeft: 22, marginTop: 2 }}>
+                {t("menu_free_weapons_desc")}
               </div>
             </div>
           </div>

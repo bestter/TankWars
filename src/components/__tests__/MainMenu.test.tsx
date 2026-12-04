@@ -89,6 +89,8 @@ describe('MainMenu (Hotseat configuration)', () => {
 
     screen.getByRole('checkbox', { name: 'menu_free_advisor' }).focus();
     await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole('checkbox', { name: 'menu_free_weapons' }));
+    await user.tab();
     expect(document.activeElement).toBe(
       screen.getByRole('link', { name: 'Support TankWars via PayPal (opens in a new tab)' }),
     );
@@ -603,27 +605,26 @@ describe('MainMenu (Hotseat configuration)', () => {
 
     const freeWeaponsBox = screen.getByRole('checkbox', { name: 'menu_free_weapons' }) as HTMLInputElement;
     const freeAdvisorBox = screen.getByRole('checkbox', { name: 'menu_free_advisor' }) as HTMLInputElement;
+    expect(freeAdvisorBox.compareDocumentPosition(freeWeaponsBox) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(freeWeaponsBox.checked).toBe(false);
-    expect(freeAdvisorBox.checked).toBe(false);
+    expect(freeAdvisorBox.checked).toBe(true);
     expect(freeAdvisorBox.disabled).toBe(false);
 
-    // 1) Default start: both paid
+    // 1) Default start: free advisor only
     const startButton = screen.getByRole('button', { name: 'start_battle_button' });
     fireEvent.click(startButton);
     expect(onStartGame).toHaveBeenCalledTimes(1);
-    expect(onStartGame.mock.calls[0][1]).toEqual({ freeWeapons: false, freeAdvisor: false });
+    expect(onStartGame.mock.calls[0][1]).toEqual({ freeWeapons: false, freeAdvisor: true });
 
-    // 2) Free advisor only
+    // 2) Both paid after opting out
     fireEvent.click(freeAdvisorBox);
-    expect(freeAdvisorBox.checked).toBe(true);
+    expect(freeAdvisorBox.checked).toBe(false);
     expect(freeWeaponsBox.checked).toBe(false);
     fireEvent.click(startButton);
     expect(onStartGame).toHaveBeenCalledTimes(2);
-    expect(onStartGame.mock.calls[1][1]).toEqual({ freeWeapons: false, freeAdvisor: true });
+    expect(onStartGame.mock.calls[1][1]).toEqual({ freeWeapons: false, freeAdvisor: false });
 
-    // 3) Uncheck freeAdvisor, then check freeWeapons -> locks freeAdvisor checked & disabled
-    fireEvent.click(freeAdvisorBox);
-    expect(freeAdvisorBox.checked).toBe(false);
+    // 3) Checking freeWeapons locks freeAdvisor checked & disabled
     fireEvent.click(freeWeaponsBox);
     expect(freeWeaponsBox.checked).toBe(true);
     expect(freeAdvisorBox.checked).toBe(true);

@@ -71,7 +71,7 @@ export function MainMenu({ onStartGame, onPlayOnline, onEndurance, onContact }: 
 
   const [numPlayers, setNumPlayers] = useState<2 | 3 | 4>(2);
   const [freeWeapons, setFreeWeapons] = useState(false);
-  const [freeAdvisorPreference, setFreeAdvisorPreference] = useState(false);
+  const [freeAdvisorPreference, setFreeAdvisorPreference] = useState(true);
   const effectiveFreeAdvisor = freeWeapons || freeAdvisorPreference;
   const [playerConfigs, setPlayerConfigs] = useState<PlayerConfig[]>(() => {
     const initialConfigs: PlayerConfig[] = [

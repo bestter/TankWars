@@ -519,6 +519,10 @@ From the repository root, replace `SHOT_SHA256` with the digest on the shot page
 
 Le mode « armes gratuites » est configurable via une case à cocher dans le menu principal rétro pour les parties locales (hotseat) et dans la configuration d'endurance IA. Ce mode est strictement local et ne concerne pas le multijoueur en ligne ni le Worker Cloudflare.
 
+Dans le menu local, « Mode facile: conseiller gratuit » s’affiche au-dessus de « Mode armes gratuites » et est coché par défaut. Décochez-le pour jouer avec les jetons du conseiller lorsque les armes gratuites sont désactivées.
+
+In the local menu, “Easy mode: free advisor” appears above “Free weapons mode” and is checked by default. Uncheck it to play with advisor tokens when free weapons are off.
+
 - **Réapprovisionnement automatique** : au démarrage du match (manche 1) et au début de chaque manche suivante, chaque joueur voit ses munitions ajustées :
   - **SIMPLE (`v1-random`)** : $(N-1)$ GRENADE, $(N-1)$ CLUSTER.
   - **OK (`v2-heuristic`)** : $3N$ GRENADE, $3N$ CLUSTER, $N$ DRILLER, $N$ BULLDOZER, 1 NUKE.
