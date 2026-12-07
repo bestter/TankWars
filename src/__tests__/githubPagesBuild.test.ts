@@ -120,7 +120,10 @@ describe('static client documents', () => {
       browserRequirements: expect.stringMatching(/JavaScript.*required/i),
       gamePlatform: ['Web browser', 'Desktop', 'Mobile'],
       genre: ['Artillery game', 'Turn-based strategy', 'Retro arcade'],
-      playMode: ['https://schema.org/SinglePlayer', 'https://schema.org/MultiPlayer'],
+      playMode: [
+        { '@id': 'https://schema.org/SinglePlayer' },
+        { '@id': 'https://schema.org/MultiPlayer' },
+      ],
       numberOfPlayers: { '@type': 'QuantitativeValue', minValue: 2, maxValue: 4, unitText: 'human or AI player slots' },
       inLanguage: ['en', 'fr'],
       isAccessibleForFree: true,
@@ -132,7 +135,7 @@ describe('static client documents', () => {
       sameAs: [repoUrl],
     });
     expect(nodes.find(node => node['@type'] === 'SoftwareSourceCode')).toMatchObject({
-      codeRepository: repoUrl,
+      codeRepository: { '@id': repoUrl },
       targetProduct: { '@id': gameId },
     });
   }, 30_000);

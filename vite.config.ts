@@ -39,7 +39,10 @@ function gameStructuredData(): string {
         browserRequirements: 'JavaScript is required to play.',
         gamePlatform: ['Web browser', 'Desktop', 'Mobile'],
         genre: ['Artillery game', 'Turn-based strategy', 'Retro arcade'],
-        playMode: ['https://schema.org/SinglePlayer', 'https://schema.org/MultiPlayer'],
+        playMode: [
+          { '@id': 'https://schema.org/SinglePlayer' },
+          { '@id': 'https://schema.org/MultiPlayer' },
+        ],
         numberOfPlayers: { '@type': 'QuantitativeValue', minValue: 2, maxValue: 4, unitText: 'human or AI player slots' },
         inLanguage: ['en', 'fr'],
         isAccessibleForFree: true,
@@ -52,7 +55,7 @@ function gameStructuredData(): string {
       },
       {
         '@type': 'SoftwareSourceCode',
-        codeRepository: repoUrl,
+        codeRepository: { '@id': repoUrl },
         targetProduct: { '@id': gameId },
       },
     ],
