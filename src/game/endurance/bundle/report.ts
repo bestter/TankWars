@@ -82,7 +82,7 @@ export async function indexEntry(disk: BundleDisk, entry: JournalEntry, location
   if (combat?.kind === "resolved" && shotKey && await disk.get("launched", shotKey) && !await disk.get("adverse-effect", shotKey)) reasons.push("aucun effet adverse observé / no observed opponent effect");
   if (combat?.kind === "ai-detail" && object(combat.observation.diagnostics)) {
     const diagnostics = combat.observation.diagnostics;
-    if (combat.observation.profile === "v3-sniper" && diagnostics.certified === false) reasons.push("repli non certifié / uncertified fallback");
+    if ((combat.observation.profile === "v3-sniper" || combat.observation.profile === "v2-heuristic") && diagnostics.certified === false) reasons.push("repli non certifié / uncertified fallback");
     if (combat.observation.profile === "v4-smart" && object(diagnostics.fallbackChoice) && object(diagnostics.fallbackChoice.forecast) && diagnostics.fallbackChoice.forecast.complete === false) reasons.push("prévision incomplète / incomplete forecast");
   }
   if (combat?.kind === "failure" || combat?.kind === "recovery" || event.kind === "incident") reasons.push("incident");

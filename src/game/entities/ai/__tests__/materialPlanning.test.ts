@@ -2,6 +2,7 @@ import { LethalTransitionDetector } from "../lethalTransition";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { flatTerrain, makePlayer, makeTank } from "../../../__tests__/helpers";
 import type { GameState } from "../../../../types/game";
+import type { AIObserver } from "../../../observation";
 import { TERRAIN_MATERIAL } from "../../../../types/terrain";
 import { DRILLER_SHAFT_DEPTH, WEAPON_REGISTRY } from "../../../../types/weapon";
 import { TANK_HITBOX_WIDTH } from "../../../combatConstants";
@@ -173,21 +174,28 @@ describe("enforced local proposal budgets", () => {
     expect(resolve).toHaveBeenCalledTimes(1);
   });
 
-  it("bounds the complete OK turn to 12 ideal searches and one final search", async () => {
-    const Strategy = AIHeuristicStrategy;
+  it.each(["useful", "surviving", "ordinary"] as const)("forbids any final OK search after the bounded 12-proposal planner (%s)", async (mode) => {
     const f = fixture();
     f.self.inventory = {};
     vi.spyOn(candidates, "localMaterialPoints").mockReturnValue(longList());
     let angle = 30;
-    const search = vi.spyOn(ballistics, "searchBallisticSolution").mockImplementation(() =>
-      ({ angle: angle++, power: 50, err: 0, complete: true }));
-    const resolve = vi.spyOn(physical, "resolvePhysicalShot").mockReturnValue(forecast());
+    const search = vi.spyOn(ballistics, "searchBallisticSolution").mockImplementation(() => ({
+      angle: angle++,
+      power: 50,
+      err: 0,
+      complete: mode !== "ordinary",
+    }));
+    const resolve = vi.spyOn(physical, "resolvePhysicalShot").mockReturnValue(
+      mode === "useful" ? forecast({ damage: [damage()] }) : forecast(),
+    );
     vi.spyOn(fallible, "maybeGaffe").mockReturnValue(false);
     vi.spyOn(fallible, "signedImpactOffset").mockReturnValue(0);
     const rng = vi.spyOn(random, "secureRandom");
-    await new Strategy().executeTurn("self", f.state, f.terrain);
-    expect(search).toHaveBeenCalledTimes(13);
-    expect(resolve).toHaveBeenCalledTimes(12);
+    await new AIHeuristicStrategy().executeTurn("self", f.state, f.terrain);
+    const expectedSearches = mode === "useful" ? 1 : 12;
+    expect(search).toHaveBeenCalledTimes(expectedSearches);
+    expect(search.mock.calls.length).toBeLessThanOrEqual(LOCAL_MATERIAL_MAX_PROPOSALS);
+    expect(resolve).toHaveBeenCalledTimes(mode === "ordinary" ? 0 : expectedSearches);
     expect(rng).not.toHaveBeenCalled();
   });
 
@@ -366,25 +374,31 @@ describe("selected material aim is transported once to the real shot", () => {
     expect(offset).not.toHaveBeenCalled();
   });
 
-  it("OK keeps point Y, high arc, one offset and one memory attempt", async () => {
-    const create = () => new AIHeuristicStrategy();
+  it("OK keeps point Y, high arc, one offset, one memory attempt and reuses evaluated command without a final search", async () => {
     const aMin = 52;
     const aMax = 82;
     const f = fixture();
-    const selection = vi.spyOn(localPlanner, "chooseLocalMaterialShot").mockReturnValue({
-      weaponId: "MISSILE", point: { x: 350, y: 300, kind: "terrain" }, variant: "high", reason: "useful",
-    });
+    f.self.inventory = {};
+    vi.spyOn(candidates, "localMaterialPoints").mockReturnValue([{ x: 350, y: 300, kind: "terrain" }]);
     const offset = vi.spyOn(fallible, "signedImpactOffset").mockReturnValue(12);
     const memory = vi.spyOn(aimMemory, "recordAimAttempt");
     vi.spyOn(fallible, "maybeGaffe").mockReturnValue(false);
-    const search = vi.spyOn(ballistics, "searchBallisticSolution").mockReturnValue({ angle: 70, power: 50, err: 0, complete: true });
-    const resolve = vi.spyOn(physical, "resolvePhysicalShot");
-    await create().executeTurn("self", f.state, f.terrain);
+    const search = vi.spyOn(ballistics, "searchBallisticSolution")
+      .mockReturnValueOnce({ angle: 40, power: 50, err: 0, complete: true })
+      .mockReturnValueOnce({ angle: 70.04, power: 55.4, err: 0, complete: true });
+    const resolve = vi.spyOn(physical, "resolvePhysicalShot")
+      .mockReturnValueOnce(forecast())
+      .mockReturnValueOnce(forecast({ damage: [damage()] }));
+    const selection = vi.spyOn(localPlanner, "chooseLocalMaterialShot");
+    const shot = await new AIHeuristicStrategy().executeTurn("self", f.state, f.terrain);
     expect(selection).toHaveBeenCalledTimes(1);
+    expect(selection.mock.calls[0][7]).toBe(12);
     expect(offset).toHaveBeenCalledTimes(1);
     expect(memory).toHaveBeenCalledTimes(1);
-    expect(search).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tx: 362, ty: 300, aMin, aMax }));
-    expect(resolve).not.toHaveBeenCalled();
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(search).toHaveBeenNthCalledWith(2, expect.objectContaining({ tx: 362, ty: 300, aMin, aMax }));
+    expect(resolve).toHaveBeenCalledTimes(2);
+    expect(shot).toEqual({ angle: 70, power: 55, weaponId: "MISSILE" });
   });
 
   it("EXPERT carries its evaluated command and policy without a final search or fallback for a main plan", async () => {
@@ -527,12 +541,12 @@ describe("OK useful, safe, fixed-order selection", () => {
       .toMatchObject({ variant: "high", reason: "useful" });
   });
 
-  it("returns the first safe useless candidate only after exploring the full list", () => {
+  it("prefers free MISSILE over safe useless paid weapons in surviving fallback after exploring the full list", () => {
     const f = fixture();
     vi.spyOn(physical, "resolvePhysicalShot").mockReturnValue(forecast());
     const solve = solver();
     expect(chooseLocalMaterialShot("v2-heuristic", f.self, f.target, f.state, f.terrain, "GRENADE", solve))
-      .toMatchObject({ weaponId: "GRENADE", reason: "surviving", variant: "full" });
+      .toMatchObject({ weaponId: "MISSILE", reason: "surviving", variant: "full", certified: true });
     expect(solve).toHaveBeenCalledTimes(8);
   });
 
@@ -574,6 +588,473 @@ describe("OK useful, safe, fixed-order selection", () => {
     expect(hasPhysicalEffect(forecast({ damage: [damage("self")] }), f.self, victims)).toBe(false);
     expect(hasPhysicalEffect(forecast({ destruction: [{ shotId: 1, shooterId: "self", victimId: "target",
       weaponId: "MISSILE", cause: "out-of-bounds" }] }), f.self, victims)).toBe(true);
+  });
+});
+
+describe("OK post-offset validation, fallbacks and turn state (#498)", () => {
+  it("shares one offset across all candidates, handles both signs, target changes, round resets and threshold transition", async () => {
+    const terrain = flatTerrain(800, 480);
+    const strategy = new AIHeuristicStrategy();
+    const self = makePlayer({
+      id: "self",
+      isHuman: false,
+      aiProfile: "v2-heuristic",
+      inventory: { GRENADE: 1 },
+      tank: makeTank("self", 100, 336),
+    });
+    const targetA = makePlayer({ id: "A", tank: makeTank("A", 500, 336) });
+    const targetB = makePlayer({ id: "B", tank: makeTank("B", 550, 336) });
+
+    // 1. Two signs (+/-) on attempt 1 in round 1 (band [62, 72]):
+    //    amplitude 0 -> 62 px, sign 0.2 (< 0.5) -> -62 px
+    let angle = 40;
+    const search = vi.spyOn(ballistics, "searchBallisticSolution").mockImplementation(() => ({
+      angle: angle++,
+      power: 50,
+      err: 0,
+      complete: true,
+    }));
+    vi.spyOn(physical, "resolvePhysicalShot")
+      .mockReturnValueOnce(forecast())
+      .mockReturnValue(forecast({ damage: [damage("A")] }));
+    const offsetSpy = vi.spyOn(fallible, "signedImpactOffset");
+    const rng = vi.spyOn(random, "secureRandom");
+
+    rng.mockReturnValueOnce(0).mockReturnValueOnce(0.2).mockReturnValueOnce(0.99);
+    await strategy.executeTurn("self", {
+      phase: "COMBAT",
+      players: [self, targetA],
+      currentPlayerIndex: 0,
+      turn: 1,
+      roundNumber: 1,
+      windForce: 0,
+      gravity: 260,
+    }, terrain);
+    expect(offsetSpy).toHaveBeenCalledTimes(1);
+    expect(offsetSpy).toHaveBeenLastCalledWith(1, "v2-heuristic", 1);
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(search.mock.calls.every(([cfg]) => cfg.tx === 500 - 62)).toBe(true);
+
+    // Target switch A -> B resets virtual attempt to 1; positive sign (amplitude 0.5 -> 67, sign 0.8 -> +67)
+    search.mockClear();
+    offsetSpy.mockClear();
+    vi.spyOn(physical, "resolvePhysicalShot").mockReturnValue(forecast({ damage: [damage("B")] }));
+    rng.mockReturnValueOnce(0.5).mockReturnValueOnce(0.8).mockReturnValueOnce(0.99);
+    await strategy.executeTurn("self", {
+      phase: "COMBAT",
+      players: [self, targetB],
+      currentPlayerIndex: 0,
+      turn: 2,
+      roundNumber: 1,
+      windForce: 0,
+      gravity: 260,
+    }, terrain);
+    expect(offsetSpy).toHaveBeenLastCalledWith(1, "v2-heuristic", 1);
+    expect(search.mock.calls.every(([cfg]) => cfg.tx === 550 + 67)).toBe(true);
+
+    // Returning to A (A -> B -> A) starts at attempt 1 again; advance attempts 1..4 (2 draws each) then 5 (1 draw, 36 px residual)
+    vi.spyOn(physical, "resolvePhysicalShot").mockReturnValue(forecast({ damage: [damage("A")] }));
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      rng.mockClear().mockReturnValue(0.99);
+      offsetSpy.mockClear();
+      await strategy.executeTurn("self", {
+        phase: "COMBAT",
+        players: [self, targetA],
+        currentPlayerIndex: 0,
+        turn: 2 + attempt,
+        roundNumber: 1,
+        windForce: 0,
+        gravity: 260,
+      }, terrain);
+      expect(offsetSpy).toHaveBeenLastCalledWith(attempt, "v2-heuristic", 1);
+      // 2 offset draws + 1 gaffe draw
+      expect(rng).toHaveBeenCalledTimes(3);
+    }
+
+    // Attempt 5 in round 1: residual 36 px, sign draw only (0.2 -> -36 px), so only 2 RNG calls total (sign + gaffe)
+    search.mockClear();
+    offsetSpy.mockClear();
+    rng.mockClear().mockReturnValueOnce(0.2).mockReturnValueOnce(0.99);
+    await strategy.executeTurn("self", {
+      phase: "COMBAT",
+      players: [self, targetA],
+      currentPlayerIndex: 0,
+      turn: 7,
+      roundNumber: 1,
+      windForce: 0,
+      gravity: 260,
+    }, terrain);
+    expect(offsetSpy).toHaveBeenLastCalledWith(5, "v2-heuristic", 1);
+    expect(rng).toHaveBeenCalledTimes(2);
+    expect(search.mock.calls.every(([cfg]) => cfg.tx === 500 - 36)).toBe(true);
+
+    // New round resets attempt to 1
+    offsetSpy.mockClear();
+    rng.mockClear().mockReturnValue(0.99);
+    await strategy.executeTurn("self", {
+      phase: "COMBAT",
+      players: [self, targetA],
+      currentPlayerIndex: 0,
+      turn: 8,
+      roundNumber: 2,
+      windForce: 0,
+      gravity: 260,
+    }, terrain);
+    expect(offsetSpy).toHaveBeenLastCalledWith(1, "v2-heuristic", 2);
+  });
+
+  it("places NUKE/THERMONUCLEAR rolls before the single signed offset draw", async () => {
+    const f = fixture();
+    f.target.tank.position.x = 650;
+    f.self.inventory = { NUKE: 1, THERMONUCLEAR: 1 };
+    const order: string[] = [];
+    const queue = [0.2, 0.05, 0.1, 0.8, 0.99];
+    vi.spyOn(random, "secureRandom").mockImplementation(() => {
+      const value = queue.shift() ?? 0.99;
+      order.push(`rng:${value}`);
+      return value;
+    });
+    const realOffset = fallible.signedImpactOffset;
+    vi.spyOn(fallible, "signedImpactOffset").mockImplementation((...args) => {
+      order.push("offset");
+      return realOffset(...args);
+    });
+    vi.spyOn(physical, "resolvePhysicalShot").mockReturnValue(forecast({ damage: [damage()] }));
+    const shot = await new AIHeuristicStrategy().executeTurn("self", f.state, f.terrain);
+    expect(shot.weaponId).toBe("THERMONUCLEAR");
+    expect(order).toEqual(["rng:0.2", "rng:0.05", "offset", "rng:0.1", "rng:0.8", "rng:0.99"]);
+  });
+
+  it("passes unclamped X+offset and nominal terrain Y, resets out-of-stock ordinaryWeapon, and recovers on shifted useful candidate", () => {
+    const f = fixture();
+    f.self.inventory = {};
+    f.target.tank.position.x = 785;
+    f.terrain.loadHeights(
+      Array.from({ length: 800 }, (_, x) => (x >= 760 ? 290 : 336)),
+      Array.from({ length: 800 }, () => TERRAIN_MATERIAL.DIRT),
+    );
+    f.target.tank.position.y = 290;
+
+    // 1. Out-of-stock ordinaryWeapon ("GRENADE") falls back to MISSILE, X+offset is unclamped (> 800), terrain Y is nominal
+    const solve = vi.fn<MaterialSolver>()
+      .mockReturnValueOnce({ command: { angle: 31, power: 50 }, complete: true })
+      .mockReturnValueOnce({ command: { angle: 61, power: 50 }, complete: true })
+      .mockReturnValue({ command: { angle: 42, power: 52 }, complete: true });
+    // First candidate (nominal point useful without offset) loses effect after offset; shifted high/next candidate is useful
+    vi.spyOn(physical, "resolvePhysicalShot")
+      .mockReturnValueOnce(forecast())
+      .mockReturnValueOnce(forecast({ damage: [damage()] }));
+
+    const choice = chooseLocalMaterialShot(
+      "v2-heuristic",
+      f.self,
+      f.target,
+      f.state,
+      f.terrain,
+      "GRENADE",
+      solve,
+      40,
+    );
+    expect(choice).toMatchObject({
+      weaponId: "MISSILE",
+      variant: "high",
+      reason: "useful",
+      certified: true,
+      command: { angle: 61, power: 50 },
+    });
+    expect(solve.mock.calls.every(([, weapon]) => weapon === "MISSILE")).toBe(true);
+    expect(solve.mock.calls[0]?.[0]).toEqual({ x: 825, y: 284, kind: "tank" });
+    expect(solve.mock.calls[1]?.[0]).toEqual({ x: 825, y: 284, kind: "tank" });
+
+    // 2. Terrain point keeps its nominal Y rather than re-sampling terrain height at X + offset
+    const f2 = fixture();
+    f2.self.inventory = {};
+    f2.terrain.loadHeights(
+      Array.from({ length: 800 }, (_, x) => (x < 400 ? 336 : 250)),
+      Array.from({ length: 800 }, () => TERRAIN_MATERIAL.DIRT),
+    );
+    f2.target.tank.position.y = 250;
+    const terrainSolve = solver();
+    vi.spyOn(physical, "resolvePhysicalShot").mockReturnValue(forecast());
+    chooseLocalMaterialShot("v2-heuristic", f2.self, f2.target, f2.state, f2.terrain, "MISSILE", terrainSolve, 50);
+    const terrainCall = terrainSolve.mock.calls.find(([point]) => point.kind === "terrain");
+    expect(terrainCall?.[0]).toEqual({
+      x: 374 + 50,
+      y: f2.terrain.getHeightAt(374),
+      kind: "terrain",
+    });
+  });
+
+  it("handles SOFT DRILLER promotion lost after offset and never promotes rejected DRILLER into surviving", () => {
+    const f = fixture();
+    f.self.inventory = { DRILLER: 1, GRENADE: 1 };
+    f.terrain.setMaterialRange(380, 420, TERRAIN_MATERIAL.SOFT);
+    const observed: localPlanner.MaterialProposalObservation[] = [];
+
+    // DRILLER is safe and even deals collateral/no support excavation after offset -> rejected with "promotion SOFT non démontrée"
+    // MISSILE is safe & useless -> MISSILE wins surviving (not DRILLER, not GRENADE)
+    vi.spyOn(physical, "resolvePhysicalShot").mockImplementation((_s, _t, _p, weapon) =>
+      forecast({
+        damage: weapon === "DRILLER" ? [damage()] : [],
+        support: [{ playerId: "target", x: 400, before: 336, after: 336 }],
+      }),
+    );
+
+    const choice = chooseLocalMaterialShot(
+      "v2-heuristic",
+      f.self,
+      f.target,
+      f.state,
+      f.terrain,
+      "MISSILE",
+      solver(),
+      45,
+      (proposal) => observed.push(proposal),
+    );
+    expect(choice).toMatchObject({ weaponId: "MISSILE", reason: "surviving", certified: true });
+    const drillerLogs = observed.filter((p) => p.weaponId === "DRILLER");
+    expect(drillerLogs.length).toBeGreaterThan(0);
+    expect(drillerLogs.every((p) => p.reason === "promotion SOFT non démontrée")).toBe(true);
+    expect(drillerLogs.every((p) => p.aimedPoint.x === p.point.x + 45)).toBe(true);
+  });
+
+  it("selects paid weapon in surviving fallback only when MISSILE is unsafe, and uses MISSILE ordinary / 45-50 without extra solve", () => {
+    // 1. MISSILE unsafe, GRENADE safe & useless -> GRENADE surviving (certified: true)
+    const f1 = fixture();
+    vi.spyOn(physical, "resolvePhysicalShot").mockImplementation((_s, _t, _p, weapon) =>
+      forecast({ survivors: weapon === "MISSILE" ? ["target"] : ["self", "target"] }),
+    );
+    const paidSurviving = chooseLocalMaterialShot("v2-heuristic", f1.self, f1.target, f1.state, f1.terrain, "GRENADE", solver());
+    expect(paidSurviving).toMatchObject({ weaponId: "GRENADE", reason: "surviving", certified: true });
+
+    // 2. Ordinary fallback reuses ("MISSILE", tank, "full") raw/normalized command even when search/forecast is incomplete
+    const f2 = fixture();
+    const solveOrdinary = vi.fn<MaterialSolver>((point, weapon, variant) => {
+      if (weapon === "MISSILE" && point.kind === "tank" && variant === "full") {
+        return { command: { angle: 41.24, power: 63.6 }, complete: false };
+      }
+      return { command: { angle: 55, power: 70 }, complete: true };
+    });
+    vi.spyOn(physical, "resolvePhysicalShot").mockReturnValue(forecast({ survivors: ["target"] }));
+    const ordinaryChoice = chooseLocalMaterialShot("v2-heuristic", f2.self, f2.target, f2.state, f2.terrain, "GRENADE", solveOrdinary);
+    expect(ordinaryChoice).toEqual({
+      weaponId: "MISSILE",
+      point: { x: 400, y: 330, kind: "tank" },
+      variant: "full",
+      rawCommand: { angle: 41.24, power: 63.6 },
+      command: { angle: 41.2, power: 64 },
+      certified: false,
+      reason: "ordinary",
+    });
+    expect(solveOrdinary).toHaveBeenCalledTimes(8);
+
+    // 3. Ordinary fallback when ("MISSILE", tank, "full") was never solved (cap 12 reached first) -> fixed 45 / 50 with zero extra calls
+    vi.restoreAllMocks();
+    const f3 = fixture();
+    vi.spyOn(candidates, "localMaterialPoints").mockImplementation((_s, _t, weapon) =>
+      weapon === "GRENADE"
+        ? Array.from({ length: 6 }, (_, i) => ({ x: 400 + i, y: 330, kind: "tank" as const }))
+        : [{ x: 400, y: 330, kind: "tank" }],
+    );
+    const solveCap = vi.fn<MaterialSolver>(() => ({ command: { angle: 52, power: 66 }, complete: false }));
+    const resolveCap = vi.spyOn(physical, "resolvePhysicalShot");
+    const capChoice = chooseLocalMaterialShot("v2-heuristic", f3.self, f3.target, f3.state, f3.terrain, "GRENADE", solveCap);
+    expect(capChoice).toEqual({
+      weaponId: "MISSILE",
+      point: { x: 400, y: 330, kind: "tank" },
+      variant: "full",
+      rawCommand: { angle: 45, power: 50 },
+      command: { angle: 45, power: 50 },
+      certified: false,
+      reason: "ordinary",
+    });
+    expect(solveCap).toHaveBeenCalledTimes(LOCAL_MATERIAL_MAX_PROPOSALS);
+    expect(resolveCap).not.toHaveBeenCalled();
+  });
+
+  it("fires exact choice.command without perturbation, or applies reaction then 10% gaffe from rawCommand normalized once", async () => {
+    const f1 = fixture();
+    f1.self.aiProfile = "v2-heuristic";
+    f1.self.inventory = {};
+    vi.spyOn(fallible, "signedImpactOffset").mockReturnValue(0);
+    vi.spyOn(ballistics, "searchBallisticSolution").mockReturnValue({
+      angle: 33.44,
+      power: 61.6,
+      err: 0,
+      complete: true,
+    });
+    vi.spyOn(physical, "resolvePhysicalShot").mockReturnValue(forecast({ damage: [damage()] }));
+    vi.spyOn(fallible, "maybeGaffe").mockReturnValue(false);
+    const cleanShot = await new AIHeuristicStrategy().executeTurn("self", f1.state, f1.terrain);
+    expect(cleanShot).toEqual({ angle: 33.4, power: 62, weaponId: "MISSILE" });
+
+    // With reaction + gaffe (10% chance): starts from rawCommand { 33.44, 61.6 }, applies reaction (0.22 * 50 = +11, 0.22 * 25 = +5.5),
+    // then gaffe (-50, -25), normalizes once at the end, and consumes hitReaction once
+    vi.restoreAllMocks();
+    const f2 = fixture();
+    f2.self.aiProfile = "v2-heuristic";
+    f2.self.inventory = {};
+    f2.self.tank.hitReaction = { wasDirectHit: true, fallDistance: 0 };
+    vi.spyOn(fallible, "signedImpactOffset").mockReturnValue(0);
+    vi.spyOn(ballistics, "searchBallisticSolution").mockReturnValue({
+      angle: 33.44,
+      power: 61.6,
+      err: 0,
+      complete: true,
+    });
+    vi.spyOn(physical, "resolvePhysicalShot").mockReturnValue(forecast({ damage: [damage()] }));
+    const gaffeSpy = vi.spyOn(fallible, "maybeGaffe");
+    // reaction signs (+1, +1 -> 0.9, 0.9), gaffe draw (<0.10 -> 0.05), gaffe signs (-1, -1 -> 0.1, 0.1)
+    const draws = [0.9, 0.9, 0.05, 0.1, 0.1];
+    vi.spyOn(random, "secureRandom").mockImplementation(() => draws.shift() ?? 0.99);
+    const perturbedShot = await new AIHeuristicStrategy().executeTurn("self", f2.state, f2.terrain);
+    expect(gaffeSpy).toHaveBeenCalledWith(0.1);
+    expect(perturbedShot).toEqual({ angle: 0, power: 42, weaponId: "MISSILE" });
+    expect(f2.self.tank.hitReaction).toEqual({ wasDirectHit: false, fallDistance: 0 });
+  });
+
+  it("preserves memory, hitReaction, currentWeapon and callbacks on stale cancellation, and notifies substituted weapon when valid", async () => {
+    const f = fixture();
+    f.self.inventory = { DRILLER: 1 };
+    f.self.tank.currentWeapon = "MISSILE";
+    f.self.tank.hitReaction = { wasDirectHit: true, fallDistance: 0 };
+    f.terrain.setMaterialRange(0, 799, TERRAIN_MATERIAL.SOFT);
+    vi.spyOn(fallible, "signedImpactOffset").mockReturnValue(0);
+    vi.spyOn(fallible, "maybeGaffe").mockReturnValue(false);
+    vi.spyOn(ballistics, "searchBallisticSolution").mockReturnValue({ angle: 40, power: 50, err: 0, complete: true });
+    vi.spyOn(physical, "resolvePhysicalShot").mockReturnValue(forecast({ damage: [damage()] }));
+
+    let current = true;
+    vi.spyOn(localPlanner, "chooseLocalMaterialShot").mockImplementationOnce(() => {
+      current = false;
+      return {
+        weaponId: "DRILLER",
+        point: { x: 400, y: 330, kind: "tank" },
+        variant: "full",
+        rawCommand: { angle: 40, power: 50 },
+        command: { angle: 40, power: 50 },
+        certified: true,
+        reason: "useful",
+      };
+    });
+
+    const strategy = new AIHeuristicStrategy();
+    const targetSelected = vi.fn();
+    const weaponSelected = vi.fn();
+    const observed = vi.fn<AIObserver>();
+    strategy.onTargetSelected = targetSelected;
+    strategy.onDecisionObserved = observed;
+
+    await expect(
+      strategy.executeTurn("self", f.state, f.terrain, () => current, weaponSelected),
+    ).rejects.toThrow("AI_CANCELLED");
+
+    expect(targetSelected).not.toHaveBeenCalled();
+    expect(weaponSelected).not.toHaveBeenCalled();
+    expect(observed).not.toHaveBeenCalled();
+    expect(f.self.tank.currentWeapon).toBe("MISSILE");
+    expect(f.self.tank.hitReaction).toEqual({ wasDirectHit: true, fallDistance: 0 });
+
+    // The first valid turn starts without stored memory and notifies substituted DRILLER.
+    current = true;
+    const offsetSpy = vi.spyOn(fallible, "signedImpactOffset");
+    const shot = await strategy.executeTurn("self", f.state, f.terrain, () => current, weaponSelected);
+    expect(offsetSpy).toHaveBeenLastCalledWith(1, "v2-heuristic", 1);
+    expect(shot.weaponId).toBe("DRILLER");
+    expect(f.self.tank.currentWeapon).toBe("DRILLER");
+    expect(targetSelected).toHaveBeenCalledExactlyOnceWith("self", "target");
+    expect(weaponSelected).toHaveBeenCalledExactlyOnceWith("DRILLER");
+    expect(observed).toHaveBeenCalledTimes(1);
+    expect(observed.mock.lastCall?.[0].initial?.memory).toBeNull();
+    expect(f.self.tank.hitReaction).toEqual({ wasDirectHit: false, fallDistance: 0 });
+  });
+
+  it("preserves OK's previous-round aim memory until a new-round plan is accepted", async () => {
+    vi.stubEnv("DEV", false);
+    const f = fixture();
+    f.self.aiProfile = "v2-heuristic";
+    const offset = vi.spyOn(fallible, "signedImpactOffset").mockReturnValue(0);
+    vi.spyOn(fallible, "maybeGaffe").mockReturnValue(false);
+    vi.spyOn(ballistics, "searchBallisticSolution").mockReturnValue({ angle: 40, power: 50, err: 0, complete: true });
+    vi.spyOn(physical, "resolvePhysicalShot").mockReturnValue(forecast({ damage: [damage()] }));
+    const strategy = new AIHeuristicStrategy();
+    const observed = vi.fn<AIObserver>();
+    strategy.onDecisionObserved = observed;
+
+    await strategy.executeTurn("self", f.state, f.terrain);
+    await strategy.executeTurn("self", f.state, f.terrain);
+    const previousMemory = { lastRoundNumber: 1, currentTargetId: "target", currentTargetAttempts: 2 };
+    observed.mockClear();
+
+    const nextRound = { ...f.state, roundNumber: 2 };
+    const isCurrent = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+    await expect(strategy.executeTurn("self", nextRound, f.terrain, isCurrent)).rejects.toThrow("AI_CANCELLED");
+    expect(offset).toHaveBeenLastCalledWith(1, "v2-heuristic", 2);
+    expect(observed).not.toHaveBeenCalled();
+
+    await strategy.executeTurn("self", nextRound, f.terrain);
+    expect(offset).toHaveBeenLastCalledWith(1, "v2-heuristic", 2);
+    expect(observed).toHaveBeenCalledTimes(1);
+    expect(observed.mock.lastCall?.[0].initial?.memory).toEqual(previousMemory);
+
+    await strategy.executeTurn("self", nextRound, f.terrain);
+    expect(offset).toHaveBeenLastCalledWith(2, "v2-heuristic", 2);
+  });
+
+  it("propagates choice.certified directly into ai-detail diagnostics without recomputing from reason", async () => {
+    const f = fixture();
+    f.self.aiProfile = "v2-heuristic";
+    vi.spyOn(fallible, "signedImpactOffset").mockReturnValue(0);
+    vi.spyOn(fallible, "maybeGaffe").mockReturnValue(false);
+    vi.spyOn(localPlanner, "chooseLocalMaterialShot").mockReturnValue({
+      weaponId: "MISSILE",
+      point: { x: 400, y: 330, kind: "tank" },
+      variant: "full",
+      rawCommand: { angle: 40, power: 50 },
+      command: { angle: 40, power: 50 },
+      certified: false,
+      reason: "surviving",
+    });
+    const strategy = new AIHeuristicStrategy();
+    const observed = vi.fn<AIObserver>();
+    strategy.onDecisionObserved = observed;
+
+    await strategy.executeTurn("self", f.state, f.terrain);
+    expect(observed).toHaveBeenCalledTimes(1);
+    expect(observed.mock.lastCall?.[0].diagnostics).toMatchObject({ certified: false });
+  });
+
+  it("memoizes solveHeuristicAim per turn for ordinary-flight weapons while separating GRENADE", async () => {
+    const f1 = fixture();
+    f1.self.aiProfile = "v2-heuristic";
+    f1.self.inventory = { DRILLER: 1 };
+    f1.terrain.setMaterialRange(380, 420, TERRAIN_MATERIAL.SOFT);
+    vi.spyOn(fallible, "signedImpactOffset").mockReturnValue(0);
+    vi.spyOn(fallible, "maybeGaffe").mockReturnValue(false);
+    let angle = 30;
+    const search = vi.spyOn(ballistics, "searchBallisticSolution").mockImplementation(() => ({
+      angle: angle++,
+      power: 50,
+      err: 0,
+      complete: true,
+    }));
+    vi.spyOn(physical, "resolvePhysicalShot").mockReturnValue(forecast());
+
+    await new AIHeuristicStrategy().executeTurn("self", f1.state, f1.terrain);
+    // DRILLER (tank x2 + terrain x2) + MISSILE (tank x2 cached, terrain x2 new) = 6 searches
+    expect(search).toHaveBeenCalledTimes(6);
+
+    search.mockClear();
+    const f2 = fixture();
+    f2.self.aiProfile = "v2-heuristic";
+    f2.self.inventory = { GRENADE: 1 };
+    f2.terrain.loadHeights(
+      Array.from({ length: 800 }, (_, x) => (x >= 200 && x <= 300 ? 250 : 336)),
+      Array.from({ length: 800 }, () => TERRAIN_MATERIAL.DIRT),
+    );
+    await new AIHeuristicStrategy().executeTurn("self", f2.state, f2.terrain);
+    // GRENADE (tank x2 + terrain x2) + MISSILE (tank x2 not shared with GRENADE + terrain x2) = 8 searches
+    expect(search).toHaveBeenCalledTimes(8);
   });
 });
 
