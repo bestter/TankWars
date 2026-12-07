@@ -39,17 +39,6 @@ export class AIHeuristicStrategy implements AIEngine {
   public onTargetSelected?: (playerId: string, targetId: string) => void;
   private memories = new Map<string, AimMemory>();
 
-  private getMem(playerId: string): AimMemory {
-    const existing = this.memories.get(playerId);
-    if (existing) return existing;
-
-    const memory: AimMemory = {
-      currentTargetAttempts: 0,
-    };
-    this.memories.set(playerId, memory);
-    return memory;
-  }
-
   async executeTurn(
     tankId: string,
     gameState: GameState,
@@ -64,12 +53,13 @@ export class AIHeuristicStrategy implements AIEngine {
       playerById.set(player.id, player);
       if (player.tank.id === tankId) self = player;
     }
-    const initial = this.onDecisionObserved ? captureDecisionInitial(gameState, self ? this.memories.get(self.id) : null) : undefined;
+    const previousMemory = self ? this.memories.get(self.id) : undefined;
+    const initial = this.onDecisionObserved ? captureDecisionInitial(gameState, previousMemory) : undefined;
     if (!self || self.tank.isDead) {
       return observedFallback(this.onDecisionObserved, self, tankId, "shooter-unavailable", initial);
     }
 
-    const memory = this.getMem(self.id);
+    const memory: AimMemory = previousMemory ? { ...previousMemory } : { currentTargetAttempts: 0 };
     resetAimMemoryForRound(memory, gameState.roundNumber);
 
     const enemies = gameState.players.filter(
@@ -137,6 +127,7 @@ export class AIHeuristicStrategy implements AIEngine {
     if (!isCurrent()) throw new Error("AI_CANCELLED");
     this.onTargetSelected?.(self.id, target.id);
     recordAimAttempt(memory, target.id);
+    this.memories.set(self.id, memory);
     const observation = this.onDecisionObserved ? new DecisionObservation(this.onDecisionObserved, self, target, gameState, initial) : undefined;
     const weaponId = choice.weaponId;
     self.tank.currentWeapon = weaponId;

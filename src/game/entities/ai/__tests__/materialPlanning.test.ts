@@ -2,6 +2,7 @@ import { LethalTransitionDetector } from "../lethalTransition";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { flatTerrain, makePlayer, makeTank } from "../../../__tests__/helpers";
 import type { GameState } from "../../../../types/game";
+import type { AIObserver } from "../../../observation";
 import { TERRAIN_MATERIAL } from "../../../../types/terrain";
 import { DRILLER_SHAFT_DEPTH, WEAPON_REGISTRY } from "../../../../types/weapon";
 import { TANK_HITBOX_WIDTH } from "../../../combatConstants";
@@ -936,7 +937,7 @@ describe("OK post-offset validation, fallbacks and turn state (#498)", () => {
     const strategy = new AIHeuristicStrategy();
     const targetSelected = vi.fn();
     const weaponSelected = vi.fn();
-    const observed = vi.fn();
+    const observed = vi.fn<AIObserver>();
     strategy.onTargetSelected = targetSelected;
     strategy.onDecisionObserved = observed;
 
@@ -950,7 +951,7 @@ describe("OK post-offset validation, fallbacks and turn state (#498)", () => {
     expect(f.self.tank.currentWeapon).toBe("MISSILE");
     expect(f.self.tank.hitReaction).toEqual({ wasDirectHit: true, fallDistance: 0 });
 
-    // Subsequent valid turn starts at attempt 1 (memory was never mutated) and notifies substituted DRILLER
+    // The first valid turn starts without stored memory and notifies substituted DRILLER.
     current = true;
     const offsetSpy = vi.spyOn(fallible, "signedImpactOffset");
     const shot = await strategy.executeTurn("self", f.state, f.terrain, () => current, weaponSelected);
@@ -960,7 +961,40 @@ describe("OK post-offset validation, fallbacks and turn state (#498)", () => {
     expect(targetSelected).toHaveBeenCalledExactlyOnceWith("self", "target");
     expect(weaponSelected).toHaveBeenCalledExactlyOnceWith("DRILLER");
     expect(observed).toHaveBeenCalledTimes(1);
+    expect(observed.mock.lastCall?.[0].initial?.memory).toBeNull();
     expect(f.self.tank.hitReaction).toEqual({ wasDirectHit: false, fallDistance: 0 });
+  });
+
+  it("preserves OK's previous-round aim memory until a new-round plan is accepted", async () => {
+    vi.stubEnv("DEV", false);
+    const f = fixture();
+    f.self.aiProfile = "v2-heuristic";
+    const offset = vi.spyOn(fallible, "signedImpactOffset").mockReturnValue(0);
+    vi.spyOn(fallible, "maybeGaffe").mockReturnValue(false);
+    vi.spyOn(ballistics, "searchBallisticSolution").mockReturnValue({ angle: 40, power: 50, err: 0, complete: true });
+    vi.spyOn(physical, "resolvePhysicalShot").mockReturnValue(forecast({ damage: [damage()] }));
+    const strategy = new AIHeuristicStrategy();
+    const observed = vi.fn<AIObserver>();
+    strategy.onDecisionObserved = observed;
+
+    await strategy.executeTurn("self", f.state, f.terrain);
+    await strategy.executeTurn("self", f.state, f.terrain);
+    const previousMemory = { lastRoundNumber: 1, currentTargetId: "target", currentTargetAttempts: 2 };
+    observed.mockClear();
+
+    const nextRound = { ...f.state, roundNumber: 2 };
+    const isCurrent = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+    await expect(strategy.executeTurn("self", nextRound, f.terrain, isCurrent)).rejects.toThrow("AI_CANCELLED");
+    expect(offset).toHaveBeenLastCalledWith(1, "v2-heuristic", 2);
+    expect(observed).not.toHaveBeenCalled();
+
+    await strategy.executeTurn("self", nextRound, f.terrain);
+    expect(offset).toHaveBeenLastCalledWith(1, "v2-heuristic", 2);
+    expect(observed).toHaveBeenCalledTimes(1);
+    expect(observed.mock.lastCall?.[0].initial?.memory).toEqual(previousMemory);
+
+    await strategy.executeTurn("self", nextRound, f.terrain);
+    expect(offset).toHaveBeenLastCalledWith(2, "v2-heuristic", 2);
   });
 });
 
