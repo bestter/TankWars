@@ -1,4 +1,4 @@
-# Tests autonomes de Scripts/notify-indexnow.ps1 avec un serveur HTTP/1.1 local contrôlé.
+﻿# Tests autonomes de Scripts/notify-indexnow.ps1 avec un serveur HTTP/1.1 local contrôlé.
 #Requires -Version 7.4
 $ErrorActionPreference = "Stop"
 
@@ -537,7 +537,16 @@ try {
   Assert-True $threw "La redirection HTTP 302 ne doit pas être suivie."
   Write-Output "PASS : redirection HTTP 302 non suivie"
 
-  Write-Output "10 scénarios HTTP locaux réussis."
+  # 11. Réponse HTML pathologique avec balises non fermées (sans backtracking quadratique)
+  $server.Reset("normal", ("<script>" * 15000) + ("<main>" * 15000))
+  $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  $res = & $scriptUnderTest -Snapshot
+  $sw.Stop()
+  Assert-True ([string]::IsNullOrEmpty($res)) "Le HTML sans balise fermée ne doit retourner aucun contenu indexable."
+  Assert-True ($sw.Elapsed.TotalSeconds -lt 2) "L'analyse HTML pathologique doit rester rapide ($($sw.Elapsed.TotalSeconds)s)."
+  Write-Output "PASS : analyse HTML sans backtracking quadratique"
+
+  Write-Output "11 scénarios HTTP locaux réussis."
 }
 finally {
   if ($null -ne $server) { $server.Dispose() }

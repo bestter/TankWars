@@ -118,4 +118,22 @@ describe('SEO component', () => {
     expect(robots?.getAttribute('content')).toBe('noindex, nofollow');
     expect(document.head.querySelector(canonicalSelector)).toBeNull();
   });
+
+  it('deduplicates head tags and marks mirror pages as noindex, follow', () => {
+    vi.stubEnv('MODE', 'github-pages');
+    const duplicateDescription = document.createElement('meta');
+    duplicateDescription.name = 'description';
+    duplicateDescription.content = 'stale';
+    const duplicateCanonical = document.createElement('link');
+    duplicateCanonical.rel = 'canonical';
+    duplicateCanonical.href = 'https://stale.example/';
+    document.head.append(duplicateDescription, duplicateCanonical);
+
+    render(<SEO page="home" />);
+    expect(document.head.querySelectorAll(descriptionSelector)).toHaveLength(1);
+    expect(document.head.querySelector(descriptionSelector)?.getAttribute('content')).toBe(en.seo_mirror_description);
+    expect(document.head.querySelectorAll(canonicalSelector)).toHaveLength(1);
+    expect(document.head.querySelector(canonicalSelector)?.getAttribute('href')).toBe(officialHome);
+    expect(document.head.querySelector(robotsSelector)?.getAttribute('content')).toBe('noindex, follow');
+  });
 });

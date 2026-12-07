@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+﻿#Requires -Version 7.4
 [CmdletBinding(DefaultParameterSetName = "Submit")]
 param(
   [Parameter(Mandatory, ParameterSetName = "Snapshot")]
@@ -19,6 +19,33 @@ $canonical = '<link\b(?=[^>]*\srel="canonical")(?=[^>]*\shref="https://tankwars-
 $moduleScript = '<script\b(?=[^>]*\stype="module")(?=[^>]*\ssrc="(/assets/[^"]+\.js)")[^>]*>'
 $maxPublicHtmlBytes = 262144
 $requestTimeout = [TimeSpan]::FromSeconds(5)
+$regexTimeout = [TimeSpan]::FromSeconds(1)
+$nbIgnoreCaseSingle = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor
+                      [System.Text.RegularExpressions.RegexOptions]::Singleline -bor
+                      [System.Text.RegularExpressions.RegexOptions]::NonBacktracking
+$nbIgnoreCase = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor
+                [System.Text.RegularExpressions.RegexOptions]::NonBacktracking
+
+$scriptRegex = [regex]::new(
+  '<script(?<attributes>\s(?:[^>"'']|"[^"]*"|''[^'']*'')*)?>(?<data>.*?)</script\s*>',
+  $nbIgnoreCaseSingle,
+  $regexTimeout
+)
+$jsonLdTypeRegex = [regex]::new(
+  '\A(?:[^"'']|"[^"]*"|''[^'']*'')*?\s+type\s*=\s*(?:"application/ld\+json"|''application/ld\+json''|application/ld\+json(?:\s|\z))',
+  $nbIgnoreCase,
+  $regexTimeout
+)
+$jsonCompactRegex = [regex]::new(
+  '("(?:\\.|[^"\\])*")|[\t\n\r ]+',
+  [System.Text.RegularExpressions.RegexOptions]::NonBacktracking,
+  $regexTimeout
+)
+$fieldsRegex = [regex]::new(
+  '<title\b[^>]*>.*?</title>|<main\b[^>]*>.*?</main>|<meta\b[^>]*(?:\sname="(?:description|twitter:[^"]+)"|\sproperty="og:[^"]+")[^>]*>|<link\b[^>]*\srel="canonical"[^>]*>',
+  $nbIgnoreCaseSingle,
+  $regexTimeout
+)
 
 Add-Type -AssemblyName System.Net.Http
 $httpHandler = $null
@@ -28,24 +55,19 @@ function Get-IndexableContent {
   param([string]$Html)
 
   # Les scripts exécutables (module Vite, analytique) ne font pas partie du contenu.
-  $scriptPattern = @'
-(?is)<script(?=[\s>])(?<attributes>(?:[^>"']|"[^"]*"|'[^']*')*)>(?<data>.*?)</script\s*>
-'@
-  $jsonLdType = @'
-(?ix)\A(?:[^"']|"[^"]*"|'[^']*')*?\s+type\s*=\s*(?:"application/ld\+json"|'application/ld\+json'|application/ld\+json(?=\s|\z))
-'@
-  $structuredData = foreach ($script in [regex]::Matches($Html, $scriptPattern)) {
-    if ($script.Groups['attributes'].Value -match $jsonLdType) {
+  # Extraire les blocs JSON-LD et retirer tous les <script> en une seule passe linéaire.
+  $structuredData = [System.Collections.Generic.List[string]]::new()
+  $withoutScripts = $scriptRegex.Replace($Html, {
+    param($match)
+    if ($jsonLdTypeRegex.IsMatch($match.Groups['attributes'].Value)) {
       # Normaliser la mise en forme JSON tout en conservant les espaces dans les chaînes.
-      $json = $script.Groups['data'].Value -creplace '("(?:\\.|[^"\\])*")|[\t\n\r ]+', '$1'
-      '<script type="application/ld+json">' + $json + '</script>'
+      $json = $jsonCompactRegex.Replace($match.Groups['data'].Value, '$1')
+      $structuredData.Add('<script type="application/ld+json">' + $json + '</script>')
     }
-  }
+    return ''
+  })
 
-  $fields = [regex]::Matches(
-    [regex]::Replace($Html, $scriptPattern, ''),
-    '(?is)<title\b[^>]*>.*?</title>|<main\b[^>]*>.*?</main>|<meta\b[^>]*(?:\sname="(?:description|twitter:[^"]+)"|\sproperty="og:[^"]+")[^>]*>|<link\b[^>]*\srel="canonical"[^>]*>'
-  )
+  $fields = $fieldsRegex.Matches($withoutScripts)
   $htmlContent = (($fields.Value -join ' ') -replace '\s+', ' ').Trim()
   return (($htmlContent, ($structuredData -join ' ')) -join ' ').Trim()
 }

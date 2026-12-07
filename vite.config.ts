@@ -20,7 +20,12 @@ function buildId(): string {
 }
 
 function htmlText(value: string): string {
-  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
 }
 
 function gameStructuredData(): string {
@@ -74,14 +79,14 @@ function pageMetadata(title: string, description: string, robots: string, canoni
   return [
     `<title>${htmlText(title)}</title>`,
     `<meta name="description" content="${htmlText(description)}" />`,
-    `<meta name="robots" content="${robots}" />`,
-    ...(canonical ? [`<link rel="canonical" href="${canonical}" />`] : []),
+    `<meta name="robots" content="${htmlText(robots)}" />`,
+    ...(canonical ? [`<link rel="canonical" href="${htmlText(canonical)}" />`] : []),
   ].map(tag => `\n    ${tag}`).join('')
 }
 
-function staticDocument(heading: string, ...paragraphs: string[]): string {
+function staticDocument(heading: string, ...htmlParagraphs: string[]): string {
   return `\n      <main class="static-document">
-        <h1>${htmlText(heading)}</h1>${paragraphs.map(p => `\n        <p>${p}</p>`).join('')}
+        <h1>${htmlText(heading)}</h1>${htmlParagraphs.map(p => `\n        <p>${p}</p>`).join('')}
       </main>`
 }
 

@@ -52,9 +52,14 @@ describe('Public exploration and discovery', () => {
     expect(robotGroups.flatMap(({ agents }) => agents).sort()).toEqual(
       ['*', ...searchAndAnswerAgents, ...excludedAgents].map((agent) => agent.toLowerCase()).sort(),
     );
-    const wildcard = robotGroups.find(({ agents }) => agents.includes('*'));
-    expect(wildcard?.rules).toEqual([{ allow: true, prefix: '/' }]);
-    expect(wildcard?.block).toMatch(/^Content-Signal: search=yes, ai-input=yes, ai-train=no$/m);
+    const allowedGroups = robotGroups.filter(({ rules }) =>
+      rules.length > 0 && rules.every(({ allow }) => allow),
+    );
+    expect(allowedGroups).toHaveLength(2);
+    for (const group of allowedGroups) {
+      expect(group.rules).toEqual([{ allow: true, prefix: '/' }]);
+      expect(group.block).toMatch(/^Content-Signal: search=yes, ai-input=yes, ai-train=no$/m);
+    }
     expect(robots.match(/^Sitemap: .+$/gm)).toEqual([`Sitemap: ${officialHome}sitemap.xml`]);
   });
 

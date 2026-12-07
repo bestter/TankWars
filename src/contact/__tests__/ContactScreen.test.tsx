@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { HelmetProvider } from 'react-helmet-async';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ContactScreen } from '../ContactScreen';
 
@@ -16,7 +15,7 @@ const message = "Étape 1:\n  return '<code>';\nÉtape 2.";
 function renderContact() {
   const fetchMock = vi.fn<typeof fetch>();
   vi.stubGlobal('fetch', fetchMock);
-  render(<HelmetProvider><ContactScreen onBack={vi.fn()} /></HelmetProvider>);
+  render(<ContactScreen onBack={vi.fn()} />);
   const submit = screen.getByRole('button', { name: 'contact_send' });
   const email = screen.getByLabelText<HTMLInputElement>('contact_email');
   const text = screen.getByLabelText<HTMLTextAreaElement>('contact_message');
@@ -209,45 +208,33 @@ describe('ContactScreen', () => {
   it('defers mounting the form until first opened and preserves it while hidden afterwards', () => {
     const onBack = vi.fn();
     const { rerender } = render(
-      <HelmetProvider>
-        <ContactScreen onBack={onBack} available={true} visible={false} />
-      </HelmetProvider>,
+      <ContactScreen onBack={onBack} available={true} visible={false} />,
     );
     expect(document.querySelector('form.contact-form')).toBeNull();
 
     rerender(
-      <HelmetProvider>
-        <ContactScreen onBack={onBack} available={true} visible={true} />
-      </HelmetProvider>,
+      <ContactScreen onBack={onBack} available={true} visible={true} />,
     );
     const messageInput = screen.getByLabelText<HTMLTextAreaElement>('contact_message');
     fireEvent.change(messageInput, { target: { value: 'Kept draft' } });
 
     rerender(
-      <HelmetProvider>
-        <ContactScreen onBack={onBack} available={true} visible={false} />
-      </HelmetProvider>,
+      <ContactScreen onBack={onBack} available={true} visible={false} />,
     );
     expect(document.querySelector('form.contact-form')).not.toBeNull();
 
     rerender(
-      <HelmetProvider>
-        <ContactScreen onBack={onBack} available={true} visible={true} />
-      </HelmetProvider>,
+      <ContactScreen onBack={onBack} available={true} visible={true} />,
     );
     expect(screen.getByLabelText<HTMLTextAreaElement>('contact_message').value).toBe('Kept draft');
 
     rerender(
-      <HelmetProvider>
-        <ContactScreen onBack={onBack} available={false} visible={false} />
-      </HelmetProvider>,
+      <ContactScreen onBack={onBack} available={false} visible={false} />,
     );
     expect(document.querySelector('form.contact-form')).toBeNull();
 
     rerender(
-      <HelmetProvider>
-        <ContactScreen onBack={onBack} available={true} visible={false} />
-      </HelmetProvider>,
+      <ContactScreen onBack={onBack} available={true} visible={false} />,
     );
     expect(document.querySelector('form.contact-form')).toBeNull();
   });

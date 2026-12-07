@@ -1,5 +1,4 @@
 import { useEffect } from 'react';
-import { Helmet } from 'react-helmet-async';
 import { useTranslation } from 'react-i18next';
 import type { ParseKeys } from 'i18next';
 
@@ -40,11 +39,12 @@ export function SEO(props: SEOProps) {
 
   useEffect(() => {
     // Réutiliser les balises du document initial pour ne pas ajouter de doublons.
+    document.documentElement.lang = currentLang;
     document.title = title;
     syncHeadElement('meta[name="description"]', 'meta', { name: 'description', content: description });
     syncHeadElement('meta[name="robots"]', 'meta', robots ? { name: 'robots', content: robots } : undefined);
     syncHeadElement('link[rel="canonical"]', 'link', canonical ? { rel: 'canonical', href: canonical } : undefined);
-  }, [title, description, robots, canonical]);
+  }, [currentLang, title, description, robots, canonical]);
 
-  return <Helmet><html lang={currentLang} /></Helmet>;
+  return null;
 }
