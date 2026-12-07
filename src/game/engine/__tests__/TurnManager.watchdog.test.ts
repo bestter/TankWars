@@ -478,6 +478,9 @@ describe("watchdogs de tir IA (#358)", () => {
       weaponId: "DRILLER",
       point: { x: 600, y: 330, kind: "tank" },
       variant: "full",
+      rawCommand: { angle: 45, power: 50 },
+      command: { angle: 45, power: 50 },
+      certified: true,
       reason: "useful",
     });
     const reportedWeapons: WeaponId[] = [];

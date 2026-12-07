@@ -17,10 +17,14 @@ import {
   resetAimMemoryForRound,
 } from "./aimMemory";
 import { maybeGaffe, signedImpactOffset } from "./fallibleAim";
-import { computeHeuristicShot, solveHeuristicAim } from "./heuristicShot";
+import { solveHeuristicAim } from "./heuristicShot";
 import { consumeHitReaction, getHitReactionIntensity } from "./hitReaction";
 import { shouldPickBulldozer } from "./bulldozerTactics";
-import { chooseLocalMaterialShot } from "./localMaterialPlanner";
+import {
+  chooseLocalMaterialShot,
+  LOCAL_MATERIAL_MAX_PROPOSALS,
+  type MaterialProposalObservation,
+} from "./localMaterialPlanner";
 
 export type HeuristicWeaponSource =
   | "grenade-relief"
@@ -113,47 +117,38 @@ export class AIHeuristicStrategy implements AIEngine {
     }
 
     const targetReason = target.id === revengeId ? "revenge" : target.id === memory.currentTargetId ? "memory" : "weakest-ai-before-human";
-    this.onTargetSelected?.(self.id, target.id);
-    const observation = this.onDecisionObserved ? new DecisionObservation(this.onDecisionObserved, self, target, gameState, initial) : undefined;
+    const nextAttempts = memory.currentTargetId === target.id ? memory.currentTargetAttempts + 1 : 1;
     const { weaponId: ordinaryWeapon, weaponSource } = this.chooseWeapon(
       self,
       target,
       terrainManager,
       gameState,
     );
-    const proposals: import("./localMaterialPlanner").MaterialProposalObservation[] | undefined = observation ? [] : undefined;
+    const offset = signedImpactOffset(
+      nextAttempts,
+      "v2-heuristic",
+      gameState.roundNumber,
+    );
+    const proposals: MaterialProposalObservation[] | undefined = this.onDecisionObserved ? [] : undefined;
     const choice = chooseLocalMaterialShot("v2-heuristic", self, target, gameState, terrainManager,
       ordinaryWeapon, (point, weapon, variant) => solveHeuristicAim(
         self, point.x, point.y, gameState.weather ?? gameState.windForce, gameState.gravity, terrainManager, weapon, variant,
-      ), proposals ? proposal => proposals.push(proposal) : undefined);
+      ), offset, proposals ? proposal => proposals.push(proposal) : undefined);
     if (!isCurrent()) throw new Error("AI_CANCELLED");
-    const attempts = recordAimAttempt(memory, target.id);
+    this.onTargetSelected?.(self.id, target.id);
+    recordAimAttempt(memory, target.id);
+    const observation = this.onDecisionObserved ? new DecisionObservation(this.onDecisionObserved, self, target, gameState, initial) : undefined;
     const weaponId = choice.weaponId;
     self.tank.currentWeapon = weaponId;
     onWeaponSelected?.(weaponId);
 
-    const aimX =
-      choice.point.x +
-      signedImpactOffset(
-        attempts,
-        "v2-heuristic",
-        gameState.roundNumber,
-      );
-    let command = computeHeuristicShot(
-      self,
-      aimX,
-      choice.point.y,
-      gameState.weather ?? gameState.windForce,
-      gameState.gravity,
-      terrainManager,
-      weaponId,
-      choice.variant,
-    );
-
+    const aimedPoint = { x: choice.point.x + offset, y: choice.point.y };
     const gaffe = ADVANCED_GAFFES["v2-heuristic"];
+    let perturbed = false;
+    let command = choice.rawCommand;
     observation?.proposed({ ...command, weaponId });
-    observation?.evaluated({ ...command, weaponId }, choice.point);
-    observation?.step("offset", null, null, { offset: aimX - choice.point.x, aimedPoint: { x: aimX, y: choice.point.y } });
+    observation?.evaluated({ ...choice.command, weaponId }, choice.point);
+    observation?.step("offset", null, null, { offset, aimedPoint });
     const reactionIntensity = getHitReactionIntensity(
       self.aiProfile ?? "v2-heuristic",
       self.tank.hitReaction,
@@ -165,6 +160,7 @@ export class AIHeuristicStrategy implements AIEngine {
         reactionIntensity * gaffe.angleAmplitude,
         reactionIntensity * gaffe.powerAmplitude,
       );
+      perturbed = true;
     }
     observation?.step("reaction", before, command, { intensity: reactionIntensity });
     before = command;
@@ -175,14 +171,29 @@ export class AIHeuristicStrategy implements AIEngine {
         gaffe.angleAmplitude,
         gaffe.powerAmplitude,
       );
+      perturbed = true;
     }
     observation?.step("gaffe", before, command, { chance: gaffe.chance, occurred: gaffeOccurred });
 
     consumeHitReaction(self.tank.hitReaction);
-    const finalized = finalizeAdvancedAim(command);
+    const finalized = perturbed ? finalizeAdvancedAim(command) : choice.command;
+    const certified = choice.reason !== "ordinary";
     observation?.step("finalize", command, finalized);
-    observation?.finish({ ...finalized, weaponId }, choice.reason, { variant: choice.variant, point: choice.point,
-      proposals, ordinaryWeapon, weaponSource, searchLimit: 12, unexamined: "not-evaluated", targetReason });
+    observation?.finish({ ...finalized, weaponId }, choice.reason, {
+      certified,
+      variant: choice.variant,
+      point: choice.point,
+      aimedPoint,
+      offset,
+      rawCommand: choice.rawCommand,
+      predictedCommand: choice.command,
+      proposals,
+      ordinaryWeapon,
+      weaponSource,
+      searchLimit: LOCAL_MATERIAL_MAX_PROPOSALS,
+      unexamined: "not-evaluated",
+      targetReason,
+    });
     return { ...finalized, weaponId };
   }
 

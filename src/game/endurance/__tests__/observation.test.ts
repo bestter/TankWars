@@ -300,4 +300,127 @@ describe("additive AI observation and cancellation", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("aligns OK ai-detail diagnostics/steps on SNIPER and emits ai-detail before shot-launched with matching unperturbed commands (#498)", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("window", { addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    const engine = new GameEngine(800, 480, { headless: true });
+    try {
+      const events: EnduranceEvent[] = [];
+      const strategy = new AIByProfileStrategy();
+      strategy.onDecisionObserved = (observation) => { events.push({ kind: "ai-detail", observation }); };
+      const observer: import("../types").CombatObserver = {
+        emit: (event) => { events.push(event); return true; },
+      };
+      engine.combatObserver = observer;
+      engine.getTurnManager().combatObserver = observer;
+      engine.setAIEngine(strategy);
+
+      const { players } = fixture();
+      players[0].aiProfile = "v2-heuristic";
+      players[0].inventory = { DRILLER: 1 };
+      players[1].isHuman = true;
+      players[1].tank.position.x = 450;
+
+      // Without perturbation (gaffe roll = 0.99 >= 0.10): ai-detail precedes shot-launched and commands match
+      setRNG({ next: () => 0.99 });
+      engine.setPlayers(structuredClone(players));
+      await vi.advanceTimersByTimeAsync(1600);
+
+      const aiDetailIndex = events.findIndex((e) => e.kind === "ai-detail");
+      const launchedIndex = events.findIndex((e) => e.kind === "shot-launched");
+      expect(aiDetailIndex).toBeGreaterThanOrEqual(0);
+      expect(launchedIndex).toBeGreaterThan(aiDetailIndex);
+
+      const detailEvent = events[aiDetailIndex];
+      const launchEvent = events[launchedIndex];
+      if (detailEvent.kind !== "ai-detail" || launchEvent.kind !== "shot-launched") {
+        throw new Error("Expected ai-detail and shot-launched events");
+      }
+      const obs = detailEvent.observation;
+      expect(obs.steps.map((s) => s.kind)).toEqual(["offset", "reaction", "gaffe", "finalize"]);
+      expect(obs.point).toEqual(expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }));
+      expect(obs.raw).toEqual(expect.objectContaining({ weaponId: obs.final.weaponId }));
+      expect(obs.evaluated).toEqual(obs.final);
+      expect(launchEvent.command).toEqual(obs.final);
+      expect(obs.diagnostics).toEqual(expect.objectContaining({
+        certified: obs.reason !== "ordinary",
+        offset: expect.any(Number),
+        aimedPoint: expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }),
+        rawCommand: expect.objectContaining({ angle: obs.raw!.angle, power: obs.raw!.power }),
+        predictedCommand: expect.objectContaining({ angle: obs.evaluated!.angle, power: obs.evaluated!.power }),
+        proposals: expect.arrayContaining([
+          expect.objectContaining({
+            aimedPoint: expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }),
+            rawCommand: expect.objectContaining({ angle: expect.any(Number), power: expect.any(Number) }),
+            command: expect.objectContaining({ angle: expect.any(Number), power: expect.any(Number) }),
+          }),
+        ]),
+      }));
+    } finally {
+      engine.stop();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps OK search, forecast and RNG counts identical with DEV=false on ordinary fallback and SOFT promotion rejection (#498)", async () => {
+    vi.stubEnv("DEV", false);
+    const ballistics = await import("../../entities/ai/BallisticsSimulator");
+    const physical = await import("../../entities/ai/physicalShotForecast");
+    const { TERRAIN_MATERIAL } = await import("../../../types/terrain");
+
+    const run = async (observe: boolean) => {
+      const rng = createSeededRNG(9876);
+      const draws: number[] = [];
+      setRNG({ next: () => { const v = rng.next(); draws.push(v); return v; } });
+      const searchSpy = vi.spyOn(ballistics, "searchBallisticSolution").mockReturnValue({
+        angle: 38.44,
+        power: 61.6,
+        err: 0,
+        complete: true,
+      });
+      const forecastSpy = vi.spyOn(physical, "resolvePhysicalShot").mockReturnValue({
+        complete: false,
+        survivors: ["player-1"],
+        hits: [],
+        damage: [],
+        destruction: [],
+        support: [],
+        steps: 2400,
+      });
+      const terrain = flatTerrain(800, 480);
+      terrain.setMaterialRange(380, 460, TERRAIN_MATERIAL.SOFT);
+      const { players } = fixture();
+      players[0].aiProfile = "v2-heuristic";
+      players[0].inventory = { DRILLER: 1 };
+      players[1].tank.position.x = 420;
+      const state = makeGameState(players[0], players[1], "v2-heuristic");
+      const strategy = new AIHeuristicStrategy();
+      const details: AIObservation[] = [];
+      if (observe) strategy.onDecisionObserved = (obs) => details.push(obs);
+      const command = await strategy.executeTurn(players[0].tank.id, state, terrain);
+      const searches = searchSpy.mock.calls.length;
+      const forecasts = forecastSpy.mock.calls.length;
+      searchSpy.mockRestore();
+      forecastSpy.mockRestore();
+      return { command, draws, searches, forecasts, details };
+    };
+
+    const observed = await run(true);
+    const plain = await run(false);
+    expect(observed.command).toEqual(plain.command);
+    expect(observed.draws).toEqual(plain.draws);
+    expect(observed.searches).toBe(plain.searches);
+    expect(observed.forecasts).toBe(plain.forecasts);
+    expect(observed.details[0]).toMatchObject({
+      reason: "ordinary",
+      evaluated: { weaponId: "MISSILE", angle: 38.4, power: 62 },
+      diagnostics: {
+        certified: false,
+        rawCommand: { angle: 38.44, power: 61.6 },
+        predictedCommand: { angle: 38.4, power: 62 },
+      },
+    });
+  });
 });

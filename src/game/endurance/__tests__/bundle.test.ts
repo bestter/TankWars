@@ -386,4 +386,38 @@ describe("progressive endurance bundle", () => {
     expect(html).not.toContain("javascript:");
     expect(html).not.toContain("onclick=");
   });
+  it("flags v2-heuristic uncertified fallback in report.ts only when diagnostics.certified === false (#498)", async () => {
+    const disk = new MemoryDisk();
+    const f = fixture();
+    f.players[0].aiProfile = "v2-heuristic";
+    const makeObservation = (certified: boolean): import("../../observation").AIObservation => ({
+      playerId: f.players[0].id,
+      tankId: f.players[0].tank.id,
+      profile: "v2-heuristic",
+      shooter: structuredClone(f.players[0]),
+      target: { playerId: f.players[1].id, tankId: f.players[1].tank.id, position: { ...f.players[1].tank.position } },
+      point: { x: 400, y: 330 },
+      nominal: null,
+      raw: { weaponId: "MISSILE", angle: 45, power: 50 },
+      evaluated: { weaponId: "MISSILE", angle: 45, power: 50 },
+      final: { weaponId: "MISSILE", angle: 45, power: 50 },
+      environment: { windForce: 0, gravity: 260 },
+      steps: [],
+      reason: certified ? "surviving" : "ordinary",
+      diagnostics: { certified },
+    });
+    const uncertified = entry(1, { kind: "combat", event: { kind: "ai-detail", observation: makeObservation(false) } });
+    uncertified.context = { players: f.players, windForce: 0 };
+    const certified = entry(2, { kind: "combat", event: { kind: "ai-detail", observation: makeObservation(true) } });
+    certified.context = { players: f.players, windForce: 0 };
+    await indexEntry(disk, uncertified, { path: "journal/part-000001.jsonl", offset: 0, length: 100 }, undefined, 1000);
+    await indexEntry(disk, certified, { path: "journal/part-000001.jsonl", offset: 100, length: 100 }, undefined, 1000);
+
+    const viewId = await identity("Examen / Review repli non certifié / uncertified fallback");
+    expect(await disk.get("views", viewId)).toMatchObject({ label: "Examen / Review repli non certifié / uncertified fallback" });
+    const rows: unknown[] = [];
+    for await (const row of disk.scan(`view-${viewId}`)) rows.push(row.value);
+    expect(rows.some((r) => (r as { sequence: number }).sequence === 1)).toBe(true);
+    expect(rows.some((r) => (r as { sequence: number }).sequence === 2)).toBe(false);
+  });
 });

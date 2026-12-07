@@ -283,6 +283,7 @@ describe("AI weapon gates", () => {
       id: "enemy",
       tank: makeTank("enemy-tank", 500, 310),
     });
+    vi.spyOn(fallible, "signedImpactOffset").mockReturnValue(0);
     vi.spyOn(random, "secureRandom").mockReturnValue(0.99);
     const shot = await strategy.executeTurn(
       "shooter-tank",
