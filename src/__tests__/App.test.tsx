@@ -37,10 +37,20 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
-// Mock SEO
-vi.mock('../components/SEO', () => ({
-  SEO: ({ titleKey }: { titleKey: string }) => <div data-testid="seo-mock" data-title={titleKey} />,
-}));
+function expectMetadata(title: string, description: string, robots?: string) {
+  expect(document.title).toBe(title);
+  const descriptions = document.head.querySelectorAll('meta[name="description"]');
+  expect(descriptions).toHaveLength(1);
+  expect(descriptions[0]?.getAttribute('content')).toBe(description);
+  const directives = document.head.querySelectorAll('meta[name="robots"]');
+  expect(directives).toHaveLength(robots ? 1 : 0);
+  expect(directives[0]?.getAttribute('content')).toBe(robots);
+  const canonicals = document.head.querySelectorAll('link[rel="canonical"]');
+  expect(canonicals).toHaveLength(robots === 'noindex, nofollow' ? 0 : 1);
+  if (canonicals.length > 0) {
+    expect(canonicals[0]?.getAttribute('href')).toBe('https://tankwars-game.com/');
+  }
+}
 
 // Mock GameCanvas to test mounting/unmounting and props passed by App
 vi.mock('../components/GameCanvas', () => ({
@@ -79,6 +89,7 @@ describe('App component (State and Lifecycle integration)', () => {
 
   afterEach(() => {
     cleanup();
+    document.head.querySelectorAll('title, meta[name="description"], meta[name="robots"], link[rel="canonical"]').forEach(tag => tag.remove());
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
@@ -87,7 +98,7 @@ describe('App component (State and Lifecycle integration)', () => {
   it('renders MainMenu, SEO, and LanguageSwitcher on initial load', () => {
     render(<App />);
 
-    expect(screen.getByTestId('seo-mock')).toBeDefined();
+    expectMetadata('seo_title', 'seo_description');
     expect(screen.getByText('main_title')).toBeDefined();
     expect(screen.getByRole('button', { name: 'start_battle_button' })).toBeDefined();
     expect(screen.queryByTestId('game-canvas-mock')).toBeNull();
@@ -119,25 +130,29 @@ describe('App component (State and Lifecycle integration)', () => {
     expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'contact_title' }));
     expect(screen.queryByRole('button', { name: 'start_battle_button' })).toBeNull();
     expect(screen.queryByTestId('game-canvas-mock')).toBeNull();
-    expect(screen.getByTestId('seo-mock').dataset.title).toBe('contact_seo_title');
+    expectMetadata('contact_seo_title', 'contact_description', 'noindex, nofollow');
 
     window.history.back();
     await screen.findByRole('button', { name: 'start_battle_button' });
+    expectMetadata('seo_title', 'seo_description');
     expectMenuSetup();
     expect(window.location.pathname + window.location.search + window.location.hash).toBe(`/${suffix}`);
     window.history.forward();
     await screen.findByRole('heading', { name: 'contact_title' });
+    expectMetadata('contact_seo_title', 'contact_description', 'noindex, nofollow');
     fireEvent.click(screen.getByRole('button', { name: 'contact_back' }));
     expect(window.location.pathname + window.location.search + window.location.hash).toBe(`/${suffix}`);
     expect(window.history.state).toEqual({ keep: true });
     expect(document.activeElement).toBe(screen.getByRole('main'));
     expectMenuSetup();
+    expectMetadata('seo_title', 'seo_description');
   });
 
   it.each(['/contact', '/contact/'])('accepts the direct URL %s', (path) => {
     window.history.replaceState({}, '', path);
     render(<App />);
     expect(screen.getByRole('heading', { name: 'contact_title' })).toBeDefined();
+    expectMetadata('contact_seo_title', 'contact_description', 'noindex, nofollow');
   });
 
   it('keeps one pending contact request across the return button and a local battle', async () => {
@@ -155,7 +170,7 @@ describe('App component (State and Lifecycle integration)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'contact_send' }));
     fireEvent.click(screen.getByRole('button', { name: 'contact_back' }));
     expect(screen.queryByRole('heading', { name: 'contact_title' })).toBeNull();
-    expect(screen.getByTestId('seo-mock').dataset.title).toBe('seo_title');
+    expectMetadata('seo_title', 'seo_description');
 
     fireEvent.click(screen.getByRole('button', { name: 'start_battle_button' }));
     fireEvent.click(screen.getByRole('button', { name: 'Mock Return To Menu' }));
@@ -170,10 +185,10 @@ describe('App component (State and Lifecycle integration)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'contact_back' }));
     await act(async () => resolveResponse(Response.json({ ok: true })));
     expect(document.activeElement).toBe(screen.getByRole('main'));
-    expect(screen.getByTestId('seo-mock').dataset.title).toBe('seo_title');
+    expectMetadata('seo_title', 'seo_description');
     openContact();
     expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'contact_sent_title' }));
-    expect(screen.getByTestId('seo-mock').dataset.title).toBe('contact_sent_seo_title');
+    expectMetadata('contact_sent_seo_title', 'contact_local_worker_description', 'noindex, nofollow');
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
@@ -267,9 +282,12 @@ describe('App component (State and Lifecycle integration)', () => {
     expect(screen.queryByRole('heading', { name: 'contact_title' })).toBeNull();
     expect(location.pathname + location.search + location.hash).toBe('/?lang=fr#anchor');
     expect(history.state).toEqual({ keep: true });
+    expectMetadata('seo_title', 'seo_description');
   });
 
   it.each(['', '/'])('keeps the GitHub Pages base on direct contact fallback (%s)', (trailingSlash) => {
+    deploymentMode.hotseatOnly = true;
+    vi.stubEnv('MODE', 'github-pages');
     vi.stubEnv('BASE_URL', '/TankWars/');
     vi.stubEnv('DEV', false);
     vi.stubEnv('VITE_API_BASE', '');
@@ -280,6 +298,7 @@ describe('App component (State and Lifecycle integration)', () => {
     expect(screen.queryByRole('button', { name: 'contact_title' })).toBeNull();
     expect(window.location.pathname + window.location.search + window.location.hash).toBe('/TankWars/?lang=fr#anchor');
     expect(history.state).toEqual({ keep: true });
+    expectMetadata('seo_title', 'seo_mirror_description', 'noindex, follow');
   });
 
   it('gives an online invitation priority over the contact path', () => {
@@ -289,6 +308,7 @@ describe('App component (State and Lifecycle integration)', () => {
     expect(screen.queryByRole('heading', { name: 'contact_title' })).toBeNull();
     expect(readParticipation()?.token).toBe('TOK77');
     expect(location.pathname + location.search).toBe('/');
+    expectMetadata('seo_title', 'seo_description');
   });
 
   it('does not open contact through browser history during a battle', () => {

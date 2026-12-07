@@ -1,6 +1,6 @@
 {
   "contact_title": "Contact us",
-  "contact_seo_title": "Contact us | TankWars",
+  "contact_seo_title": "Contact us | Bestter's TankWars",
   "contact_description": "Send a message to the TankWars team.",
   "contact_name": "Name (optional)",
   "contact_email": "Email (required)",
@@ -12,7 +12,7 @@
   "contact_sending": "Sending…",
   "contact_back": "Back to menu",
   "contact_sent_title": "Message sent",
-  "contact_sent_seo_title": "Message sent | TankWars",
+  "contact_sent_seo_title": "Message sent | Bestter's TankWars",
   "contact_sent_description": "Thanks! Your message was sent to the TankWars team.",
   "contact_simulated_description": "Send simulated. No email was delivered.",
   "contact_local_worker_description": "The local Worker simulated delivery. No email was delivered.",
@@ -251,8 +251,9 @@
   "wind_no_drift": "no drift",
   "wind_title": "WIND",
   "winner_wins": "{{name}} WINS!",
-  "seo_title": "TankWars - Online Multiplayer Tank Combat Game",
-  "seo_description": "Play TankWars, the ultimate browser-based tank warfare game. Join epic multiplayer battles, upgrade your armored vehicle, and dominate the battlefield.",
+  "seo_title": "Bestter's TankWars | Turn-Based Artillery Game",
+  "seo_description": "Play Bestter's TankWars, a free turn-based artillery game with destructible terrain. Play solo against AI, locally with friends, or online by invitation.",
+  "seo_mirror_description": "Play Bestter's TankWars locally on this mirror. Visit the official site to play online by invitation.",
 
   "online_multiplayer_button": "Play online with friends (beta)",
   "online_back_to_local": "← Back to local hotseat",

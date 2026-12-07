@@ -29,6 +29,7 @@ function renderContact() {
 
 afterEach(() => {
   cleanup();
+  document.head.querySelectorAll('title, meta[name="description"], meta[name="robots"]').forEach(tag => tag.remove());
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -72,6 +73,8 @@ describe('ContactScreen', () => {
     const log = vi.spyOn(console, 'info').mockImplementation(() => {});
     const { fetchMock, fill, submit } = renderContact();
     await waitFor(() => expect(document.title).toBe('contact_seo_title'));
+    const robots = document.head.querySelector('meta[name="robots"]');
+    expect(robots?.getAttribute('content')).toBe('noindex, nofollow');
     fill();
     fireEvent.click(submit);
     expect(fetchMock).not.toHaveBeenCalled();
@@ -79,6 +82,9 @@ describe('ContactScreen', () => {
     expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'contact_sent_title' }));
     await waitFor(() => expect(document.title).toBe('contact_sent_seo_title'));
     expect(document.querySelector('meta[name="description"]')?.getAttribute('content')).toBe('contact_simulated_description');
+    expect(document.head.querySelectorAll('meta[name="robots"]')).toHaveLength(1);
+    expect(document.head.querySelector('meta[name="robots"]')).toBe(robots);
+    expect(robots?.getAttribute('content')).toBe('noindex, nofollow');
     fireEvent.click(screen.getByRole('button', { name: 'contact_send_another' }));
     expect(screen.getByLabelText<HTMLTextAreaElement>('contact_message').value).toBe('');
   });

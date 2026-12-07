@@ -1,0 +1,24 @@
+# Bestter's TankWars
+
+> A free, MIT-licensed, turn-based artillery game by Martin Labelle. Play in English or French on desktop or mobile browsers, including as an installable PWA. JavaScript is required to play, with no account needed.
+
+Matches have two to four slots for humans or AI. Share a device for local hotseat play, play solo against the local AI, or join an invitation-only online room. Local AI profiles are Simple, OK, Sniper and Expert. The local Shot Advisor suggests a weapon, angle and power for a human turn without firing.
+
+## Game rules
+
+The eight weapons are Missile, Grenade, Cluster Bomb, Driller, Bullet, Bulldozer, Baby Nuke and Thermonuclear Bomb. The terrain materials are `DIRT` (earth), `ROCK` (rock) and `SOFT` (loose sand). Only Baby Nuke and Thermonuclear Bomb can carve `ROCK`.
+
+Between rounds, the shop lets players spend in-game earnings on ammunition and a reinforced shield for the next round. In paid local advisor mode, one advisor token pays for a shot suggestion, and the local shop sells more tokens. Easy mode makes local advice free.
+
+Wind affects shots. Local play can also have temporary gusts. When consecutive shots earn nothing, Zeus Lightning can break the stalemate by eliminating an opponent on a special turn.
+
+## Identity
+
+Bestter's TankWars is Martin Labelle's MIT-licensed web game. It is distinct from Kenneth Morse's 1990 MS-DOS game [*Tank Wars*](https://www.mobygames.com/game/67542/tank-wars/).
+
+## Links
+
+- [Official home and playable game](https://tankwars-game.com/)
+- [Source repository](https://github.com/bestter/TankWars)
+- [Game controls](https://github.com/bestter/TankWars#controls)
+- [MIT license](https://github.com/bestter/TankWars/blob/main/LICENSE)

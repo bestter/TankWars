@@ -48,6 +48,24 @@ body {
   overflow-wrap: break-word;
 }
 
+.static-document {
+  padding: 1rem;
+  background: #000;
+  color: #fff;
+  color-scheme: dark;
+  font-family: var(--mono);
+  text-align: start;
+}
+
+.static-document h1 {
+  color: inherit;
+  font-family: inherit;
+}
+
+.static-document p + p {
+  margin-block-start: 1em;
+}
+
 h1,
 h2 {
   font-family: var(--heading);

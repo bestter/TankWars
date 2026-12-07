@@ -27,12 +27,27 @@ $httpClient = $null
 function Get-IndexableContent {
   param([string]$Html)
 
-  # Exclure les références d'actifs hachées et les ajouts Cloudflare du contenu comparé.
+  # Les scripts exécutables (module Vite, analytique) ne font pas partie du contenu.
+  $scriptPattern = @'
+(?is)<script(?=[\s>])(?<attributes>(?:[^>"']|"[^"]*"|'[^']*')*)>(?<data>.*?)</script\s*>
+'@
+  $jsonLdType = @'
+(?ix)\A(?:[^"']|"[^"]*"|'[^']*')*?\s+type\s*=\s*(?:"application/ld\+json"|'application/ld\+json'|application/ld\+json(?=\s|\z))
+'@
+  $structuredData = foreach ($script in [regex]::Matches($Html, $scriptPattern)) {
+    if ($script.Groups['attributes'].Value -match $jsonLdType) {
+      # Normaliser la mise en forme JSON tout en conservant les espaces dans les chaînes.
+      $json = $script.Groups['data'].Value -creplace '("(?:\\.|[^"\\])*")|[\t\n\r ]+', '$1'
+      '<script type="application/ld+json">' + $json + '</script>'
+    }
+  }
+
   $fields = [regex]::Matches(
-    $Html,
+    [regex]::Replace($Html, $scriptPattern, ''),
     '(?is)<title\b[^>]*>.*?</title>|<main\b[^>]*>.*?</main>|<meta\b[^>]*(?:\sname="(?:description|twitter:[^"]+)"|\sproperty="og:[^"]+")[^>]*>|<link\b[^>]*\srel="canonical"[^>]*>'
   )
-  return (($fields.Value -join ' ') -replace '\s+', ' ').Trim()
+  $htmlContent = (($fields.Value -join ' ') -replace '\s+', ' ').Trim()
+  return (($htmlContent, ($structuredData -join ' ')) -join ' ').Trim()
 }
 
 function Read-BoundedResponseText {

@@ -344,9 +344,21 @@ try {
   [System.IO.File]::WriteAllText($scriptUnderTest, $patched, [System.Text.UTF8Encoding]::new($false))
 
   $indexNowKey = "b" * 64
-  $publishedHtml = '<link rel="canonical" href="https://tankwars-game.com/"><title>TankWars</title><main>Nouvel aperçu</main><script type="module" src="/assets/index-new.js"></script>'
+  $publishedHtml = @'
+<link rel="canonical" href="https://tankwars-game.com/">
+<title>TankWars</title>
+<script type="application/ld+json">{"@type":"Organization","name":"Test"}</script>
+<script id="game" type='application/ld+json'>
+  {"@type": "VideoGame", "softwareVersion": "0.18.1"}
+</script>
+<main>Nouvel aperçu</main>
+<script type="module" src="/assets/index-new.js"></script>
+'@
   $oldHtml = $publishedHtml.Replace("Nouvel aperçu", "Ancien aperçu").Replace("index-new.js", "index-old.js")
   $unchangedPublicHtml = $publishedHtml.Replace("index-new.js", "index-old.js")
+  $oldStructuredDataHtml = $publishedHtml.Replace("0.18.1", "0.18.0")
+  $analytics = '<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon=''{"token":"test"}''></script>'
+  $analyticsHtml = $publishedHtml.Replace('</main>', "$analytics</main>")
 
   [System.IO.File]::WriteAllText((Join-Path $distDir "index.html"), $publishedHtml, [System.Text.UTF8Encoding]::new($false))
   [System.IO.File]::WriteAllText((Join-Path $distDir "$indexNowKey.txt"), $indexNowKey, [System.Text.UTF8Encoding]::new($false))
@@ -374,7 +386,29 @@ try {
   Assert-True ($reqs.Count -eq 0) "Aucune requête attendue quand le contenu est inchangé ($($reqs.Count))."
   Write-Output "PASS : contenu inchangé malgré un nouveau module Vite"
 
-  # 3. Build public encore périmé après les 3 tentatives prévues
+  # 3. Seul un bloc JSON-LD change, avec le même nom de module Vite.
+  $server.Reset("normal", $oldStructuredDataHtml)
+  $structuredDataSnapshot = & $scriptUnderTest -Snapshot
+  Assert-True ($structuredDataSnapshot.Contains('"name":"Test"') -and
+    $structuredDataSnapshot.Contains('"softwareVersion":"0.18.0"')) "Le cliché doit inclure les deux blocs JSON-LD."
+  $server.Reset("normal", $publishedHtml)
+  $output = (& $scriptUnderTest -DistPath $distDir -PreviousContent $structuredDataSnapshot 6>&1 | Out-String)
+  Assert-True ($output -match 'URL soumise') "Une mise à jour JSON-LD seule doit soumettre l’accueil. $output"
+  $reqs = @($server.Requests.ToArray())
+  Assert-True ($reqs.Count -eq 2 -and $reqs[0].Target -eq "/" -and
+    $reqs[1].Target -eq "/indexnow?url=https%3A%2F%2Ftankwars-game.com%2F&key=$indexNowKey") "La confirmation du document doit précéder l’envoi IndexNow."
+  Write-Output "PASS : modification du JSON-LD uniquement"
+
+  # 4. Seul un script analytique est ajouté au document public.
+  $server.Reset("normal", $analyticsHtml)
+  $prev = & $scriptUnderTest -Snapshot
+  $server.Reset("normal", $publishedHtml)
+  $output = (& $scriptUnderTest -DistPath $distDir -PreviousContent $prev 6>&1 | Out-String)
+  Assert-True ($output -match "IndexNow : contenu d’accueil inchangé\.") "Un ajout analytique seul ne doit pas déclencher de soumission. $output"
+  Assert-True ($server.Requests.IsEmpty) "Aucune requête attendue après un ajout analytique seul."
+  Write-Output "PASS : ajout analytique uniquement"
+
+  # 5. Build public encore périmé après les 3 tentatives prévues.
   $server.Reset("normal", $oldHtml)
   $threw = $false
   try {
@@ -389,7 +423,22 @@ try {
   Assert-True ($reqs.Count -eq 3 -and -not ($reqs.Target -like "/indexnow*")) "3 requêtes d’accueil et 0 appel IndexNow attendus."
   Write-Output "PASS : build public périmé après 3 tentatives"
 
-  # 4. Réponse trop volumineuse sans Content-Length (interruption pendant le flux)
+  # 6. JSON-LD public périmé malgré un nom de module Vite concordant.
+  $server.Reset("normal", $oldStructuredDataHtml)
+  $threw = $false
+  try {
+    & $scriptUnderTest -DistPath $distDir -PreviousContent $structuredDataSnapshot | Out-Null
+  }
+  catch {
+    $threw = $true
+    Assert-True ($_.Exception.Message -eq "Le nouveau build n’est pas encore confirmé sur le domaine public.") "Message inattendu : $($_.Exception.Message)"
+  }
+  Assert-True $threw "Le module Vite seul ne doit pas confirmer le build si le JSON-LD est périmé."
+  $reqs = @($server.Requests.ToArray())
+  Assert-True ($reqs.Count -eq 3 -and -not ($reqs.Target -like "/indexnow*")) "3 requêtes d’accueil et 0 appel IndexNow attendus pour le JSON-LD périmé."
+  Write-Output "PASS : JSON-LD public périmé après 3 tentatives"
+
+  # 7. Réponse trop volumineuse sans Content-Length (interruption pendant le flux)
   $maxAllowedOversizedBytes = 512 * 1024
   $server.Reset("oversized-chunked", "")
   $threw = $false
@@ -424,7 +473,7 @@ try {
   }
   Write-Output "PASS : réponse trop volumineuse sans Content-Length"
 
-  # 5. Bornes exactes sans Content-Length (262144 accepté, 262145 rejeté)
+  # 8. Bornes exactes sans Content-Length (262144 accepté, 262145 rejeté)
   $server.Reset("exact-chunked", "")
   $server.ExactChunkedBytes = 262144
   $content262144 = & $scriptUnderTest -Snapshot
@@ -443,7 +492,7 @@ try {
   Assert-True $threw "La réponse de 262145 octets sans Content-Length doit être rejetée."
   Write-Output "PASS : bornes exactes 262144 / 262145 sans Content-Length"
 
-  # 6. Réponse lente (slow-drip dépassant le délai global par requête)
+  # 9. Réponse lente (slow-drip dépassant le délai global par requête)
   $server.Reset("slow-drip", "")
   $sw = [System.Diagnostics.Stopwatch]::StartNew()
   $threw = $false
@@ -475,7 +524,7 @@ try {
   Assert-True ($reqs.Count -eq 3 -and -not ($reqs.Target -like "/indexnow*")) "3 tentatives sans soumission IndexNow attendues sur réponse lente."
   Write-Output "PASS : réponse lente interrompue par le délai global"
 
-  # 7. Redirection HTTP 302 non suivie
+  # 10. Redirection HTTP 302 non suivie
   $server.Reset("redirect", "")
   $threw = $false
   try {
@@ -488,7 +537,7 @@ try {
   Assert-True $threw "La redirection HTTP 302 ne doit pas être suivie."
   Write-Output "PASS : redirection HTTP 302 non suivie"
 
-  Write-Output "7 scénarios HTTP locaux réussis."
+  Write-Output "10 scénarios HTTP locaux réussis."
 }
 finally {
   if ($null -ne $server) { $server.Dispose() }
