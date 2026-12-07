@@ -24,6 +24,7 @@ import {
   chooseLocalMaterialShot,
   LOCAL_MATERIAL_MAX_PROPOSALS,
   type MaterialProposalObservation,
+  type MaterialSolver,
 } from "./localMaterialPlanner";
 
 export type HeuristicWeaponSource =
@@ -120,10 +121,19 @@ export class AIHeuristicStrategy implements AIEngine {
       gameState.roundNumber,
     );
     const proposals: MaterialProposalObservation[] | undefined = this.onDecisionObserved ? [] : undefined;
-    const choice = chooseLocalMaterialShot("v2-heuristic", self, target, gameState, terrainManager,
-      ordinaryWeapon, (point, weapon, variant) => solveHeuristicAim(
+    const ballisticCache = new Map<string, ReturnType<typeof solveHeuristicAim>>();
+    const solveCached: MaterialSolver = (point, weapon, variant) => {
+      const key = `${weapon === "GRENADE" ? "G" : "O"}:${point.x}:${point.y}:${variant}`;
+      const cached = ballisticCache.get(key);
+      if (cached) return cached;
+      const solved = solveHeuristicAim(
         self, point.x, point.y, gameState.weather ?? gameState.windForce, gameState.gravity, terrainManager, weapon, variant,
-      ), offset, proposals ? proposal => proposals.push(proposal) : undefined);
+      );
+      ballisticCache.set(key, solved);
+      return solved;
+    };
+    const choice = chooseLocalMaterialShot("v2-heuristic", self, target, gameState, terrainManager,
+      ordinaryWeapon, solveCached, offset, proposals ? proposal => proposals.push(proposal) : undefined);
     if (!isCurrent()) throw new Error("AI_CANCELLED");
     this.onTargetSelected?.(self.id, target.id);
     recordAimAttempt(memory, target.id);
@@ -168,10 +178,9 @@ export class AIHeuristicStrategy implements AIEngine {
 
     consumeHitReaction(self.tank.hitReaction);
     const finalized = perturbed ? finalizeAdvancedAim(command) : choice.command;
-    const certified = choice.reason !== "ordinary";
     observation?.step("finalize", command, finalized);
     observation?.finish({ ...finalized, weaponId }, choice.reason, {
-      certified,
+      certified: choice.certified,
       variant: choice.variant,
       point: choice.point,
       aimedPoint,

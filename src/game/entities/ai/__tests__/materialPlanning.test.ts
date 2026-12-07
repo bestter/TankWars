@@ -607,13 +607,16 @@ describe("OK post-offset validation, fallbacks and turn state (#498)", () => {
 
     // 1. Two signs (+/-) on attempt 1 in round 1 (band [62, 72]):
     //    amplitude 0 -> 62 px, sign 0.2 (< 0.5) -> -62 px
-    const search = vi.spyOn(ballistics, "searchBallisticSolution").mockReturnValue({
-      angle: 45,
+    let angle = 40;
+    const search = vi.spyOn(ballistics, "searchBallisticSolution").mockImplementation(() => ({
+      angle: angle++,
       power: 50,
       err: 0,
       complete: true,
-    });
-    vi.spyOn(physical, "resolvePhysicalShot").mockReturnValue(forecast({ damage: [damage("A")] }));
+    }));
+    vi.spyOn(physical, "resolvePhysicalShot")
+      .mockReturnValueOnce(forecast())
+      .mockReturnValue(forecast({ damage: [damage("A")] }));
     const offsetSpy = vi.spyOn(fallible, "signedImpactOffset");
     const rng = vi.spyOn(random, "secureRandom");
 
@@ -629,6 +632,7 @@ describe("OK post-offset validation, fallbacks and turn state (#498)", () => {
     }, terrain);
     expect(offsetSpy).toHaveBeenCalledTimes(1);
     expect(offsetSpy).toHaveBeenLastCalledWith(1, "v2-heuristic", 1);
+    expect(search).toHaveBeenCalledTimes(2);
     expect(search.mock.calls.every(([cfg]) => cfg.tx === 500 - 62)).toBe(true);
 
     // Target switch A -> B resets virtual attempt to 1; positive sign (amplitude 0.5 -> 67, sign 0.8 -> +67)
@@ -995,6 +999,62 @@ describe("OK post-offset validation, fallbacks and turn state (#498)", () => {
 
     await strategy.executeTurn("self", nextRound, f.terrain);
     expect(offset).toHaveBeenLastCalledWith(2, "v2-heuristic", 2);
+  });
+
+  it("propagates choice.certified directly into ai-detail diagnostics without recomputing from reason", async () => {
+    const f = fixture();
+    f.self.aiProfile = "v2-heuristic";
+    vi.spyOn(fallible, "signedImpactOffset").mockReturnValue(0);
+    vi.spyOn(fallible, "maybeGaffe").mockReturnValue(false);
+    vi.spyOn(localPlanner, "chooseLocalMaterialShot").mockReturnValue({
+      weaponId: "MISSILE",
+      point: { x: 400, y: 330, kind: "tank" },
+      variant: "full",
+      rawCommand: { angle: 40, power: 50 },
+      command: { angle: 40, power: 50 },
+      certified: false,
+      reason: "surviving",
+    });
+    const strategy = new AIHeuristicStrategy();
+    const observed = vi.fn<AIObserver>();
+    strategy.onDecisionObserved = observed;
+
+    await strategy.executeTurn("self", f.state, f.terrain);
+    expect(observed).toHaveBeenCalledTimes(1);
+    expect(observed.mock.lastCall?.[0].diagnostics).toMatchObject({ certified: false });
+  });
+
+  it("memoizes solveHeuristicAim per turn for ordinary-flight weapons while separating GRENADE", async () => {
+    const f1 = fixture();
+    f1.self.aiProfile = "v2-heuristic";
+    f1.self.inventory = { DRILLER: 1 };
+    f1.terrain.setMaterialRange(380, 420, TERRAIN_MATERIAL.SOFT);
+    vi.spyOn(fallible, "signedImpactOffset").mockReturnValue(0);
+    vi.spyOn(fallible, "maybeGaffe").mockReturnValue(false);
+    let angle = 30;
+    const search = vi.spyOn(ballistics, "searchBallisticSolution").mockImplementation(() => ({
+      angle: angle++,
+      power: 50,
+      err: 0,
+      complete: true,
+    }));
+    vi.spyOn(physical, "resolvePhysicalShot").mockReturnValue(forecast());
+
+    await new AIHeuristicStrategy().executeTurn("self", f1.state, f1.terrain);
+    // DRILLER (tank x2 + terrain x2) + MISSILE (tank x2 cached, terrain x2 new) = 6 searches
+    expect(search).toHaveBeenCalledTimes(6);
+
+    search.mockClear();
+    const f2 = fixture();
+    f2.self.aiProfile = "v2-heuristic";
+    f2.self.inventory = { GRENADE: 1 };
+    f2.terrain.loadHeights(
+      Array.from({ length: 800 }, (_, x) => (x >= 200 && x <= 300 ? 250 : 336)),
+      Array.from({ length: 800 }, () => TERRAIN_MATERIAL.DIRT),
+    );
+    await new AIHeuristicStrategy().executeTurn("self", f2.state, f2.terrain);
+    // GRENADE (tank x2 + terrain x2) + MISSILE (tank x2 not shared with GRENADE + terrain x2) = 8 searches
+    expect(search).toHaveBeenCalledTimes(8);
   });
 });
 

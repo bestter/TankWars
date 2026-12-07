@@ -380,31 +380,50 @@ describe("additive AI observation and cancellation", () => {
         err: 0,
         complete: true,
       });
-      const forecastSpy = vi.spyOn(physical, "resolvePhysicalShot").mockReturnValue({
-        complete: false,
-        survivors: ["player-1"],
-        hits: [],
-        damage: [],
-        destruction: [],
-        support: [],
-        steps: 2400,
-      });
-      const terrain = flatTerrain(800, 480);
-      terrain.setMaterialRange(380, 460, TERRAIN_MATERIAL.SOFT);
-      const { players } = fixture();
-      players[0].aiProfile = "v2-heuristic";
-      players[0].inventory = { DRILLER: 1 };
-      players[1].tank.position.x = 420;
-      const state = makeGameState(players[0], players[1], "v2-heuristic");
-      const strategy = new AIHeuristicStrategy();
-      const details: AIObservation[] = [];
-      if (observe) strategy.onDecisionObserved = (obs) => details.push(obs);
-      const command = await strategy.executeTurn(players[0].tank.id, state, terrain);
-      const searches = searchSpy.mock.calls.length;
-      const forecasts = forecastSpy.mock.calls.length;
-      searchSpy.mockRestore();
-      forecastSpy.mockRestore();
-      return { command, draws, searches, forecasts, details };
+      const forecastSpy = vi.spyOn(physical, "resolvePhysicalShot").mockImplementation((_s, _t, _p, weapon) =>
+        weapon === "DRILLER"
+          ? {
+              complete: true,
+              survivors: ["player-1", "player-2"],
+              hits: [],
+              damage: [],
+              destruction: [],
+              support: [{ playerId: "player-2", x: 420, before: 336, after: 336 }],
+              steps: 1,
+              humanDamageMilli: 0,
+              humanDestroyedCount: 0,
+              aiDamageMilli: 0,
+              aiDestroyedCount: 0,
+            }
+          : {
+              complete: false,
+              survivors: ["player-1"],
+              hits: [],
+              damage: [],
+              destruction: [],
+              support: [],
+              steps: 2400,
+            },
+      );
+      try {
+        const terrain = flatTerrain(800, 480);
+        terrain.setMaterialRange(380, 460, TERRAIN_MATERIAL.SOFT);
+        const { players } = fixture();
+        players[0].aiProfile = "v2-heuristic";
+        players[0].inventory = { DRILLER: 1 };
+        players[1].tank.position.x = 420;
+        const state = makeGameState(players[0], players[1], "v2-heuristic");
+        const strategy = new AIHeuristicStrategy();
+        const details: AIObservation[] = [];
+        if (observe) strategy.onDecisionObserved = (obs) => details.push(obs);
+        const command = await strategy.executeTurn(players[0].tank.id, state, terrain);
+        const searches = searchSpy.mock.calls.length;
+        const forecasts = forecastSpy.mock.calls.length;
+        return { command, draws, searches, forecasts, details };
+      } finally {
+        searchSpy.mockRestore();
+        forecastSpy.mockRestore();
+      }
     };
 
     const observed = await run(true);
@@ -420,6 +439,10 @@ describe("additive AI observation and cancellation", () => {
         certified: false,
         rawCommand: { angle: 38.44, power: 61.6 },
         predictedCommand: { angle: 38.4, power: 62 },
+        proposals: expect.arrayContaining([
+          expect.objectContaining({ weaponId: "DRILLER", reason: "promotion SOFT non démontrée" }),
+          expect.objectContaining({ weaponId: "MISSILE", reason: "prévision incomplète" }),
+        ]),
       },
     });
   });
