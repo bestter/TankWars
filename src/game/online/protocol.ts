@@ -12,6 +12,7 @@ import {
 import type { Player } from "../../types/player";
 import { ALL_WEAPON_IDS, type WeaponId } from "../../types/weapon";
 import {
+  ADVISOR_TOKEN,
   ADVISOR_TOKEN_MAX_STOCK,
   REINFORCED_SHIELD,
   type FireInventoryDenial,
@@ -22,8 +23,8 @@ import {
 import { reinforcedShieldCapacity } from "../round/shield";
 import { isValidActionId } from "./actionId";
 
-export const ONLINE_PROTOCOL_VERSION = 6 as const;
-export const MINIMUM_CLIENT_PROTOCOL_VERSION = 6 as const;
+export const ONLINE_PROTOCOL_VERSION = 7 as const;
+export const MINIMUM_CLIENT_PROTOCOL_VERSION = 7 as const;
 export const PROTOCOL_MISMATCH_CLOSE_CODE = 4402 as const;
 
 export interface RequestGameStartMessage {
@@ -42,6 +43,7 @@ export interface ProtocolMismatchMessage {
 
 export interface GameStartMessage {
   type: "GAME_START";
+  freeAdvisor: boolean;
   protocolVersion: typeof ONLINE_PROTOCOL_VERSION;
   currentPlayerIndex: number;
   players: Player[];
@@ -72,11 +74,41 @@ interface ShopWeaponBuySellMessage extends ShopBuySellIntent {
 }
 
 interface ShopEquipmentBuySellMessage extends ShopBuySellIntent {
-  equipmentId: typeof REINFORCED_SHIELD;
+  equipmentId: typeof REINFORCED_SHIELD | typeof ADVISOR_TOKEN;
   weaponId?: never;
 }
 
 export type ShopBuySellMessage = ShopWeaponBuySellMessage | ShopEquipmentBuySellMessage;
+
+interface AdvisorRequestIdentity {
+  roundNumber: number;
+  turnId: number;
+  requestId: number;
+}
+
+export interface AdvisorRequestMessage extends AdvisorRequestIdentity {
+  type: "ADVISOR_REQUEST";
+}
+
+export interface AdvisorSettleMessage extends AdvisorRequestIdentity {
+  type: "ADVISOR_SETTLE";
+  applied: boolean;
+}
+
+export interface AdvisorResultMessage extends AdvisorRequestIdentity {
+  type: "ADVISOR_RESULT";
+  status: "AUTHORIZED" | "CONFIRMED" | "REFUNDED" | "REJECTED";
+  tokens: number;
+}
+
+export interface AdvisorStateMessage {
+  type: "ADVISOR_STATE";
+  roundNumber: number;
+  turnId: number;
+  tokens: number;
+  purchasedThisVisit: number;
+  nextRequestNumber: number;
+}
 
 export interface ShopReadyMessage {
   type: "SHOP_READY";
@@ -125,7 +157,7 @@ export interface ShopRejectedMessage {
   shopEpoch: number | null;
   actionId?: string;
   weaponId?: WeaponId;
-  equipmentId?: typeof REINFORCED_SHIELD;
+  equipmentId?: typeof REINFORCED_SHIELD | typeof ADVISOR_TOKEN;
   delta?: 1 | -1;
   reason: ShopDenial;
 }
@@ -169,7 +201,7 @@ export interface RoundOutcomeWire {
   roundWinnerId: string | null;
 }
 
-export const EARNINGS_REJECTED_REASONS = ["MALFORMED", "MISSING_PLAYER", "DUPLICATE_PLAYER", "DEATH_INCONSISTENT", "RESURRECTION", "STALE_AUTHORITY", "WRONG_SHOT", "ROUND_MISMATCH", "IDENTITY_MISMATCH", "INVENTORY_MISMATCH", "CAP_MISMATCH", "ILLEGAL_VICTIM"] as const;
+export const EARNINGS_REJECTED_REASONS = ["MALFORMED", "MISSING_PLAYER", "DUPLICATE_PLAYER", "DEATH_INCONSISTENT", "RESURRECTION", "STALE_AUTHORITY", "WRONG_SHOT", "ROUND_MISMATCH", "IDENTITY_MISMATCH", "INVENTORY_MISMATCH", "CAP_MISMATCH", "ILLEGAL_VICTIM", "PHYSICS_MISMATCH"] as const;
 export type EarningsRejectedReason = typeof EARNINGS_REJECTED_REASONS[number];
 export interface EarningsRejectedMessage {
   type: "EARNINGS_REJECTED";
@@ -284,6 +316,10 @@ export type StrictOnlineMessage =
   | ProtocolMismatchMessage
   | GameStartMessage
   | ClientFireMessage
+  | AdvisorRequestMessage
+  | AdvisorSettleMessage
+  | AdvisorResultMessage
+  | AdvisorStateMessage
   | ShopEnterMessage
   | ShopBuySellMessage
   | ShopReadyMessage
@@ -310,6 +346,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isSafeNonNegativeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isAdvisorTurn(value: Record<string, unknown>): boolean {
+  return isSafeNonNegativeInteger(value.roundNumber) && value.roundNumber >= 1 &&
+    isSafeNonNegativeInteger(value.turnId);
+}
+
+function isAdvisorRequest(value: Record<string, unknown>): boolean {
+  return isAdvisorTurn(value) && isSafeNonNegativeInteger(value.requestId) && value.requestId >= 1;
+}
+
+function isAdvisorStock(value: unknown): boolean {
+  return isSafeNonNegativeInteger(value) && value <= ADVISOR_TOKEN_MAX_STOCK;
 }
 
 function isWeaponId(value: unknown): value is WeaponId {
@@ -604,12 +653,24 @@ export function isStrictOnlineMessage(value: unknown): value is StrictOnlineMess
     case "GAME_START":
       return (
         value.protocolVersion === ONLINE_PROTOCOL_VERSION &&
+        typeof value.freeAdvisor === "boolean" &&
         isSafeNonNegativeInteger(value.currentPlayerIndex) &&
         isPlayers(value.players, false, false) && value.currentPlayerIndex < value.players.length &&
         isRoundMap(value.map) && hasValidSpawnRoster(value.map, value.players)
       );
     case "FIRE":
       return isValidActionId(value.actionId) && isFireCommand(value.command);
+    case "ADVISOR_REQUEST":
+      return isAdvisorRequest(value);
+    case "ADVISOR_SETTLE":
+      return isAdvisorRequest(value) && typeof value.applied === "boolean";
+    case "ADVISOR_RESULT":
+      return isAdvisorRequest(value) && isAdvisorStock(value.tokens) &&
+        (value.status === "AUTHORIZED" || value.status === "CONFIRMED" ||
+          value.status === "REFUNDED" || value.status === "REJECTED");
+    case "ADVISOR_STATE":
+      return isAdvisorTurn(value) && isAdvisorStock(value.tokens) && isAdvisorStock(value.purchasedThisVisit) &&
+        isSafeNonNegativeInteger(value.nextRequestNumber) && value.nextRequestNumber >= 1;
     case "SHOP_ENTER":
       return isSafeNonNegativeInteger(value.roundNumber);
     case "SHOP_BUY_SELL":
@@ -693,7 +754,8 @@ export function isStrictOnlineMessage(value: unknown): value is StrictOnlineMess
           isSafeNonNegativeInteger(value.shopEpoch)) &&
         (value.actionId === undefined || isValidActionId(value.actionId)) &&
         (value.weaponId === undefined || isWeaponId(value.weaponId)) &&
-        (value.equipmentId === undefined || (value.weaponId === undefined && value.equipmentId === REINFORCED_SHIELD)) &&
+        (value.equipmentId === undefined || (value.weaponId === undefined &&
+          (value.equipmentId === REINFORCED_SHIELD || value.equipmentId === ADVISOR_TOKEN))) &&
         (value.delta === undefined || value.delta === 1 || value.delta === -1) &&
         isShopDenial(value.reason)
       );
@@ -764,7 +826,9 @@ export type ShopBuySellDecodeResult =
 
 export function readShopPurchaseTarget(value: Record<string, unknown>): ShopPurchaseTarget | null {
   if (value.equipmentId === undefined && isWeaponId(value.weaponId)) return { weaponId: value.weaponId };
-  if (value.weaponId === undefined && value.equipmentId === REINFORCED_SHIELD) return { equipmentId: REINFORCED_SHIELD };
+  if (value.weaponId === undefined && (value.equipmentId === REINFORCED_SHIELD || value.equipmentId === ADVISOR_TOKEN)) {
+    return { equipmentId: value.equipmentId };
+  }
   return null;
 }
 

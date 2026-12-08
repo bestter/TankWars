@@ -9,7 +9,7 @@
  * Advanced strategies (v2–v4) are lazy-loaded on first use to reduce initial bundle cost.
  */
 
-import type { AIEngine } from "./AIEngine";
+import type { AIDecisionRuntime, AIEngine } from "./AIEngine";
 import type { GameState } from "../../../types/game";
 import type { TerrainManager } from "../../engine/Terrain";
 import type { WeaponId } from "../../../types/weapon";
@@ -23,9 +23,11 @@ export class AIByProfileStrategy implements AIEngine {
   public onTargetSelected?: (playerId: string, targetId: string) => void;
   private readonly simple: AISimpleStrategy;
   private readonly isActive: () => boolean;
-  constructor(isActive: () => boolean = () => true) {
+  private readonly runtime?: AIDecisionRuntime;
+  constructor(isActive: () => boolean = () => true, runtime?: AIDecisionRuntime) {
+    this.runtime = runtime;
     this.isActive = isActive;
-    this.simple = new AISimpleStrategy(isActive);
+    this.simple = new AISimpleStrategy(isActive, runtime);
   }
   private heuristic: LazyAIEngine | null = null;
   private sniper: LazyAIEngine | null = null;
@@ -34,7 +36,7 @@ export class AIByProfileStrategy implements AIEngine {
   private async loadHeuristic(): Promise<LazyAIEngine> {
     if (!this.heuristic) {
       const { AIHeuristicStrategy } = await import("./AIHeuristicStrategy");
-      this.heuristic = new AIHeuristicStrategy();
+      this.heuristic = new AIHeuristicStrategy(this.runtime);
     }
     return this.heuristic;
   }
@@ -42,7 +44,7 @@ export class AIByProfileStrategy implements AIEngine {
   private async loadSniper(): Promise<LazyAIEngine> {
     if (!this.sniper) {
       const { AISniperStrategy } = await import("./AISniperStrategy");
-      this.sniper = new AISniperStrategy();
+      this.sniper = new AISniperStrategy(this.runtime);
     }
     return this.sniper;
   }
@@ -50,7 +52,7 @@ export class AIByProfileStrategy implements AIEngine {
   private async loadSmart(): Promise<LazyAIEngine> {
     if (!this.smart) {
       const { AISmartStrategy } = await import("./AISmartStrategy");
-      this.smart = new AISmartStrategy();
+      this.smart = new AISmartStrategy(this.runtime);
     }
     return this.smart;
   }

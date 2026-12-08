@@ -5,6 +5,7 @@ import { render, screen, fireEvent, cleanup, act } from "@testing-library/react"
 import App from "../../App";
 import { makePlayer, makeRoundMap, makeTank } from "../../game/__tests__/helpers";
 import { TankManager } from "../../game/entities/TankManager";
+import type { CombatSnapshot } from "../../game/online/combatCatchUp";
 import { createEmptyShopSession } from "../gameCanvasReducer";
 import { persistParticipation, readParticipation, type OnlineParticipation } from "../../utils/onlineParticipation";
 import { readOnlineSession, type PersistedOnlineSession } from "../../utils/onlineSession";
@@ -658,6 +659,7 @@ describe("Online quit confirmation during round transitions", () => {
       expect(latestCombatWs).not.toBeNull();
 
       const snapshotBase = {
+        freeAdvisor: true,
         roundNumber: 1,
         map: makeRoundMap(),
         initialPlayers: players,
@@ -678,7 +680,7 @@ describe("Online quit confirmation during round transitions", () => {
         activeShot: null,
         authoritySlot: 0,
         authorityEpoch: 1,
-      };
+      } satisfies Omit<CombatSnapshot, "events">;
       act(() => {
         latestCombatWs?.emitMessage({
           type: "COMBAT_CATCH_UP_BEGIN",

@@ -45,6 +45,8 @@ describe('OnlineLobbyCreate component', () => {
     render(
       <OnlineLobbyCreate
         numPlayers={2}
+        freeAdvisor={true}
+        onFreeAdvisorChange={vi.fn()}
         slotConfigs={defaultSlotConfigs}
         canCreate={true}
         isCreating={false}
@@ -55,6 +57,7 @@ describe('OnlineLobbyCreate component', () => {
       />
     );
 
+    expect(screen.getByRole('checkbox', { name: 'menu_free_advisor', description: 'lobby_free_advisor_desc' })).toBeTruthy();
     const group = screen.getByRole('group', { name: 'num_players_label' });
     const btn2 = screen.getByRole('button', { name: '2' });
     const btn3 = screen.getByRole('button', { name: '3' });
@@ -82,6 +85,8 @@ describe('OnlineLobbyCreate component', () => {
     render(
       <OnlineLobbyCreate
         numPlayers={2}
+        freeAdvisor={true}
+        onFreeAdvisorChange={vi.fn()}
         slotConfigs={defaultSlotConfigs}
         canCreate={true}
         isCreating={false}
@@ -116,6 +121,8 @@ describe('OnlineLobbyCreate component', () => {
     render(
       <OnlineLobbyCreate
         numPlayers={2}
+        freeAdvisor={true}
+        onFreeAdvisorChange={vi.fn()}
         slotConfigs={slotsWithTwoHumans}
         canCreate={true}
         isCreating={false}
@@ -133,6 +140,8 @@ describe('OnlineLobbyCreate component', () => {
     const { rerender } = render(
       <OnlineLobbyCreate
         numPlayers={2}
+        freeAdvisor={true}
+        onFreeAdvisorChange={vi.fn()}
         slotConfigs={defaultSlotConfigs}
         canCreate={true}
         isCreating={false}
@@ -153,6 +162,8 @@ describe('OnlineLobbyCreate component', () => {
     rerender(
       <OnlineLobbyCreate
         numPlayers={2}
+        freeAdvisor={true}
+        onFreeAdvisorChange={vi.fn()}
         slotConfigs={defaultSlotConfigs}
         canCreate={true}
         isCreating={true}
@@ -170,6 +181,8 @@ describe('OnlineLobbyCreate component', () => {
     rerender(
       <OnlineLobbyCreate
         numPlayers={2}
+        freeAdvisor={true}
+        onFreeAdvisorChange={vi.fn()}
         slotConfigs={defaultSlotConfigs}
         canCreate={false}
         isCreating={false}
@@ -188,6 +201,8 @@ describe('OnlineLobbyCreate component', () => {
     render(
       <OnlineLobbyCreate
         numPlayers={2}
+        freeAdvisor={true}
+        onFreeAdvisorChange={vi.fn()}
         slotConfigs={defaultSlotConfigs}
         canCreate={true}
         isCreating={false}

@@ -27,8 +27,8 @@ export const ADVANCED_GAFFES: Record<
 
 const SIMPLE_SECONDARY_ERROR_MAX = 15;
 
-function randomSign(): number {
-  return secureRandom() < 0.5 ? -1 : 1;
+function randomSign(random: () => number): number {
+  return random() < 0.5 ? -1 : 1;
 }
 
 function clamp(value: number, minimum: number, maximum: number): number {
@@ -38,23 +38,24 @@ function clamp(value: number, minimum: number, maximum: number): number {
 function randomIntegerInclusive(
   minimum: number,
   maximum: number,
+  random: () => number,
 ): number {
-  return minimum + Math.floor(secureRandom() * (maximum - minimum + 1));
+  return minimum + Math.floor(random() * (maximum - minimum + 1));
 }
 
 /** Échantillonne un écart secondaire SIMPLE uniforme dans [-15, +15[. */
-export function sampleSimpleSecondaryDelta(): number {
-  return (2 * secureRandom() - 1) * SIMPLE_SECONDARY_ERROR_MAX;
+export function sampleSimpleSecondaryDelta(random = secureRandom): number {
+  return (2 * random() - 1) * SIMPLE_SECONDARY_ERROR_MAX;
 }
 
 /** Échantillonner la distribution de grosse gaffe SIMPLE. */
-export function sampleSimpleGaffe(): AimCommand {
+export function sampleSimpleGaffe(random = secureRandom): AimCommand {
   return {
-    angle: secureRandom() * 180,
+    angle: random() * 180,
     power:
-      secureRandom() < 0.5
-        ? randomIntegerInclusive(1, 9)
-        : randomIntegerInclusive(80, 99),
+      random() < 0.5
+        ? randomIntegerInclusive(1, 9, random)
+        : randomIntegerInclusive(80, 99, random),
   };
 }
 
@@ -66,10 +67,11 @@ export function applySignedCorruption(
   command: AimCommand,
   angleAmplitude: number,
   powerAmplitude: number,
+  random = secureRandom,
 ): AimCommand {
   return {
-    angle: command.angle + randomSign() * angleAmplitude,
-    power: command.power + randomSign() * powerAmplitude,
+    angle: command.angle + randomSign(random) * angleAmplitude,
+    power: command.power + randomSign(random) * powerAmplitude,
   };
 }
 

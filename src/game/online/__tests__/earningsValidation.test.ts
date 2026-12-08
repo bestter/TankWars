@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { makePlayer, makeRoundMap, makeTank } from "../../__tests__/helpers";
 import { GameEngine } from "../../engine/GameEngine";
 import { consumeWeaponForFire } from "../../shop/shopTransaction";
-import { earningsPlayers, validateEarnings } from "../earningsValidation";
+import { confirmShotPhysics, earningsPlayers, validateEarnings } from "../earningsValidation";
+import { initialRoomScene } from "../roomPhysics";
 import { isStrictOnlineMessage, type ShotEarningsMessage } from "../protocol";
 
 function fixture(): { roster: ReturnType<typeof makePlayer>[]; report: ShotEarningsMessage } {
@@ -15,6 +16,18 @@ function fixture(): { roster: ReturnType<typeof makePlayer>[]; report: ShotEarni
 }
 
 describe("v3 earnings authority", () => {
+  it("accepts neighboring values across a half-millipixel and rejects a larger deviation", () => {
+    const { roster, report } = fixture();
+    const scene = { ...initialRoomScene(makeRoundMap(), roster), directHitVictimIds: [] };
+    const boundary = 100.0005;
+    scene.players[0].tank.position.x = boundary;
+    report.players[0].tank.position.x = boundary - 2 ** -46;
+    expect(Math.round(boundary * 1000)).not.toBe(Math.round(report.players[0].tank.position.x * 1000));
+    expect(confirmShotPhysics(report, scene)?.[0].tank.position.x).toBe(boundary);
+    report.players[0].tank.position.x = boundary + 0.00101;
+    expect(confirmShotPhysics(report, scene)).toBeNull();
+  });
+
   it("normalizes network death health and shield and preserves calculated awards and engine objects", () => {
     const { roster, report } = fixture();
     roster[1].tank.isDead = true;

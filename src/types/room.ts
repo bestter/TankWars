@@ -19,6 +19,7 @@ export interface RoomSlotConfig {
 }
 
 export interface CreateRoomRequest {
+  freeAdvisor?: boolean;
   numPlayers: 2 | 3 | 4;
   /** Exactly numPlayers entries. Order = slot 0..N-1 */
   slots: RoomSlotConfig[];

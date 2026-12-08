@@ -7,6 +7,7 @@ import type {
 } from "./utils/onlineSession";
 
 export interface OnlineMeta {
+  freeAdvisor?: boolean;
   roomId: string;
   localPlayerId: string;
   initialMap?: RoundMap;
@@ -49,7 +50,7 @@ export function createInitialAppState(
     onlineMatchStarted: !!savedSession,
     resumeCanvas: savedSession?.canvas ?? null,
     freeWeapons: false,
-    freeAdvisor: false,
+    freeAdvisor: savedSession?.meta.freeAdvisor ?? !!savedSession,
   };
 }
 
@@ -75,7 +76,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         onlineMatchStarted: true,
         forceShowOnlineLobby: false,
         freeWeapons: false,
-        freeAdvisor: false,
+        freeAdvisor: action.meta.freeAdvisor ?? true,
         phase: "COMBAT",
       };
     case "RETURN_TO_MENU":

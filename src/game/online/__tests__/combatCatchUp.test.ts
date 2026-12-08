@@ -6,7 +6,7 @@ import { isStrictOnlineMessage, parseStrictOnlineMessage } from "../protocol";
 
 function snapshot(count = 0): CombatSnapshot {
   const players = [makePlayer({ id: "a", tank: makeTank("a", 120, 300) }), makePlayer({ id: "b", tank: makeTank("b", 650, 300) })];
-  return { roundNumber: 1, map: makeRoundMap(), initialPlayers: players, players,
+  return { freeAdvisor: true, roundNumber: 1, map: makeRoundMap(), initialPlayers: players, players,
     currentPlayerIndex: 0, economicRevision: 12, roundEarningsByPlayer: { a: 20, b: 0 },
     activeShotId: null, activeShot: null, authoritySlot: 0, authorityEpoch: 2,
     zeus: { type: "ZEUS_STATE", activeZeusId: null, currentPlayerIndex: 0, rotationSlots: [], deadSlots: [false, false], activeStrike: null, lastAppliedStrikeId: 0 },

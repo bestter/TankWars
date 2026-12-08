@@ -88,6 +88,19 @@ describe('onlineSession', () => {
     expect(store.has('tankwars-online-session-v2')).toBe(true);
   });
 
+  it('restores the room option and private advisor preferences from validated data', () => {
+    const session = makeSession();
+    session.meta.freeAdvisor = false;
+    session.canvas.advisorPreferences = { roundNumber: 1, objective: 'SURVIE', lockedTargetId: 'player-2' };
+    persistOnlineSession(session);
+    expect(readOnlineSession()).toEqual(session);
+    store.set('tankwars-online-session-v2', JSON.stringify({ ...session,
+      canvas: { ...session.canvas, advisorPreferences: { objective: 'invalid' } } }));
+    expect(readOnlineSession()?.canvas.advisorPreferences).toBeUndefined();
+    store.set('tankwars-online-session-v2', JSON.stringify({ ...session, meta: { ...session.meta, freeAdvisor: 'false' } }));
+    expect(readOnlineSession()).toBeNull();
+  });
+
   it('accepts the two-field hitReaction contract', () => {
     const session = makeSession();
     const player = {

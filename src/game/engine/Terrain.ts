@@ -122,6 +122,11 @@ export class TerrainManager {
   private initOffscreenCanvas(): void {
     if (this.offscreenCanvas) return;
 
+    // Only the drawing path probes the optional host canvas implementations.
+    const { OffscreenCanvas, document } = globalThis as typeof globalThis & {
+      OffscreenCanvas?: new (width: number, height: number) => OffscreenCanvas;
+      document?: { createElement(tag: "canvas"): HTMLCanvasElement };
+    };
     const contextOptions: CanvasRenderingContext2DSettings = { alpha: false };
 
     if (typeof OffscreenCanvas !== "undefined") {

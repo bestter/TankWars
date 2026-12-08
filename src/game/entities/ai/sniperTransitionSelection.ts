@@ -34,9 +34,10 @@ function summary(value: VirtualChoice) {
 export function chooseSniperTransitionShot(self: Player, initialTarget: Player, state: GameState,
   terrain: TerrainManager, initialAttempts: number, observe = false,
   detector = new LethalTransitionDetector(undefined, { enforceSingleExistingThreat: true, collectAllRiskyVictims: false }),
+  random = secureRandom,
 ) {
   const started = performance.now();
-  let amplitude = initialAttempts < SHOTS_TO_HIT["v3-sniper"] ? secureRandom() : undefined;
+  let amplitude = initialAttempts < SHOTS_TO_HIT["v3-sniper"] ? random() : undefined;
   let extraAmplitude: number | undefined;
   const evaluate = (target: Player, attempts: number): VirtualChoice => {
     const x = target.tank.position.x;
@@ -63,7 +64,7 @@ export function chooseSniperTransitionShot(self: Player, initialTarget: Player, 
   const getOthers = () => state.players.filter(player => player.id !== self.id && player.id !== initialTarget.id && !player.tank.isDead)
     .toSorted((a, b) => Number(a.isHuman) - Number(b.isHuman) || a.tank.health - b.tank.health);
   const ensureAmplitude = () => {
-    if (amplitude === undefined) { amplitude = secureRandom(); extraAmplitude = amplitude; }
+    if (amplitude === undefined) { amplitude = random(); extraAmplitude = amplitude; }
     return amplitude;
   };
   const continuation: {

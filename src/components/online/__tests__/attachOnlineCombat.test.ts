@@ -6,6 +6,7 @@ import { isStrictOnlineMessage, type ShotEarningsAppliedMessage, type ShotMessag
 import { createEmptyShopSession, gameCanvasReducer, INITIAL_STATE, type GameCanvasAction } from "../../gameCanvasReducer";
 import { getHudWaitCauseKey, getTerrainCursor } from "../../combatWaitStatus";
 import { attachOnlineCombat, type AttachOnlineCombatOptions } from "../attachOnlineCombat";
+import { OnlineAdvisorClient } from "../../advisor/OnlineAdvisorClient";
 
 describe("online authoritative economy updates", () => {
   const cleanups: Array<() => void> = [];
@@ -24,7 +25,7 @@ describe("online authoritative economy updates", () => {
     vi.unstubAllGlobals();
   });
 
-  function setup() {
+  function setup(advisor?: OnlineAdvisorClient) {
     const engine = new GameEngine(800, 480);
     const players = [
       makePlayer({ id: "a", money: 1000 }),
@@ -39,7 +40,7 @@ describe("online authoritative economy updates", () => {
     } as unknown as WebSocket;
     const dispatch = vi.fn<(action: GameCanvasAction) => void>();
     const opts: AttachOnlineCombatOptions = {
-      engine, dispatch, roomId: "room", slot: 0, token: "token", incomingWs: ws,
+      engine, dispatch, advisor, roomId: "room", slot: 0, token: "token", incomingWs: ws,
       gameWsRef: { current: null },
       protocolMismatchRef: { current: false },
       authoritySlotRef: { current: 0 },
@@ -95,7 +96,7 @@ describe("online authoritative economy updates", () => {
   function relaySnapshot(players: CombatSnapshot["players"], events: ShotMessage[]): CombatSnapshot {
     const active = events.at(-1)!;
     return {
-      roundNumber: 1, map: makeRoundMap(), initialPlayers: structuredClone(players), players,
+      freeAdvisor: true, roundNumber: 1, map: makeRoundMap(), initialPlayers: structuredClone(players), players,
       currentPlayerIndex: 0, economicRevision: 1, roundEarningsByPlayer: { a: 0, b: 0 },
       authoritySlot: 0, authorityEpoch: 2, activeShotId: active.shotId, events,
       activeShot: { ...active, shooterSettled: false, earningsApplied: false, releaseAt: null, zeusEvaluated: false, appointment: null },
@@ -110,6 +111,85 @@ describe("online authoritative economy updates", () => {
       roundOutcome: { isRoundEnd: false, isDraw: false, roundWinnerId: null },
     };
   }
+
+  it("admits the private advisor only after the complete catch-up and drops an outstanding grant on disconnect", async () => {
+    const advisor = new OnlineAdvisorClient("a");
+    const f = setup(advisor);
+    const snapshot = { ...relaySnapshot(f.players, [shot(1)]), activeShotId: null, activeShot: null, events: [], freeAdvisor: false };
+    const fragments = fragmentCombat(snapshot, "advisor-reconnect");
+    const epoch = { roundNumber: 1, turnId: 11 };
+    const wallet = { type: "ADVISOR_STATE", ...epoch, nextRequestNumber: 4, purchasedThisVisit: 1, tokens: 2 };
+    f.receive(wallet);
+    for (const part of fragments.slice(0, -1)) f.receive(part);
+    expect(advisor.available()).toBe(false);
+    f.receive(fragments.at(-1)!);
+    expect(advisor.available()).toBe(true);
+    expect(advisor.getSnapshot()).toMatchObject({ wallet, freeAdvisor: false });
+    expect(f.engine.getTankManager().getPlayers().map(p => p.advisorTokens)).toEqual([undefined, undefined]);
+    const grant = advisor.requestToken();
+    expect(f.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "ADVISOR_REQUEST", ...epoch, requestId: 4 }));
+    const ws = f.opts.gameWsRef.current!;
+    ws.onclose?.call(ws, { code: 4001 } as CloseEvent);
+    expect(await grant).toBe(false);
+    expect(advisor.available()).toBe(false);
+    expect(advisor.getSnapshot().wallet).toBeUndefined();
+  });
+
+  it("retains a lock on a surviving target across a verified round end only", () => {
+    const saved = { roundNumber: 2, objective: "SURVIE" as const, lockedTargetId: "b" };
+    const advisor = new OnlineAdvisorClient("a", saved);
+    const deadOwner = makePlayer({ id: "a", tank: makeTank("a", 80, 300, { isDead: true, health: 0 }) });
+    const living = makePlayer({ id: "b" });
+    advisor.reconcile(2, [deadOwner, living]);
+    expect(advisor.getSnapshot().preferences).toEqual(saved);
+    advisor.reconcile(2, [deadOwner, living], true);
+    expect(advisor.getSnapshot().preferences).toEqual({ roundNumber: 3, objective: "OPTIMISER_PROFIT", lockedTargetId: "b" });
+    advisor.reconcile(4, [deadOwner, living]);
+    expect(advisor.getSnapshot().preferences).toEqual({ roundNumber: 4, objective: "OPTIMISER_PROFIT" });
+    advisor.remember(saved);
+    advisor.reconcile(2, [deadOwner, { ...living, tank: { ...living.tank, health: 0 } }], true);
+    advisor.reconcile(3, [deadOwner, living]);
+    expect(advisor.getSnapshot().preferences).toEqual({ roundNumber: 3, objective: "OPTIMISER_PROFIT" });
+  });
+
+  it("retries an unacknowledged debit or refund with the same identity and ignores an old authorization", async () => {
+    const advisor = new OnlineAdvisorClient("a");
+    const send = vi.fn(() => true);
+    advisor.bind({ available: () => true, send });
+    const identity = { roundNumber: 2, turnId: 8, requestId: 5 };
+    advisor.receive({ type: "ADVISOR_STATE", roundNumber: 2, turnId: 8, tokens: 1, purchasedThisVisit: 0, nextRequestNumber: 5 });
+    const authorization = advisor.requestToken();
+    vi.advanceTimersByTime(5_000);
+    const request = { type: "ADVISOR_REQUEST", ...identity };
+    expect(send.mock.calls).toEqual([[request], [request]]);
+    advisor.receive({ type: "ADVISOR_RESULT", ...identity, status: "AUTHORIZED", tokens: 0 });
+    expect(await authorization).toBe(true);
+    advisor.settle(false);
+    // A duplicate authorization may cross the refund; it cannot reopen the grant or cancel its retry.
+    advisor.receive({ type: "ADVISOR_RESULT", ...identity, status: "AUTHORIZED", tokens: 0 });
+    expect(advisor.isAuthorized()).toBe(false);
+    vi.advanceTimersByTime(5_000);
+    const refund = { type: "ADVISOR_SETTLE", ...identity, applied: false };
+    expect(send.mock.calls.slice(2)).toEqual([[refund], [refund]]);
+    advisor.receive({ type: "ADVISOR_RESULT", ...identity, status: "REFUNDED", tokens: 1 });
+    advisor.receive({ type: "ADVISOR_RESULT", ...identity, status: "AUTHORIZED", tokens: 0 });
+    vi.advanceTimersByTime(10_000);
+    expect(send).toHaveBeenCalledTimes(4);
+    expect(advisor.isAuthorized()).toBe(false);
+  });
+
+  it.each([true, false])("restores a private lock after respawn only if the target survived ROUND_END (survival=%s)", targetSurvived => {
+    const advisor = new OnlineAdvisorClient("a", { roundNumber: 1, objective: "SURVIE", lockedTargetId: "b" });
+    const { receive, players, opts } = setup(advisor);
+    const survivor = targetSurvived ? "b" : "a";
+    const finalRoster = players.map(player => player.id === survivor ? player :
+      { ...player, tank: { ...player.tank, health: 0, shield: 0, isDead: true } });
+    receive({ type: "ROUND_END", roundNumber: 1, players: finalRoster, isDraw: false, roundWinnerId: survivor });
+    opts.gamePhaseRef.current = "SHOP";
+    receive({ type: "SHOP_FINISH", shopEpoch: 1, completedRoundNumber: 1, nextRoundNumber: 2, players, map: makeRoundMap(2) });
+    expect(advisor.getSnapshot().preferences).toEqual({ roundNumber: 2, objective: "OPTIMISER_PROFIT",
+      ...(targetSurvived && { lockedTargetId: "b" }) });
+  });
 
   function result(balances: ShotEarningsAppliedMessage["balances"]): ShotEarningsAppliedMessage {
     return {

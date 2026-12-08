@@ -224,6 +224,7 @@ function App() {
       roomId: meta.roomId,
       localPlayerId: meta.localPlayerId,
       initialMap: meta.initialMap,
+      freeAdvisor: meta.freeAdvisor,
       initialCurrentPlayerIndex: meta.initialCurrentPlayerIndex,
       slot: meta.slot,
       token: meta.token,
