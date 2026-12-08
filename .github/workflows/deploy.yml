@@ -59,7 +59,7 @@ jobs:
       - name: React Doctor
         run: npm run doctor -- --verbose --scope full --blocking error
 
-      # Une relance du déploiement seul reprend le nom fourni par le build réussi.
+      # A deploy-only retry reuses this build's artifact name even when GITHUB_RUN_ATTEMPT changes.
       - name: Name the Pages artifact
         id: artifact
         run: echo "name=github-pages-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
