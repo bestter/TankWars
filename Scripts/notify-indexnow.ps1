@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.4
+#Requires -Version 7.4
 [CmdletBinding(DefaultParameterSetName = "Submit")]
 param(
   [Parameter(Mandatory, ParameterSetName = "Snapshot")]
@@ -15,8 +15,6 @@ $ErrorActionPreference = "Stop"
 $siteUrl = "https://tankwars-game.com/"
 $publicPageUrl = $siteUrl
 $indexNowApiUrl = "https://api.indexnow.org/indexnow"
-$canonical = '<link\b(?=[^>]*\srel="canonical")(?=[^>]*\shref="https://tankwars-game\.com/")[^>]*>'
-$moduleScript = '<script\b(?=[^>]*\stype="module")(?=[^>]*\ssrc="(/assets/[^"]+\.js)")[^>]*>'
 $maxPublicHtmlBytes = 262144
 $requestTimeout = [TimeSpan]::FromSeconds(5)
 $regexTimeout = [TimeSpan]::FromSeconds(1)
@@ -25,6 +23,17 @@ $nbIgnoreCaseSingle = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase 
                       [System.Text.RegularExpressions.RegexOptions]::NonBacktracking
 $nbIgnoreCase = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor
                 [System.Text.RegularExpressions.RegexOptions]::NonBacktracking
+
+$canonicalRegex = [regex]::new(
+  '<link\b[^>]*\s(?:rel="canonical"[^>]*\shref="https://tankwars-game\.com/"|href="https://tankwars-game\.com/"[^>]*\srel="canonical")[^>]*>',
+  [System.Text.RegularExpressions.RegexOptions]::NonBacktracking,
+  $regexTimeout
+)
+$moduleScriptRegex = [regex]::new(
+  '<script\b[^>]*\s(?:type="module"[^>]*\ssrc="(?<src>/assets/[^"]+\.js)"|src="(?<src>/assets/[^"]+\.js)"[^>]*\stype="module")[^>]*>',
+  $nbIgnoreCase,
+  $regexTimeout
+)
 
 $scriptRegex = [regex]::new(
   '<script(?<attributes>\s(?:[^>"'']|"[^"]*"|''[^'']*'')*)?>(?<data>.*?)</script\s*>',
@@ -182,8 +191,8 @@ try {
   if ([string]::IsNullOrEmpty($localHtml)) {
     throw "Le build Pages ne contient pas l’URL canonique attendue ou le module Vite."
   }
-  $builtModule = [regex]::Match($localHtml, $moduleScript)
-  if (-not $builtModule.Success -or $localHtml -cnotmatch $canonical) {
+  $builtModule = $moduleScriptRegex.Match($localHtml)
+  if (-not $builtModule.Success -or -not $canonicalRegex.IsMatch($localHtml)) {
     throw "Le build Pages ne contient pas l’URL canonique attendue ou le module Vite."
   }
   $builtContent = Get-IndexableContent $localHtml
@@ -196,9 +205,9 @@ try {
     $pageConfirmed = $false
     try {
       $pageHtml = Get-PublicPage
-      $liveModule = [regex]::Match($pageHtml, $moduleScript)
+      $liveModule = $moduleScriptRegex.Match($pageHtml)
       $pageConfirmed = $liveModule.Success -and
-        $liveModule.Groups[1].Value -ceq $builtModule.Groups[1].Value -and
+        $liveModule.Groups['src'].Value -ceq $builtModule.Groups['src'].Value -and
         (Get-IndexableContent $pageHtml) -ceq $builtContent
     }
     catch {

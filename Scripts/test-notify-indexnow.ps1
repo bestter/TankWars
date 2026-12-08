@@ -1,4 +1,4 @@
-﻿# Tests autonomes de Scripts/notify-indexnow.ps1 avec un serveur HTTP/1.1 local contrôlé.
+# Tests autonomes de Scripts/notify-indexnow.ps1 avec un serveur HTTP/1.1 local contrôlé.
 #Requires -Version 7.4
 $ErrorActionPreference = "Stop"
 
@@ -538,12 +538,27 @@ try {
   Write-Output "PASS : redirection HTTP 302 non suivie"
 
   # 11. Réponse HTML pathologique avec balises non fermées (sans backtracking quadratique)
-  $server.Reset("normal", ("<script>" * 15000) + ("<main>" * 15000))
+  $pathologicalHtml = ("<script " * 15000) + ("<main>" * 15000)
+  $server.Reset("normal", $pathologicalHtml)
   $sw = [System.Diagnostics.Stopwatch]::StartNew()
   $res = & $scriptUnderTest -Snapshot
   $sw.Stop()
   Assert-True ([string]::IsNullOrEmpty($res)) "Le HTML sans balise fermée ne doit retourner aucun contenu indexable."
-  Assert-True ($sw.Elapsed.TotalSeconds -lt 2) "L'analyse HTML pathologique doit rester rapide ($($sw.Elapsed.TotalSeconds)s)."
+  Assert-True ($sw.Elapsed.TotalSeconds -lt 2) "L'analyse HTML pathologique (-Snapshot) doit rester rapide ($($sw.Elapsed.TotalSeconds)s)."
+
+  $server.Reset("normal", $pathologicalHtml)
+  $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  $threw = $false
+  try {
+    & $scriptUnderTest -DistPath $distDir -PreviousContent "ancien" | Out-Null
+  }
+  catch {
+    $threw = $true
+    Assert-True ($_.Exception.Message -eq "Le nouveau build n’est pas encore confirmé sur le domaine public.") "Message inattendu : $($_.Exception.Message)"
+  }
+  $sw.Stop()
+  Assert-True $threw "Le HTML pathologique ne doit pas confirmer le build."
+  Assert-True ($sw.Elapsed.TotalSeconds -lt 2) "L'analyse HTML pathologique (-DistPath) doit rester rapide ($($sw.Elapsed.TotalSeconds)s)."
   Write-Output "PASS : analyse HTML sans backtracking quadratique"
 
   Write-Output "11 scénarios HTTP locaux réussis."

@@ -136,4 +136,25 @@ describe('SEO component', () => {
     expect(document.head.querySelector(canonicalSelector)?.getAttribute('href')).toBe(officialHome);
     expect(document.head.querySelector(robotsSelector)?.getAttribute('content')).toBe('noindex, follow');
   });
+
+  it('reuses and deduplicates case-variant and multi-token head tags', () => {
+    document.head.querySelectorAll('meta[name="description" i], link[rel~="canonical" i]').forEach(tag => tag.remove());
+    const uppercaseDescription = document.createElement('meta');
+    uppercaseDescription.name = 'Description';
+    uppercaseDescription.content = 'stale';
+    const multiRelCanonical = document.createElement('link');
+    multiRelCanonical.rel = 'canonical alternate';
+    multiRelCanonical.href = 'https://stale.example/';
+    document.head.append(uppercaseDescription, multiRelCanonical);
+
+    render(<SEO page="home" />);
+    expect(document.head.querySelectorAll('meta[name="description" i]')).toHaveLength(1);
+    expect(document.head.querySelector('meta[name="description" i]')).toBe(uppercaseDescription);
+    expect(uppercaseDescription.getAttribute('name')).toBe('description');
+    expect(uppercaseDescription.getAttribute('content')).toBe(en.seo_description);
+    expect(document.head.querySelectorAll('link[rel~="canonical" i]')).toHaveLength(1);
+    expect(document.head.querySelector('link[rel~="canonical" i]')).toBe(multiRelCanonical);
+    expect(multiRelCanonical.getAttribute('rel')).toBe('canonical');
+    expect(multiRelCanonical.getAttribute('href')).toBe(officialHome);
+  });
 });

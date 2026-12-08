@@ -41,9 +41,9 @@ export function SEO(props: SEOProps) {
     // Réutiliser les balises du document initial pour ne pas ajouter de doublons.
     document.documentElement.lang = currentLang;
     document.title = title;
-    syncHeadElement('meta[name="description"]', 'meta', { name: 'description', content: description });
-    syncHeadElement('meta[name="robots"]', 'meta', robots ? { name: 'robots', content: robots } : undefined);
-    syncHeadElement('link[rel="canonical"]', 'link', canonical ? { rel: 'canonical', href: canonical } : undefined);
+    syncHeadElement('meta[name="description" i]', 'meta', { name: 'description', content: description });
+    syncHeadElement('meta[name="robots" i]', 'meta', robots ? { name: 'robots', content: robots } : undefined);
+    syncHeadElement('link[rel~="canonical" i]', 'link', canonical ? { rel: 'canonical', href: canonical } : undefined);
   }, [currentLang, title, description, robots, canonical]);
 
   return null;
