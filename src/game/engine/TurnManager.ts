@@ -1,4 +1,5 @@
 import { finalizeAdvancedAim } from "../entities/ai/aimCorruption";
+import { COMBAT_GRAVITY } from "../combatConstants";
 /**
  * TankWars - TurnManager
  *
@@ -114,7 +115,7 @@ export class TurnManager {
   /** Environment snapshot for AI (wind/gravity change per round or config; passed via GameState to AIEngine). */
   private currentWindForce = 0;
   private weather?: import("../wind").LocalWeather;
-  private currentGravity = 260;
+  private currentGravity = COMBAT_GRAVITY;
   /** 1-based match round (manche). Independent of intra-combat turnNumber. */
   private currentRoundNumber = 1;
 

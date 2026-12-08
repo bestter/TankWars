@@ -28,7 +28,7 @@ export function searchSniperFallbacks(self: Player, targets: readonly Player[], 
 ) {
   const candidates: FallbackCandidate[] = [];
   const counters = { searches: 0, solverCalls: 0, ballisticCacheHits: 0, forecasts: 0, cacheHits: 0 };
-  const tracing = import.meta.env.DEV || observe;
+  const tracing = import.meta.env?.DEV || observe;
   const evaluations: { targetId: string; offset: number; offsetDirection: number; selection: SniperSelectionTrace }[] = [];
   const caches = new Map<string, Map<string, PhysicalResolution>>();
   const count = (trace: SniperSelectionTrace, key: keyof typeof counters) => {

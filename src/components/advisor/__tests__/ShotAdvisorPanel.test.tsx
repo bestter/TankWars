@@ -18,6 +18,16 @@ async function show(view: AdvisorView, language = "fr") {
   return handlers;
 }
 describe("advisor accessible production UI", () => {
+  it("keeps the result panel and objective available while the next consultation is waiting for settlement", async () => {
+    const { request } = await show({ playerId: "self", status: "empty", objective: "SURVIE", tokens: 1, settling: true });
+    const button = screen.getByRole<HTMLButtonElement>("button", { name: fr.advisor_title });
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    expect(request).not.toHaveBeenCalled();
+    expect(screen.getByRole<HTMLSelectElement>("combobox").disabled).toBe(false);
+    expect(screen.getByRole("status").textContent).toContain(fr.advisor_empty);
+  });
+
   it.each(["fr", "en"])("renders translated predictions, reserve, and omits any Apply button in %s", async (language) => {
     const resources = language === "fr" ? fr : en;
     await show({
@@ -55,6 +65,23 @@ describe("advisor accessible production UI", () => {
     cleanup();
     await show({ playerId: "self", objective: "OPTIMISER_PROFIT", status: "idle", freeAdvisor: true }, "en");
     expect(screen.getByText(en.advisor_tokens_unlimited)).toBeDefined();
+  });
+
+  it.each([true, false])("only keeps preferences enabled for a last-token refund (refunding: %s)", async refunding => {
+    const handlers = await show({ playerId: "self", status: refunding ? "empty" : "result", objective: "SURVIE",
+      tokens: 0, settling: true, refunding });
+    const button = screen.getByRole<HTMLButtonElement>("button", { name: fr.advisor_title });
+    const objective = screen.getByRole<HTMLSelectElement>("combobox");
+    expect(button.disabled).toBe(true);
+    expect(objective.disabled).toBe(!refunding);
+    expect(Boolean(screen.queryByText(fr.advisor_no_tokens))).toBe(!refunding);
+    if (refunding) {
+      const user = userEvent.setup();
+      await user.tab();
+      expect(document.activeElement).toBe(objective);
+      await user.selectOptions(objective, "OPTIMISER_PROFIT");
+      expect(handlers.setObjective).toHaveBeenCalledWith("OPTIMISER_PROFIT");
+    }
   });
 
   it("keeps objective selection and keyboard access during last-token calculation, disables request only", async () => {

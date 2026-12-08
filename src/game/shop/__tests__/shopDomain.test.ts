@@ -191,8 +191,8 @@ describe("advisor token local shop transactions and online protocol isolation", 
     expect(overCap).toMatchObject({ ok: false, reason: "STOCK_CAP", player: { money: 150, advisorTokens: 99 } });
   });
 
-  it("keeps online protocol v6 strictly rejecting ADVISOR_TOKEN targets and counters", () => {
-    expect(readShopPurchaseTarget({ equipmentId: ADVISOR_TOKEN })).toBeNull();
+  it("allows private advisor purchases while rejecting token counters in shared shop state", () => {
+    expect(readShopPurchaseTarget({ equipmentId: ADVISOR_TOKEN })).toEqual({ equipmentId: ADVISOR_TOKEN });
     expect(
       decodeShopBuySellMessage({
         type: "SHOP_BUY_SELL",
@@ -201,7 +201,7 @@ describe("advisor token local shop transactions and online protocol isolation", 
         equipmentId: ADVISOR_TOKEN,
         delta: 1,
       }),
-    ).toMatchObject({ ok: false, rejection: { reason: "MALFORMED" } });
+    ).toMatchObject({ ok: true, message: { equipmentId: ADVISOR_TOKEN } });
     expect(isShopVisitCounters({ "player-1": { [ADVISOR_TOKEN]: 1 } })).toBe(false);
   });
 

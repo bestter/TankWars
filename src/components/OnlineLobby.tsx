@@ -56,6 +56,8 @@ export function OnlineLobby(props: OnlineLobbyProps) {
             <OnlineLobbyCreate
               numPlayers={lobby.numPlayers}
               slotConfigs={lobby.slotConfigs}
+              freeAdvisor={lobby.freeAdvisor}
+              onFreeAdvisorChange={lobby.setFreeAdvisor}
               canCreate={lobby.canCreate}
               isCreating={lobby.isCreating}
               onChangeNumPlayers={lobby.changeNumPlayers}

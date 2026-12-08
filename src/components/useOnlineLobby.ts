@@ -53,6 +53,7 @@ export function useOnlineLobby({
   const { t } = useTranslation();
 
   const [view, setView] = useState<LobbyView>(initialParticipation?.engaged ? 'waiting' : initialRoomId && initialSlot !== undefined ? 'joining' : 'create');
+  const [freeAdvisor, setFreeAdvisor] = useState(true);
   const [numPlayers, setNumPlayers] = useState<2 | 3 | 4>(initialParticipation?.mode === 'host' ? initialParticipation.slots.length as 2 | 3 | 4 : 2);
 
   // Host creation config (per slot)
@@ -177,6 +178,7 @@ export function useOnlineLobby({
         roomId: rId,
         localPlayerId,
         gameMode: 'online',
+        freeAdvisor: start.freeAdvisor,
         initialMap: start.map,
         initialCurrentPlayerIndex: start.currentPlayerIndex,
         slot,
@@ -408,6 +410,7 @@ export function useOnlineLobby({
       const payload = {
         numPlayers,
         slots: slotConfigs,
+        freeAdvisor,
         // Send the current origin so the server can generate correct shareable links (important for local dev on localhost:5173)
         origin: typeof window !== 'undefined' ? window.location.origin : undefined,
       };
@@ -588,6 +591,8 @@ export function useOnlineLobby({
       }
     },
     numPlayers,
+    freeAdvisor,
+    setFreeAdvisor,
     slotConfigs,
     roomId,
     myName,

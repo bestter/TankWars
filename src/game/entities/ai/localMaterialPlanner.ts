@@ -65,7 +65,7 @@ export function chooseLocalMaterialShot(
   let survivingPaid: LocalMaterialChoice | undefined;
   let ordinaryMissileCandidate: LocalMaterialChoice | undefined;
   let selected: LocalMaterialChoice | undefined;
-  const diagnostics = import.meta.env.DEV ? { proposals: 0, searches: 0, forecasts: 0, rejections: [] as string[] } : undefined;
+  const diagnostics = import.meta.env?.DEV ? { proposals: 0, searches: 0, forecasts: 0, rejections: [] as string[] } : undefined;
   let usefulForecast: PhysicalResolution | undefined;
   let survivingMissileForecast: PhysicalResolution | undefined;
   let survivingPaidForecast: PhysicalResolution | undefined;
@@ -164,17 +164,17 @@ export function chooseLocalMaterialShot(
         };
         if (useful) {
           selected = candidate;
-          if (import.meta.env.DEV) usefulForecast = forecast;
+          if (import.meta.env?.DEV) usefulForecast = forecast;
           break outer;
         }
         if (weaponId === "MISSILE") {
           if (!survivingMissile) {
             survivingMissile = candidate;
-            if (import.meta.env.DEV) survivingMissileForecast = forecast;
+            if (import.meta.env?.DEV) survivingMissileForecast = forecast;
           }
         } else if (!survivingPaid) {
           survivingPaid = candidate;
-          if (import.meta.env.DEV) survivingPaidForecast = forecast;
+          if (import.meta.env?.DEV) survivingPaidForecast = forecast;
         }
       }
     }
@@ -192,7 +192,7 @@ export function chooseLocalMaterialShot(
   };
   const choice = selected ?? surviving ?? ordinaryFallback;
   const chosenForecast = selected ? usefulForecast : surviving ? survivingForecast : undefined;
-  if (import.meta.env.DEV) {
+  if (import.meta.env?.DEV) {
     console.info("[AI matériaux] Décision", { profile, shooterId: self.id, targetId: target.id,
       ordinaryWeapon, material, offset, choice, ...diagnostics,
       support: chosenForecast?.support,

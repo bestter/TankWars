@@ -97,7 +97,10 @@ describe('OnlineLobby', () => {
 
     try {
       render(<OnlineLobby onStartGame={() => {}} onExitToLocalMenu={() => {}} />);
+      const advisor = screen.getByRole('checkbox', { name: 'menu_free_advisor', checked: true });
+      fireEvent.click(advisor);
       fireEvent.click(screen.getByRole('button', { name: 'create_room_btn' }));
+      expect(vi.mocked(globalThis.fetch).mock.calls[0]?.[1]?.body).toContain('"freeAdvisor":false');
       const alert = await screen.findByText('room_error_generic');
       expect(alert.getAttribute('role')).toBe('alert');
     } finally {

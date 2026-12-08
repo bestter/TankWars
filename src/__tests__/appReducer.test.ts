@@ -21,7 +21,7 @@ describe("appReducer", () => {
       });
     });
 
-    it("should return COMBAT phase and session data when passed a valid session", () => {
+    it.each([undefined, true, false])("restores the saved room and its advisor option (%s)", freeAdvisor => {
       const mockPlayer: Player = {
         id: "p1",
         name: "Test Player",
@@ -55,6 +55,7 @@ describe("appReducer", () => {
         canvas: {} as unknown as PersistedOnlineSession["canvas"],
       };
 
+      if (freeAdvisor !== undefined) mockSession.meta.freeAdvisor = freeAdvisor;
       const state = createInitialAppState(mockSession);
 
       expect(state).toEqual({
@@ -65,7 +66,7 @@ describe("appReducer", () => {
         onlineMatchStarted: true,
         resumeCanvas: mockSession.canvas,
         freeWeapons: false,
-        freeAdvisor: false,
+        freeAdvisor: freeAdvisor ?? true,
       });
     });
   });

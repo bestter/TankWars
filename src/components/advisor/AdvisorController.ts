@@ -3,8 +3,10 @@ import type { AdvisorObjective } from "../../game/entities/ai/expertPolicy";
 import type { AdvisorSnapshot } from "../../game/entities/ai/shotAdvisor";
 import { isAdvisorResult, type AdvisorResult } from "../../game/entities/ai/advisorProtocol";
 import { isOutOfPlayerStatus } from "../playerStatus";
+import type { OnlineAdvisorClient } from "./OnlineAdvisorClient";
 
 export interface AdvisorHost {
+  online?: OnlineAdvisorClient;
   observing?(): boolean;
   observe?(event: { requestId: number; status: string; detail: unknown }): void;
   capture(): AdvisorSnapshot | null;
@@ -23,9 +25,17 @@ export interface AdvisorView {
   lockedTargetId?: string;
   locksByPlayer?: Readonly<Record<string, string>>;
   tokens?: number;
+  settling?: boolean;
+  refunding?: boolean;
   tokensByPlayer?: Readonly<Record<string, number>>;
   freeAdvisor?: boolean;
 }
+
+export function isAdvisorDepleted(view: AdvisorView, playerId: string | undefined, tokens: number | undefined): boolean {
+  if (!playerId || view.freeAdvisor || tokens === undefined || tokens > 0) return false;
+  return view.playerId !== playerId || (view.status !== "calculating" && !view.refunding);
+}
+
 export interface AdvisorWorker {
   onmessage: ((event: MessageEvent<unknown>) => void) | null;
   onerror: ((event: ErrorEvent) => void) | null;
@@ -154,10 +164,7 @@ export class AdvisorController {
   }
 
   isDepletedFor(playerId: string | undefined): boolean {
-    if (!playerId || this.isFreeMode()) return false;
-    if (this.view.playerId === playerId && this.view.status === "calculating") return false;
-    const tokens = this.readTokens(playerId);
-    return tokens !== undefined && tokens <= 0;
+    return isAdvisorDepleted(this.view, playerId, this.readTokens(playerId));
   }
 
   /** Absent, dead, or non-human shooter: refuse the new lock and keep the advice. */
@@ -176,14 +183,16 @@ export class AdvisorController {
   private tokenMeta(
     playerId: string | undefined,
     players?: readonly { readonly id: string }[],
-  ): Pick<AdvisorView, "tokens" | "tokensByPlayer" | "freeAdvisor"> {
+  ): Pick<AdvisorView, "tokens" | "tokensByPlayer" | "freeAdvisor" | "settling" | "refunding"> {
     const freeAdvisor = this.isFreeMode();
     if (freeAdvisor || !this.host.getTokens) {
       return { freeAdvisor, tokens: undefined, tokensByPlayer: undefined };
     }
     const tokens = this.readTokens(playerId);
     let tokensByPlayer: Readonly<Record<string, number>> | undefined;
-    if (players) {
+    if (this.host.online) {
+      tokensByPlayer = { [this.host.online.playerId]: this.readTokens(this.host.online.playerId) ?? 0 };
+    } else if (players) {
       tokensByPlayer = Object.fromEntries(
         players.map((player) => [player.id, this.readTokens(player.id) ?? 0]),
       );
@@ -192,7 +201,7 @@ export class AdvisorController {
     } else {
       tokensByPlayer = this.view.tokensByPlayer;
     }
-    return { freeAdvisor, tokens, tokensByPlayer };
+    return { freeAdvisor, tokens, tokensByPlayer, settling: this.host.online?.isSettling(), refunding: this.host.online?.isRefunding() };
   }
 
   private idleView(
@@ -220,6 +229,20 @@ export class AdvisorController {
         this.preferences.clear();
         this.roundNumber = nextRound;
       }
+      const online = this.host.online;
+      if (online) {
+        const saved = online.getSnapshot().preferences;
+        const objective = saved?.roundNumber === nextRound ? saved.objective : "OPTIMISER_PROFIT";
+        const lockedTargetId = saved?.roundNumber === nextRound ? saved.lockedTargetId : undefined;
+        if (this.locks.get(online.playerId) !== lockedTargetId ||
+            (this.preferences.get(online.playerId) ?? "OPTIMISER_PROFIT") !== objective) {
+          this.stop(true);
+          if (lockedTargetId) this.locks.set(online.playerId, lockedTargetId);
+          else this.locks.delete(online.playerId);
+          this.preferences.set(online.playerId, objective);
+          this.key = null;
+        }
+      }
     }
     const key = snapshotKey(snapshot);
     const players = snapshot?.state.players;
@@ -239,14 +262,11 @@ export class AdvisorController {
     if (
       this.view.tokens !== meta.tokens ||
       this.view.freeAdvisor !== meta.freeAdvisor ||
+      this.view.settling !== meta.settling ||
+      this.view.refunding !== meta.refunding ||
       !shallowNumberRecordEqual(this.view.tokensByPlayer, meta.tokensByPlayer)
     ) {
-      this.view = {
-        ...this.view,
-        freeAdvisor: meta.freeAdvisor,
-        tokens: meta.tokens,
-        tokensByPlayer: meta.tokensByPlayer,
-      };
+      this.view = { ...this.view, ...meta };
       this.publish(this.view);
     }
     return snapshot;
@@ -256,9 +276,16 @@ export class AdvisorController {
     const snapshot = this.refresh();
     if (!this.view.playerId || objective === this.view.objective || this.isDepletedFor(this.view.playerId)) return;
     this.preferences.set(this.view.playerId, objective);
+    this.rememberOnlinePreferences(this.view.playerId, objective);
     this.stop(true);
     this.view = this.idleView(this.view.playerId, objective, snapshot?.state.players);
     this.publish(this.view);
+  }
+
+  private rememberOnlinePreferences(playerId: string, objective: AdvisorObjective): void {
+    const lockedTargetId = this.locks.get(playerId);
+    if (this.roundNumber !== null) this.host.online?.remember({ roundNumber: this.roundNumber, objective,
+      ...(lockedTargetId ? { lockedTargetId } : {}) });
   }
 
   /** One lock per human. A second click on the same target removes it. */
@@ -269,6 +296,7 @@ export class AdvisorController {
     if (this.locks.get(playerId) === targetId) this.locks.delete(playerId);
     else if (!this.canLock(snapshot, playerId, targetId)) return;
     else this.locks.set(playerId, targetId);
+    this.rememberOnlinePreferences(playerId, this.view.objective);
     this.lockEpoch += 1;
     this.stop(true);
     this.view = this.idleView(playerId, this.view.objective, snapshot?.state.players);
@@ -304,12 +332,12 @@ export class AdvisorController {
   request(): void {
     const snapshot = this.refresh();
     const playerId = this.view.playerId;
-    if (!snapshot || this.worker || !playerId) return;
+    if (!snapshot || this.pending || !playerId || this.host.online?.isSettling()) return;
     const players = snapshot.state.players;
     const freeAdvisor = this.isFreeMode();
     let tokenDebited = false;
     if (!freeAdvisor) {
-      if (!this.host.debitToken?.(playerId)) {
+      if (this.host.online ? (this.readTokens(playerId) ?? 0) < 1 : !this.host.debitToken?.(playerId)) {
         const meta = this.tokenMeta(playerId, players);
         if (
           this.view.tokens !== meta.tokens ||
@@ -323,10 +351,8 @@ export class AdvisorController {
       }
       tokenDebited = true;
     }
-    const key = this.key;
     const objective = this.view.objective;
     const lockedTargetId = this.view.lockedTargetId;
-    const lockEpoch = this.lockEpoch;
     const names = Object.fromEntries(players.map((player) => [player.id, player.name]));
     const requestId = ++this.nextRequestId;
     const pending: PendingAdvisorRequest = {
@@ -339,6 +365,37 @@ export class AdvisorController {
       settled: false,
     };
     this.pending = pending;
+    this.view = { ...this.view, status: "calculating", result: undefined, names, ...this.tokenMeta(playerId, players) };
+    this.publish(this.view);
+    if (!freeAdvisor && this.host.online) {
+      void this.host.online.requestToken().then(allowed => {
+        if (this.pending !== pending) return;
+        this.refresh();
+        if (this.pending !== pending) return;
+        if (allowed) this.startWorker(snapshot, pending);
+        else {
+          this.terminal("expired");
+          this.view = { ...this.view, status: "expired", ...this.tokenMeta(playerId, players) };
+          this.publish(this.view);
+        }
+      }).catch(error => {
+        if (this.pending !== pending) return;
+        console.error("[Shot advisor] Unable to authorize consultation", { playerId, error });
+        this.settlePendingRefund(pending);
+        this.terminal("error");
+        this.view = { ...this.view, status: "error", result: undefined, ...this.tokenMeta(playerId, players) };
+        this.publish(this.view);
+      });
+      return;
+    }
+    this.startWorker(snapshot, pending);
+  }
+
+  private startWorker(snapshot: AdvisorSnapshot, pending: PendingAdvisorRequest): void {
+    const { requestId, playerId, objective, lockedTargetId } = pending;
+    const players = snapshot.state.players;
+    const key = this.key;
+    const lockEpoch = this.lockEpoch;
     try {
       const trace = { requestId, objective, playerId, ...(lockedTargetId ? { lockedTargetId } : {}) };
       this.host.observe?.({
@@ -354,9 +411,6 @@ export class AdvisorController {
         },
       });
       if (import.meta.env.DEV) writeDecisionConsole("[Shot advisor] Décision", { ...trace, status: "calculating" });
-      this.view = { ...this.view, status: "calculating", result: undefined, names, ...this.tokenMeta(playerId, players) };
-      this.publish(this.view);
-
       const worker = this.createWorker();
       this.worker = worker;
       const fail = (error: unknown, skipRefresh = false) => {
@@ -399,7 +453,8 @@ export class AdvisorController {
             this.publish(this.view);
             return;
           }
-          const applied = this.host.apply(data.advice);
+          const authorized = !pending.tokenDebited || !this.host.online || this.host.online.isAuthorized();
+          const applied = authorized && this.host.apply(data.advice);
           if (!applied) {
             this.settlePendingRefund(pending);
             this.terminal("expired", decision, summary);
@@ -409,6 +464,7 @@ export class AdvisorController {
             return;
           }
           pending.settled = true;
+          if (pending.tokenDebited) this.host.online?.settle(true);
           this.terminal("result", decision, summary);
           this.observeTerminal({ requestId, status: "applied", detail: data.advice });
           this.stop(false);

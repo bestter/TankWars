@@ -1,4 +1,5 @@
 import { isCombatEvent } from "../../game/online/combatCatchUp";
+import type { OnlineAdvisorClient } from "../advisor/OnlineAdvisorClient";
 import type { Dispatch, MutableRefObject } from "react";
 import type { GameEngine, ResolvedShotPreview } from "../../game/engine/GameEngine";
 import type { AuthoritativeShotQueue } from "../../game/online/authoritativeShotQueue";
@@ -18,6 +19,7 @@ import type {
 } from "../gameCanvasReducer";
 
 export interface CombatMessageContext {
+  readonly advisor?: OnlineAdvisorClient;
   readonly engine: GameEngine;
   readonly shotQueue: AuthoritativeShotQueue;
   readonly localSlotNum: number;
@@ -52,6 +54,10 @@ export function dispatchCombatMessage(
   const strictMessage = isStrictOnlineMessage(parsed) ? parsed : null;
   const tm = ctx.engine.getTurnManager();
   const { shotQueue, engine } = ctx;
+  if (strictMessage?.type === "ADVISOR_STATE" || strictMessage?.type === "ADVISOR_RESULT") {
+    ctx.advisor?.receive(strictMessage);
+    return;
+  }
 
   const applyProtocolMismatch = (receivedVersion: number | null): void => {
     ctx.protocolMismatchRef.current = true;
@@ -89,6 +95,7 @@ export function dispatchCombatMessage(
       applyProtocolMismatch(readProtocolVersion(msg));
       return;
     }
+    ctx.advisor?.setFreeAdvisor(strictMessage.freeAdvisor);
     console.log(
       `[Game] Received GAME_START: currentPlayerIndex=${strictMessage.currentPlayerIndex}`,
     );
@@ -150,6 +157,8 @@ export function dispatchCombatMessage(
     ctx.lastAppliedShotIdRef.current = strictMessage.shotId;
     ctx.dispatch({ type: "CLEAR_EARNINGS_ERROR" });
     const roster = [...engine.getTankManager().getPlayers()];
+    const roundNumber = engine.getInitialRoundMap()?.roundNumber;
+    if (roundNumber !== undefined) ctx.advisor?.reconcile(roundNumber, roster);
     ctx.dispatch({ type: "SET_UI_PLAYERS", players: roster });
     const awards = ctx.buildOverlayAwards(strictMessage.awards, roster);
     if (awards.length > 0) {
@@ -180,6 +189,7 @@ export function dispatchCombatMessage(
       }
     }
     if (ctx.gamePhaseRef.current === "COMBAT" && !isReplayingShots) {
+      if (strictMessage.roundNumber !== undefined) ctx.advisor?.reconcile(strictMessage.roundNumber, roster);
       tm.releaseSpecialTurn();
       tm.syncTurn(
         strictMessage.currentPlayerIndex,

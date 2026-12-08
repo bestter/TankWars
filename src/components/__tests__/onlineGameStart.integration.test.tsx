@@ -123,11 +123,12 @@ describe("Online GAME_START with materials integration", () => {
       // Simulate GAME_START message broadcast from server
       const gameStartMsg: ServerGameMessage = {
         type: "GAME_START",
+        freeAdvisor: false,
         players: [
           makePlayer({ id: "player-1", name: "Player 1", isHuman: true, tank: makeTank("tank-1", 120, heights[120]) }),
           makePlayer({ id: "player-2", name: "Player 2", isHuman: true, tank: makeTank("tank-2", 600, heights[600]) }),
         ],
-        protocolVersion: 6,
+        protocolVersion: 7,
         map: { ...makeRoundMap(), heights, materials, wind: 8 },
         currentPlayerIndex: 0,
       };
@@ -141,6 +142,7 @@ describe("Online GAME_START with materials integration", () => {
     const [startedPlayers, meta] = onStartGame.mock.calls[0];
     expect(startedPlayers.length).toBe(2);
     expect(meta.gameMode).toBe("online");
+    expect(meta.freeAdvisor).toBe(false);
     expect(meta.roomId).toBe("room-abc");
     expect(meta.initialMap.heights).toEqual(heights);
     expect(meta.initialMap.materials).toEqual(materials);

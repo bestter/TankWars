@@ -2,7 +2,6 @@ import { randomUUID } from "../../utils/randomUUID";
 import {
   ADVISOR_TOKEN,
   applyShopTransaction,
-  isOnlineShopPurchaseTarget,
   shopPurchaseTarget,
   type ShopItemId,
 } from "../../game/shop/shopTransaction";
@@ -58,17 +57,20 @@ export function shopBuySell(
     return;
   }
 
-  if (item === ADVISOR_TOKEN && (host.gameMode === "online" || host.freeAdvisor)) {
+  if (item === ADVISOR_TOKEN && host.freeAdvisor) {
     if (host.gameMode !== "online") {
       host.dispatch({ type: "SET_SHOP_DENIAL", denial: "NOT_SOLD" });
     }
     return;
   }
+  const buyingOnlineToken = host.gameMode === "online" && item === ADVISOR_TOKEN;
+  const wallet = buyingOnlineToken ? host.advisorWallet : undefined;
+  if (buyingOnlineToken && !wallet) return;
 
   const target = shopPurchaseTarget(item);
   const transaction = applyShopTransaction({
-    player: currentPlayer,
-    counters: host.shopSessionRef.current.counters,
+    player: wallet ? { ...currentPlayer, advisorTokens: wallet.tokens } : currentPlayer,
+    counters: wallet ? { [currentPlayer.id]: { ADVISOR_TOKEN: wallet.purchasedThisVisit } } : host.shopSessionRef.current.counters,
     ...target,
     delta,
   });
@@ -78,9 +80,6 @@ export function shopBuySell(
   }
 
   if (host.gameMode === "online") {
-    if (!isOnlineShopPurchaseTarget(target)) {
-      return;
-    }
     const shopEpoch = host.shopSessionRef.current.epoch;
     if (
       shopEpoch === null ||

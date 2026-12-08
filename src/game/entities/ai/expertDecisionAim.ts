@@ -18,12 +18,13 @@ export interface ExpertDecisionAim {
 export function createExpertDecisionAim(
   memory: Readonly<AimMemory>,
   roundNumber?: number,
+  random = secureRandom,
 ): ExpertDecisionAim {
   const round = normalizeAimRound(roundNumber);
   const previousTarget = memory.lastRoundNumber === round ? memory.currentTargetId : undefined;
   const previousAttempts = memory.lastRoundNumber === round ? memory.currentTargetAttempts : 0;
   let draws: { amplitude: number; side: number } | undefined;
-  const reserve = () => draws ??= { amplitude: secureRandom(), side: secureRandom() };
+  const reserve = () => draws ??= { amplitude: random(), side: random() };
   return {
     reserve,
     forTarget(targetId) {

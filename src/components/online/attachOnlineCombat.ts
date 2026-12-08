@@ -40,6 +40,7 @@ import type {
   ShopClientSessionState,
 } from "../gameCanvasReducer";
 import { dispatchCombatMessage } from "./combatMessageDispatch";
+import type { OnlineAdvisorClient } from "../advisor/OnlineAdvisorClient";
 
 let combatWsEffectGen = 0;
 export const SHOP_ACTION_ACK_RETRY_MS = 5_000;
@@ -52,6 +53,8 @@ interface AuthoritativeEconomyPlayer {
 }
 
 export interface AttachOnlineCombatOptions {
+  readonly advisor?: OnlineAdvisorClient;
+  readonly refreshAdvisor?: () => void;
   readonly engine: GameEngine;
   readonly dispatch: Dispatch<GameCanvasAction>;
   readonly roomId: string;
@@ -128,6 +131,7 @@ export function attachOnlineCombat(
   };
   const effectGeneration = ++combatWsEffectGen;
   let isMounted = true;
+  let synchronized = false;
   let combatReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let combatStartTimer: ReturnType<typeof setTimeout> | null = null;
   let shopActionRetryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -210,6 +214,7 @@ export function attachOnlineCombat(
       command: { ...command },
     };
     opts.pendingFireRef.current = pending;
+    opts.refreshAdvisor?.();
     dispatch({ type: "SET_FIRE_PENDING", intent: pending });
     dispatch({ type: "SET_FIRE_REJECTION", reason: null });
     const message: ClientFireMessage = {
@@ -374,6 +379,7 @@ export function attachOnlineCombat(
   const applyRoundEndMessage = (message: RoundEndMessage): void => {
     if (message.roundNumber <= opts.lastCompletedRoundNumberRef.current) return;
     if (opts.gamePhaseRef.current !== "COMBAT") return;
+    opts.advisor?.reconcile(message.roundNumber, message.players, true);
     clearCompletedShot();
     rememberAuthoritativeEconomy(message.players);
     opts.lastCompletedRoundNumberRef.current = Math.max(
@@ -475,6 +481,8 @@ export function attachOnlineCombat(
     }
     if (item.message.shopEpoch <= opts.lastAppliedShopEpochRef.current) return;
     clearCompletedShot();
+    opts.advisor?.reconcile(item.message.nextRoundNumber, item.message.players);
+    synchronized = true;
     rememberAuthoritativeEconomy(item.message.players);
     opts.applyShopFinish(
       item.message.players,
@@ -544,6 +552,7 @@ export function attachOnlineCombat(
         setTimeout(() => {
           if (!isMounted || generation !== reconstructionGeneration) return;
           engine.applyRemoteZeusStrikeResult(message);
+          opts.advisor?.reconcile(message.roundNumber, engine.getTankManager().getPlayers());
           if (message.nextPlayerIndex !== null) tm.syncTurn(message.nextPlayerIndex, { eventSequence: message.eventSequence });
           done();
         }, delay);
@@ -573,6 +582,7 @@ export function attachOnlineCombat(
         const snapshot = snapshotPending;
         snapshotPending = null;
         if (shotQueue.processedEventSequence === snapshot.events.length) {
+          if (snapshot.activeShotId === null) shotQueue.clearActiveServerShotId();
           engine.syncRemoteZeusState(snapshot.zeus.activeZeusId);
           tm.releaseSpecialTurn();
           tm.syncTurn(snapshot.currentPlayerIndex, {
@@ -591,6 +601,23 @@ export function attachOnlineCombat(
     unlockAfterCatchUp: () => tm.unlockAfterCatchUp(),
   });
   shotQueueRef.current = shotQueue;
+  opts.advisor?.bind({
+    available: () => isMounted && synchronized && !opts.protocolMismatchRef.current &&
+      gameWsRef.current?.readyState === WebSocket.OPEN && !opts.pendingFireRef.current &&
+      !shotQueue.replayActiveNow && shotQueue.pendingCount === 0 && shotQueue.activeServerShotId === null,
+    send(message) {
+      const socket = gameWsRef.current;
+      if (!isMounted || socket?.readyState !== WebSocket.OPEN || opts.protocolMismatchRef.current) return false;
+      try {
+        socket.send(JSON.stringify(message));
+        return true;
+      } catch (error) {
+        console.error("[Game] Unable to send private advisor request", { type: message.type, error });
+        socket.close();
+        return false;
+      }
+    },
+  });
 
   tm.onAuthoritativeShotSettled = (shotId) => {
     shotQueue.onShotSettled(shotId);
@@ -695,6 +722,7 @@ export function attachOnlineCombat(
 
   function dispatchMessage(parsed: unknown): void {
     dispatchCombatMessage({
+      advisor: opts.advisor,
       engine, shotQueue, localSlotNum, dispatch, protocolMismatchRef,
       authoritySlotRef: opts.authoritySlotRef, authorityEpochRef: opts.authorityEpochRef,
       lastAppliedShotIdRef: opts.lastAppliedShotIdRef,
@@ -754,11 +782,15 @@ export function attachOnlineCombat(
           if (part.type === "COMBAT_CATCH_UP_BEGIN" && !seenBatchIds.has(part.catchUpId)) {
             seenBatchIds.add(part.catchUpId); receivingBatchId = part.catchUpId;
             shotQueue.startReceiving();
+            opts.refreshAdvisor?.();
             liveBuffered = [];
           }
           const snapshot = assembler.accept(part);
           if (snapshot && receivingBatchId === part.catchUpId) {
             receivingBatchId = null;
+            opts.advisor?.setFreeAdvisor(snapshot.freeAdvisor);
+            opts.advisor?.reconcile(snapshot.roundNumber, snapshot.players);
+            synchronized = true;
             const abandoned = snapshot.abandonedShotId !== undefined;
             if (abandoned) {
               for (const event of snapshot.events) {
@@ -826,6 +858,7 @@ export function attachOnlineCombat(
           else dispatchMessage(parsed);
         } else dispatchMessage(parsed);
       } catch (e) {
+        synchronized = false;
         console.error("[Game] invalid WS message", e);
         tm.lockForCatchUp();
         dispatch({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
@@ -837,6 +870,9 @@ export function attachOnlineCombat(
       console.log("[Game] Combat WS closed", ev.code, ev.reason);
       if (gameWsRef.current === ws) {
         gameWsRef.current = null;
+        synchronized = false;
+        opts.advisor?.disconnect();
+        opts.refreshAdvisor?.();
         if (
           ev.code === 4001 ||
           ev.code === PROTOCOL_MISMATCH_CLOSE_CODE ||
@@ -900,6 +936,7 @@ export function attachOnlineCombat(
     isReceivingCatchUp: () => shotQueue.isReceivingCatchUp,
     detach: () => {
       isMounted = false;
+      opts.advisor?.disconnect();
       if (combatStartTimer !== null) {
         clearTimeout(combatStartTimer);
         combatStartTimer = null;

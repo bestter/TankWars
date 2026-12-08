@@ -1,5 +1,6 @@
-import { useShotAdvisor } from "./advisor/useShotAdvisor";
+import { useSessionAdvisor } from "./advisor/useSessionAdvisor";
 import { ShotRecorder } from "../game/diagnostics/archive";
+import { COMBAT_GRAVITY } from "../game/combatConstants";
 import { filterArchive } from "../game/diagnostics/export";
 import type { ArchiveFilter } from "../game/diagnostics/export";
 import {
@@ -89,20 +90,6 @@ function requireInitialPlayerCount(playerCount: number): InitialPlayerCount {
     throw new Error(`Match roster must be 2-4 players, got ${playerCount}`);
   }
   return playerCount;
-}
-
-function resolveFreeModes(
-  endurance: EnduranceSession | undefined,
-  freeWeapons: boolean,
-  freeAdvisor: boolean,
-): { isFreeWeapons: boolean; isFreeAdvisor: boolean } {
-  const isFreeWeapons = endurance
-    ? (endurance.session.config.freeWeapons ?? false)
-    : freeWeapons;
-  const isFreeAdvisor =
-    isFreeWeapons ||
-    (endurance ? (endurance.session.config.freeAdvisor ?? false) : freeAdvisor);
-  return { isFreeWeapons, isFreeAdvisor };
 }
 
 function seedMatchRoster(
@@ -196,13 +183,8 @@ export function useGameSession({
   token,
   ws,
   freeWeapons = false,
-  freeAdvisor = false,
+  freeAdvisor,
 }: UseGameSessionProps) {
-  const { isFreeWeapons, isFreeAdvisor } = resolveFreeModes(
-    endurance,
-    freeWeapons,
-    freeAdvisor,
-  );
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const engineRef = useRef<GameEngine | null>(null);
   const diagnosticsRef = useRef<ShotRecorder | null>(null);
@@ -281,7 +263,10 @@ export function useGameSession({
   );
   const initialPlayerCountRef = useRef(initialPlayerCount);
 
-  const advisor = useShotAdvisor(engineRef, gamePhaseRef, gameMode, initialPlayerCountRef, isFreeAdvisor);
+  const advisorSession = useSessionAdvisor({ gameMode, engineRef, gamePhaseRef, initialPlayerCountRef,
+    localPlayerId, resumeCanvas, endurance, freeWeapons, freeAdvisor });
+  const { isFreeWeapons, controls } = advisorSession;
+  const { advisor, isFreeAdvisor, advisorWallet } = controls;
 
   // Timer for round celebration fireworks (10s auto-advance or skip with SPACE)
   const celebrationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
@@ -351,6 +336,8 @@ export function useGameSession({
 
   usePersistOnlineCanvas({
     gameMode,
+    freeAdvisor: isFreeAdvisor,
+    advisorPreferences: advisorSession.preferences,
     roomId,
     slot,
     token,
@@ -533,7 +520,7 @@ export function useGameSession({
     if (endurance?.block) setRNG(createSeededRNG(endurance.block.seed));
     let engine: GameEngine;
     try { engine = new GameEngine(CANVAS_WIDTH, CANVAS_HEIGHT, {
-      gravity: 260,
+      gravity: COMBAT_GRAVITY,
       baseShotSpeed: 420,
     }); } catch (error) {
       if (previousRNG) setRNG(previousRNG);
@@ -616,6 +603,8 @@ export function useGameSession({
     if (gameMode === "online" && roomId && slot != null && token) {
       onlineCombat = attachOnlineCombat({
         engine,
+        advisor: advisorSession.online,
+        refreshAdvisor: advisorSession.refresh,
         dispatch,
         roomId,
         slot,
@@ -895,6 +884,7 @@ export function useGameSession({
     endurance,
     gameMode,
     freeAdvisor: isFreeAdvisor,
+    advisorWallet,
     get initialPlayerCount() {
       return initialPlayerCountRef.current;
     },
@@ -1110,8 +1100,7 @@ export function useGameSession({
         }
       },
     } : undefined,
-    advisor,
-    isFreeAdvisor,
+    ...controls,
     canvasRef,
     state,
     CANVAS_WIDTH,

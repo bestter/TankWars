@@ -1,7 +1,7 @@
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import { CombatWaitSpinner } from "../CombatWaitSpinner";
-import type { AdvisorView } from "./AdvisorController";
+import { isAdvisorDepleted, type AdvisorView } from "./AdvisorController";
 import type { AdvisorObjective } from "../../game/entities/ai/expertPolicy";
 import type { AdvisorResult } from "../../game/entities/ai/advisorProtocol";
 
@@ -72,7 +72,7 @@ export function ShotAdvisorPanel({
   const isFree = view.freeAdvisor ?? false;
   const tokens = view.tokens ?? 0;
   const isCalculating = view.status === "calculating";
-  const isDepleted = !isFree && tokens <= 0 && !isCalculating;
+  const isDepleted = isAdvisorDepleted(view, view.playerId, tokens);
   return (
     <section className="shot-advisor" aria-label={t("advisor_title")} onKeyDown={(event) => event.stopPropagation()}>
       <div className="shot-advisor-actions">
@@ -91,7 +91,7 @@ export function ShotAdvisorPanel({
         <button
           type="button"
           onClick={request}
-          disabled={disabled || isCalculating || isDepleted}
+          disabled={disabled || isCalculating || isDepleted || view.settling}
           aria-describedby={isDepleted ? noTokensId : undefined}
         >
           {t("advisor_title")}

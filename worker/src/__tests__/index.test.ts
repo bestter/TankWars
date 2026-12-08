@@ -45,8 +45,8 @@ describe('Worker Entrypoint', () => {
       };
       expect(data.ok).toBe(true);
       expect(data.service).toBe('tankwars-api');
-      expect(data.protocolVersion).toBe(6);
-      expect(data.minimumClientProtocolVersion).toBe(6);
+      expect(data.protocolVersion).toBe(7);
+      expect(data.minimumClientProtocolVersion).toBe(7);
       expectSecurityHeaders(response);
     });
   });
@@ -85,6 +85,22 @@ describe('Worker Entrypoint', () => {
   });
 
   describe('/api/rooms', () => {
+    it.each([undefined, true, false, null, 'false'])('validates and forwards freeAdvisor=%s', async freeAdvisor => {
+      const { env, mockStub } = createMockEnv();
+      const response = await worker.fetch(new Request('https://tankwars.pages.dev/api/rooms', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ numPlayers: 2, freeAdvisor }),
+      }), env);
+      if (freeAdvisor !== undefined && typeof freeAdvisor !== 'boolean') {
+        expect(response.status).toBe(400);
+        expect(mockStub.fetch).not.toHaveBeenCalled();
+      } else {
+        expect(response.status).toBe(200);
+        const forwarded = mockStub.fetch.mock.calls[0]?.[1] as RequestInit;
+        expect(JSON.parse(String(forwarded.body))).toMatchObject({ freeAdvisor: freeAdvisor ?? true });
+      }
+    });
+
     it('rejects a disallowed browser Origin before creating a room', async () => {
       const { env, mockNamespace } = createMockEnv();
       const request = new Request('https://tankwars.pages.dev/api/rooms', {

@@ -1,8 +1,8 @@
-import { secureRandom } from "../../../utils/random";
+import { DecisionRandom } from "./decisionRandom";
 import type { GameState } from "../../../types/game";
 import type { WeaponId } from "../../../types/weapon";
 import type { TerrainManager } from "../../engine/Terrain";
-import type { AIEngine } from "./AIEngine";
+import type { AIDecisionRuntime, AIEngine } from "./AIEngine";
 import type { AIObserver } from "../../observation";
 import { DecisionObservation, observedFallback, captureDecisionInitial } from "./decisionObservation";
 import {
@@ -16,11 +16,7 @@ import {
   recordAimAttempt,
   resetAimMemoryForRound,
 } from "./aimMemory";
-import {
-  maybeGaffe,
-  normalizeAimRound,
-  signedImpactOffset,
-} from "./fallibleAim";
+import { normalizeAimRound } from "./fallibleAim";
 import { consumeHitReaction, getHitReactionIntensity } from "./hitReaction";
 
 type SimpleMemory = AimMemory;
@@ -43,11 +39,12 @@ function isNuclearWeapon(weaponId: WeaponId | undefined): boolean {
 function selectSimpleWeapon(
   inventory: Partial<Record<WeaponId, number>>,
   currentWeapon: WeaponId | undefined,
+  random: () => number,
 ): { weaponId: WeaponId; weaponSource: SimpleWeaponSource } {
-  if ((inventory.NUKE ?? 0) > 0 && secureRandom() < 0.2) {
+  if ((inventory.NUKE ?? 0) > 0 && random() < 0.2) {
     return { weaponId: "NUKE", weaponSource: "nuke-roll" };
   }
-  if ((inventory.THERMONUCLEAR ?? 0) > 0 && secureRandom() < 0.1) {
+  if ((inventory.THERMONUCLEAR ?? 0) > 0 && random() < 0.1) {
     return { weaponId: "THERMONUCLEAR", weaponSource: "thermonuclear-roll" };
   }
   const weaponId =
@@ -78,8 +75,17 @@ export class AISimpleStrategy implements AIEngine {
   public onDecisionObserved?: AIObserver;
   public onTargetSelected?: (playerId: string, targetId: string) => void;
   private readonly isActive: () => boolean;
-  constructor(isActive: () => boolean = () => true) { this.isActive = isActive; }
-  private memories = new Map<string, SimpleMemory>();
+  private readonly memories: Map<string, SimpleMemory>;
+  private readonly random: DecisionRandom;
+
+  constructor(
+    isActive: () => boolean = () => true,
+    runtime?: AIDecisionRuntime,
+  ) {
+    this.isActive = isActive;
+    this.random = new DecisionRandom(runtime?.random);
+    this.memories = runtime?.memories ?? new Map();
+  }
 
   private getMem(playerId: string): SimpleMemory {
     const existing = this.memories.get(playerId);
@@ -134,6 +140,7 @@ export class AISimpleStrategy implements AIEngine {
     const { weaponId, weaponSource } = selectSimpleWeapon(
       self.inventory,
       self.tank.currentWeapon,
+      this.random.next,
     );
     self.tank.currentWeapon = weaponId;
     onWeaponSelected?.(weaponId);
@@ -143,9 +150,9 @@ export class AISimpleStrategy implements AIEngine {
       self.tank.hitReaction,
     );
 
-    if (maybeGaffe(chances.gaffe)) {
+    if (this.random.gaffe(chances.gaffe)) {
       consumeHitReaction(self.tank.hitReaction);
-      const sampled = sampleSimpleGaffe();
+      const sampled = sampleSimpleGaffe(this.random.next);
       const final = { ...finalizeSimpleAim(sampled), weaponId };
       observation?.step("gaffe", null, sampled, { chance: chances.gaffe, occurred: true, shortCircuit: true });
       observation?.step("finalize", sampled, final);
@@ -156,7 +163,7 @@ export class AISimpleStrategy implements AIEngine {
 
     const aimX =
       target.tank.position.x +
-      signedImpactOffset(attempts, "v1-random", gameState.roundNumber);
+      this.random.offset(attempts, "v1-random", gameState.roundNumber);
     const { computeHeuristicShot } = await import("./heuristicShot");
     if (!this.isActive() || !isCurrent()) throw new Error("AI_CANCELLED");
     let command = computeHeuristicShot(
@@ -172,15 +179,15 @@ export class AISimpleStrategy implements AIEngine {
     observation?.evaluated({ ...command, weaponId }, { x: target.tank.position.x, y: target.tank.position.y - 6 });
 
     let before = command;
-    if (maybeGaffe(chances.direction)) {
-      command = { ...command, angle: command.angle + sampleSimpleSecondaryDelta() };
+    if (this.random.gaffe(chances.direction)) {
+      command = { ...command, angle: command.angle + sampleSimpleSecondaryDelta(this.random.next) };
       observation?.step("direction-error", before, command, { chance: chances.direction, occurred: true });
     } else {
       observation?.step("direction-error", before, command, { chance: chances.direction, occurred: false });
     }
     before = command;
-    if (maybeGaffe(chances.power)) {
-      command = { ...command, power: command.power + sampleSimpleSecondaryDelta() };
+    if (this.random.gaffe(chances.power)) {
+      command = { ...command, power: command.power + sampleSimpleSecondaryDelta(this.random.next) };
       observation?.step("power-error", before, command, { chance: chances.power, occurred: true });
     } else {
       observation?.step("power-error", before, command, { chance: chances.power, occurred: false });
@@ -189,7 +196,7 @@ export class AISimpleStrategy implements AIEngine {
     if (reactionIntensity > 0) {
       command = interpolateAimCommands(
         command,
-        sampleSimpleGaffe(),
+        sampleSimpleGaffe(this.random.next),
         reactionIntensity,
       );
     }
@@ -204,8 +211,8 @@ export class AISimpleStrategy implements AIEngine {
 
   getResolutionFallback(): { angle: number; power: number } | null {
     return {
-      angle: Math.round(40 + secureRandom() * 100),
-      power: Math.round(55 + secureRandom() * 30),
+      angle: Math.round(40 + this.random.next() * 100),
+      power: Math.round(55 + this.random.next() * 30),
     };
   }
 }

@@ -2,12 +2,18 @@ import { CombatCatchUpAssembler, type CombatCatchUpMessage, type CombatSnapshot 
 import type { RoundMap } from "../../../src/game/round/prepareRound";
 import { hasValidSpawnRoster, type PreparedRound } from "../../../src/game/round/prepareRound";
 import type { GameStartMessage, ShopFinishMessage, ShopActionAcknowledgement, ShopStateMessage, ShopRejectedMessage } from "../../../src/game/online/protocol";
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, expectTypeOf, vi, beforeEach, afterEach } from 'vitest';
 import { GameRoom } from '../game-room';
+import * as roomPhysics from '../../../src/game/online/roomPhysics';
+import * as roomAI from '../roomAI';
+import { earningsPlayers, validateEarnings } from '../../../src/game/online/earningsValidation';
+import type { ShotEarningsMessage } from '../../../src/game/online/protocol';
 import type { WeaponId } from '../../../src/types/weapon';
 import type { Player } from '../../../src/types/player';
 import type { ShotMessage } from '../../../src/game/online/protocol';
+import type { AdvisorRequestMessage, AdvisorResultMessage, AdvisorStateMessage } from '../../../src/game/online/protocol';
 import { autoBuyForAI } from '../../../src/game/entities/ai/aiShopHelper';
+import * as shopTransactions from '../../../src/game/shop/shopTransaction';
 import { normalizeInventoryAtShopOpen } from '../../../src/game/shop/shopTransaction';
 import { getRNG, setRNG, type RNG } from '../../../src/utils/random';
 
@@ -105,10 +111,30 @@ function catchUpSnapshot(ws: MockWebSocket): CombatSnapshot | null {
   return snapshot;
 }
 
-function reportPlayers(room: GameRoom, deadSlots: boolean[] = []): Player[] {
+// Coordination/economy scenarios prescribe their casualties (including on cold restart).
+// Only their physical resolver is doubled. The room still compares every submitted
+// report to the configured outcome. Real engine/room parity is exercised below.
+const stagedShotEffects = new Map<number, { players: Player[]; directHitVictimIds: string[] }>();
+const actualRoomShot = roomPhysics.resolveRoomShot;
+afterEach(() => { stagedShotEffects.clear(); vi.restoreAllMocks(); });
+function reportPlayers(room: GameRoom, deadSlots: boolean[] = [], directHitVictimIds: string[] = []): Player[] {
   const players = structuredClone((Reflect.get(room, "state") as { players: Player[] }).players);
   for (const [index, player] of players.entries()) {
-    if (deadSlots[index] === true) { player.tank.isDead = true; player.tank.health = 0; }
+    if (deadSlots[index] === true) { player.tank.isDead = true; player.tank.health = 0; player.tank.shield = 0; }
+  }
+  const shot = room.getRoster()?.activeShot;
+  if (shot) {
+    stagedShotEffects.set(shot.physicsSeed, { players, directHitVictimIds });
+    vi.spyOn(roomPhysics, "resolveRoomShot").mockImplementation((scene, request, wind) => {
+      const fixture = stagedShotEffects.get(request.physicsSeed);
+      if (!fixture) return actualRoomShot(scene, request, wind);
+      const resolved = structuredClone(scene.players);
+      for (const [slot, player] of resolved.entries()) {
+        const { position, health, shield, isDead } = fixture.players[slot].tank;
+        Object.assign(player.tank, { position: { ...position }, health, shield, isDead });
+      }
+      return { terrain: scene.terrain.clone(), players: resolved, directHitVictimIds: fixture.directHitVictimIds };
+    });
   }
   return players;
 }
@@ -288,9 +314,9 @@ describe('Zeus v3 durable settlement', () => {
       await send(slot, { type: 'FIRE', actionId: crypto.randomUUID(), command: { angle: 45, power: 50, weaponId } });
       return room.getRoster()!.activeShot!;
     };
-    const report = (shotId: number, amount = 0) => {
+    const report = (shotId: number, amount = 0, directHitVictimIds: string[] = []) => {
       const state = room.getRoster()!;
-      const players = reportPlayers(room);
+      const players = reportPlayers(room, [], directHitVictimIds);
       const shooterId = state.activeShot?.ownerId ?? players[0].id;
       if (amount > 0) {
         const victim = players.find((p) => p.id !== shooterId && !p.tank.isDead);
@@ -302,7 +328,7 @@ describe('Zeus v3 durable settlement', () => {
       return {
         type: 'SHOT_EARNINGS', shotId, authorityEpoch: state.authorityEpoch,
         players, awards: amount ? [{ playerId: shooterId, amount }] : [],
-        deadSlots: players.map((p) => p.tank.isDead), directHitVictimIds: [],
+        deadSlots: players.map((p) => p.tank.isDead), directHitVictimIds,
         roundOutcome: { isRoundEnd: false, isDraw: false, roundWinnerId: null },
       };
     };
@@ -322,6 +348,374 @@ describe('Zeus v3 durable settlement', () => {
     };
     return { room, setup, sockets, send, fire, report, restart };
   }
+
+  it('type-checks the Worker with native crypto and without browser globals', () => {
+    expectTypeOf<Extract<keyof typeof globalThis, 'window' | 'document' | 'HTMLCanvasElement'>>().toBeNever();
+    expectTypeOf(crypto.subtle.timingSafeEqual).toBeFunction();
+  });
+
+  it('preserves the TTL of an empty AI room even during the last aiming pause', async () => {
+    const { room, setup, restart } = await boot(2, true);
+    const state = room.getRoster()!;
+    state.currentPlayerIndex = 1;
+    await (Reflect.get(room, 'saveState') as () => Promise<void>).call(room);
+    const expires = state.lastActivityAt! + 24 * 60 * 60_000;
+    const restored = await restart(false);
+    const plan = vi.spyOn(roomAI, 'planRoomAITurn');
+    for (const now of [state.lastActivityAt! + 10_000, expires - 500]) {
+      vi.setSystemTime(now);
+      setup.mockStorage.alarmAt = undefined; // Platform consumed the alarm.
+      await restored.alarm();
+      expect(setup.mockStorage.alarmAt).toBe(expires);
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(restored.getRoster()?.shotHistory).toHaveLength(0);
+    }
+    await restored.alarm();
+    expect(plan).not.toHaveBeenCalled();
+    expect(restored.getRoster()).toBeNull();
+  });
+
+  it('paces AI retries, caps their delay and resets it after a successful shot', async () => {
+    const { room, setup } = await boot(2, true);
+    const state = room.getRoster()!;
+    state.currentPlayerIndex = 1;
+    const original = roomAI.planRoomAITurn;
+    const plan = vi.spyOn(roomAI, 'planRoomAITurn').mockRejectedValue(new Error('temporary failure'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    for (const [index, delay] of [1200, 2400, 4800, 9600, 19200, 38400, 60000, 60000].entries()) {
+      await room.alarm();
+      await room.alarm(); // Duplicate triggers share one scheduled decision, including on error.
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(plan).toHaveBeenCalledTimes(index + 1);
+      const retryAt = Date.now() + delay;
+      expect(setup.mockStorage.alarmAt).toBe(retryAt);
+      await room.alarm();
+      expect(setup.mockStorage.alarmAt).toBe(retryAt);
+      vi.setSystemTime(retryAt);
+    }
+    plan.mockImplementation(original);
+    await room.alarm();
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(room.getRoster()?.activeShot?.ownerId).toBe(state.players[1].id);
+    expect(Reflect.get(room, 'aiRetryDelayMs')).toBe(0);
+  });
+
+  it('keeps a failed AI retry alarm out of memory and allows the next trigger to recover', async () => {
+    const { room, setup } = await boot(2, true);
+    const state = room.getRoster()!;
+    state.currentPlayerIndex = 1;
+    const ctx = setup.ctx as DurableObjectState;
+    const alarmFailure = new Error('storage unavailable');
+    const plan = vi.spyOn(roomAI, 'planRoomAITurn').mockRejectedValueOnce(new Error('decision failed'));
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await room.alarm();
+    vi.mocked(ctx.storage.setAlarm).mockRejectedValueOnce(alarmFailure);
+    const task = vi.mocked(ctx.waitUntil).mock.lastCall![0];
+    await Promise.all([expect(task).resolves.toBeUndefined(), vi.advanceTimersByTimeAsync(1200)]);
+    expect(log).toHaveBeenCalledWith('[GameRoom] Failed to schedule the AI retry', {
+      round: state.roundNumber, shotId: state.nextShotId, error: alarmFailure,
+    });
+    expect(Reflect.get(room, 'aiRetryAt')).toBeUndefined();
+    expect(Reflect.get(room, 'aiRetryDelayMs')).toBe(0);
+    await room.alarm();
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(plan).toHaveBeenCalledTimes(2);
+    expect(state.activeShot?.ownerId).toBe(state.players[1].id);
+  });
+
+  it('does not schedule a failed calculation again after its last client leaves', async () => {
+    const { room, setup, sockets } = await boot(2, true);
+    const state = room.getRoster()!;
+    state.currentPlayerIndex = 1;
+    let fail!: (reason: Error) => void;
+    const calculation = new Promise<never>((_, reject) => { fail = reject; });
+    const plan = vi.spyOn(roomAI, 'planRoomAITurn').mockReturnValue(calculation);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await room.alarm();
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(plan).toHaveBeenCalledOnce();
+    const disconnect = Reflect.get(room, 'handleSocketDisconnect') as (slot: number, ws: WebSocket) => Promise<void>;
+    const left = disconnect.call(room, 0, sockets[0] as unknown as WebSocket);
+    fail(new Error('interrupted'));
+    await left;
+    expect(setup.mockStorage.alarmAt).toBe(state.lastActivityAt! + 24 * 60 * 60_000);
+    expect(state.activeShot).toBeNull();
+  });
+
+  it('rearms the TTL when an occupied AI seat cannot start a turn', async () => {
+    const { room, setup } = await boot(2, true);
+    const state = room.getRoster()!;
+    state.currentPlayerIndex = 1;
+    state.players[1].tank.isDead = true;
+    setup.mockStorage.alarmAt = undefined;
+    await room.alarm();
+    expect(setup.mockStorage.alarmAt).toBe(state.lastActivityAt! + 24 * 60 * 60_000);
+    expect(state.activeShot).toBeNull();
+  });
+
+  it('cancels a scheduled AI turn when the last human leaves during the aiming pause', async () => {
+    const { room, setup, sockets } = await boot(2, true);
+    const state = room.getRoster()!;
+    state.currentPlayerIndex = 1;
+    const plan = vi.spyOn(roomAI, 'planRoomAITurn');
+    await room.alarm();
+    const disconnect = Reflect.get(room, 'handleSocketDisconnect') as (slot: number, ws: WebSocket) => Promise<void>;
+    await disconnect.call(room, 0, sockets[0] as unknown as WebSocket);
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(plan).not.toHaveBeenCalled();
+    expect(state.shotHistory).toHaveLength(0);
+    expect(setup.mockStorage.alarmAt).toBe(state.lastActivityAt! + 24 * 60 * 60_000);
+  });
+
+  it.each([true, false])('does not resurrect an expired room by scheduling an AI shot at wakeup (human reconnected: %s)', async reconnect => {
+    const { setup, sockets, restart } = await boot(2, true);
+    const stored = structuredClone(setup.mockStorage.storageData.get('state')) as { currentPlayerIndex: number; lastActivityAt: number };
+    stored.currentPlayerIndex = 1;
+    stored.lastActivityAt = Date.now() - 24 * 60 * 60_000 - 1;
+    setup.mockStorage.storageData.set('state', stored);
+    const restored = await restart(false);
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(restored.getRoster()?.activeShot).toBeNull();
+    if (reconnect) {
+      const connections = Reflect.get(restored, 'sockets') as Map<number, WebSocket>;
+      const socket = sockets[0] as unknown as WebSocket;
+      connections.set(0, socket);
+      const claim = Reflect.get(restored, 'claimHumanSlot') as (slot: number, name: string, socket: WebSocket) => Promise<void>;
+      await claim.call(restored, 0, 'Human 0', socket);
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(restored.getRoster()?.shotHistory).toHaveLength(1);
+    } else {
+      await restored.alarm();
+      expect(restored.getRoster()).toBeNull();
+    }
+  });
+
+  it('extends a published terrain cache once per batch and discards any incomplete replay', async () => {
+    const { room, fire } = await boot();
+    const shot = await fire();
+    const state = room.getRoster()!;
+    const rebuild = () => (Reflect.get(room, 'getCombatPhysicsForDecision') as () => roomPhysics.RoomPhysicsScene).call(room);
+    const before = rebuild();
+    const heights = [...before.terrain.getHeightmap()];
+    const event = state.combatJournal[0];
+    if (event.type !== 'SHOT') throw new Error('missing first shot');
+    state.activeShot = null;
+    state.combatJournal.push({ ...event, shotId: shot.shotId + 1, eventSequence: 2 });
+    state.nextEventSequence = 3;
+    const clone = vi.spyOn(before.terrain, 'clone');
+    const realReplay = roomPhysics.replayRoomEventInPlace;
+    const replay = vi.spyOn(roomPhysics, 'replayRoomEventInPlace').mockImplementation((scene, entry, wind) => {
+      if (entry.eventSequence === 2) throw new Error('incomplete replay');
+      realReplay(scene, entry, wind);
+    });
+    expect(rebuild).toThrow('incomplete replay');
+    expect(before.terrain.getHeightmap()).toEqual(heights);
+    expect(clone).toHaveBeenCalledOnce();
+    replay.mockImplementation(realReplay);
+    clone.mockClear();
+    const recovered = rebuild();
+    expect(clone).toHaveBeenCalledOnce();
+    expect(recovered.terrain).not.toBe(before.terrain);
+    expect(rebuild().terrain).toBe(recovered.terrain);
+    expect(replay.mock.calls.map(([, entry]) => entry.eventSequence)).toEqual([1, 2, 1, 2]);
+  });
+
+  it('requires every durable event up to the decision boundary when rebuilding', async () => {
+    const { room } = await boot(2, true);
+    const state = room.getRoster()!;
+    state.nextEventSequence++; // persisted boundary includes an event absent from the loaded journal
+    expect(() => (Reflect.get(room, "getCombatPhysicsForDecision") as () => unknown).call(room)).toThrow('Incomplete room combat journal');
+  });
+
+  it('rolls back an AI shot on storage failure, retries it after eviction, and replays the one durable decision', async () => {
+    const { room, setup, sockets, restart } = await boot(2, true);
+    const ctx = setup.ctx as { storage: { put: ReturnType<typeof vi.fn> }; waitUntil: ReturnType<typeof vi.fn> };
+    const state = room.getRoster()!;
+    state.currentPlayerIndex = 1;
+    state.aiRngState = 218;
+    const ai = state.players[1];
+    ai.inventory = { GRENADE: 1 };
+    ai.tank.currentWeapon = 'GRENADE';
+    ai.tank.hitReaction = { wasDirectHit: true, fallDistance: 4 };
+    await (Reflect.get(room, 'saveState') as () => Promise<void>).call(room);
+    const before = structuredClone(state);
+    const plan = vi.spyOn(roomAI, "planRoomAITurn");
+    const schedule = (instance: GameRoom) => (Reflect.get(instance, "maybeRunAIServerTurn") as () => void).call(instance);
+    const finishScheduled = async () => {
+      const pending = ctx.waitUntil.mock.calls.map(([work]) => work as Promise<void>);
+      await vi.advanceTimersByTimeAsync(1200);
+      await Promise.all(pending);
+      ctx.waitUntil.mockClear();
+    };
+    ctx.waitUntil.mockClear();
+    ctx.storage.put.mockRejectedValueOnce(new Error("interrupted AI commit"));
+    schedule(room);
+    schedule(room);
+    await finishScheduled();
+    expect(plan).toHaveBeenCalledTimes(1);
+    expect(room.getRoster()).toMatchObject({ players: before.players, aiRngState: before.aiRngState,
+      activeShot: null, shotHistory: [], nextShotId: before.nextShotId });
+    expect(room.getRoster()!.aiMemories).toEqual(before.aiMemories);
+    expect(sockets[0].getAllMessages<{type: string}>().filter(message => message.type === "SHOT")).toHaveLength(0);
+
+    const recovered = await restart();
+    schedule(recovered);
+    schedule(recovered); // duplicate triggers after reconnect
+    await finishScheduled();
+    const committed = recovered.getRoster()!;
+    expect(plan).toHaveBeenCalledTimes(2);
+    expect(await plan.mock.results[1].value).toEqual(await plan.mock.results[0].value);
+    expect(committed.shotHistory).toHaveLength(1);
+    expect(committed.activeShot).toMatchObject({ actionId: 'ai-1-1', shotId: 1, command: { weaponId: 'GRENADE' } });
+    expect(committed.players[1].inventory.GRENADE).toBe(0);
+    expect(committed.players[1].tank.hitReaction).toEqual({ wasDirectHit: false, fallDistance: 0 });
+    expect(committed.aiMemories?.[ai.id]?.currentTargetAttempts).toBe(1);
+    expect(committed.aiRngState).not.toBe(before.aiRngState);
+    expect(sockets[0].getAllMessages<ShotMessage>().filter(message => message.type === "SHOT")).toEqual(committed.shotHistory);
+
+    const afterCommit = await restart();
+    schedule(afterCommit);
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(plan).toHaveBeenCalledTimes(2);
+    expect(afterCommit.getRoster()).toMatchObject({ activeShot: committed.activeShot, shotHistory: committed.shotHistory,
+      players: committed.players, aiRngState: committed.aiRngState, aiMemories: committed.aiMemories });
+  });
+
+  it('logs a replay failure, rejects the report and permits its retry', async () => {
+    const { room, sockets, send, fire, report } = await boot();
+    const shot = await fire();
+    const state = room.getRoster()!;
+    const message = report(shot.shotId);
+    const error = new Error('replay unavailable');
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(roomPhysics, 'resolveRoomShot').mockImplementationOnce(() => { throw error; });
+    const money = state.players.map(p => p.money);
+    await send(0, message);
+    expect(log).toHaveBeenCalledWith(expect.any(String), { roomId: state.roomId, roundNumber: state.roundNumber, shotId: shot.shotId, error });
+    expect(sockets[0].getLastMessage()).toMatchObject({ type: 'EARNINGS_REJECTED', reason: 'PHYSICS_MISMATCH' });
+    expect(state.activeShot?.earningsApplied).toBe(false);
+    expect(state.players.map(p => p.money)).toEqual(money);
+    await send(0, message);
+    expect(state.activeShot?.earningsApplied).toBe(true);
+  });
+
+  it.each([
+    { field: 'health', settledValue: 67 },
+    { field: 'shield', settledValue: 15 },
+  ] as const)('settles two consecutive shots with a tolerated $field difference', async ({ field, settledValue }) => {
+    const { room, sockets, send, fire, report } = await boot(3);
+    const state = room.getRoster()!;
+    state.players[2].tank.maxShield = 50;
+    state.players[2].tank.shield = 20;
+    const clientValue = settledValue + 0.0004;
+
+    const first = await fire();
+    const firstPhysical = report(first.shotId);
+    firstPhysical.players[2].tank[field] = settledValue;
+    const firstReport = structuredClone(firstPhysical);
+    firstReport.players[2].tank[field] = clientValue;
+    await send(0, firstReport);
+    await send(0, { type: 'SHOT_SETTLED', shotId: first.shotId, slot: 0, deadSlots: firstReport.deadSlots });
+    expect(state).toMatchObject({ lastResolvedShotId: first.shotId, currentPlayerIndex: 1 });
+    expect(state.players[2].tank[field]).toBe(settledValue);
+
+    const second = await fire();
+    const secondReport = structuredClone(report(second.shotId));
+    const awardForDrift = structuredClone(secondReport);
+    awardForDrift.players[2].tank[field] = settledValue - 0.0004;
+    awardForDrift.awards = [{ playerId: second.ownerId, amount: 1 }];
+    const shooterMoney = state.players[1].money;
+    await send(0, awardForDrift);
+    expect(sockets[0].getLastMessage()).toMatchObject({ type: 'EARNINGS_REJECTED', reason: 'MALFORMED' });
+    expect(state.players[1].money).toBe(shooterMoney);
+
+    secondReport.players[2].tank[field] = clientValue;
+    await send(0, secondReport);
+    expect(sockets[0].getLastMessage()).toMatchObject({ type: 'SHOT_EARNINGS_APPLIED', shotId: second.shotId });
+    await send(1, { type: 'SHOT_SETTLED', shotId: second.shotId, slot: 1, deadSlots: secondReport.deadSlots });
+    expect(state).toMatchObject({ lastResolvedShotId: second.shotId, currentPlayerIndex: 2, activeShot: null, roundEnded: false });
+    expect(state.players[2].tank[field]).toBe(settledValue);
+  });
+
+  it.each(['health', 'shield'] as const)('allows the extra rounded dollar for a confirmed %s loss and persists the replay value', async field => {
+    const { room, sockets, send, fire, report } = await boot();
+    const state = room.getRoster()!;
+    if (field === 'shield') {
+      state.players[1].tank.maxShield = 20;
+      state.players[1].tank.shield = 20;
+    }
+    const money = state.players[0].money;
+    const shot = await fire();
+    const physical = report(shot.shotId, 0, [state.players[1].id]);
+    const replayed = state.players[1].tank[field] - 1;
+    physical.players[1].tank[field] = replayed;
+    const client = structuredClone(physical);
+    client.players[1].tank[field] = replayed - 0.0005;
+    // Two seats pay $3 per damage point. The client's slightly larger loss caps at $4.
+    client.awards = [{ playerId: shot.ownerId, amount: 5 }];
+    await send(0, client);
+    expect(sockets[0].getLastMessage()).toMatchObject({ type: 'EARNINGS_REJECTED', reason: 'MALFORMED' });
+    expect(state.players[0].money).toBe(money);
+    client.awards[0].amount = 4;
+    await send(0, client);
+    expect(sockets[0].getLastMessage()).toMatchObject({ type: 'SHOT_EARNINGS_APPLIED', awards: client.awards });
+    expect(state.players[0].money).toBe(money + 4);
+    expect(state.players[1].tank[field]).toBe(replayed);
+  });
+
+  it.each([true, false])('refuses physically divergent deaths before paying, then handles a relay (concordant report: %s)', async concordant => {
+    const { room, sockets, send, fire, restart } = await boot();
+    const beforeMoney = room.getRoster()!.players.map(p => p.money);
+    const beforeStock = room.getRoster()!.players[0].inventory.GRENADE!;
+    const shot = await fire('GRENADE');
+    const state = room.getRoster()!;
+    const predicted = actualRoomShot(roomPhysics.initialRoomScene(state.map!, state.players), shot, state.map!.wind);
+    const players = earningsPlayers(predicted.players);
+    expect(players.every(p => !p.tank.isDead)).toBe(true);
+    const correct: ShotEarningsMessage = {
+      type: 'SHOT_EARNINGS', shotId: shot.shotId, authorityEpoch: state.authorityEpoch, players,
+      awards: [], deadSlots: players.map(p => p.tank.isDead), directHitVictimIds: predicted.directHitVictimIds,
+      roundOutcome: { isRoundEnd: false, isDraw: false, roundWinnerId: null },
+    };
+    const divergent = structuredClone(correct);
+    Object.assign(divergent.players[1].tank, { isDead: true, health: 0, shield: 0 });
+    divergent.deadSlots[1] = true;
+    divergent.roundOutcome = { isRoundEnd: true, isDraw: false, roundWinnerId: players[0].id };
+    divergent.awards.push({ playerId: players[0].id, amount: 50 });
+    expect(validateEarnings(divergent, state.players, shot.ownerId, 'GRENADE', true).ok).toBe(true);
+    await send(0, divergent);
+    expect(sockets[0].getLastMessage()).toMatchObject({ type: 'EARNINGS_REJECTED', reason: 'PHYSICS_MISMATCH' });
+    expect(state.players.map(p => p.money)).toEqual(beforeMoney);
+    expect(state.currentPlayerIndex).toBe(0);
+    expect(state.activeShot?.earningsApplied).toBe(false);
+    expect(state.players.every(p => !p.tank.isDead)).toBe(true);
+    await vi.advanceTimersByTimeAsync(20_000);
+    await room.alarm();
+    expect(state.earningsAuthoritySlot).toBe(1);
+    if (concordant) {
+      correct.authorityEpoch = state.authorityEpoch;
+      correct.players[0].tank.hitReaction = { wasDirectHit: true, fallDistance: 119 };
+      await send(1, correct);
+      await send(1, correct);
+      expect(state.lastResolvedShotId).toBe(shot.shotId);
+      expect(Object.keys(state.earningsResults)).toEqual([String(shot.shotId)]);
+      expect(state.players[0].tank.hitReaction).toEqual(predicted.players[0].tank.hitReaction);
+      const restored = await restart();
+      const scene = (Reflect.get(restored, "getCombatPhysicsForDecision") as () => roomPhysics.RoomPhysicsScene).call(restored);
+      expect(scene.terrain.getHeightmap()).toEqual(predicted.terrain.getHeightmap());
+      expect(scene.terrain.getMaterials()).toEqual(predicted.terrain.getMaterials());
+      expect(scene.players.map(p => p.tank)).toEqual(state.players.map(p => p.tank));
+    } else {
+      await send(1, { ...divergent, authorityEpoch: state.authorityEpoch });
+      expect(sockets[1].getLastMessage()).toMatchObject({ type: 'EARNINGS_REJECTED', reason: 'PHYSICS_MISMATCH' });
+      await vi.advanceTimersByTimeAsync(20_000);
+      await room.alarm();
+      expect(state).toMatchObject({ roundEnded: true, roundClosedWithoutReport: true });
+      expect(state.players.every(p => !p.tank.isDead)).toBe(true);
+    }
+    expect(state.players.map(p => p.money)).toEqual(beforeMoney);
+    expect(state.players[0].inventory.GRENADE).toBe(beforeStock - 1);
+  });
 
   it('relays an unreported shot to the next connected authority and applies its report once', async () => {
     const { room, setup, sockets, send, fire, report } = await boot(3);
@@ -516,7 +910,7 @@ describe('Zeus v3 durable settlement', () => {
     const reconnecting = claim.call(room, 1, 'Reconnected', sockets[1]);
     const identifying = send(1, { type: 'IDENTIFY', name: 'Identified' });
     const catchingUp = send(1, {
-      type: 'REQUEST_GAME_START', protocolVersion: 6, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0,
+      type: 'REQUEST_GAME_START', protocolVersion: 7, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0,
     });
     await Promise.resolve();
     const transactionsDuringFire = storage.transaction.mock.calls.length;
@@ -616,7 +1010,7 @@ describe('Zeus v3 durable settlement', () => {
     const onceMore = await restart();
     const handle = (slot: number, message: object) => (Reflect.get(onceMore, 'handleClientMessage') as
       (slot: number, raw: string) => Promise<void>).call(onceMore, slot, JSON.stringify(message));
-    await handle(0, { type: 'REQUEST_GAME_START', protocolVersion: 6, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0 });
+    await handle(0, { type: 'REQUEST_GAME_START', protocolVersion: 7, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0 });
     expect(messages()).toEqual([draw, draw]);
     expect(catchUpSnapshot(sockets[0])).toMatchObject({ activeShotId: null, abandonedShotId: pending.shotId });
     await handle(1, { ...report(pending.shotId, 100), authorityEpoch: onceMore.getRoster()!.authorityEpoch });
@@ -782,7 +1176,7 @@ describe('Zeus v3 durable settlement', () => {
 
     const readying = send(1, { type: 'SHOP_READY', shopEpoch, actionId: 'ready-1' });
     const identifying = send(1, { type: 'IDENTIFY', name: 'UpdatedBob' });
-    const catchingUp = send(0, { type: 'REQUEST_GAME_START', protocolVersion: 6, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0 });
+    const catchingUp = send(0, { type: 'REQUEST_GAME_START', protocolVersion: 7, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0 });
     await Promise.resolve();
     const transactionsWhilePaused = storage.transaction.mock.calls.length;
 
@@ -859,11 +1253,12 @@ describe('Zeus v3 durable settlement', () => {
     expect(room.getRoster()!.roundClosedWithoutReport).toBeUndefined();
 
     const shot2 = await fire();
+    const roundTwoReport = report(shot2.shotId, 50);
     const deadPlayers = reportPlayers(room, [false, true]);
     const authoritySlot = room.getRoster()!.earningsAuthoritySlot!;
     await send(0, { type: 'SHOT_SETTLED', shotId: shot2.shotId, slot: 0, deadSlots: [false, true] });
     await send(authoritySlot, {
-      ...report(shot2.shotId, 50),
+      ...roundTwoReport,
       players: deadPlayers,
       deadSlots: [false, true],
       roundOutcome: { isRoundEnd: true, isDraw: false, roundWinnerId: 'player-1' },
@@ -915,7 +1310,7 @@ describe('Zeus v3 durable settlement', () => {
         const state = room.getRoster()!;
         const token = state.tokens[slot];
         const response = await room.fetch(new Request(
-          `http://localhost/ws?room=${state.roomId}&slot=${slot}&token=${token}&protocolVersion=6`,
+          `http://localhost/ws?room=${state.roomId}&slot=${slot}&token=${token}&protocolVersion=7`,
           { headers: { Upgrade: 'websocket' } },
         ));
         expect(response.status).toBe(101);
@@ -948,7 +1343,7 @@ describe('Zeus v3 durable settlement', () => {
     const earlyWs = await connectViaFetch(room, 0);
     earlyWs.dispatch('message', {
       data: JSON.stringify({
-        type: 'REQUEST_GAME_START', protocolVersion: 6, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0,
+        type: 'REQUEST_GAME_START', protocolVersion: 7, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0,
       }),
     });
     await (Reflect.get(room, 'shotOperation') as Promise<void>);
@@ -970,7 +1365,7 @@ describe('Zeus v3 durable settlement', () => {
 
     lateWs.dispatch('message', {
       data: JSON.stringify({
-        type: 'REQUEST_GAME_START', protocolVersion: 6, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0,
+        type: 'REQUEST_GAME_START', protocolVersion: 7, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0,
       }),
     });
     await (Reflect.get(room, 'shotOperation') as Promise<void>);
@@ -979,7 +1374,7 @@ describe('Zeus v3 durable settlement', () => {
 
     lateWs.dispatch('message', {
       data: JSON.stringify({
-        type: 'REQUEST_GAME_START', protocolVersion: 6, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0,
+        type: 'REQUEST_GAME_START', protocolVersion: 7, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0,
       }),
     });
     await (Reflect.get(room, 'shotOperation') as Promise<void>);
@@ -1044,9 +1439,9 @@ describe('Zeus v3 durable settlement', () => {
     state.zeusState.shotsWithoutEarnings = 9;
     const shot = await fire();
     await send(0, { type: 'SHOT_SETTLED', shotId: shot.shotId, slot: 0, deadSlots: [false, false] });
-    const bad = report(shot.shotId, 0);
-    bad.players[0].tank.position.x += 10;
-    bad.players[1].tank[field] += 0.000000001;
+    const correct = report(shot.shotId, 10);
+    const bad = structuredClone(correct);
+    bad.players[1].tank[field] = state.players[1].tank[field] + 0.002;
     const before = structuredClone(state);
     const storageBefore = structuredClone(setup.mockStorage.storageData);
     const observerCount = sockets[1].sent.length;
@@ -1055,7 +1450,7 @@ describe('Zeus v3 durable settlement', () => {
     expect(sockets[1].sent).toHaveLength(observerCount);
     expect(room.getRoster()).toEqual(before);
     expect(setup.mockStorage.storageData).toEqual(storageBefore);
-    await send(0, report(shot.shotId, 10));
+    await send(0, correct);
     expect(state.players[0].money).toBe(before.players[0].money + 10);
     expect(state.currentPlayerIndex).toBe(1);
   });
@@ -1156,6 +1551,7 @@ describe('Zeus v3 durable settlement', () => {
     const deathReport = report(shot.shotId);
     deathReport.players[0].tank.isDead = true;
     deathReport.players[0].tank.health = 0;
+    deathReport.players[0].tank.shield = 0;
     deathReport.deadSlots[0] = true;
     await send(0, { type: 'SHOT_SETTLED', shotId: shot.shotId, slot: 0, deadSlots: deathReport.deadSlots });
     await send(0, deathReport);
@@ -1173,7 +1569,7 @@ describe('Zeus v3 durable settlement', () => {
     expect(room.getRoster()!.activeZeusStrike).not.toBeNull();
   });
 
-  it.each([3, 4])('requires a new match for an old schema (%i) even when its map and physical roster are complete', async (legacySchemaVersion) => {
+  it.each([3, 4, 6])('requires a new match for an old schema (%i) even when its map and physical roster are complete', async (legacySchemaVersion) => {
     const { setup, restart, sockets } = await boot();
     const persisted = structuredClone(setup.mockStorage.storageData.get('state')) as Record<string, unknown>;
     persisted.combatSchemaVersion = legacySchemaVersion;
@@ -1181,7 +1577,7 @@ describe('Zeus v3 durable settlement', () => {
     const restored = await restart();
     const before = structuredClone(restored.getRoster());
     await (Reflect.get(restored, 'handleClientMessage') as (slot: number, raw: string) => Promise<void>).call(restored, 0,
-      JSON.stringify({ type: 'REQUEST_GAME_START', protocolVersion: 6, roundNumber: 1, lastSeenShotId: 999, lastAppliedShopEpoch: 0 }));
+      JSON.stringify({ type: 'REQUEST_GAME_START', protocolVersion: 7, roundNumber: 1, lastSeenShotId: 999, lastAppliedShopEpoch: 0 }));
     expect(sockets[0].getLastMessage()).toMatchObject({ type: 'ROUND_PREPARATION_FAILED', reason: 'NEW_GAME_REQUIRED' });
     expect(restored.getRoster()).toEqual(before);
     expect(restored.getRoster()!.activeShot).toBeNull();
@@ -1316,12 +1712,12 @@ function humanInvitationTokens(json: CreatedRoomSlots): string[] {
 }
 
 describe('Authoritative safe round preparation', () => {
-  async function startedRoom(withAI = false) {
+  async function startedRoom(withAI = false, freeAdvisor?: boolean) {
     const setup = createMockCtx();
     const room = new GameRoom(setup.ctx as DurableObjectState, {});
     Object.defineProperty(room, 'ctx', { value: setup.ctx, writable: true });
     await room.fetchCreate(new Request('http://localhost/internal/create', {
-      method: 'POST', body: JSON.stringify({ roomId: 'safe-round', numPlayers: withAI ? 3 : 2,
+      method: 'POST', body: JSON.stringify({ roomId: 'safe-round', freeAdvisor, numPlayers: withAI ? 3 : 2,
         slotConfigs: [{ type: 'human' }, { type: 'human' }, ...(withAI ? [{ type: 'ai', aiProfile: 'v1-random' }] : [])], origin: 'http://localhost:5173' }),
     }));
     const sockets = [new MockWebSocket(), new MockWebSocket()];
@@ -1352,9 +1748,179 @@ describe('Authoritative safe round preparation', () => {
     expect(setup.mockStorage.storageData.get('state')).toMatchObject({ map: first.map, initialRoundPlayers: first.players });
     state.players[1].tank.health = 0;
     state.players[1].tank.isDead = true;
-    await send(0, { type: 'REQUEST_GAME_START', protocolVersion: 6, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0 });
+    await send(0, { type: 'REQUEST_GAME_START', protocolVersion: 7, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0 });
     const retry = sockets[0].getAllMessages<GameStartMessage>().filter((m) => m.type === 'GAME_START').at(-1);
     expect(retry).toEqual(first); // initial combat baseline survives live damage
+  });
+
+  it('rejects repeated empty-wallet requests without writing or consuming the nonce', async () => {
+    const { room, setup, send, sockets } = await startedRoom(false, false);
+    const request = { type: 'ADVISOR_REQUEST', roundNumber: 1, turnId: 0, requestId: 1 };
+    for (const requestId of [1, 2]) {
+      await send(0, { ...request, requestId });
+      await send(0, { ...request, type: 'ADVISOR_SETTLE', requestId, applied: true });
+    }
+    const account = room.getRoster()!.advisorAccounts[0];
+    const before = structuredClone(account);
+    expect(before.tokens).toBe(0);
+    const { storage } = setup.ctx as { storage: { transaction: ReturnType<typeof vi.fn> } };
+    storage.transaction.mockClear();
+    await send(0, { ...request, requestId: 3 });
+    await send(0, { ...request, requestId: 3 });
+    expect(sockets[0].getAllMessages()).toContainEqual(expect.objectContaining({ type: 'ADVISOR_RESULT', requestId: 3, status: 'REJECTED', tokens: 0 }));
+    expect(storage.transaction).not.toHaveBeenCalled();
+    expect(account).toEqual(before);
+  });
+
+  it('debits only the active human, handles duplicates, uses the last token and refunds a manual shot once', async () => {
+    const { room, sockets, send } = await startedRoom(false, false);
+    const advisorState = (slot: number) => sockets[slot].getAllMessages<AdvisorStateMessage>()
+      .filter(message => message.type === 'ADVISOR_STATE').at(-1)!;
+    const result = (slot: number) => sockets[slot].getAllMessages<AdvisorResultMessage>()
+      .filter(message => message.type === 'ADVISOR_RESULT').at(-1)!;
+    const initial = advisorState(0);
+    expect(initial).toMatchObject({ tokens: 2, nextRequestNumber: 1, purchasedThisVisit: 0 });
+    const request: AdvisorRequestMessage = { type: 'ADVISOR_REQUEST', roundNumber: initial.roundNumber, turnId: initial.turnId, requestId: 1 };
+    await send(1, request);
+    expect(result(1)).toMatchObject({ status: 'REJECTED', tokens: 2 });
+    const peerBefore = [...sockets[1].sent];
+    await send(0, request);
+    await send(0, request);
+    await send(0, { ...request, requestId: 2 });
+    expect(result(0)).toMatchObject({ status: 'REJECTED', tokens: 1 });
+    await send(0, { ...request, type: 'ADVISOR_SETTLE', applied: true });
+    await send(0, { ...request, type: 'ADVISOR_SETTLE', applied: false });
+    expect(result(0)).toMatchObject({ status: 'CONFIRMED', tokens: 1 });
+    const final = { ...request, requestId: 2 };
+    await send(0, final);
+    expect(result(0)).toMatchObject({ status: 'AUTHORIZED', tokens: 0 });
+    expect(advisorState(0).nextRequestNumber).toBe(3);
+    expect(sockets[1].sent).toEqual(peerBefore);
+    await send(0, { type: 'FIRE', actionId: 'manual', command: { weaponId: 'MISSILE', angle: 45, power: 50 } });
+    expect(advisorState(0).tokens).toBe(1);
+    await send(0, { ...final, type: 'ADVISOR_SETTLE', applied: true });
+    expect(result(0)).toMatchObject({ status: 'REFUNDED', tokens: 1 });
+    expect(room.getRoster()!.activeShot?.actionId).toBe('manual');
+  });
+
+  it.each(['disconnect', 'replacement', 'restart'] as const)('refunds a pending consultation after %s and rejects late application', async (mode) => {
+    const { room, setup, sockets, send } = await startedRoom(false, false);
+    const request = { type: 'ADVISOR_REQUEST', roundNumber: 1, turnId: 0, requestId: 1 };
+    await send(0, request);
+    let active = room;
+    if (mode === 'restart') {
+      active = new GameRoom(setup.ctx as DurableObjectState, {});
+      Object.defineProperty(active, 'ctx', { value: setup.ctx });
+      await (setup.ctx as { blockConcurrencyWhile: ReturnType<typeof vi.fn> }).blockConcurrencyWhile.mock.results.at(-1)!.value;
+    } else if (mode === 'disconnect') {
+      const disconnect = Reflect.get(room, 'handleSocketDisconnect') as (slot: number, ws: WebSocket) => Promise<void>;
+      await disconnect.call(room, 0, sockets[0] as unknown as WebSocket);
+    }
+    const replacement = new MockWebSocket();
+    (Reflect.get(active, 'sockets') as Map<number, WebSocket>).set(0, replacement as unknown as WebSocket);
+    const claim = Reflect.get(active, 'claimHumanSlot') as (slot: number, name: string, socket: WebSocket) => Promise<void>;
+    await claim.call(active, 0, 'Alice', replacement as unknown as WebSocket);
+    const handle = Reflect.get(active, 'handleClientMessage') as (slot: number, data: string) => Promise<void>;
+    await handle.call(active, 0, JSON.stringify({
+      type: 'REQUEST_GAME_START', protocolVersion: 7, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0,
+    }));
+    await handle.call(active, 0, JSON.stringify({ ...request, type: 'ADVISOR_SETTLE', applied: true }));
+    expect(replacement.getAllMessages()).toContainEqual(expect.objectContaining({ type: 'ADVISOR_RESULT', status: 'REFUNDED', tokens: 2 }));
+    expect(catchUpSnapshot(replacement)?.freeAdvisor).toBe(false);
+  });
+
+  it('rejects a token purchase with a missing stock before charging money', async () => {
+    const { room, sockets, send } = await startedRoom(true, false);
+    const state = room.getRoster()!;
+    state.roundEnded = true;
+    await send(0, { type: 'SHOP_ENTER', roundNumber: 1 });
+    const player = state.players[0];
+    const balance = player.money;
+    const account = structuredClone(state.advisorAccounts[0]);
+    const revision = state.economicRevision;
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(shopTransactions, 'applyShopTransaction').mockReturnValueOnce({
+      ok: true, player: { ...player, money: balance - 50 }, counters: {},
+    });
+    await send(0, { type: 'SHOP_BUY_SELL', shopEpoch: 1, equipmentId: 'ADVISOR_TOKEN', delta: 1, actionId: 'no-stock-result' });
+    expect(sockets[0].getLastMessage()).toMatchObject({ type: 'SHOP_REJECTED', reason: 'MALFORMED' });
+    expect(state.players[0].money).toBe(balance);
+    expect(state.economicRevision).toBe(revision);
+    expect(state.advisorAccounts[0]).toEqual(account);
+  });
+
+  it('keeps token purchases, acknowledgement and visit count private while publishing accurate cash', async () => {
+    const { room, sockets, state, send } = await startedRoom(true, false);
+    const account = room.getRoster()!.advisorAccounts[0];
+    expect(account.tokens).toBe(3);
+    expect(room.getRoster()!.advisorAccounts[2]).toBeUndefined();
+    state.roundEnded = true;
+    await send(0, { type: 'SHOP_ENTER', roundNumber: 1 });
+    const intent = { type: 'SHOP_BUY_SELL', shopEpoch: 1, equipmentId: 'ADVISOR_TOKEN', delta: 1, actionId: 'private-purchase' };
+    await send(0, { ...intent, delta: -1, actionId: 'sell-grant' });
+    expect(sockets[0].getLastMessage()).toMatchObject({ type: 'SHOP_REJECTED', reason: 'NO_STOCK' });
+    state.players[0].money = 49;
+    await send(0, { ...intent, actionId: 'funds' });
+    expect(sockets[0].getLastMessage()).toMatchObject({ reason: 'INSUFFICIENT_FUNDS' });
+    state.players[0].money = 50;
+    account.tokens = 98;
+    await send(0, intent);
+    await send(0, intent);
+    expect(account).toMatchObject({ tokens: 99, purchasedThisVisit: 1 });
+    expect(sockets[1].getLastMessage<ShopStateMessage>()?.players[0].money).toBe(0);
+    await send(0, { ...intent, actionId: 'cap' });
+    expect(sockets[0].getLastMessage()).toMatchObject({ reason: 'STOCK_CAP' });
+    await send(1, { type: 'REQUEST_GAME_START', protocolVersion: 7, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0 });
+    expect(sockets[1].sent.join(' ')).not.toMatch(/ADVISOR_TOKEN|advisorTokens|private-purchase|sell-grant/);
+    expect(sockets[0].getAllMessages()).toContainEqual(expect.objectContaining({
+      type: 'SHOP_STATE', acknowledgedAction: { slot: 0, actionId: 'private-purchase' },
+    }));
+    await send(0, { ...intent, delta: -1, actionId: 'undo-token' });
+    expect(account).toMatchObject({ tokens: 98, purchasedThisVisit: 0 });
+    expect(state.players[0].money).toBe(50);
+    await send(0, { ...intent, actionId: 'repurchase' });
+    for (const slot of [0, 1]) await send(slot, { type: 'SHOP_READY', shopEpoch: 1, actionId: 'ready' });
+    expect(state.roundNumber).toBe(2);
+    expect(account).toMatchObject({ tokens: 99, purchasedThisVisit: 0 });
+    expect(sockets[1].sent.join(' ')).not.toMatch(/ADVISOR_TOKEN|advisorTokens|repurchase|private-purchase|undo-token/);
+  });
+
+  it('defaults to free advice and rejects token purchases without changing money', async () => {
+    const { room, sockets, state, send } = await startedRoom();
+    expect(room.getRoster()!.freeAdvisor).toBe(true);
+    expect(room.getRoster()!.advisorAccounts).toEqual({});
+    expect(sockets[0].sent.join('')).not.toContain('ADVISOR_STATE');
+    state.roundEnded = true;
+    await send(0, { type: 'SHOP_ENTER', roundNumber: 1 });
+    await send(0, { type: 'SHOP_BUY_SELL', shopEpoch: 1, equipmentId: 'ADVISOR_TOKEN', delta: 1, actionId: 'free-room' });
+    expect(sockets[0].getLastMessage()).toMatchObject({ type: 'SHOP_REJECTED', reason: 'NOT_SOLD' });
+    expect(state.players[0].money).toBe(250);
+  });
+
+  it('starts a waiting legacy lobby with free advice and rejects a malformed direct creation option', async () => {
+    const { ctx, mockStorage } = createMockCtx();
+    const original = new GameRoom(ctx as DurableObjectState, {});
+    Object.defineProperty(original, 'ctx', { value: ctx });
+    const create = (freeAdvisor?: unknown) => new Request('http://localhost/create', {
+      method: 'POST', body: JSON.stringify({ roomId: 'legacy-advice', numPlayers: 2,
+        slotConfigs: [{ type: 'human' }, { type: 'ai' }], freeAdvisor }),
+    });
+    expect((await original.fetchCreate(create(null))).status).toBe(400);
+    expect((await original.fetchCreate(create())).status).toBe(200);
+    const old = structuredClone(mockStorage.storageData.get('state')) as Record<string, unknown>;
+    delete old.freeAdvisor;
+    delete old.advisorAccounts;
+    old.combatSchemaVersion = 6;
+    mockStorage.storageData.set('state', old);
+    const restored = new GameRoom(ctx as DurableObjectState, {});
+    Object.defineProperty(restored, 'ctx', { value: ctx });
+    await (ctx as { blockConcurrencyWhile: ReturnType<typeof vi.fn> }).blockConcurrencyWhile.mock.results.at(-1)!.value;
+    const socket = new MockWebSocket();
+    (Reflect.get(restored, 'sockets') as Map<number, WebSocket>).set(0, socket as unknown as WebSocket);
+    const claim = Reflect.get(restored, 'claimHumanSlot') as (slot: number, name: string) => Promise<void>;
+    await claim.call(restored, 0, 'Alice');
+    expect(socket.getAllMessages()).toContainEqual(expect.objectContaining({ type: 'GAME_START', freeAdvisor: true, protocolVersion: 7 }));
+    expect(restored.getRoster()!.advisorAccounts).toEqual({});
   });
 
   it.each([
@@ -1405,7 +1971,7 @@ describe('Authoritative safe round preparation', () => {
     const retrySend = (slot: number, value: object) => retryHandle.call(retryRoom, slot, JSON.stringify(value));
     const retryState = Reflect.get(retryRoom, 'state') as typeof state;
     if (retry === 'REQUEST_GAME_START') {
-      await retrySend(0, { type: 'REQUEST_GAME_START', protocolVersion: 6, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0 });
+      await retrySend(0, { type: 'REQUEST_GAME_START', protocolVersion: 7, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0 });
     } else {
       const slot = retry === 'last READY' ? 1 : 0;
       await retrySend(slot, { type: 'SHOP_READY', shopEpoch: epoch, actionId: `ready-${slot}` });
@@ -1439,8 +2005,8 @@ describe('Authoritative safe round preparation', () => {
     expect(finish.players[0].tank.isDead).toBe(false);
   });
 
-  it('rejects a persisted schema v5 closing shop session with NEW_GAME_REQUIRED without advancing or broadcasting round 2, while v6 completes normally', async () => {
-    const setupClosingShop = async (schemaVersion: 5 | 6) => {
+  it('rejects a persisted schema v6 closing shop session with NEW_GAME_REQUIRED without advancing or broadcasting round 2, while v7 completes normally', async () => {
+    const setupClosingShop = async (schemaVersion: 6 | 7) => {
       const { setup, room, state, send } = await startedRoom(true);
       state.roundEnded = true;
       await send(0, { type: 'SHOP_ENTER', roundNumber: 1 });
@@ -1473,7 +2039,7 @@ describe('Authoritative safe round preparation', () => {
     };
 
     // 1. Persisted v4 room: must refuse with NEW_GAME_REQUIRED before completeShopPhase / authority election / IDENTIFY
-    const v4 = await setupClosingShop(5);
+    const v4 = await setupClosingShop(6);
     const v4BeforeState = structuredClone(v4.restored.getRoster());
     const v4BeforeStorage = structuredClone(v4.setup.mockStorage.storageData);
     const ws0 = new MockWebSocket();
@@ -1486,7 +2052,7 @@ describe('Authoritative safe round preparation', () => {
     const handleV4 = Reflect.get(v4.restored, 'handleClientMessage') as (slot: number, raw: string) => Promise<void>;
     await handleV4.call(v4.restored, 0, JSON.stringify({
       type: 'REQUEST_GAME_START',
-      protocolVersion: 6,
+      protocolVersion: 7,
       roundNumber: 1,
       lastSeenShotId: 0,
       lastAppliedShopEpoch: 0,
@@ -1541,14 +2107,14 @@ describe('Authoritative safe round preparation', () => {
     try {
       const stateV4 = v4.restored.getRoster()!;
       const res = await v4.restored.fetch(new Request(
-        `http://localhost/ws?room=${stateV4.roomId}&slot=0&token=${stateV4.tokens[0]}&protocolVersion=6`,
+        `http://localhost/ws?room=${stateV4.roomId}&slot=0&token=${stateV4.tokens[0]}&protocolVersion=7`,
         { headers: { Upgrade: 'websocket' } },
       ));
       expect(res.status).toBe(101);
       upgradedWs.dispatch('message', {
         data: JSON.stringify({
           type: 'REQUEST_GAME_START',
-          protocolVersion: 6,
+          protocolVersion: 7,
           roundNumber: 1,
           lastSeenShotId: 0,
           lastAppliedShopEpoch: 0,
@@ -1569,7 +2135,7 @@ describe('Authoritative safe round preparation', () => {
     }
 
     // 2. Persisted v5 room with identical closing shop session: must still advance to round 2 normally
-    const v5 = await setupClosingShop(6);
+    const v5 = await setupClosingShop(7);
     const v5Ws0 = new MockWebSocket();
     const v5Ws1 = new MockWebSocket();
     const v5Connections = Reflect.get(v5.restored, 'sockets') as Map<number, WebSocket>;
@@ -1579,7 +2145,7 @@ describe('Authoritative safe round preparation', () => {
 
     await handleV5.call(v5.restored, 0, JSON.stringify({
       type: 'REQUEST_GAME_START',
-      protocolVersion: 6,
+      protocolVersion: 7,
       roundNumber: 1,
       lastSeenShotId: 0,
       lastAppliedShopEpoch: 0,
@@ -1617,7 +2183,7 @@ describe('Authoritative safe round preparation', () => {
     (Reflect.get(restored, 'sockets') as Map<number, WebSocket>).set(0, socket as unknown as WebSocket);
     const handle = Reflect.get(restored, 'handleClientMessage') as (slot: number, raw: string) => Promise<void>;
     const prepare = vi.spyOn(restored as unknown as { prepareRoomRound: (players: Player[], round: number) => PreparedRound }, 'prepareRoomRound');
-    await handle.call(restored, 0, JSON.stringify({ type: 'REQUEST_GAME_START', protocolVersion: 6,
+    await handle.call(restored, 0, JSON.stringify({ type: 'REQUEST_GAME_START', protocolVersion: 7,
       roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0 }));
     expect(prepare).not.toHaveBeenCalled();
     expect(socket.getAllMessages<{ type: string }>().some((m) => m.type === 'SHOP_STATE')).toBe(true);
@@ -2249,7 +2815,7 @@ describe('GameRoom Durable Object', () => {
       expect(ws0.closeCode).toBeUndefined();
     });
 
-    it.each([4, 5, 99])('closes unsupported numeric protocol version %i with 4402', async (receivedVersion) => {
+    it.each([4, 5, 6, 99])('closes unsupported numeric protocol version %i with 4402', async (receivedVersion) => {
       const handleClientMessage = Reflect.get(room, 'handleClientMessage') as (
         slot: number,
         raw: string
@@ -2262,13 +2828,13 @@ describe('GameRoom Durable Object', () => {
         ws0.getAllMessages<{ type: string; requiredVersion?: number; receivedVersion?: number | null }>(),
       ).toContainEqual({
         type: 'PROTOCOL_MISMATCH',
-        requiredVersion: 6,
+        requiredVersion: 7,
         receivedVersion,
       });
       expect(ws0.closeCode).toBe(4402);
     });
 
-    it('accepts REQUEST_GAME_START with protocolVersion 6 and still sends catch-up', async () => {
+    it('accepts REQUEST_GAME_START with protocolVersion 7 and still sends catch-up', async () => {
       const handleClientMessage = Reflect.get(room, 'handleClientMessage') as (
         slot: number,
         raw: string
@@ -2279,7 +2845,7 @@ describe('GameRoom Durable Object', () => {
         0,
         JSON.stringify({
           type: 'REQUEST_GAME_START',
-          protocolVersion: 6,
+          protocolVersion: 7,
           roundNumber: 1,
           lastSeenShotId: 0,
           lastAppliedShopEpoch: 0,
@@ -2735,7 +3301,7 @@ describe('GameRoom Durable Object', () => {
       ws0.sent.length = 0;
       await handleClientMessage.call(room, 0, JSON.stringify({
         type: 'REQUEST_GAME_START',
-        protocolVersion: 6,
+        protocolVersion: 7,
         roundNumber: 1,
         lastSeenShotId: shot?.shotId,
         lastAppliedShopEpoch: 0,
@@ -3675,7 +4241,7 @@ describe('GameRoom Durable Object', () => {
       ws0.sent.length = 0;
       await handleClientMessage.call(room, 0, JSON.stringify({
         type: 'REQUEST_GAME_START',
-        protocolVersion: 6,
+        protocolVersion: 7,
         roundNumber: 2,
         lastSeenShotId: 0,
         lastAppliedShopEpoch: 0,
@@ -3951,7 +4517,7 @@ describe('GameRoom Durable Object', () => {
       const before = structuredClone(state);
       for (const token of ['Synthetic-token', 'synthetic-Token', 'synthetic-tokeN', '', 'short', 'synthetic-token-long', 'é']) {
         const response = await room.fetch(new Request(
-          'http://localhost/ws?room=synthetic-room&slot=0&protocolVersion=6&token=' + encodeURIComponent(token),
+          'http://localhost/ws?room=synthetic-room&slot=0&protocolVersion=7&token=' + encodeURIComponent(token),
           { headers: { Upgrade: 'websocket' } },
         ));
         expect(response.status).toBe(403);
@@ -4004,7 +4570,7 @@ describe('GameRoom Durable Object', () => {
         expect(response.status).toBe(101);
         expect(capturedServer.accept).toHaveBeenCalledOnce();
         expect(capturedServer.getAllMessages()).toEqual([
-          { type: 'PROTOCOL_MISMATCH', requiredVersion: 6, receivedVersion: expectedReceived },
+          { type: 'PROTOCOL_MISMATCH', requiredVersion: 7, receivedVersion: expectedReceived },
         ]);
         expect(capturedServer.closeCode).toBe(4402);
       } finally {
@@ -4179,7 +4745,7 @@ describe('GameRoom Durable Object', () => {
         type: 'FIRE', actionId: crypto.randomUUID(), command: { angle: 45, power: 50, weaponId: 'MISSILE' },
       }));
       const shot = ws0.getAllMessages<{ type: string; shotId: number }>().find((message) => message.type === 'SHOT');
-      const directHitPlayers = reportPlayers(room, [false, false]);
+      const directHitPlayers = reportPlayers(room, [false, false], ['player-2']);
       directHitPlayers[1].tank.health = 95;
       await handle.call(room, 0, JSON.stringify({
         type: 'SHOT_EARNINGS', players: directHitPlayers, shotId: shot?.shotId, authorityEpoch: 1,
@@ -4319,7 +4885,7 @@ describe('GameRoom Durable Object', () => {
       ) => Promise<void>;
       await handleClientMessage.call(room, 0, JSON.stringify({
         type: 'REQUEST_GAME_START',
-        protocolVersion: 6,
+        protocolVersion: 7,
         roundNumber: 1,
         lastSeenShotId: 0,
         lastAppliedShopEpoch: 0,
@@ -4352,7 +4918,7 @@ describe('GameRoom Durable Object', () => {
       ws0.sent.length = 0;
       await handleClientMessage.call(room, 0, JSON.stringify({
         type: 'REQUEST_GAME_START',
-        protocolVersion: 6,
+        protocolVersion: 7,
         roundNumber: 1,
         lastSeenShotId: 1,
         lastAppliedShopEpoch: 0,
@@ -4966,7 +5532,7 @@ describe('GameRoom Durable Object', () => {
           await claim.call(fresh, 0, 'Alice');
           sockets.set(1, new MockWebSocket());
           await claim.call(fresh, 1, 'Bob');
-          expect(fresh.getRoster()).toMatchObject({ started: true, combatSchemaVersion: 6 });
+          expect(fresh.getRoster()).toMatchObject({ started: true, combatSchemaVersion: 7 });
         }
         const persisted = setup.mockStorage.storageData.get('state') as { lastActivityAt?: number };
         delete persisted.lastActivityAt;
@@ -5574,7 +6140,7 @@ describe('GameRoom Durable Object', () => {
         ));
         expect(res.status).toBe(101);
         expect(capturedServer.getAllMessages()).toEqual([
-          { type: 'PROTOCOL_MISMATCH', requiredVersion: 6, receivedVersion: null },
+          { type: 'PROTOCOL_MISMATCH', requiredVersion: 7, receivedVersion: null },
         ]);
         expect(capturedServer.closeCode).toBe(4402);
       } finally {

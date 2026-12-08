@@ -12,6 +12,7 @@ export interface ActiveCombatShot extends Omit<ShotMessage, "type"> {
   appointment: import("../zeus/zeusDomain").ZeusAppointment | null;
 }
 export interface CombatSnapshot {
+  freeAdvisor: boolean;
   roundNumber: number;
   map: RoundMap;
   initialPlayers: Player[];
@@ -65,7 +66,7 @@ export function isCombatEvent(value: unknown): value is CombatEvent {
 function validateSnapshot(snapshot: CombatSnapshot, roundNumber: number, boundary: number): void {
   const integer = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
   if (snapshot.roundNumber !== roundNumber || snapshot.events.length !== boundary ||
-      !isStrictOnlineMessage({ type: "GAME_START", protocolVersion: ONLINE_PROTOCOL_VERSION, currentPlayerIndex: snapshot.currentPlayerIndex, players: snapshot.initialPlayers, map: snapshot.map }) ||
+      !isStrictOnlineMessage({ type: "GAME_START", protocolVersion: ONLINE_PROTOCOL_VERSION, freeAdvisor: snapshot.freeAdvisor, currentPlayerIndex: snapshot.currentPlayerIndex, players: snapshot.initialPlayers, map: snapshot.map }) ||
       !isStrictOnlineMessage(snapshot.zeus) ||
       !isStrictOnlineMessage({ type: "STATE_UPDATE", currentPlayerIndex: snapshot.currentPlayerIndex, roundEnded: false, players: snapshot.players }) ||
       !integer(snapshot.economicRevision) || !integer(snapshot.authorityEpoch) ||

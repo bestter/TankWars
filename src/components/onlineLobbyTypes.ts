@@ -37,6 +37,7 @@ export interface OnlineLobbyProps {
     roomId: string;
     localPlayerId: string;
     gameMode: 'online';
+    freeAdvisor: boolean;
     initialMap?: RoundMap;
     initialCurrentPlayerIndex?: number;
     slot?: number;

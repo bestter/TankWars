@@ -3,7 +3,7 @@ import { makePlayer, makeRoundMap, makeTank } from "../../__tests__/helpers";
 import { isStrictOnlineMessage, type GameStartMessage } from "../protocol";
 
 function start(): GameStartMessage {
-  return { type: "GAME_START", protocolVersion: 6, currentPlayerIndex: 0, map: makeRoundMap(),
+  return { type: "GAME_START", protocolVersion: 7, freeAdvisor: true, currentPlayerIndex: 0, map: makeRoundMap(),
     players: [makePlayer({ tank: makeTank("t1", 120, 300) }),
       makePlayer({ id: "p2", tank: makeTank("t2", 620, 300) })] };
 }
@@ -11,6 +11,10 @@ function start(): GameStartMessage {
 describe("mandatory v2 round maps", () => {
   it("accepts a complete initial map and rejects missing/older version contracts", () => {
     expect(isStrictOnlineMessage(start())).toBe(true);
+    expect(isStrictOnlineMessage({ ...start(), freeAdvisor: false })).toBe(true);
+    expect(isStrictOnlineMessage({ ...start(), freeAdvisor: undefined })).toBe(false);
+    expect(isStrictOnlineMessage({ ...start(), freeAdvisor: 'false' })).toBe(false);
+    expect(isStrictOnlineMessage({ ...start(), protocolVersion: 6 })).toBe(false);
     expect(isStrictOnlineMessage({ ...start(), map: undefined })).toBe(false);
     expect(isStrictOnlineMessage({ ...start(), protocolVersion: 1 })).toBe(false);
     expect(isStrictOnlineMessage({ ...start(), protocolVersion: 3 })).toBe(false);

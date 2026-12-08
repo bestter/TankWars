@@ -1,4 +1,5 @@
 import { ShotAdvisorPanel, type ShotAdvisorPanelProps } from "./advisor/ShotAdvisorPanel";
+import { isAdvisorDepleted } from "./advisor/AdvisorController";
 import { lazy, Suspense, useEffect, useRef } from "react";
 const DiagnosticPanel = import.meta.env.DEV || import.meta.env.MODE === "endurance" ? lazy(() => import("./diagnostics/DiagnosticPanel")) : null;
 import { PlayerStatusList } from "./PlayerStatusList";
@@ -266,6 +267,7 @@ function RoundPhaseOverlay({
   localShopDone,
   freeWeapons,
   freeAdvisor,
+  advisorWallet,
   quitConfirmationOpen,
   onNextRound,
   onNewGameFromSummary,
@@ -281,6 +283,7 @@ function RoundPhaseOverlay({
   readonly localShopDone: boolean;
   readonly freeWeapons?: boolean;
   readonly freeAdvisor?: boolean;
+  readonly advisorWallet?: { tokens: number; purchasedThisVisit: number };
   readonly quitConfirmationOpen: boolean;
   readonly onNextRound: () => void;
   readonly onNewGameFromSummary: () => void;
@@ -322,6 +325,7 @@ function RoundPhaseOverlay({
         <GameShopOverlay
           gameMode={gameMode}
           freeAdvisor={freeAdvisor}
+          advisorWallet={advisorWallet}
           shopPlayers={state.shopPlayers}
           currentShopIndex={state.currentShopIndex}
           shopDisplayPlayer={shopDisplayPlayer}
@@ -422,9 +426,7 @@ function resolveAdvisorLockDisabled(
 ): boolean {
   if (advisor.isDepletedFor) return advisor.isDepletedFor(playerId);
   if (!playerId || advisor.view.playerId !== playerId) return false;
-  const isFree = advisor.view.freeAdvisor ?? false;
-  const tokens = advisor.view.tokens ?? 0;
-  return !isFree && tokens <= 0 && advisor.view.status !== "calculating";
+  return isAdvisorDepleted(advisor.view, playerId, advisor.view.tokens ?? 0);
 }
 
 function CombatAuxiliaryHeader({
@@ -492,6 +494,7 @@ export function GameCanvas({
     handleFire,
     isLocalShopTurn,
     shopDisplayPlayer,
+    advisorWallet,
     localShopDone,
     dismissEarningsOverlay,
   } = useGameSession({ endurance, initialPlayers, onReturnToMenu, gameMode, localPlayerId, roomId, initialMap, initialCurrentPlayerIndex, resumeCanvas, slot, token, ws, freeWeapons, freeAdvisor });
@@ -601,6 +604,7 @@ export function GameCanvas({
             localShopDone={localShopDone}
             freeWeapons={freeWeapons}
             freeAdvisor={isFreeAdvisor}
+            advisorWallet={advisorWallet}
             quitConfirmationOpen={quitConfirmationOpen}
             onNextRound={endurance ? noop : handleNextRound}
             onNewGameFromSummary={endurance ? noop : handleNewGameFromSummary}
@@ -632,7 +636,7 @@ export function GameCanvas({
         gameMode={gameMode}
         lockedTargetId={lockedTargetId}
         lockDisabled={lockDisabled || isGustControlsLocked}
-        onToggleLock={advisor.toggleLock}
+        onToggleLock={gameMode === "online" && advisor.view.playerId !== turnInfo?.playerId ? undefined : advisor.toggleLock}
       />
 
       <CombatAdvisor

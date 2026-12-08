@@ -8,6 +8,7 @@ import { getAccessibleTankTextColor } from "./accessibleColor";
 interface GameShopOverlayProps {
   readonly gameMode: "local" | "online" | undefined;
   readonly freeAdvisor?: boolean;
+  readonly advisorWallet?: { tokens: number; purchasedThisVisit: number };
   readonly shopPlayers: Player[];
   readonly currentShopIndex: number;
   readonly shopDisplayPlayer: Player | null;
@@ -61,7 +62,7 @@ function OnlineShopView(props: ShopViewProps) {
 
   return (
     <WeaponShop
-      player={shopDisplayPlayer}
+      player={props.advisorWallet ? { ...shopDisplayPlayer, advisorTokens: props.advisorWallet.tokens } : shopDisplayPlayer}
       shopIndex={Math.max(
         0,
         shopPlayers.findIndex((player) => player.id === shopDisplayPlayer.id),
@@ -69,7 +70,8 @@ function OnlineShopView(props: ShopViewProps) {
       totalShoppers={shopPlayers.filter((player) => player.isHuman).length}
       onBuySell={onBuySell}
       onReady={onReady}
-      purchaseCounters={shopSession.counters[shopDisplayPlayer.id]}
+      purchaseCounters={{ ...shopSession.counters[shopDisplayPlayer.id], ADVISOR_TOKEN: props.advisorWallet?.purchasedThisVisit ?? 0 }}
+      showAdvisorTokens={!props.freeAdvisor && !!props.advisorWallet}
       controlsDisabled={shopSession.pendingIntent !== null}
       denial={shopSession.denial}
     />

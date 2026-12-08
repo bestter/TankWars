@@ -1,3 +1,6 @@
+/** Accélération verticale des projectiles en partie, en pixels par seconde carrée. */
+export const COMBAT_GRAVITY = 260;
+
 /** Largeur de la boîte de collision des tanks, en pixels. */
 export const TANK_HITBOX_WIDTH = 24;
 

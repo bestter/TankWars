@@ -11,6 +11,13 @@ import type { TerrainManager } from "../../engine/Terrain";
 import type { WeaponId } from "../../../types/weapon";
 import type { AIObserver } from "../../observation";
 
+import type { AimMemory } from "./aimMemory";
+
+export interface AIDecisionRuntime {
+  readonly memories: Map<string, AimMemory>;
+  readonly random: () => number;
+}
+
 export interface AIEngine {
   onDecisionObserved?: AIObserver;
   /** Optional structured observation of an explicitly selected target; never inferred from aim. */
