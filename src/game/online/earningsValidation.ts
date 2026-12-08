@@ -14,6 +14,11 @@ import type { ResolvedRoomShot } from "./roomPhysics";
 const DEAD_POSITION_MARGIN_PX = 2000;
 const MASS_DESTRUCTION_WEAPONS = new Set(["NUKE", "THERMONUCLEAR"]);
 
+// Drift may change the rounded reward for a real loss, but cannot create damage.
+function damageForRewardCap(before: number, replayed: number, reported: number): number {
+  return replayed < before ? before - Math.min(replayed, reported) : 0;
+}
+
 /** Snapshot only after rewards have been calculated; never alter simulation deaths. */
 export function earningsPlayers(players: readonly Player[]): Player[] {
   const copy = structuredClone([...players]);
@@ -107,8 +112,8 @@ export function validateEarnings(
     if (!before.isDead) {
       aliveBeforeIds.push(original.id);
       if (original.id !== shooterId) {
-        const healthDelta = Math.max(0, before.health - normalized.tank.health);
-        const shieldDelta = Math.max(0, before.shield - normalized.tank.shield);
+        const healthDelta = damageForRewardCap(before.health, normalized.tank.health, t.health);
+        const shieldDelta = damageForRewardCap(before.shield, normalized.tank.shield, t.shield);
         if (healthDelta > 0 || shieldDelta > 0) {
           // The final direct impact can absorb one damage point even with a
           // fractional shield left. Earlier absorption pays at most half per

@@ -18,7 +18,12 @@ export class OnlineAdvisorClient {
   readonly playerId: string;
   private state: PrivateAdvisorState;
   private listeners = new Set<() => void>();
-  private pending?: { identity: RequestIdentity; authorize: (allowed: boolean) => void; settlement?: "pending" | "acknowledged"; authorized: boolean };
+  private pending?: {
+    identity: RequestIdentity;
+    authorize: (allowed: boolean) => void;
+    settlement?: { applied: boolean; acknowledged: boolean };
+    authorized: boolean;
+  };
   private retryTimer?: ReturnType<typeof setTimeout>;
   private transport?: {
     available: () => boolean;
@@ -74,7 +79,7 @@ export class OnlineAdvisorClient {
         this.pending?.authorize(false);
         this.pending = undefined;
       }
-      if (this.pending?.settlement === "acknowledged") this.pending = undefined;
+      if (this.pending?.settlement?.acknowledged) this.pending = undefined;
       this.update({ wallet: message });
       return;
     }
@@ -85,7 +90,7 @@ export class OnlineAdvisorClient {
     if (!authorized || !pending.settlement) this.clearRetry();
     if (!authorized) {
       // The following private wallet carries the balance and nonce for the next request.
-      if (pending.settlement) pending.settlement = "acknowledged";
+      if (pending.settlement) pending.settlement.acknowledged = true;
       else this.pending = undefined;
     }
     pending.authorized = authorized;
@@ -101,11 +106,12 @@ export class OnlineAdvisorClient {
     });
   }
   isSettling(): boolean { return this.pending?.settlement !== undefined; }
+  isRefunding(): boolean { return this.pending?.settlement?.applied === false; }
   isAuthorized(): boolean { return Boolean(this.pending?.authorized && !this.pending.settlement); }
   settle(applied: boolean): void {
     const pending = this.pending;
     if (!pending || pending.settlement) return;
-    pending.settlement = "pending";
+    pending.settlement = { applied, acknowledged: false };
     this.sendUntilAcknowledged({ type: "ADVISOR_SETTLE", ...pending.identity, applied });
   }
 

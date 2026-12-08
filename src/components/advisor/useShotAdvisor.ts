@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
 import type { GameEngine } from "../../game/engine/GameEngine";
 import type { GamePhase } from "../../types/game";
 import type { AdvisorObjective } from "../../game/entities/ai/expertPolicy";
-import { AdvisorController, type AdvisorView } from "./AdvisorController";
+import { AdvisorController, isAdvisorDepleted, type AdvisorView } from "./AdvisorController";
 import type { OnlineAdvisorClient } from "./OnlineAdvisorClient";
 
 export function useShotAdvisor(engineRef: RefObject<GameEngine | null>, phaseRef: RefObject<GamePhase>,
@@ -65,12 +65,9 @@ export function useShotAdvisor(engineRef: RefObject<GameEngine | null>, phaseRef
   );
   const isDepletedFor = useCallback(
     (playerId: string | undefined) => {
-      if (!playerId || (view.freeAdvisor ?? false)) return false;
-      if (view.playerId === playerId && view.status === "calculating") return false;
-      const tokens =
-        view.tokensByPlayer?.[playerId] ??
-        (view.playerId === playerId ? view.tokens : undefined);
-      return tokens !== undefined && tokens <= 0;
+      if (!playerId) return false;
+      const tokens = view.tokensByPlayer?.[playerId] ?? (view.playerId === playerId ? view.tokens : undefined);
+      return isAdvisorDepleted(view, playerId, tokens);
     },
     [view],
   );

@@ -2468,9 +2468,15 @@ export class GameRoom extends DurableObject {
       console.error("[GameRoom] Failed to commit the AI turn", { round, shotId, error });
       if (this.sockets.size > 0 && this.state?.roundNumber === round && this.state.currentPlayerIndex === idx &&
           this.state.nextShotId === shotId && !this.state.activeShot && !this.state.roundEnded && !this.state.shopSession) {
-        this.aiRetryDelayMs = Math.min(MAX_AI_RETRY_DELAY_MS, Math.max(AI_TURN_PAUSE_MS, this.aiRetryDelayMs * 2));
-        this.aiRetryAt = Date.now() + this.aiRetryDelayMs;
-        await this.ctx.storage.setAlarm(this.aiRetryAt);
+        const delay = Math.min(MAX_AI_RETRY_DELAY_MS, Math.max(AI_TURN_PAUSE_MS, this.aiRetryDelayMs * 2));
+        const retryAt = Date.now() + delay;
+        try {
+          await this.ctx.storage.setAlarm(retryAt);
+          this.aiRetryDelayMs = delay;
+          this.aiRetryAt = retryAt;
+        } catch (error) {
+          console.error("[GameRoom] Failed to schedule the AI retry", { round, shotId, error });
+        }
       }
     }).finally(() => {
       if (this.scheduledAITurn === turnKey) this.scheduledAITurn = undefined;

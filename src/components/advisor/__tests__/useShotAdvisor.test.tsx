@@ -182,14 +182,30 @@ describe("advisor browser integration", () => {
     act(() => f.result.current.toggleLock("other"));
     expect(send).toHaveBeenLastCalledWith({ type: "ADVISOR_SETTLE", ...epoch, requestId: 1, applied: false });
     expect(f.worker.terminate).toHaveBeenCalledOnce();
+    expect(f.result.current.view).toMatchObject({ tokens: 0, settling: true, refunding: true });
+    expect(f.result.current.isDepletedFor("self")).toBe(false);
+    act(() => {
+      f.result.current.toggleLock("other");
+      f.result.current.setObjective("SURVIE");
+      f.result.current.request();
+    });
+    expect(f.result.current.view.lockedTargetId).toBeUndefined();
+    expect(f.result.current.view.objective).toBe("SURVIE");
+    expect(send).toHaveBeenCalledTimes(2);
     act(() => {
       online.receive({ type: "ADVISOR_RESULT", ...epoch, requestId: 1, status: "REFUNDED", tokens: 1 });
+      f.result.current.refresh();
+    });
+    expect(f.result.current.view).toMatchObject({ tokens: 0, settling: true, refunding: true });
+    expect(f.result.current.isDepletedFor("self")).toBe(false);
+    act(() => {
       wallet(1, 2);
       f.result.current.refresh();
     });
+    expect(f.result.current.view).toMatchObject({ tokens: 1, settling: false, refunding: false });
     request();
     await grant(2);
-    const advice: AdvisorResult = { objective: "OPTIMISER_PROFIT", targetIds: ["other"], cost: 0, gain: 30, profit: 30,
+    const advice: AdvisorResult = { objective: "SURVIE", targetIds: ["other"], cost: 0, gain: 30, profit: 30,
       command: { angle: 73, power: 29, weaponId: "MISSILE" }, shooterDestroyed: false, consequences: [] };
     act(() => {
       f.worker.onmessage?.({ data: { advice } } as MessageEvent);

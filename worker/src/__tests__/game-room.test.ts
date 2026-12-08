@@ -314,9 +314,9 @@ describe('Zeus v3 durable settlement', () => {
       await send(slot, { type: 'FIRE', actionId: crypto.randomUUID(), command: { angle: 45, power: 50, weaponId } });
       return room.getRoster()!.activeShot!;
     };
-    const report = (shotId: number, amount = 0) => {
+    const report = (shotId: number, amount = 0, directHitVictimIds: string[] = []) => {
       const state = room.getRoster()!;
-      const players = reportPlayers(room);
+      const players = reportPlayers(room, [], directHitVictimIds);
       const shooterId = state.activeShot?.ownerId ?? players[0].id;
       if (amount > 0) {
         const victim = players.find((p) => p.id !== shooterId && !p.tank.isDead);
@@ -328,7 +328,7 @@ describe('Zeus v3 durable settlement', () => {
       return {
         type: 'SHOT_EARNINGS', shotId, authorityEpoch: state.authorityEpoch,
         players, awards: amount ? [{ playerId: shooterId, amount }] : [],
-        deadSlots: players.map((p) => p.tank.isDead), directHitVictimIds: [],
+        deadSlots: players.map((p) => p.tank.isDead), directHitVictimIds,
         roundOutcome: { isRoundEnd: false, isDraw: false, roundWinnerId: null },
       };
     };
@@ -398,6 +398,29 @@ describe('Zeus v3 durable settlement', () => {
     await vi.advanceTimersByTimeAsync(1200);
     expect(room.getRoster()?.activeShot?.ownerId).toBe(state.players[1].id);
     expect(Reflect.get(room, 'aiRetryDelayMs')).toBe(0);
+  });
+
+  it('keeps a failed AI retry alarm out of memory and allows the next trigger to recover', async () => {
+    const { room, setup } = await boot(2, true);
+    const state = room.getRoster()!;
+    state.currentPlayerIndex = 1;
+    const ctx = setup.ctx as DurableObjectState;
+    const alarmFailure = new Error('storage unavailable');
+    const plan = vi.spyOn(roomAI, 'planRoomAITurn').mockRejectedValueOnce(new Error('decision failed'));
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await room.alarm();
+    vi.mocked(ctx.storage.setAlarm).mockRejectedValueOnce(alarmFailure);
+    const task = vi.mocked(ctx.waitUntil).mock.lastCall![0];
+    await Promise.all([expect(task).resolves.toBeUndefined(), vi.advanceTimersByTimeAsync(1200)]);
+    expect(log).toHaveBeenCalledWith('[GameRoom] Failed to schedule the AI retry', {
+      round: state.roundNumber, shotId: state.nextShotId, error: alarmFailure,
+    });
+    expect(Reflect.get(room, 'aiRetryAt')).toBeUndefined();
+    expect(Reflect.get(room, 'aiRetryDelayMs')).toBe(0);
+    await room.alarm();
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(plan).toHaveBeenCalledTimes(2);
+    expect(state.activeShot?.ownerId).toBe(state.players[1].id);
   });
 
   it('does not schedule a failed calculation again after its last client leaves', async () => {
@@ -612,6 +635,32 @@ describe('Zeus v3 durable settlement', () => {
     await send(1, { type: 'SHOT_SETTLED', shotId: second.shotId, slot: 1, deadSlots: secondReport.deadSlots });
     expect(state).toMatchObject({ lastResolvedShotId: second.shotId, currentPlayerIndex: 2, activeShot: null, roundEnded: false });
     expect(state.players[2].tank[field]).toBe(settledValue);
+  });
+
+  it.each(['health', 'shield'] as const)('allows the extra rounded dollar for a confirmed %s loss and persists the replay value', async field => {
+    const { room, sockets, send, fire, report } = await boot();
+    const state = room.getRoster()!;
+    if (field === 'shield') {
+      state.players[1].tank.maxShield = 20;
+      state.players[1].tank.shield = 20;
+    }
+    const money = state.players[0].money;
+    const shot = await fire();
+    const physical = report(shot.shotId, 0, [state.players[1].id]);
+    const replayed = state.players[1].tank[field] - 1;
+    physical.players[1].tank[field] = replayed;
+    const client = structuredClone(physical);
+    client.players[1].tank[field] = replayed - 0.0005;
+    // Two seats pay $3 per damage point. The client's slightly larger loss caps at $4.
+    client.awards = [{ playerId: shot.ownerId, amount: 5 }];
+    await send(0, client);
+    expect(sockets[0].getLastMessage()).toMatchObject({ type: 'EARNINGS_REJECTED', reason: 'MALFORMED' });
+    expect(state.players[0].money).toBe(money);
+    client.awards[0].amount = 4;
+    await send(0, client);
+    expect(sockets[0].getLastMessage()).toMatchObject({ type: 'SHOT_EARNINGS_APPLIED', awards: client.awards });
+    expect(state.players[0].money).toBe(money + 4);
+    expect(state.players[1].tank[field]).toBe(replayed);
   });
 
   it.each([true, false])('refuses physically divergent deaths before paying, then handles a relay (concordant report: %s)', async concordant => {

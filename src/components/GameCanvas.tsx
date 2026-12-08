@@ -1,4 +1,5 @@
 import { ShotAdvisorPanel, type ShotAdvisorPanelProps } from "./advisor/ShotAdvisorPanel";
+import { isAdvisorDepleted } from "./advisor/AdvisorController";
 import { lazy, Suspense, useEffect, useRef } from "react";
 const DiagnosticPanel = import.meta.env.DEV || import.meta.env.MODE === "endurance" ? lazy(() => import("./diagnostics/DiagnosticPanel")) : null;
 import { PlayerStatusList } from "./PlayerStatusList";
@@ -425,9 +426,7 @@ function resolveAdvisorLockDisabled(
 ): boolean {
   if (advisor.isDepletedFor) return advisor.isDepletedFor(playerId);
   if (!playerId || advisor.view.playerId !== playerId) return false;
-  const isFree = advisor.view.freeAdvisor ?? false;
-  const tokens = advisor.view.tokens ?? 0;
-  return !isFree && tokens <= 0 && advisor.view.status !== "calculating";
+  return isAdvisorDepleted(advisor.view, playerId, advisor.view.tokens ?? 0);
 }
 
 function CombatAuxiliaryHeader({

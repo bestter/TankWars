@@ -67,6 +67,23 @@ describe("advisor accessible production UI", () => {
     expect(screen.getByText(en.advisor_tokens_unlimited)).toBeDefined();
   });
 
+  it.each([true, false])("only keeps preferences enabled for a last-token refund (refunding: %s)", async refunding => {
+    const handlers = await show({ playerId: "self", status: refunding ? "empty" : "result", objective: "SURVIE",
+      tokens: 0, settling: true, refunding });
+    const button = screen.getByRole<HTMLButtonElement>("button", { name: fr.advisor_title });
+    const objective = screen.getByRole<HTMLSelectElement>("combobox");
+    expect(button.disabled).toBe(true);
+    expect(objective.disabled).toBe(!refunding);
+    expect(Boolean(screen.queryByText(fr.advisor_no_tokens))).toBe(!refunding);
+    if (refunding) {
+      const user = userEvent.setup();
+      await user.tab();
+      expect(document.activeElement).toBe(objective);
+      await user.selectOptions(objective, "OPTIMISER_PROFIT");
+      expect(handlers.setObjective).toHaveBeenCalledWith("OPTIMISER_PROFIT");
+    }
+  });
+
   it("keeps objective selection and keyboard access during last-token calculation, disables request only", async () => {
     const handlers = await show({ playerId: "self", objective: "SURVIE", status: "calculating", tokens: 0, freeAdvisor: false });
     expect(screen.getByRole("button", { name: fr.advisor_title }).hasAttribute("disabled")).toBe(true);

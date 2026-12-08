@@ -26,9 +26,16 @@ export interface AdvisorView {
   locksByPlayer?: Readonly<Record<string, string>>;
   tokens?: number;
   settling?: boolean;
+  refunding?: boolean;
   tokensByPlayer?: Readonly<Record<string, number>>;
   freeAdvisor?: boolean;
 }
+
+export function isAdvisorDepleted(view: AdvisorView, playerId: string | undefined, tokens: number | undefined): boolean {
+  if (!playerId || view.freeAdvisor || tokens === undefined || tokens > 0) return false;
+  return view.playerId !== playerId || (view.status !== "calculating" && !view.refunding);
+}
+
 export interface AdvisorWorker {
   onmessage: ((event: MessageEvent<unknown>) => void) | null;
   onerror: ((event: ErrorEvent) => void) | null;
@@ -157,10 +164,7 @@ export class AdvisorController {
   }
 
   isDepletedFor(playerId: string | undefined): boolean {
-    if (!playerId || this.isFreeMode()) return false;
-    if (this.view.playerId === playerId && this.view.status === "calculating") return false;
-    const tokens = this.readTokens(playerId);
-    return tokens !== undefined && tokens <= 0;
+    return isAdvisorDepleted(this.view, playerId, this.readTokens(playerId));
   }
 
   /** Absent, dead, or non-human shooter: refuse the new lock and keep the advice. */
@@ -179,7 +183,7 @@ export class AdvisorController {
   private tokenMeta(
     playerId: string | undefined,
     players?: readonly { readonly id: string }[],
-  ): Pick<AdvisorView, "tokens" | "tokensByPlayer" | "freeAdvisor" | "settling"> {
+  ): Pick<AdvisorView, "tokens" | "tokensByPlayer" | "freeAdvisor" | "settling" | "refunding"> {
     const freeAdvisor = this.isFreeMode();
     if (freeAdvisor || !this.host.getTokens) {
       return { freeAdvisor, tokens: undefined, tokensByPlayer: undefined };
@@ -197,7 +201,7 @@ export class AdvisorController {
     } else {
       tokensByPlayer = this.view.tokensByPlayer;
     }
-    return { freeAdvisor, tokens, tokensByPlayer, settling: this.host.online?.isSettling() };
+    return { freeAdvisor, tokens, tokensByPlayer, settling: this.host.online?.isSettling(), refunding: this.host.online?.isRefunding() };
   }
 
   private idleView(
@@ -259,15 +263,10 @@ export class AdvisorController {
       this.view.tokens !== meta.tokens ||
       this.view.freeAdvisor !== meta.freeAdvisor ||
       this.view.settling !== meta.settling ||
+      this.view.refunding !== meta.refunding ||
       !shallowNumberRecordEqual(this.view.tokensByPlayer, meta.tokensByPlayer)
     ) {
-      this.view = {
-        ...this.view,
-        freeAdvisor: meta.freeAdvisor,
-        tokens: meta.tokens,
-        tokensByPlayer: meta.tokensByPlayer,
-        settling: meta.settling,
-      };
+      this.view = { ...this.view, ...meta };
       this.publish(this.view);
     }
     return snapshot;
