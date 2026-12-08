@@ -481,7 +481,7 @@ describe("contrats de séquence des stratégies IA", () => {
       aimedX.push(tankAim?.[1] ?? 0);
     }
 
-    expect(aimedX).toEqual([438.05, 539.975, 482, 482]);
+    expect(aimedX).toEqual([443.12, 512, 488, 488]);
   });
 
   it.each(advancedStrategyFactories)(

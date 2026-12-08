@@ -11,38 +11,44 @@ import { secureRandom } from "../../../utils/random";
 export type FallibleProfile = AiProfile;
 
 interface OffsetBand {
-  min: number;
-  max: number;
+  readonly min: number;
+  readonly max: number;
 }
 
 interface AimAnchors {
+  readonly firstBand: OffsetBand;
+  readonly residual: number;
+}
+
+export interface AimParameters {
   firstBand: OffsetBand;
   residual: number;
 }
 
-export interface AimParameters {
-  firstBand: Readonly<OffsetBand>;
-  residual: number;
-}
-
 type AimAnchorTable = {
-  m1: AimAnchors;
-  m5: AimAnchors;
-  m12: AimAnchors;
+  readonly m1: AimAnchors;
+  readonly m5: AimAnchors;
+  readonly m12: AimAnchors;
 };
 
 /** Tentative inclusive à laquelle le profil atteint son résidu. */
 export const SHOTS_TO_HIT: Record<FallibleProfile, number> = {
   "v1-random": 7,
   "v2-heuristic": 5,
-  "v3-sniper": 3,
+  "v3-sniper": 2,
   "v4-smart": 2,
 };
 
 /** Empêche une visée directe intentionnelle au premier tir, pas un splash. */
 export const FIRST_SHOT_FLOOR_PX = 36;
 
-const AIM_ANCHORS: Record<FallibleProfile, AimAnchorTable> = {
+const EXPERT_ANCHORS: AimAnchorTable = {
+  m1: { firstBand: { min: 45, max: 57 }, residual: 12 },
+  m5: { firstBand: { min: 38, max: 45 }, residual: 6 },
+  m12: { firstBand: { min: 36, max: 38 }, residual: 0 },
+};
+
+const AIM_ANCHORS: Readonly<Record<FallibleProfile, AimAnchorTable>> = {
   "v1-random": {
     m1: { firstBand: { min: 74, max: 84 }, residual: 48 },
     m5: { firstBand: { min: 69, max: 74 }, residual: 30 },
@@ -53,16 +59,8 @@ const AIM_ANCHORS: Record<FallibleProfile, AimAnchorTable> = {
     m5: { firstBand: { min: 57, max: 62 }, residual: 18 },
     m12: { firstBand: { min: 47, max: 57 }, residual: 9 },
   },
-  "v3-sniper": {
-    m1: { firstBand: { min: 57, max: 62 }, residual: 18 },
-    m5: { firstBand: { min: 47, max: 57 }, residual: 10 },
-    m12: { firstBand: { min: 39, max: 47 }, residual: 4 },
-  },
-  "v4-smart": {
-    m1: { firstBand: { min: 45, max: 57 }, residual: 12 },
-    m5: { firstBand: { min: 38, max: 45 }, residual: 6 },
-    m12: { firstBand: { min: 36, max: 38 }, residual: 0 },
-  },
+  "v3-sniper": EXPERT_ANCHORS,
+  "v4-smart": EXPERT_ANCHORS,
 };
 
 function clamp01(value: number): number {
@@ -167,7 +165,7 @@ export function impactOffsetMagnitude(
 
 /**
  * Offset horizontal signé. Sans signe explicite, le côté est tiré séparément
- * de la magnitude.
+ * de la magnitude. Un décalage nul vaut toujours +0.
  */
 export function signedImpactOffset(
   attempts: number,
@@ -182,7 +180,7 @@ export function signedImpactOffset(
         ? -1
         : 1
       : Math.sign(sign) || 1;
-  return direction * magnitude;
+  return magnitude === 0 ? 0 : direction * magnitude;
 }
 
 export function maybeGaffe(chance: number): boolean {

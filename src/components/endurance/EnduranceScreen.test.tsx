@@ -12,7 +12,7 @@ import fr from "../../locales/fr.json";
 import en from "../../locales/en.json";
 
 const language = vi.hoisted(() => ({ value: "fr" }));
-const exports = vi.hoisted(() => ({ manifests: [] as Array<{ journal: { complete: boolean }; session: { id: string } }> }));
+const exports = vi.hoisted(() => ({ manifests: [] as Array<{ journal: { complete: boolean }; session: { id: string; config: { seed?: number | null } } }> }));
 vi.mock("../../game/endurance/bundle/browserDisk", async () => {
   const { MemoryDisk } = await import("../../game/endurance/__tests__/bundleMemory");
   const { readJson } = await import("../../game/endurance/bundle/io");
@@ -60,13 +60,58 @@ describe("JSONL and native exports through the interface (combat replaced by a f
     await waitFor(() => expect((screen.getByRole("button", { name: fr.btn_menu }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole("button", { name: /^JSON$/ }));
     await waitFor(() => expect(blobs).toHaveLength(1));
-    expect(JSON.parse(await blobs[0].text())).toMatchObject({ session: { config: { maxDurationMs: durationMs } } });
+    expect(JSON.parse(await blobs[0].text())).toMatchObject({ session: { config: { maxDurationMs: durationMs, seed: null } } });
+  });
+
+  it("blocks a start with an out-of-range or fractional seed", () => {
+    language.value = "fr";
+    render(<EnduranceScreen onExit={vi.fn()} />);
+    const seed = screen.getByRole<HTMLInputElement>("spinbutton", { name: fr.endurance_seed });
+    for (const value of ["-1", "0.5", "4294967296"]) {
+      fireEvent.change(seed, { target: { value } });
+      expect(seed.checkValidity()).toBe(false);
+      fireEvent.click(screen.getByRole("button", { name: fr.endurance_start }));
+      expect(screen.queryByRole("button", { name: fr.endurance_stop })).toBeNull();
+    }
+    fireEvent.change(seed, { target: { value: "4294967295" } });
+    expect(seed.checkValidity()).toBe(true);
+  });
+
+  it("rejects a file in the submitted seed field", () => {
+    language.value = "fr";
+    render(<EnduranceScreen onExit={vi.fn()} />);
+    vi.spyOn(FormData.prototype, "get").mockReturnValueOnce(new File(["0"], "seed.txt"));
+    fireEvent.click(screen.getByRole("button", { name: fr.endurance_start }));
+    expect(screen.getByRole("alert").textContent).toContain("INVALID_ENDURANCE_CONFIG");
+    expect(screen.queryByRole("button", { name: fr.endurance_stop })).toBeNull();
+  });
+
+  it.each([" ", "-0"])("preserves blank or canonical zero from seed %j in the native summary", async rawSeed => {
+    language.value = "fr";
+    render(<EnduranceScreen onExit={vi.fn()} />);
+    const field = screen.getByRole("spinbutton", { name: fr.endurance_seed });
+    expect(field.getAttribute("inputmode")).toBe("numeric");
+    if (rawSeed === "-0") {
+      fireEvent.change(field, { target: { value: rawSeed } });
+    } else {
+      // A number input sanitizes whitespace before FormData reads the value.
+      vi.spyOn(FormData.prototype, "get").mockReturnValueOnce(rawSeed);
+    }
+    fireEvent.click(screen.getByRole("button", { name: fr.endurance_start }));
+    const stop = await screen.findByRole("button", { name: fr.endurance_stop });
+    fireEvent.click(stop);
+    await waitFor(() => expect((screen.getByRole("button", { name: fr.btn_menu }) as HTMLButtonElement).disabled).toBe(false));
+    const summary = await window.__tankwarsEnduranceBundle?.summary();
+    expect(summary?.session.config.seed).toBe(rawSeed === "-0" ? 0 : null);
   });
 
   it.each(["fr", "en"])("exports a stopped journal and global shots archive through the %s interface", async locale => {
     language.value = locale;
     const dict = locale === "fr" ? fr : en;
     render(<EnduranceScreen onExit={vi.fn()} />);
+    const initialSeed = locale === "fr" ? 0 : 4106073387;
+    const field = screen.getByRole("spinbutton", { name: dict.endurance_seed, description: dict.endurance_seed_hint });
+    fireEvent.change(field, { target: { value: String(initialSeed) } });
     fireEvent.click(screen.getByRole("button", { name: dict.endurance_start }));
     const stop = await screen.findByRole("button", { name: dict.endurance_stop });
     await waitFor(() => expect(window.__tankwarsEnduranceTest).toBeDefined());
@@ -77,6 +122,7 @@ describe("JSONL and native exports through the interface (combat replaced by a f
     fireEvent.click(screen.getByRole("button", { name: /^JSONL$/ }));
     await waitFor(() => expect(blobs).toHaveLength(1));
     expect(exports.manifests.at(-1)?.journal.complete).toBe(true);
+    expect(exports.manifests.at(-1)?.session.config.seed).toBe(initialSeed);
     expect(new Uint8Array(await blobs[0].arrayBuffer()).slice(0, 4)).toEqual(new Uint8Array([80, 75, 3, 4]));
 
     // Test Global Shots Export from DiagnosticPanel

@@ -7,6 +7,7 @@ import type { AIObservation, CreditObservation, PhysicalObservation } from "../o
 
 export interface EnduranceConfig {
   scenario?: import("./scenario").EnduranceScenario | null;
+  seed?: number | null;
   players: Player[];
   roundsPerBlock: number;
   maxBlocks: number | null;

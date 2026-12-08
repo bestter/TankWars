@@ -333,6 +333,8 @@
   "endurance_profile": "Profil IA {{number}}",
   "endurance_rounds": "Manches par bloc",
   "endurance_blocks": "Blocs tentés maximum (0 : sans limite)",
+  "endurance_seed": "Graine initiale du bloc 1 (facultative)",
+  "endurance_seed_hint": "Entrez un entier de 0 à 4294967295. Laissez le champ vide pour tirer une graine au hasard à chaque bloc.",
   "endurance_minutes": "Durée maximale en minutes (0 : sans limite)",
   "endurance_limit_turns": "Tours par manche",
   "endurance_limit_roundMs": "Durée de combat par manche (ms)",

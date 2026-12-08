@@ -35,5 +35,5 @@ export function fixture() {
   const storage = new MemoryStorage();
   const run = new EnduranceSession(config, storage, clock, "test-build");
   const host: EnduranceHost = { stop: vi.fn(), context: () => ({ players, heights: Array<number>(800).fill(300), materials: Array<string>(800).fill("DIRT"), phase: "COMBAT" }) };
-  return { config, players, run, storage, host, advance: (ms: number) => { now += ms; } };
+  return { config, players, run, storage, host, clock, advance: (ms: number) => { now += ms; } };
 }

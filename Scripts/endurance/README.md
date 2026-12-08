@@ -17,6 +17,8 @@ npm run preview -- --host 127.0.0.1
 
 Utiliser un dossier de sortie neuf. Copier `config.example.json` pour choisir les profils (2–4 IA), manches, budget, armes gratuites, politique d’incidents et délais natifs. L’identité attendue est la chaîne **exacte** `SHA[-dirty]/horodatage` du build servi, vérifiée dans le premier export de session; celui-ci est conservé même en cas de refus. Aucun déploiement automatique.
 
+Pour rejouer un bloc, ajouter `--seed 4106073387` aux arguments du pilote après le `--` du superviseur, ou inscrire `"seed": 4106073387` dans la configuration JSON. La ligne de commande a priorité. La graine doit être un entier de 0 à 4294967295 inclus. Le bloc 1 reçoit cette graine et chaque bloc suivant reçoit la suivante, avec retour à 0 après 4294967295. Sans option, une clé JSON absente ou nulle laisse le jeu tirer une graine aléatoire par bloc. Le pilote vérifie la graine demandée dans `initial.json` (`session.config.seed`).
+
 Exemple Linux (remplacer URL et identité) :
 
 ```sh
@@ -62,6 +64,8 @@ PYTHONPATH=Scripts/endurance python -m unittest discover -s Scripts/endurance/te
 PowerShell: set the same environment variables with `$env:NAME='value'`. Output must be new. This exercises real IndexedDB persistence; unit doubles alone do not establish closed-browser persistence.
 
 Run from the repository root with Python 3.11+, Node dependencies and Chromium. Install `requirements.txt`, run `python -m playwright install chromium`, build with `npm run build -- --mode endurance`, then serve with `npm run preview`. Use a **new output directory** and a configuration copied from `config.example.json`. The Linux supervisor command above accepts the exact served build identity, URL, output, mandatory positive duration, optional completed-block target and bounded technical timeouts. No deployment occurs.
+
+To replay a block, add `--seed 4106073387` to the driver arguments after the supervisor’s `--`, or set `"seed": 4106073387` in the JSON configuration. The command line takes precedence. Use an integer from 0 through 4294967295. Block 1 uses that seed. Each subsequent block increments it by one, wrapping to 0 after 4294967295. With no option and a missing or null JSON seed, the game draws a random seed for each block. The driver checks the requested seed against `session.config.seed` in `initial.json`.
 
 Stop at the first active objective (`>=`). Native attempted-block limits are disabled; native duration remains enabled. Frozen native stop duration excludes preparation, saving and recovery; historical summary duration is preserved. Missing capabilities are errors. Results/codes: completed/0, protected-stop/2 (archive-budget only), interrupted/3, error/1. Real errors override objectives; budget overrides simultaneous attainment. Partial rounds and zero shots may be valid; native incident policy is preserved.
 

@@ -296,7 +296,10 @@ export class EnduranceSession implements CombatObserver {
     this.transitionStarted = this.blockStarted;
     this.phase = "PREPARATION"; this.roundNumber = 0; this.turn = 0; this.sequence = 0; this.recent = []; this.recentBytes = 0;
     this.decisionId = null; this.decisionState = null;
-    this.block = { id: this.time.id(), sessionId: this.session.id, index: ++this.session.attempted, seed: this.time.seed(),
+    const index = ++this.session.attempted;
+    const initialSeed = this.session.config.seed;
+    this.block = { id: this.time.id(), sessionId: this.session.id, index,
+      seed: initialSeed == null ? this.time.seed() : (initialSeed + (index - 1)) >>> 0,
       config: structuredClone(this.session.config), gameVersion: this.session.gameVersion, build: this.session.build,
       schemaVersion: 1, physics: "local", startedAt: this.time.date(), durationMs: 0, status: "running", reason: null,
       suspect: false, roundsStarted: 0, roundsCompleted: 0, completedMetrics: groups(), partialMetrics: groups() };

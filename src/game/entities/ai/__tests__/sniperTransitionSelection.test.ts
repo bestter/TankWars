@@ -99,13 +99,13 @@ describe("SNIPER multi-target fallback #371", () => {
     const result = chooseSniperTransitionShot(f.self, f.target, f.state, f.terrain, attempts, true, f.detector);
     expect(result.target.id).toBe("a0");
     expect(result.trace.reason).toBe("fallback-target-accepted");
-    expect(result.attempts).toBe(1); expect(result.offset).toBe(-41);
+    expect(result.attempts).toBe(1); expect(result.offset).toBe(-36.5);
     expect(f.rng).toHaveBeenCalledTimes(1);
-    expect(result.trace.extraAmplitude).toBe(attempts >= 3 ? 0.25 : undefined);
+    expect(result.trace.extraAmplitude).toBe(attempts >= 2 ? 0.25 : undefined);
     expect(f.pick).toHaveBeenCalledTimes(1); // Never recursively evaluates the principal selector.
     expect(f.solve.mock.calls.map(call => [call[1], call[2], call[6], call[7]])).toEqual([
-      [609, 330, "MISSILE", "full"], [609, 330, "MISSILE", "high"],
-      [759, 330, "MISSILE", "full"], [759, 330, "MISSILE", "high"],
+      [613.5, 330, "MISSILE", "full"], [613.5, 330, "MISSILE", "high"],
+      [763.5, 330, "MISSILE", "full"], [763.5, 330, "MISSILE", "high"],
     ]);
     expect(result.trace.selectionCounters).toEqual({ searches: 6, solverCalls: 5, ballisticCacheHits: 1, forecasts: 5, cacheHits: 1 });
     expect(f.resolve.mock.calls.every(call => call[5]?.captureAfterState)).toBe(true);
@@ -121,7 +121,7 @@ describe("SNIPER multi-target fallback #371", () => {
     f.resolve.mockImplementation((_state, _terrain, _self, weapon, command) => fallbackForecast(command.angle < 70 ? "a0" : "a1", weapon));
     const result = chooseSniperTransitionShot(f.self, f.target, f.state, f.terrain, 1, true, f.detector);
     expect(result.target.id).toBe("a1"); expect(result.choice.variant).toBe("full");
-    expect(f.solve.mock.calls.map(call => call[1])).toEqual([759, 759, 609, 609, 859, 859]);
+    expect(f.solve.mock.calls.map(call => call[1])).toEqual([763.5, 763.5, 613.5, 613.5, 863.5, 863.5]);
   });
 
   it("ranks target destruction above target loss and ignores collateral damage", () => {
@@ -511,7 +511,7 @@ describe("SNIPER safety net #479", () => {
   });
 
   it.each([
-    [1, "primary"], [3, "primary"], [1, "ranked"], [3, "continuation"], [1, "none"], [3, "none"],
+    [1, "primary"], [2, "primary"], [1, "ranked"], [3, "continuation"], [1, "none"], [2, "none"],
   ] as const)("targets the unique threat elsewhere at attempt %i with %s outcome", (attempts, outcome) => {
     const f = transitionFixture(4);
     const simple = f.others[0], third = f.others[1];
@@ -543,7 +543,9 @@ describe("SNIPER safety net #479", () => {
     expect(solve.mock.calls.filter(call => call[1] < 550).map(call => call[6])).toEqual(["BULLET", "BULLET"]);
     expect(result.trace.continuation).toEqual({ attempted: false, accepted: false });
     expect(rng).toHaveBeenCalledTimes(1);
-    expect(result.trace.extraAmplitude).toBe(attempts === 3 ? 0.25 : undefined);
+    expect(result.trace.extraAmplitude).toBe(attempts >= 2 ? 0.25 : undefined);
+    expect(solve.mock.calls.filter(call => call[2] === 330 && call[1] >= 550).map(call => call[1]))
+      .toContain(650 - 36.5);
     const { searches, solverCalls, ballisticCacheHits } = result.trace.selectionCounters;
     expect(searches).toBe(outcome === "primary" || outcome === "ranked" ? 4 : 8);
     expect(solverCalls + ballisticCacheHits).toBe(searches);
@@ -696,7 +698,6 @@ describe("SNIPER virtual alternatives and random sequence", () => {
     const analyze = vi.spyOn(LethalTransitionDetector.prototype, "analyze").mockReturnValue(analysis("safe"));
     vi.spyOn(random, "secureRandom").mockReturnValue(0.99);
     await strategy.executeTurn("s", f.state, f.terrain);
-    await strategy.executeTurn("s", f.state, f.terrain);
     // At plateau, a rejected ordinary alternative consumes one amplitude and nothing else.
     pick.mockClear().mockReturnValueOnce(initial).mockReturnValue(choice("missile-ordinary"));
     analyze.mockReturnValueOnce(analysis("risk"));
@@ -711,7 +712,8 @@ describe("SNIPER virtual alternatives and random sequence", () => {
     expect(result.weaponId).toBe("DRILLER");
     const last = observations.at(-1)!;
     expect(last.evaluated).toEqual({ ...initial.command, weaponId: "DRILLER" });
-    expect(last.steps[0].parameters.offset).toBe(-4);
+    expect(last.steps[0].parameters.offset).toBe(0);
+    expect(last.diagnostics).toMatchObject({ lethalTransition: { extraAmplitude: 0.25, final: { attempts: 2 } } });
     expect(last.steps[2].parameters.occurred).toBe(false);
     expect(last.target?.playerId).toBe("a0");
     expect(pick).toHaveBeenCalledTimes(2);
@@ -747,11 +749,10 @@ describe("SNIPER virtual alternatives and random sequence", () => {
     const result = chooseSniperTransitionShot(f.self, f.target, f.state, f.terrain, attempts, false, detector);
     expect(result.target).toBe(f.others[1]);
     expect(rng).toHaveBeenCalledTimes(1);
-    expect(result.trace.extraAmplitude).toBe(attempts < 3 ? undefined : 0.25);
+    expect(result.trace.extraAmplitude).toBe(attempts < 2 ? undefined : 0.25);
     expect(pick.mock.calls.map(call => call[1].id)).toEqual(["c", "a0", "a1"]);
-    expect(pick.mock.calls[0][4]).toBe((attempts === 2 ? -1 : 1) *
-      (attempts >= 3 ? 4 : attempts === 1 ? 41 : 22.5));
-    expect(pick.mock.calls[1][4]).toBe(-41); expect(pick.mock.calls[2][4]).toBe(-41);
+    expect(pick.mock.calls[0][4]).toBe(attempts === 1 ? 36.5 : 0);
+    expect(pick.mock.calls[1][4]).toBe(-36.5); expect(pick.mock.calls[2][4]).toBe(-36.5);
     expect(analyze).toHaveBeenCalledTimes(3);
     expect(result.trace.selectionCounters).toEqual({ searches: 6, solverCalls: 3, ballisticCacheHits: 3, forecasts: 3, cacheHits: 3 });
     expect(f.self.tank.currentWeapon).toBe("MISSILE");
@@ -787,7 +788,7 @@ describe("SNIPER virtual alternatives and random sequence", () => {
     vi.spyOn(detector, "analyze").mockReturnValue(analysis("risk"));
     const rng = vi.spyOn(random, "secureRandom").mockReturnValue(0.5);
     const result = chooseSniperTransitionShot(f.self, f.target, f.state, f.terrain, 3, true, detector);
-    expect(result.choice).toBe(initial); expect(result.offset).toBe(4);
+    expect(result.choice).toBe(initial); expect(result.offset).toBe(0);
     expect(result.target).toBe(f.target); expect(pick).toHaveBeenCalledTimes(count - 1);
     expect(rng).toHaveBeenCalledTimes(count === 2 ? 0 : 1);
   });
@@ -812,7 +813,7 @@ describe("SNIPER virtual alternatives and random sequence", () => {
     expect(callback.mock.calls.map(call => call[1])).toEqual(["a0", "c", "a0"]);
     expect(record.mock.calls.map(call => call[1])).toEqual(["a0", "c", "a0"]);
     expect(observations.map(value => value.target?.playerId)).toEqual(["a0", "c", "a0"]);
-    expect(observations.map(value => value.steps[0].parameters.offset)).toEqual([-46.92, 46.92, -46.92]);
+    expect(observations.map(value => value.steps[0].parameters.offset)).toEqual([-37.98, 37.98, -37.98]);
     expect(observations).toHaveLength(3); expect(info).not.toHaveBeenCalled();
     expect(pick.mock.calls.every(call => call[6] === true)).toBe(true);
     const serialized = JSON.stringify(observations.at(-1)?.diagnostics);
@@ -821,7 +822,7 @@ describe("SNIPER virtual alternatives and random sequence", () => {
     f.state.roundNumber = 13;
     analyze.mockReturnValue(analysis("safe"));
     await strategy.executeTurn("s", f.state, f.terrain);
-    expect(pick.mock.calls.at(-1)?.[4]).toBeCloseTo(-46.92);
+    expect(pick.mock.calls.at(-1)?.[4]).toBeCloseTo(-37.98);
   });
 
   describe("SNIPER same-target lethal continuation #374", () => {
