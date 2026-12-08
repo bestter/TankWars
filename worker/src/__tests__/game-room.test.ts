@@ -576,6 +576,44 @@ describe('Zeus v3 durable settlement', () => {
     expect(state.activeShot?.earningsApplied).toBe(true);
   });
 
+  it.each([
+    { field: 'health', settledValue: 67 },
+    { field: 'shield', settledValue: 15 },
+  ] as const)('settles two consecutive shots with a tolerated $field difference', async ({ field, settledValue }) => {
+    const { room, sockets, send, fire, report } = await boot(3);
+    const state = room.getRoster()!;
+    state.players[2].tank.maxShield = 50;
+    state.players[2].tank.shield = 20;
+    const clientValue = settledValue + 0.0004;
+
+    const first = await fire();
+    const firstPhysical = report(first.shotId);
+    firstPhysical.players[2].tank[field] = settledValue;
+    const firstReport = structuredClone(firstPhysical);
+    firstReport.players[2].tank[field] = clientValue;
+    await send(0, firstReport);
+    await send(0, { type: 'SHOT_SETTLED', shotId: first.shotId, slot: 0, deadSlots: firstReport.deadSlots });
+    expect(state).toMatchObject({ lastResolvedShotId: first.shotId, currentPlayerIndex: 1 });
+    expect(state.players[2].tank[field]).toBe(settledValue);
+
+    const second = await fire();
+    const secondReport = structuredClone(report(second.shotId));
+    const awardForDrift = structuredClone(secondReport);
+    awardForDrift.players[2].tank[field] = settledValue - 0.0004;
+    awardForDrift.awards = [{ playerId: second.ownerId, amount: 1 }];
+    const shooterMoney = state.players[1].money;
+    await send(0, awardForDrift);
+    expect(sockets[0].getLastMessage()).toMatchObject({ type: 'EARNINGS_REJECTED', reason: 'MALFORMED' });
+    expect(state.players[1].money).toBe(shooterMoney);
+
+    secondReport.players[2].tank[field] = clientValue;
+    await send(0, secondReport);
+    expect(sockets[0].getLastMessage()).toMatchObject({ type: 'SHOT_EARNINGS_APPLIED', shotId: second.shotId });
+    await send(1, { type: 'SHOT_SETTLED', shotId: second.shotId, slot: 1, deadSlots: secondReport.deadSlots });
+    expect(state).toMatchObject({ lastResolvedShotId: second.shotId, currentPlayerIndex: 2, activeShot: null, roundEnded: false });
+    expect(state.players[2].tank[field]).toBe(settledValue);
+  });
+
   it.each([true, false])('refuses physically divergent deaths before paying, then handles a relay (concordant report: %s)', async concordant => {
     const { room, sockets, send, fire, restart } = await boot();
     const beforeMoney = room.getRoster()!.players.map(p => p.money);
@@ -1352,9 +1390,9 @@ describe('Zeus v3 durable settlement', () => {
     state.zeusState.shotsWithoutEarnings = 9;
     const shot = await fire();
     await send(0, { type: 'SHOT_SETTLED', shotId: shot.shotId, slot: 0, deadSlots: [false, false] });
-    const bad = report(shot.shotId, 0);
-    bad.players[0].tank.position.x += 10;
-    bad.players[1].tank[field] += 0.000000001;
+    const correct = report(shot.shotId, 10);
+    const bad = structuredClone(correct);
+    bad.players[1].tank[field] = state.players[1].tank[field] + 0.002;
     const before = structuredClone(state);
     const storageBefore = structuredClone(setup.mockStorage.storageData);
     const observerCount = sockets[1].sent.length;
@@ -1363,7 +1401,7 @@ describe('Zeus v3 durable settlement', () => {
     expect(sockets[1].sent).toHaveLength(observerCount);
     expect(room.getRoster()).toEqual(before);
     expect(setup.mockStorage.storageData).toEqual(storageBefore);
-    await send(0, report(shot.shotId, 10));
+    await send(0, correct);
     expect(state.players[0].money).toBe(before.players[0].money + 10);
     expect(state.currentPlayerIndex).toBe(1);
   });

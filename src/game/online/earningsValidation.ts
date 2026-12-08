@@ -54,6 +54,7 @@ export function validateEarnings(
   shooterId: string,
   weaponId: string,
   isFirstShotOfRound = true,
+  confirmedPlayers?: readonly Player[],
 ): { ok: true; players: Player[]; roundOutcome: RoundOutcomeWire } | { ok: false; reason: EarningsRejectedReason } {
   const fail = (reason: EarningsRejectedReason) => ({ ok: false as const, reason });
   if (report.deadSlots.length !== roster.length) return fail("MALFORMED");
@@ -65,6 +66,7 @@ export function validateEarnings(
     received.set(p.id, p);
   }
   if (received.size !== roster.length) return fail("MISSING_PLAYER");
+  const confirmedTanks = confirmedPlayers && new Map(confirmedPlayers.map(player => [player.id, player.tank]));
   const players: Player[] = [];
   const beforeById = new Map<string, Player>();
   const afterById = new Map<string, Player>();
@@ -83,7 +85,9 @@ export function validateEarnings(
     if (before.isDead && !t.isDead) return fail("RESURRECTION");
     if ((!t.isDead && t.health <= 0) || (t.isDead && t.health > 0) || report.deadSlots[index] !== t.isDead) return fail("DEATH_INCONSISTENT");
     if (t.maxHealth !== before.maxHealth || t.maxShield !== before.maxShield || t.health < 0 || t.health > before.maxHealth || t.shield < 0 || t.shield > reinforcedShieldCapacity(before.maxShield)) return fail("CAP_MISMATCH");
-    if (t.health > before.health || t.shield > before.shield) return fail("CAP_MISMATCH");
+    // Check changes against the same simulation that supplied the pre-shot roster.
+    const { health, shield } = confirmedTanks?.get(p.id) ?? t;
+    if (health > before.health || shield > before.shield) return fail("CAP_MISMATCH");
     const minX = t.isDead ? -DEAD_POSITION_MARGIN_PX : 0;
     const maxX = t.isDead ? ROUND_WIDTH + DEAD_POSITION_MARGIN_PX : ROUND_WIDTH;
     const minY = t.isDead ? -DEAD_POSITION_MARGIN_PX : 0;
@@ -93,7 +97,7 @@ export function validateEarnings(
     }
     const normalized: Player = { ...original, inventory: { ...original.inventory }, tank: {
       ...before, position: { ...t.position }, angle: t.angle, power: t.power,
-      health: t.health, shield: t.isDead ? 0 : t.shield, isDead: t.isDead,
+      health, shield: t.isDead ? 0 : shield, isDead: t.isDead,
       hitReaction: t.hitReaction ? { wasDirectHit: t.hitReaction.wasDirectHit,
         fallDistance: Math.min(FALL_DISTANCE_MAX_PX, t.hitReaction.fallDistance) } : undefined,
     } };

@@ -2118,8 +2118,6 @@ export class GameRoom extends DurableObject {
       reject("WRONG_SHOT");
       return;
     }
-    const validated = validateEarnings(message, this.state.players, active.ownerId, active.command.weaponId, active.isFirstShotOfRound);
-    if (!validated.ok) { reject(validated.reason); return; }
     let physical: ResolvedRoomShot;
     try {
       physical = this.resolveActiveShotPhysics(active);
@@ -2131,6 +2129,10 @@ export class GameRoom extends DurableObject {
       return;
     }
     const players = confirmShotPhysics(message, physical);
+    // Keep specific report errors, even when the reported physics does not match the replay.
+    const validated = validateEarnings(message, this.state.players, active.ownerId, active.command.weaponId,
+      active.isFirstShotOfRound, players ?? undefined);
+    if (!validated.ok) { reject(validated.reason); return; }
     if (!players) { reject("PHYSICS_MISMATCH"); return; }
     const totals = { ...this.state.roundEarningsByPlayer };
     for (const award of message.awards) {
