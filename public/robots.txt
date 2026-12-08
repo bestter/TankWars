@@ -23,6 +23,7 @@ User-agent: Applebot-Extended
 User-agent: CCBot
 User-agent: Bytespider
 User-agent: meta-externalagent
+User-agent: __usage_ai-training
 Disallow: /
 
 Sitemap: https://tankwars-game.com/sitemap.xml

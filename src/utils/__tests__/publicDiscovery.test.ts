@@ -14,6 +14,7 @@ const excludedAgents = [
   'GPTBot', 'ClaudeBot', 'Google-Extended', 'Applebot-Extended',
   'CCBot', 'Bytespider', 'meta-externalagent',
 ];
+const trainingPreferenceToken = '__usage_ai-training';
 
 const robots = readFileSync('public/robots.txt', 'utf8');
 const robotGroups = robots.split(/\r?\n[ \t]*\r?\n/).map((block) => ({
@@ -48,9 +49,16 @@ describe('Public exploration and discovery', () => {
     expect(mayCrawl(agent, '/llms.txt')).toBe(false);
   });
 
-  it('declares only the intended agents, Content Signals and sitemap', () => {
+  it('keeps the shared training opt-out in the Google-Extended disallow group', () => {
+    const trainingGroup = robotGroups.find(({ agents }) => agents.includes(trainingPreferenceToken));
+    expect(trainingGroup?.agents).toContain('google-extended');
+    expect(trainingGroup?.rules).toEqual([{ allow: false, prefix: '/' }]);
+  });
+
+  it('declares only the intended user-agent entries, Content Signals and sitemap', () => {
     expect(robotGroups.flatMap(({ agents }) => agents).sort()).toEqual(
-      ['*', ...searchAndAnswerAgents, ...excludedAgents].map((agent) => agent.toLowerCase()).sort(),
+      ['*', ...searchAndAnswerAgents, ...excludedAgents, trainingPreferenceToken]
+        .map((agent) => agent.toLowerCase()).sort(),
     );
     const allowedGroups = robotGroups.filter(({ rules }) =>
       rules.length > 0 && rules.every(({ allow }) => allow),

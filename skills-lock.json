@@ -1,5 +1,12 @@
 {
   "skills": {
+    "chrome-extensions": {
+      "commit": "583b65a74d801452949eee62242c1e432b804b1e",
+      "computedHash": "802ef1e0135ebd69e0eec533914754ba8ed0f080af86e55400de6e7fb22e6bae",
+      "skillPath": "skills/chrome-extensions/SKILL.md",
+      "source": "GoogleChrome/modern-web-guidance",
+      "sourceType": "github"
+    },
     "create-github-issues-for-unmet-specification-requirements": {
       "commit": "a06ba06d11f41b996f8c246e2a452e1bf3a17950",
       "computedHash": "e7ecd5acabfe3818f9e9c5026d8073142418dcb6e1edcffe6772d54e243664b8",
