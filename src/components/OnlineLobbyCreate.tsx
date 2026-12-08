@@ -30,6 +30,7 @@ export function OnlineLobbyCreate({
 }: OnlineLobbyCreateProps) {
   const { t } = useTranslation();
   const numPlayersLabelId = useId();
+  const advisorDescriptionId = useId();
 
   return (
     <>
@@ -59,10 +60,12 @@ export function OnlineLobbyCreate({
       )}
 
       <label className="retro-checkbox-label">
-        <input type="checkbox" checked={freeAdvisor} disabled={isCreating}
+        <input type="checkbox" checked={freeAdvisor} disabled={isCreating} aria-describedby={advisorDescriptionId}
           onChange={(event) => onFreeAdvisorChange(event.currentTarget.checked)} />
         {t('menu_free_advisor')}
       </label>
+
+      <p id={advisorDescriptionId} style={{ color: "#AAAAAA", fontSize: 11, marginLeft: 22, marginTop: 2 }}>{t('lobby_free_advisor_desc')}</p>
 
       {slotConfigs.map((cfg, idx) => (
         <div key={cfg.id} className="lobby-slot-row">

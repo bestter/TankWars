@@ -84,7 +84,7 @@
   "earnings_rejected_inventory_mismatch": "The inventory does not match.",
   "earnings_rejected_cap_mismatch": "Health or shield exceed the allowed limits.",
   "earnings_rejected_illegal_victim": "The direct-victim list is illegal.",
-  "earnings_rejected_physics_mismatch": "The shot effects differ from the room's simulation. The earnings report was rejected.",
+  "earnings_rejected_physics_mismatch": "The room could not confirm the shot effects. The earnings report was rejected.",
   "fire_rejected_zeus_turn": "Zeus Lightning is in progress.",
   "combat_catch_up_invalid": "Combat recovery is incomplete or contradictory. Please retry.",
 
@@ -104,6 +104,7 @@
   "menu_free_weapons": "Free weapons mode",
   "menu_free_weapons_desc": "Ammo replenished at the start of each round, shop skipped",
   "menu_free_advisor": "Easy mode: free advisor",
+  "lobby_free_advisor_desc": "Consultations are unlimited in free mode. In paid mode, each successful consultation costs one token.",
   "menu_free_advisor_desc": "Unlimited shot advisor consultations without tokens (included with free weapons)",
   "round_summary_balance": "Balance: {{amount}}$",
   "round_survivors_free_weapons": "Survivors this round: {{alive}} / {{total}}",

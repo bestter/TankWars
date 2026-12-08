@@ -91,7 +91,7 @@ export function ShotAdvisorPanel({
         <button
           type="button"
           onClick={request}
-          disabled={disabled || isCalculating || isDepleted}
+          disabled={disabled || isCalculating || isDepleted || view.settling}
           aria-describedby={isDepleted ? noTokensId : undefined}
         >
           {t("advisor_title")}

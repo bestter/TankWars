@@ -24,7 +24,7 @@ export function useShotAdvisor(engineRef: RefObject<GameEngine | null>, phaseRef
         const engine = engineRef.current;
         if (gameMode === "online" && (!online?.available() || online.getSnapshot().freeAdvisor !== freeAdvisor)) return null;
         if (phaseRef.current !== "COMBAT" || !engine || engine.getActiveProjectiles().length > 0 ||
-            (gameMode === "local" && engine.getActiveZeusId())) return null;
+            (gameMode === "local" ? !!engine.getActiveZeusId() : engine.getActiveZeusId() === online?.playerId)) return null;
         const state = engine.getTurnManager().captureAdvisorState();
         if (!state || (gameMode === "online" && state.players[state.currentPlayerIndex]?.id !== online?.playerId)) return null;
         if (state.localShotContext) state.localShotContext.playerCountAtMatchStart = initialPlayerCountRef.current;

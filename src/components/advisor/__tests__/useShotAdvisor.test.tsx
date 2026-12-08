@@ -112,6 +112,53 @@ describe("advisor browser integration", () => {
     expect(f.create).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])("waits for settlement and wallet sync before a new consultation (applied: %s)", async applied => {
+    const online = new OnlineAdvisorClient("self");
+    const send = vi.fn(() => true);
+    online.bind({ available: () => true, send });
+    online.setFreeAdvisor(false);
+    const epoch = { roundNumber: 1, turnId: 4 };
+    const wallet = (tokens: number, nextRequestNumber: number) =>
+      online.receive({ type: "ADVISOR_STATE", ...epoch, tokens, nextRequestNumber, purchasedThisVisit: 0 });
+    wallet(2, 1);
+    const f = fixture("online", "COMBAT", false, online);
+    act(() => f.result.current.request());
+    await act(async () => {
+      online.receive({ type: "ADVISOR_RESULT", ...epoch, requestId: 1, status: "AUTHORIZED", tokens: 1 });
+      wallet(1, 2);
+    });
+    const advice: AdvisorResult | null = applied ? { objective: "OPTIMISER_PROFIT", targetIds: ["other"], cost: 0,
+      gain: 30, profit: 30, command: { angle: 73, power: 29, weaponId: "MISSILE" }, shooterDestroyed: false, consequences: [] } : null;
+    act(() => f.worker.onmessage?.({ data: { advice } } as MessageEvent));
+    const status = applied ? "result" : "empty";
+    const balance = applied ? 1 : 2;
+    const click = () => act(() => f.result.current.request());
+    click();
+    expect(f.result.current.view).toMatchObject({ playerId: "self", status, settling: true });
+    act(() => online.receive({ type: "ADVISOR_RESULT", ...epoch, requestId: 1, status: applied ? "CONFIRMED" : "REFUNDED", tokens: balance }));
+    click();
+    expect(f.result.current.view).toMatchObject({ status, settling: true });
+    expect(send).toHaveBeenCalledTimes(2);
+    act(() => wallet(balance, 2));
+    click();
+    expect(send).toHaveBeenLastCalledWith({ type: "ADVISOR_REQUEST", ...epoch, requestId: 2 });
+    expect(f.result.current.view.status).toBe("calculating");
+  });
+
+  it("blocks advice for the local Zeus and permits it while another seat holds the title", () => {
+    const online = new OnlineAdvisorClient("self");
+    online.bind({ available: () => true, send: vi.fn() });
+    online.setFreeAdvisor(true);
+    const f = fixture("online", "COMBAT", true, online);
+    const zeus = vi.spyOn(f.engine, "getActiveZeusId").mockReturnValue("self");
+    act(() => f.result.current.request());
+    expect(f.result.current.view.playerId).toBeUndefined();
+    expect(f.create).not.toHaveBeenCalled();
+    zeus.mockReturnValue("other");
+    act(() => f.result.current.request());
+    expect(f.create).toHaveBeenCalledOnce();
+  });
+
   it("waits for the private debit, cancels the last token, and applies a second request once without firing", async () => {
     const online = new OnlineAdvisorClient("self");
     const send = vi.fn(() => true);

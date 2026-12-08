@@ -8,7 +8,7 @@ import { TerrainManager } from "../Terrain";
 import { createZeusState } from "../../zeus/zeusDomain";
 import { TERRAIN_MATERIAL, type TerrainMaterial } from "../../../types/terrain";
 import { COMBAT_GRAVITY } from "../../combatConstants";
-import { initialRoomScene, replayRoomEvent, resolveRoomShot } from "../../online/roomPhysics";
+import { initialRoomScene, replayRoomEvent, replayRoomEventInPlace, resolveRoomShot } from "../../online/roomPhysics";
 import { earningsPlayers } from "../../online/earningsValidation";
 import type { ShotMessage, ZeusStrikeAppliedMessage } from "../../online/protocol";
 
@@ -57,7 +57,12 @@ describe("deterministic v3 scene reconstruction", () => {
     const update = Reflect.get(engine, "update") as (dt: number) => void;
     for (let step = 0; step < 7200 && !resolved.mock.calls.length; step++) update.call(engine, 1 / 120);
     expect(resolved).toHaveBeenCalledTimes(1);
-    const scene = resolveRoomShot(initialRoomScene(map, players), shot, map.wind);
+    const initial = initialRoomScene(map, players);
+    const clone = vi.spyOn(TerrainManager.prototype, "clone");
+    const scene = resolveRoomShot(initial, shot, map.wind);
+    expect(clone).toHaveBeenCalledTimes(1);
+    expect(initial.terrain.getHeightmap()).toEqual(map.heights);
+    expect(initial.players).toEqual(players);
     expect(scene.directHitVictimIds).toEqual(resolved.mock.calls[0][0].directHitVictimIds);
     expect(earningsPlayers(scene.players)).toEqual(earningsPlayers(engine.getTankManager().getPlayers()));
     expect(scene.terrain.getHeightmap()).toEqual(engine.getCombatMap(1).heights);
@@ -72,7 +77,14 @@ describe("deterministic v3 scene reconstruction", () => {
       award: { playerId: "0", amount: 0 }, balances: [], roundEarningsByPlayer: {}, nextPlayerIndex: null,
       deadSlots: scene.players.map(p => p.id === "2" || p.tank.isDead),
       roundOutcome: { isRoundEnd: survivors.length <= 1, isDraw: survivors.length === 0, roundWinnerId: survivors.length === 1 ? survivors[0].id : null } };
-    const rebuilt = replayRoomEvent(replayRoomEvent(initialRoomScene(map, players), shot, map.wind), zeus, map.wind);
+    const rebuilt = initialRoomScene(map, players);
+    clone.mockClear();
+    replayRoomEventInPlace(rebuilt, shot, map.wind);
+    replayRoomEventInPlace(rebuilt, zeus, map.wind);
+    expect(clone).not.toHaveBeenCalled();
+    const afterZeus = replayRoomEvent(scene, zeus, map.wind);
+    expect(afterZeus.players).toEqual(rebuilt.players);
+    expect(earningsPlayers(scene.players)).toEqual(earningsPlayers(engine.getTankManager().getPlayers()));
     engine.applyRemoteZeusStrikeResult(zeus);
     expect(earningsPlayers(rebuilt.players)).toEqual(earningsPlayers(engine.getTankManager().getPlayers()));
     expect(rebuilt.terrain.getHeightmap()).toEqual(engine.getCombatMap(1).heights);

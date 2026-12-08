@@ -6,7 +6,7 @@ import { createAdvisorAccount, processAdvisorMessage, refundPendingAdvice, type 
 import { isAllowedSiteOrigin, PAGES_ORIGIN } from './siteOrigin';
 import { fragmentCombat, type ActiveCombatShot, type CombatEvent } from "../../src/game/online/combatCatchUp";
 import { confirmShotPhysics, validateEarnings } from "../../src/game/online/earningsValidation";
-import { initialRoomScene, replayRoomEvent, resolveRoomShot, type ResolvedRoomShot, type RoomPhysicsScene } from "../../src/game/online/roomPhysics";
+import { cloneRoomScene, initialRoomScene, replayRoomEventInPlace, resolveRoomShot, type ResolvedRoomShot, type RoomPhysicsScene } from "../../src/game/online/roomPhysics";
 import { prepareRound, isRoundMap, ROUND_WIDTH, ROUND_HEIGHT, type RoundMap } from '../../src/game/round/prepareRound';
 import { createSeededRNG, seedFromRoomRound, seedFromRoomShot } from '../../src/utils/random';
 /**
@@ -101,6 +101,8 @@ import {
 import { calculateZeusStrikeReward } from '../../src/game/zeus/zeusRewards';
 
 const REPORT_WINDOW_MS = 20_000;
+const AI_TURN_PAUSE_MS = 1_200;
+const MAX_AI_RETRY_DELAY_MS = 60_000;
 const ROOM_IDLE_TTL_MS = 24 * 60 * 60 * 1000;
 const LEGACY_ROOM_EXPIRY_KEY = 'legacyIdleExpiresAt';
 const TEXT_ENCODER = new TextEncoder();
@@ -344,6 +346,9 @@ export class GameRoom extends DurableObject {
    * Settlement timeouts capture the epoch at arm time and no-op if it changed.
    */
   private shotEpoch = 0;
+  private scheduledAITurn?: string;
+  private aiRetryDelayMs = 0;
+  private aiRetryAt?: number;
   private physicsCache?: { round: number; through: number; scene: RoomPhysicsScene };
   private pendingPhysics?: { round: number; shotId: number; result: ResolvedRoomShot };
 
@@ -496,8 +501,9 @@ export class GameRoom extends DurableObject {
               this.armShotSettledTimeout(this.state.activeShot.shotId);
             }
             await this.maybeCompleteActiveShot();
+          } else {
+            this.maybeRunAIServerTurn();
           }
-          else this.maybeRunAIServerTurn();
         }
         const idle = !this.state.activeShot && !this.state.activeZeusStrike;
         const lastActivityAt = this.state.lastActivityAt;
@@ -517,8 +523,10 @@ export class GameRoom extends DurableObject {
   private async saveState(alarmAt?: number): Promise<void> {
     if (!this.state) return;
     this.state.lastActivityAt = Date.now();
+    const idleDeadline = this.idleExpiryAt(this.state.lastActivityAt);
     const nextAlarmAt = this.state.activeZeusStrike?.resolveAt ??
-      this.idleExpiryAt(this.state.lastActivityAt) ?? alarmAt;
+      (idleDeadline !== undefined && this.sockets.size > 0 && this.aiRetryAt !== undefined
+        ? Math.min(idleDeadline, this.aiRetryAt) : idleDeadline) ?? alarmAt;
     const { combatJournal, earningsResults, shotHistory,
       processedFireActionsBySlot, processedShopActions, ...mainSource } = this.state;
     const main = structuredClone(mainSource);
@@ -653,6 +661,8 @@ export class GameRoom extends DurableObject {
     this.shotInFlight = false;
     this.pendingPhysics = undefined;
     this.physicsCache = undefined;
+    this.aiRetryDelayMs = 0;
+    this.aiRetryAt = undefined;
     if (this.state) this.state.activeShot = null;
     this.shotEpoch++;
   }
@@ -1926,11 +1936,12 @@ export class GameRoom extends DurableObject {
         return;
       }
       const state = this.state;
-      if (state?.started && !state.roundEnded && !state.shopSession &&
-          state.slotConfigs[state.currentPlayerIndex]?.type === "ai" &&
-          (state.lastActivityAt ?? now) + ROOM_IDLE_TTL_MS > now) {
-        this.maybeRunAIServerTurn();
-        return;
+      if (this.sockets.size > 0 && state?.slotConfigs[state.currentPlayerIndex]?.type === "ai") {
+        if (this.aiRetryAt !== undefined && this.aiRetryAt > now) {
+          await this.ctx.storage.setAlarm(this.aiRetryAt);
+          return;
+        }
+        if (this.maybeRunAIServerTurn()) return;
       }
       const lastActivityAt = this.state?.lastActivityAt;
       const expiresAt = this.idleExpiryAt(lastActivityAt ?? now);
@@ -2060,11 +2071,15 @@ export class GameRoom extends DurableObject {
     let cached = this.physicsCache;
     if (!cached || cached.round !== state.roundNumber || cached.through > through) {
       cached = { round: state.roundNumber, through: 0, scene: initialRoomScene(state.map, state.initialRoundPlayers) };
+    } else if (cached.through < through) {
+      // Publish the extended cache only after every event succeeds.
+      cached = { ...cached, scene: cloneRoomScene(cached.scene) };
     }
     for (let index = cached.through; index < through; index++) {
       const event = state.combatJournal[index];
       if (!event || event.eventSequence !== index + 1) throw new Error("Incomplete room combat journal");
-      cached = { round: state.roundNumber, through: event.eventSequence, scene: replayRoomEvent(cached.scene, event, state.map.wind) };
+      replayRoomEventInPlace(cached.scene, event, state.map.wind);
+      cached.through = event.eventSequence;
     }
     this.physicsCache = cached;
     // The committed roster includes shop/shot debits and tactical reactions consumed by prior AI decisions.
@@ -2105,7 +2120,16 @@ export class GameRoom extends DurableObject {
     }
     const validated = validateEarnings(message, this.state.players, active.ownerId, active.command.weaponId, active.isFirstShotOfRound);
     if (!validated.ok) { reject(validated.reason); return; }
-    const physical = this.resolveActiveShotPhysics(active);
+    let physical: ResolvedRoomShot;
+    try {
+      physical = this.resolveActiveShotPhysics(active);
+    } catch (error) {
+      console.error("[GameRoom] Failed to resolve shot physics", {
+        roomId: this.state.roomId, roundNumber: this.state.roundNumber, shotId, error,
+      });
+      reject("PHYSICS_MISMATCH");
+      return;
+    }
     const players = confirmShotPhysics(message, physical);
     if (!players) { reject("PHYSICS_MISMATCH"); return; }
     const totals = { ...this.state.roundEarningsByPlayer };
@@ -2377,46 +2401,51 @@ export class GameRoom extends DurableObject {
     for (const player of this.state.players) player.tank.lastDirectAttackerId = undefined;
   }
 
-  private maybeRunAIServerTurn() {
-    if (!this.buildGameStartMessage()) return;
-    const expiredWithoutPlayers = () => this.sockets.size === 0 && this.state?.lastActivityAt !== undefined &&
-      this.state.lastActivityAt + ROOM_IDLE_TTL_MS <= Date.now();
-    if (!this.state || this.state.roundEnded || expiredWithoutPlayers()) return;
-    if (this.shotInFlight || this.state.activeZeusStrike) return;
+  private maybeRunAIServerTurn(): boolean {
+    if (!this.buildGameStartMessage() || !this.state ||
+        this.state.roundEnded || this.state.shopSession || this.state.activeShot ||
+        this.shotInFlight || this.state.activeZeusStrike) return false;
+    if (this.aiRetryAt !== undefined && Date.now() < this.aiRetryAt) return false;
     const idx = this.state.currentPlayerIndex;
     const cfg = this.state.slotConfigs[idx];
 
-
     // Skip dead AI slots (authoritative roster may lag mid-combat; still safe).
     if (this.state.players[idx]?.tank?.isDead) {
-      // Should not happen if nextLivingPlayerIndex worked; force another advance only if stuck.
-      return;
+      // A dead seat cannot start a turn.
+      return false;
     }
 
     if (this.state.players[idx]?.id === this.state.zeusState.activeZeusId) {
+      // A Zeus settlement needs no client report and can resume from a durable checkpoint.
+      const expiresAt = this.idleExpiryAt(this.state.lastActivityAt ?? Date.now());
+      if (!this.sockets.size && expiresAt !== undefined && expiresAt <= Date.now()) return false;
       const zeusTurnPromise = this.beginZeusStrike().catch((error: unknown) => {
         console.error('[GameRoom] Error starting Zeus strike:', String(error));
       });
       this.ctx.waitUntil(zeusTurnPromise);
-      return;
+      return true;
     }
 
-    if (cfg?.type !== 'ai') return;
+    if (this.sockets.size === 0 || cfg?.type !== 'ai') return false;
 
     const round = this.state.roundNumber;
     const shotId = this.state.nextShotId;
     const epoch = this.shotEpoch;
+    const turnKey = `${round}:${idx}:${shotId}:${epoch}`;
+    if (this.scheduledAITurn === turnKey) return true;
+    this.scheduledAITurn = turnKey;
+    this.aiRetryAt = undefined;
     const isCurrent = () => {
       const state = this.state;
       return !!state && state.started && state.combatSchemaVersion === ONLINE_PROTOCOL_VERSION &&
         state.roundNumber === round && state.nextShotId === shotId && epoch === this.shotEpoch &&
-        !expiredWithoutPlayers() &&
+        this.sockets.size > 0 &&
         !state.roundEnded && !state.shopSession && !this.shotInFlight && !state.activeShot &&
         !state.activeZeusStrike && state.currentPlayerIndex === idx && state.slotConfigs[idx]?.type === "ai" &&
         !state.players[idx].tank.isDead && state.players[idx].id !== state.zeusState.activeZeusId;
     };
     // Keep the existing pause so people can see whose turn is starting.
-    const pause = new Promise<void>((resolve) => setTimeout(resolve, 1200));
+    const pause = new Promise<void>((resolve) => setTimeout(resolve, AI_TURN_PAUSE_MS));
     this.ctx.waitUntil(pause.then(() => this.runShotOperation(async () => {
       const state = this.state;
       if (!state?.map || !isCurrent()) return;
@@ -2429,13 +2458,22 @@ export class GameRoom extends DurableObject {
         turn: 1 + state.shotNumberInRound + zeusTurns, gravity: COMBAT_GRAVITY, windForce: state.map.wind,
         localShotContext: { playerCountAtMatchStart: state.numPlayers, isFirstShotOfRound: state.shotNumberInRound === 0 },
       }, terrain, rngState, state.aiMemories?.[playerId], isCurrent);
-      if (decision && isCurrent()) await this.executeFire(idx, decision.command, `ai-${round}-${shotId}`, undefined, decision);
+      if (!decision || !isCurrent()) return;
+      await this.executeFire(idx, decision.command, `ai-${round}-${shotId}`, undefined, decision);
+      this.aiRetryDelayMs = 0;
+      this.aiRetryAt = undefined;
     })).catch(async (error: unknown) => {
       console.error("[GameRoom] Failed to commit the AI turn", { round, shotId, error });
-      if (this.state?.roundNumber === round && this.state.nextShotId === shotId && !this.state.activeShot) {
-        await this.ctx.storage.setAlarm(Date.now() + 1200);
+      if (this.sockets.size > 0 && this.state?.roundNumber === round && this.state.currentPlayerIndex === idx &&
+          this.state.nextShotId === shotId && !this.state.activeShot && !this.state.roundEnded && !this.state.shopSession) {
+        this.aiRetryDelayMs = Math.min(MAX_AI_RETRY_DELAY_MS, Math.max(AI_TURN_PAUSE_MS, this.aiRetryDelayMs * 2));
+        this.aiRetryAt = Date.now() + this.aiRetryDelayMs;
+        await this.ctx.storage.setAlarm(this.aiRetryAt);
       }
+    }).finally(() => {
+      if (this.scheduledAITurn === turnKey) this.scheduledAITurn = undefined;
     }));
+    return true;
   }
 
   private getHumanSlots(): number[] {
@@ -2711,16 +2749,22 @@ export class GameRoom extends DurableObject {
       }, 'BUY_SELL');
       return;
     }
-    this.state.economicRevision++;
     if (account) {
+      if (result.player.advisorTokens === undefined) {
+        console.error("[GameRoom] Advisor purchase returned no stock", { slot, actionId: message.actionId });
+        await this.rejectShopAction(slot, { type: 'SHOP_REJECTED', shopEpoch: session.shopEpoch,
+          actionId: message.actionId, ...target, delta: message.delta, reason: 'MALFORMED' }, 'BUY_SELL');
+        return;
+      }
       // Roster, snapshots and action records are shared. Keep the token ledger separate.
-      account.tokens = result.player.advisorTokens!;
+      account.tokens = result.player.advisorTokens;
       account.purchasedThisVisit = result.counters[player.id]?.[ADVISOR_TOKEN] ?? 0;
       this.state.players[slot] = { ...player, money: result.player.money };
     } else {
       this.state.players[slot] = result.player;
       session.purchasesByPlayerId = result.counters;
     }
+    this.state.economicRevision++;
     const acknowledgedAction = { slot, actionId: message.actionId };
     const stateMessage = this.buildShopStateMessage(acknowledgedAction);
     this.state.processedShopActions[actionKey] = {

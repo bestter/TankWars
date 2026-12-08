@@ -40,12 +40,10 @@ export function processAdvisorMessage(
         changed = true;
       }
       status = last.status;
-    } else if (message.type === 'ADVISOR_REQUEST' && isCurrentTurn && last?.status !== 'AUTHORIZED' &&
+    } else if (message.type === 'ADVISOR_REQUEST' && isCurrentTurn && account.tokens > 0 && last?.status !== 'AUTHORIZED' &&
         requestId === account.nextRequestNumber && Number.isSafeInteger(requestId + 1)) {
-      if (account.tokens > 0) {
-        account.tokens--;
-        status = 'AUTHORIZED';
-      }
+      account.tokens--;
+      status = 'AUTHORIZED';
       account.last = { ...identity, status };
       account.nextRequestNumber++;
       changed = true;

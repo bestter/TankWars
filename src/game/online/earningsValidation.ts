@@ -29,7 +29,7 @@ export function earningsPlayers(players: readonly Player[]): Player[] {
 export function confirmShotPhysics(
   report: ShotEarningsMessage, resolved: ResolvedRoomShot,
 ): Player[] | null {
-  const equalMilli = (left: number, right: number) => Math.round(left * 1_000) === Math.round(right * 1_000);
+  const equalMilli = (left: number, right: number) => Math.abs(left - right) <= 0.001;
   const players = earningsPlayers(resolved.players);
   const received = new Map(report.players.map(player => [player.id, player.tank]));
   const survivors = players.filter(player => !player.tank.isDead);

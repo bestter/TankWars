@@ -25,6 +25,7 @@ export interface AdvisorView {
   lockedTargetId?: string;
   locksByPlayer?: Readonly<Record<string, string>>;
   tokens?: number;
+  settling?: boolean;
   tokensByPlayer?: Readonly<Record<string, number>>;
   freeAdvisor?: boolean;
 }
@@ -178,7 +179,7 @@ export class AdvisorController {
   private tokenMeta(
     playerId: string | undefined,
     players?: readonly { readonly id: string }[],
-  ): Pick<AdvisorView, "tokens" | "tokensByPlayer" | "freeAdvisor"> {
+  ): Pick<AdvisorView, "tokens" | "tokensByPlayer" | "freeAdvisor" | "settling"> {
     const freeAdvisor = this.isFreeMode();
     if (freeAdvisor || !this.host.getTokens) {
       return { freeAdvisor, tokens: undefined, tokensByPlayer: undefined };
@@ -196,7 +197,7 @@ export class AdvisorController {
     } else {
       tokensByPlayer = this.view.tokensByPlayer;
     }
-    return { freeAdvisor, tokens, tokensByPlayer };
+    return { freeAdvisor, tokens, tokensByPlayer, settling: this.host.online?.isSettling() };
   }
 
   private idleView(
@@ -257,6 +258,7 @@ export class AdvisorController {
     if (
       this.view.tokens !== meta.tokens ||
       this.view.freeAdvisor !== meta.freeAdvisor ||
+      this.view.settling !== meta.settling ||
       !shallowNumberRecordEqual(this.view.tokensByPlayer, meta.tokensByPlayer)
     ) {
       this.view = {
@@ -264,6 +266,7 @@ export class AdvisorController {
         freeAdvisor: meta.freeAdvisor,
         tokens: meta.tokens,
         tokensByPlayer: meta.tokensByPlayer,
+        settling: meta.settling,
       };
       this.publish(this.view);
     }
@@ -330,7 +333,7 @@ export class AdvisorController {
   request(): void {
     const snapshot = this.refresh();
     const playerId = this.view.playerId;
-    if (!snapshot || this.pending || !playerId) return;
+    if (!snapshot || this.pending || !playerId || this.host.online?.isSettling()) return;
     const players = snapshot.state.players;
     const freeAdvisor = this.isFreeMode();
     let tokenDebited = false;

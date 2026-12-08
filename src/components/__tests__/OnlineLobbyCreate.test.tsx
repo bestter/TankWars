@@ -57,6 +57,7 @@ describe('OnlineLobbyCreate component', () => {
       />
     );
 
+    expect(screen.getByRole('checkbox', { name: 'menu_free_advisor', description: 'lobby_free_advisor_desc' })).toBeTruthy();
     const group = screen.getByRole('group', { name: 'num_players_label' });
     const btn2 = screen.getByRole('button', { name: '2' });
     const btn3 = screen.getByRole('button', { name: '3' });

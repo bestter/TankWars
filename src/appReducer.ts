@@ -50,7 +50,7 @@ export function createInitialAppState(
     onlineMatchStarted: !!savedSession,
     resumeCanvas: savedSession?.canvas ?? null,
     freeWeapons: false,
-    freeAdvisor: savedSession?.meta.freeAdvisor ?? false,
+    freeAdvisor: savedSession?.meta.freeAdvisor ?? !!savedSession,
   };
 }
 

@@ -2,7 +2,7 @@ import { CombatCatchUpAssembler, type CombatCatchUpMessage, type CombatSnapshot 
 import type { RoundMap } from "../../../src/game/round/prepareRound";
 import { hasValidSpawnRoster, type PreparedRound } from "../../../src/game/round/prepareRound";
 import type { GameStartMessage, ShopFinishMessage, ShopActionAcknowledgement, ShopStateMessage, ShopRejectedMessage } from "../../../src/game/online/protocol";
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, expectTypeOf, vi, beforeEach, afterEach } from 'vitest';
 import { GameRoom } from '../game-room';
 import * as roomPhysics from '../../../src/game/online/roomPhysics';
 import * as roomAI from '../roomAI';
@@ -13,6 +13,7 @@ import type { Player } from '../../../src/types/player';
 import type { ShotMessage } from '../../../src/game/online/protocol';
 import type { AdvisorRequestMessage, AdvisorResultMessage, AdvisorStateMessage } from '../../../src/game/online/protocol';
 import { autoBuyForAI } from '../../../src/game/entities/ai/aiShopHelper';
+import * as shopTransactions from '../../../src/game/shop/shopTransaction';
 import { normalizeInventoryAtShopOpen } from '../../../src/game/shop/shopTransaction';
 import { getRNG, setRNG, type RNG } from '../../../src/utils/random';
 
@@ -348,6 +349,101 @@ describe('Zeus v3 durable settlement', () => {
     return { room, setup, sockets, send, fire, report, restart };
   }
 
+  it('type-checks the Worker with native crypto and without browser globals', () => {
+    expectTypeOf<Extract<keyof typeof globalThis, 'window' | 'document' | 'HTMLCanvasElement'>>().toBeNever();
+    expectTypeOf(crypto.subtle.timingSafeEqual).toBeFunction();
+  });
+
+  it('preserves the TTL of an empty AI room even during the last aiming pause', async () => {
+    const { room, setup, restart } = await boot(2, true);
+    const state = room.getRoster()!;
+    state.currentPlayerIndex = 1;
+    await (Reflect.get(room, 'saveState') as () => Promise<void>).call(room);
+    const expires = state.lastActivityAt! + 24 * 60 * 60_000;
+    const restored = await restart(false);
+    const plan = vi.spyOn(roomAI, 'planRoomAITurn');
+    for (const now of [state.lastActivityAt! + 10_000, expires - 500]) {
+      vi.setSystemTime(now);
+      setup.mockStorage.alarmAt = undefined; // Platform consumed the alarm.
+      await restored.alarm();
+      expect(setup.mockStorage.alarmAt).toBe(expires);
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(restored.getRoster()?.shotHistory).toHaveLength(0);
+    }
+    await restored.alarm();
+    expect(plan).not.toHaveBeenCalled();
+    expect(restored.getRoster()).toBeNull();
+  });
+
+  it('paces AI retries, caps their delay and resets it after a successful shot', async () => {
+    const { room, setup } = await boot(2, true);
+    const state = room.getRoster()!;
+    state.currentPlayerIndex = 1;
+    const original = roomAI.planRoomAITurn;
+    const plan = vi.spyOn(roomAI, 'planRoomAITurn').mockRejectedValue(new Error('temporary failure'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    for (const [index, delay] of [1200, 2400, 4800, 9600, 19200, 38400, 60000, 60000].entries()) {
+      await room.alarm();
+      await room.alarm(); // Duplicate triggers share one scheduled decision, including on error.
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(plan).toHaveBeenCalledTimes(index + 1);
+      const retryAt = Date.now() + delay;
+      expect(setup.mockStorage.alarmAt).toBe(retryAt);
+      await room.alarm();
+      expect(setup.mockStorage.alarmAt).toBe(retryAt);
+      vi.setSystemTime(retryAt);
+    }
+    plan.mockImplementation(original);
+    await room.alarm();
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(room.getRoster()?.activeShot?.ownerId).toBe(state.players[1].id);
+    expect(Reflect.get(room, 'aiRetryDelayMs')).toBe(0);
+  });
+
+  it('does not schedule a failed calculation again after its last client leaves', async () => {
+    const { room, setup, sockets } = await boot(2, true);
+    const state = room.getRoster()!;
+    state.currentPlayerIndex = 1;
+    let fail!: (reason: Error) => void;
+    const calculation = new Promise<never>((_, reject) => { fail = reject; });
+    const plan = vi.spyOn(roomAI, 'planRoomAITurn').mockReturnValue(calculation);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await room.alarm();
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(plan).toHaveBeenCalledOnce();
+    const disconnect = Reflect.get(room, 'handleSocketDisconnect') as (slot: number, ws: WebSocket) => Promise<void>;
+    const left = disconnect.call(room, 0, sockets[0] as unknown as WebSocket);
+    fail(new Error('interrupted'));
+    await left;
+    expect(setup.mockStorage.alarmAt).toBe(state.lastActivityAt! + 24 * 60 * 60_000);
+    expect(state.activeShot).toBeNull();
+  });
+
+  it('rearms the TTL when an occupied AI seat cannot start a turn', async () => {
+    const { room, setup } = await boot(2, true);
+    const state = room.getRoster()!;
+    state.currentPlayerIndex = 1;
+    state.players[1].tank.isDead = true;
+    setup.mockStorage.alarmAt = undefined;
+    await room.alarm();
+    expect(setup.mockStorage.alarmAt).toBe(state.lastActivityAt! + 24 * 60 * 60_000);
+    expect(state.activeShot).toBeNull();
+  });
+
+  it('cancels a scheduled AI turn when the last human leaves during the aiming pause', async () => {
+    const { room, setup, sockets } = await boot(2, true);
+    const state = room.getRoster()!;
+    state.currentPlayerIndex = 1;
+    const plan = vi.spyOn(roomAI, 'planRoomAITurn');
+    await room.alarm();
+    const disconnect = Reflect.get(room, 'handleSocketDisconnect') as (slot: number, ws: WebSocket) => Promise<void>;
+    await disconnect.call(room, 0, sockets[0] as unknown as WebSocket);
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(plan).not.toHaveBeenCalled();
+    expect(state.shotHistory).toHaveLength(0);
+    expect(setup.mockStorage.alarmAt).toBe(state.lastActivityAt! + 24 * 60 * 60_000);
+  });
+
   it.each([true, false])('does not resurrect an expired room by scheduling an AI shot at wakeup (human reconnected: %s)', async reconnect => {
     const { setup, sockets, restart } = await boot(2, true);
     const stored = structuredClone(setup.mockStorage.storageData.get('state')) as { currentPlayerIndex: number; lastActivityAt: number };
@@ -369,6 +465,36 @@ describe('Zeus v3 durable settlement', () => {
       await restored.alarm();
       expect(restored.getRoster()).toBeNull();
     }
+  });
+
+  it('extends a published terrain cache once per batch and discards any incomplete replay', async () => {
+    const { room, fire } = await boot();
+    const shot = await fire();
+    const state = room.getRoster()!;
+    const rebuild = () => (Reflect.get(room, 'getCombatPhysicsForDecision') as () => roomPhysics.RoomPhysicsScene).call(room);
+    const before = rebuild();
+    const heights = [...before.terrain.getHeightmap()];
+    const event = state.combatJournal[0];
+    if (event.type !== 'SHOT') throw new Error('missing first shot');
+    state.activeShot = null;
+    state.combatJournal.push({ ...event, shotId: shot.shotId + 1, eventSequence: 2 });
+    state.nextEventSequence = 3;
+    const clone = vi.spyOn(before.terrain, 'clone');
+    const realReplay = roomPhysics.replayRoomEventInPlace;
+    const replay = vi.spyOn(roomPhysics, 'replayRoomEventInPlace').mockImplementation((scene, entry, wind) => {
+      if (entry.eventSequence === 2) throw new Error('incomplete replay');
+      realReplay(scene, entry, wind);
+    });
+    expect(rebuild).toThrow('incomplete replay');
+    expect(before.terrain.getHeightmap()).toEqual(heights);
+    expect(clone).toHaveBeenCalledOnce();
+    replay.mockImplementation(realReplay);
+    clone.mockClear();
+    const recovered = rebuild();
+    expect(clone).toHaveBeenCalledOnce();
+    expect(recovered.terrain).not.toBe(before.terrain);
+    expect(rebuild().terrain).toBe(recovered.terrain);
+    expect(replay.mock.calls.map(([, entry]) => entry.eventSequence)).toEqual([1, 2, 1, 2]);
   });
 
   it('requires every durable event up to the decision boundary when rebuilding', async () => {
@@ -410,7 +536,8 @@ describe('Zeus v3 durable settlement', () => {
     expect(sockets[0].getAllMessages<{type: string}>().filter(message => message.type === "SHOT")).toHaveLength(0);
 
     const recovered = await restart();
-    schedule(recovered); // concurrent with the cold-start callback
+    schedule(recovered);
+    schedule(recovered); // duplicate triggers after reconnect
     await finishScheduled();
     const committed = recovered.getRoster()!;
     expect(plan).toHaveBeenCalledTimes(2);
@@ -429,6 +556,24 @@ describe('Zeus v3 durable settlement', () => {
     expect(plan).toHaveBeenCalledTimes(2);
     expect(afterCommit.getRoster()).toMatchObject({ activeShot: committed.activeShot, shotHistory: committed.shotHistory,
       players: committed.players, aiRngState: committed.aiRngState, aiMemories: committed.aiMemories });
+  });
+
+  it('logs a replay failure, rejects the report and permits its retry', async () => {
+    const { room, sockets, send, fire, report } = await boot();
+    const shot = await fire();
+    const state = room.getRoster()!;
+    const message = report(shot.shotId);
+    const error = new Error('replay unavailable');
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(roomPhysics, 'resolveRoomShot').mockImplementationOnce(() => { throw error; });
+    const money = state.players.map(p => p.money);
+    await send(0, message);
+    expect(log).toHaveBeenCalledWith(expect.any(String), { roomId: state.roomId, roundNumber: state.roundNumber, shotId: shot.shotId, error });
+    expect(sockets[0].getLastMessage()).toMatchObject({ type: 'EARNINGS_REJECTED', reason: 'PHYSICS_MISMATCH' });
+    expect(state.activeShot?.earningsApplied).toBe(false);
+    expect(state.players.map(p => p.money)).toEqual(money);
+    await send(0, message);
+    expect(state.activeShot?.earningsApplied).toBe(true);
   });
 
   it.each([true, false])('refuses physically divergent deaths before paying, then handles a relay (concordant report: %s)', async concordant => {
@@ -1521,6 +1666,25 @@ describe('Authoritative safe round preparation', () => {
     expect(retry).toEqual(first); // initial combat baseline survives live damage
   });
 
+  it('rejects repeated empty-wallet requests without writing or consuming the nonce', async () => {
+    const { room, setup, send, sockets } = await startedRoom(false, false);
+    const request = { type: 'ADVISOR_REQUEST', roundNumber: 1, turnId: 0, requestId: 1 };
+    for (const requestId of [1, 2]) {
+      await send(0, { ...request, requestId });
+      await send(0, { ...request, type: 'ADVISOR_SETTLE', requestId, applied: true });
+    }
+    const account = room.getRoster()!.advisorAccounts[0];
+    const before = structuredClone(account);
+    expect(before.tokens).toBe(0);
+    const { storage } = setup.ctx as { storage: { transaction: ReturnType<typeof vi.fn> } };
+    storage.transaction.mockClear();
+    await send(0, { ...request, requestId: 3 });
+    await send(0, { ...request, requestId: 3 });
+    expect(sockets[0].getAllMessages()).toContainEqual(expect.objectContaining({ type: 'ADVISOR_RESULT', requestId: 3, status: 'REJECTED', tokens: 0 }));
+    expect(storage.transaction).not.toHaveBeenCalled();
+    expect(account).toEqual(before);
+  });
+
   it('debits only the active human, handles duplicates, uses the last token and refunds a manual shot once', async () => {
     const { room, sockets, send } = await startedRoom(false, false);
     const advisorState = (slot: number) => sockets[slot].getAllMessages<AdvisorStateMessage>()
@@ -1576,6 +1740,26 @@ describe('Authoritative safe round preparation', () => {
     await handle.call(active, 0, JSON.stringify({ ...request, type: 'ADVISOR_SETTLE', applied: true }));
     expect(replacement.getAllMessages()).toContainEqual(expect.objectContaining({ type: 'ADVISOR_RESULT', status: 'REFUNDED', tokens: 2 }));
     expect(catchUpSnapshot(replacement)?.freeAdvisor).toBe(false);
+  });
+
+  it('rejects a token purchase with a missing stock before charging money', async () => {
+    const { room, sockets, send } = await startedRoom(true, false);
+    const state = room.getRoster()!;
+    state.roundEnded = true;
+    await send(0, { type: 'SHOP_ENTER', roundNumber: 1 });
+    const player = state.players[0];
+    const balance = player.money;
+    const account = structuredClone(state.advisorAccounts[0]);
+    const revision = state.economicRevision;
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(shopTransactions, 'applyShopTransaction').mockReturnValueOnce({
+      ok: true, player: { ...player, money: balance - 50 }, counters: {},
+    });
+    await send(0, { type: 'SHOP_BUY_SELL', shopEpoch: 1, equipmentId: 'ADVISOR_TOKEN', delta: 1, actionId: 'no-stock-result' });
+    expect(sockets[0].getLastMessage()).toMatchObject({ type: 'SHOP_REJECTED', reason: 'MALFORMED' });
+    expect(state.players[0].money).toBe(balance);
+    expect(state.economicRevision).toBe(revision);
+    expect(state.advisorAccounts[0]).toEqual(account);
   });
 
   it('keeps token purchases, acknowledgement and visit count private while publishing accurate cash', async () => {

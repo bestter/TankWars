@@ -18,6 +18,16 @@ async function show(view: AdvisorView, language = "fr") {
   return handlers;
 }
 describe("advisor accessible production UI", () => {
+  it("keeps the result panel and objective available while the next consultation is waiting for settlement", async () => {
+    const { request } = await show({ playerId: "self", status: "empty", objective: "SURVIE", tokens: 1, settling: true });
+    const button = screen.getByRole<HTMLButtonElement>("button", { name: fr.advisor_title });
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    expect(request).not.toHaveBeenCalled();
+    expect(screen.getByRole<HTMLSelectElement>("combobox").disabled).toBe(false);
+    expect(screen.getByRole("status").textContent).toContain(fr.advisor_empty);
+  });
+
   it.each(["fr", "en"])("renders translated predictions, reserve, and omits any Apply button in %s", async (language) => {
     const resources = language === "fr" ? fr : en;
     await show({

@@ -23,10 +23,18 @@ export function initialRoomScene(map: RoundMap, initialPlayers: readonly Player[
   return { terrain, players: structuredClone([...initialPlayers]) };
 }
 
+export function cloneRoomScene(scene: RoomPhysicsScene): RoomPhysicsScene {
+  return { terrain: scene.terrain.clone(), players: structuredClone(scene.players) };
+}
+
+type PhysicsShot = Pick<ShotMessage, "ownerId" | "shotId" | "physicsSeed" | "command">;
+
 /** Resolve an actual, already debited SHOT on copies. Never consume decision randomness or award money here. */
-export function resolveRoomShot(scene: RoomPhysicsScene, shot: Pick<ShotMessage, "ownerId" | "shotId" | "physicsSeed" | "command">, wind: number): ResolvedRoomShot {
-  const terrain = scene.terrain.clone();
-  const players = structuredClone(scene.players);
+export function resolveRoomShot(scene: RoomPhysicsScene, shot: PhysicsShot, wind: number): ResolvedRoomShot {
+  return resolveRoomShotInPlace(cloneRoomScene(scene), shot, wind);
+}
+
+function resolveRoomShotInPlace({ terrain, players }: RoomPhysicsScene, shot: PhysicsShot, wind: number): ResolvedRoomShot {
   const tanks = new TankManager();
   tanks.setPlayers(players);
   const shooter = tanks.getPlayerById(shot.ownerId);
@@ -57,13 +65,23 @@ export function resolveRoomShot(scene: RoomPhysicsScene, shot: Pick<ShotMessage,
   throw new Error("Room shot failed to settle");
 }
 
-/** Replay only events committed before the requested decision/active shot. */
+/** Return an independent result for callers that retain the previous scene. */
 export function replayRoomEvent(scene: RoomPhysicsScene, event: CombatEvent, wind: number): RoomPhysicsScene {
   if (event.type === "SHOT") return resolveRoomShot(scene, event, wind);
   if (event.type !== "ZEUS_STRIKE_APPLIED") return scene;
-  const players = structuredClone(scene.players);
+  const next = { terrain: scene.terrain, players: structuredClone(scene.players) };
+  replayRoomEventInPlace(next, event, wind);
+  return next;
+}
+
+/** Replay a committed event on a scene owned exclusively by the reconstruction. */
+export function replayRoomEventInPlace(scene: RoomPhysicsScene, event: CombatEvent, wind: number): void {
+  if (event.type === "SHOT") {
+    resolveRoomShotInPlace(scene, event, wind);
+    return;
+  }
+  if (event.type !== "ZEUS_STRIKE_APPLIED") return;
   const tanks = new TankManager();
-  tanks.setPlayers(players);
+  tanks.setPlayers(scene.players);
   tanks.applyZeusStrike(event.zeusId, event.targetId);
-  return { terrain: scene.terrain, players };
 }
