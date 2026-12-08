@@ -51,6 +51,6 @@
   },
   "allowScripts": {
     "esbuild@0.28.2": true,
-    "workerd@1.20261201.1": true
+    "workerd@1.20261203.1": true
   }
 }
