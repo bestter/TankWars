@@ -1,19 +1,19 @@
 {
-  "version": 2,
   "skills": {
     "create-github-issues-for-unmet-specification-requirements": {
-      "source": "github/awesome-copilot",
-      "sourceType": "github",
-      "skillPath": "skills/create-github-issues-for-unmet-specification-requirements/SKILL.md",
+      "commit": "a06ba06d11f41b996f8c246e2a452e1bf3a17950",
       "computedHash": "e7ecd5acabfe3818f9e9c5026d8073142418dcb6e1edcffe6772d54e243664b8",
-      "commit": "a06ba06d11f41b996f8c246e2a452e1bf3a17950"
+      "skillPath": "skills/create-github-issues-for-unmet-specification-requirements/SKILL.md",
+      "source": "github/awesome-copilot",
+      "sourceType": "github"
     },
     "modern-web-guidance": {
-      "source": "GoogleChrome/modern-web-guidance",
-      "sourceType": "github",
+      "commit": "583b65a74d801452949eee62242c1e432b804b1e",
+      "computedHash": "43dcfbde51ea1f9a77ba9bc5ff3ab80bd7326fcc3a2551e0a06b8e99643f0fbd",
       "skillPath": "skills/modern-web-guidance/SKILL.md",
-      "computedHash": "3bbe99737af239ef4acf33763f7cdf2c9695a0f9a46d07597908a264708d7002",
-      "commit": "9eb7c2884b645e85d6da1731fcaa96f5146f01a6"
+      "source": "GoogleChrome/modern-web-guidance",
+      "sourceType": "github"
     }
-  }
+  },
+  "version": 2
 }
