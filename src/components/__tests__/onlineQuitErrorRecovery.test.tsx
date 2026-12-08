@@ -4,7 +4,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, cleanup, act } from "@testing-library/react";
 import App from "../../App";
 import { makePlayer, makeRoundMap, makeTank } from "../../game/__tests__/helpers";
+import { TankManager } from "../../game/entities/TankManager";
 import { createEmptyShopSession } from "../gameCanvasReducer";
+import { persistParticipation, readParticipation, type OnlineParticipation } from "../../utils/onlineParticipation";
 import { readOnlineSession, type PersistedOnlineSession } from "../../utils/onlineSession";
 
 vi.mock("react-i18next", () => ({
@@ -42,7 +44,7 @@ describe("Online quit confirmation during round transitions", () => {
   let originalClose: ((returnValue?: string) => void) | undefined;
   let originalWebSocket: typeof WebSocket;
   let latestCombatWs: {
-    send: ReturnType<typeof vi.fn>;
+    send: ReturnType<typeof vi.fn<(data: string) => void>>;
     close: ReturnType<typeof vi.fn>;
     getMessageHandler: () => ((event: { data: string }) => void) | null;
     emitMessage: (payload: unknown) => void;
@@ -134,8 +136,13 @@ describe("Online quit confirmation during round transitions", () => {
 
   function shopIntents(ws: NonNullable<typeof latestCombatWs>): unknown[] {
     return ws.send.mock.calls
-      .map(([data]) => JSON.parse(data as string) as { type: string })
-      .filter(({ type }) => ["SHOP_ENTER", "SHOP_BUY_SELL", "SHOP_READY"].includes(type));
+      .map(([data]): unknown => JSON.parse(data))
+      .filter((message) => {
+        if (typeof message !== "object" || message === null || !("type" in message) || typeof message.type !== "string") {
+          throw new Error("Expected a WebSocket message with a string type");
+        }
+        return ["SHOP_ENTER", "SHOP_BUY_SELL", "SHOP_READY"].includes(message.type);
+      });
   }
 
   function installTopLayerDialogDouble(): void {
@@ -221,7 +228,7 @@ describe("Online quit confirmation during round transitions", () => {
       onmessage: ((ev: { data: string }) => void) | null = null;
       onclose: ((ev: { code: number; reason: string }) => void) | null = null;
       onerror: ((ev: unknown) => void) | null = null;
-      send = vi.fn();
+      send = vi.fn<(data: string) => void>();
       close = vi.fn(() => {
         this.readyState = 3;
       });
@@ -295,7 +302,10 @@ describe("Online quit confirmation during round transitions", () => {
     expect(shopIntents(ws)).toEqual([]);
 
     fireEvent(confirmation, new Event("cancel", { cancelable: true }));
-    expect(screen.getByRole("dialog", { name: "round_summary_title" })).toBeDefined();
+    const restoredSummary = screen.getByRole("dialog", { name: "round_summary_title" });
+    expect(screen.queryByRole("dialog", { name: "online_quit_confirm" })).toBeNull();
+    expect(topLayerStack.map(({ dialog }) => dialog)).toEqual([restoredSummary]);
+    expect(restoredSummary.contains(document.activeElement)).toBe(true);
     expect(shopIntents(ws)).toEqual([]);
     expect(ws.close).not.toHaveBeenCalled();
     expect(readOnlineSession()?.meta.slot).toBe(slot);
@@ -324,29 +334,49 @@ describe("Online quit confirmation during round transitions", () => {
     expect(screen.queryByRole("dialog", { name: "shop_header" })).toBeNull();
     fireEvent.click(cancel);
 
-    expect(screen.getByRole("dialog", { name: "shop_header" })).toBeDefined();
+    const shop = screen.getByRole("dialog", { name: "shop_header" });
+    expect(screen.queryByRole("dialog", { name: "online_quit_confirm" })).toBeNull();
     expect(screen.queryByRole("dialog", { name: "round_summary_title" })).toBeNull();
+    expect(topLayerStack.map(({ dialog }) => dialog)).toEqual([shop]);
+    expect(shop.contains(document.activeElement)).toBe(true);
     expect(readOnlineSession()?.canvas.shopSession.readySlots).toEqual([1]);
     expect(shopIntents(ws)).toEqual([]);
     expect(ws.close).not.toHaveBeenCalled();
   });
 
-  it("leaves the summary session even if the peer opened the shop and another update arrives after disconnect", () => {
+  it("leaves the summary session and ignores shop updates before and after the socket closes", () => {
     const { app, ws, shopState } = renderRoundSummary(1);
     fireEvent.click(screen.getByRole("button", { name: "btn_return_to_menu" }));
     const confirmation = screen.getByRole("dialog", { name: "online_quit_confirm" });
+    const setPlayers = vi.spyOn(TankManager.prototype, "setPlayers");
     act(() => ws.emitMessage(shopState));
+    expect(setPlayers).toHaveBeenCalled();
     expect(topLayerStack.map(({ dialog }) => dialog)).toEqual([confirmation]);
 
     const lobbyKey = "tankwars-online-participation-v1";
-    window.sessionStorage.setItem(lobbyKey, JSON.stringify({ v: 1, room: "room-stack-1", slot: 1, token: "TOKEN1" }));
+    const participation: OnlineParticipation = {
+      version: 1, room: "room-stack-1", slot: 1, token: "TOKEN1",
+      name: "Guest", engaged: true, mode: "guest", slots: [],
+    };
+    expect(persistParticipation(participation)).toBe(true);
+    expect(readParticipation()).toEqual(participation);
     window.history.replaceState({}, "", "/?room=room-stack-1&slot=1&token=TOKEN1&keep=yes#anchor");
     const deliverQueuedMessage = ws.getMessageHandler();
     if (!deliverQueuedMessage) throw new Error("Missing combat message handler");
     fireEvent.click(screen.getByRole("button", { name: "online_quit_confirm_btn" }));
-    act(() => vi.advanceTimersByTime(100));
+    setPlayers.mockClear();
+
+    const lateShopState = { ...shopState, readySlots: [0, 1] };
+    expect(ws.close).not.toHaveBeenCalled();
+    expect(ws.getMessageHandler()).toBe(deliverQueuedMessage);
+    act(() => ws.emitMessage(lateShopState));
+    expect(setPlayers).not.toHaveBeenCalled();
+
+    act(() => vi.advanceTimersByTime(0));
     expect(ws.close).toHaveBeenCalledOnce();
-    act(() => deliverQueuedMessage({ data: JSON.stringify(shopState) }));
+    expect(ws.getMessageHandler()).toBeNull();
+    act(() => deliverQueuedMessage({ data: JSON.stringify(lateShopState) }));
+    expect(setPlayers).not.toHaveBeenCalled();
 
     expect(shopIntents(ws)).toEqual([]);
     expect(screen.getByText("main_title")).toBeDefined();
