@@ -110,7 +110,7 @@
   "btn_menu_title": "Return to the home screen and player configuration",
   "btn_new_game": "New Game?",
   "btn_ready_next_player": "READY → Next player",
-  "btn_return_to_menu": "New Game (Back to menu)",
+  "btn_return_to_menu": "Back to menu",
   "celebration_banner": "CELEBRATION — Press SPACE (or click) to continue",
   "color_picker_help_1": "Select the color of each tank. Dots with a red cross (✕) and dimmed are already chosen by other players (mutual exclusion).",
   "color_picker_help_2": "A real-time miniature preview of the tank is displayed to the left of each player.",
