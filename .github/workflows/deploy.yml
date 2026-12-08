@@ -4,22 +4,25 @@ name: Deploy TankWars to GitHub Pages
 on:
   push:
     branches: [ main ] # Déploie automatiquement quand tu push sur main
+  pull_request:
+    branches: [ main ]
+    paths: [ '.github/workflows/deploy.yml' ]
 
-permissions:
-  contents: read
-  pages: write
-  id-token: write
+permissions: {}
 
 concurrency:
-  group: "pages"
+  group: ${{ github.event_name == 'push' && 'pages' || format('pages-pr-{0}', github.event.pull_request.number) }}
   cancel-in-progress: true
 
 jobs:
-  deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  build:
+    permissions:
+      contents: read
+      pages: read
     runs-on: ubuntu-latest
+    outputs:
+      artifact_name: ${{ steps.artifact.outputs.name }}
+      artifact_id: ${{ steps.upload.outputs.artifact_id }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v5
@@ -56,11 +59,62 @@ jobs:
       - name: React Doctor
         run: npm run doctor -- --verbose --scope full --blocking error
 
+      # A deploy-only retry inherits these build outputs even when its own run_attempt changes.
+      - name: Name the Pages artifact
+        id: artifact
+        run: echo "name=github-pages-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+
       - name: Upload Artifact
+        id: upload
         uses: actions/upload-pages-artifact@v5
         with:
-          path: './dist' # Remplace par './build' si tu n'utilises pas Vite
+          name: ${{ steps.artifact.outputs.name }}
+          path: './dist'
 
+  verify-artifact:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+      ARTIFACT_NAME: ${{ needs.build.outputs.artifact_name }}
+    steps:
+      - name: Check build outputs
+        run: |
+          : "${ARTIFACT_ID:?Missing Pages artifact ID}" "${ARTIFACT_NAME:?Missing Pages artifact name}"
+          echo "Verifying $ARTIFACT_NAME (ID $ARTIFACT_ID)"
+
+      # Query the current run's artifact service, as deploy-pages does.
+      - name: Read the uploaded Pages artifact by ID
+        id: first_read
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ env.ARTIFACT_ID }}
+
+      - name: Wait for artifact visibility
+        if: steps.first_read.outcome == 'failure'
+        run: sleep 15
+
+      - name: Retry the same Pages artifact by ID
+        if: steps.first_read.outcome == 'failure'
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ env.ARTIFACT_ID }}
+
+  deploy:
+    needs: [build, verify-artifact]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
+        with:
+          artifact_name: ${{ needs.build.outputs.artifact_name }}
