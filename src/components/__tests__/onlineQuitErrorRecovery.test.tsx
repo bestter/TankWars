@@ -5,7 +5,7 @@ import { render, screen, fireEvent, cleanup, act } from "@testing-library/react"
 import App from "../../App";
 import { makePlayer, makeRoundMap, makeTank } from "../../game/__tests__/helpers";
 import { createEmptyShopSession } from "../gameCanvasReducer";
-import type { PersistedOnlineSession } from "../../utils/onlineSession";
+import { readOnlineSession, type PersistedOnlineSession } from "../../utils/onlineSession";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -44,6 +44,7 @@ describe("Online quit confirmation during round transitions", () => {
   let latestCombatWs: {
     send: ReturnType<typeof vi.fn>;
     close: ReturnType<typeof vi.fn>;
+    getMessageHandler: () => ((event: { data: string }) => void) | null;
     emitMessage: (payload: unknown) => void;
   } | null = null;
 
@@ -59,7 +60,7 @@ describe("Online quit confirmation during round transitions", () => {
     setItem: (key, value) => sessionStorageData.set(key, value),
   };
 
-  function seedSession(gamePhase: "COMBAT" | "SHOP" = "SHOP") {
+  function seedSession(gamePhase: "COMBAT" | "SHOP" = "SHOP", slot: 0 | 1 = 0) {
     const p1 = makePlayer({ id: "player-1", name: "Host" });
     const p2 = makePlayer({
       id: "player-2",
@@ -70,8 +71,8 @@ describe("Online quit confirmation during round transitions", () => {
       meta: {
         initialMap: makeRoundMap(),
         roomId: "room-stack-1",
-        localPlayerId: "player-1",
-        slot: 0,
+        localPlayerId: slot === 0 ? p1.id : p2.id,
+        slot,
         token: "TOKEN1",
       },
       players: [p1, p2],
@@ -104,6 +105,37 @@ describe("Online quit confirmation during round transitions", () => {
       JSON.stringify(session),
     );
     return session.players;
+  }
+
+  function renderRoundSummary(slot: 0 | 1 = 0) {
+    const players = seedSession("COMBAT", slot);
+    const app = render(
+      <StrictMode>
+        <App />
+      </StrictMode>,
+    );
+    act(() => vi.advanceTimersByTime(100));
+    const ws = latestCombatWs;
+    if (!ws) throw new Error("Missing combat WebSocket");
+    act(() => {
+      ws.emitMessage({
+        type: "ROUND_END", players, roundNumber: 1, roundWinnerId: null, isDraw: true,
+      });
+      vi.advanceTimersByTime(10000);
+    });
+    const summary = screen.getByRole("dialog", { name: "round_summary_title" });
+    const shopState = {
+      type: "SHOP_STATE", players, shopEpoch: 1, roundNumber: 1,
+      readySlots: [1 - slot], purchasesByPlayerId: {}, aiShopApplied: true,
+    };
+    ws.send.mockClear();
+    return { app, ws, summary, shopState };
+  }
+
+  function shopIntents(ws: NonNullable<typeof latestCombatWs>): unknown[] {
+    return ws.send.mock.calls
+      .map(([data]) => JSON.parse(data as string) as { type: string })
+      .filter(({ type }) => ["SHOP_ENTER", "SHOP_BUY_SELL", "SHOP_READY"].includes(type));
   }
 
   function installTopLayerDialogDouble(): void {
@@ -200,14 +232,17 @@ describe("Online quit confirmation during round transitions", () => {
           latestCombatWs = {
             send: this.send,
             close: this.close,
-            emitMessage: (payload: unknown) => {
-              const ev = { data: JSON.stringify(payload) };
-              this.onmessage?.(ev);
-              for (const fn of this.listeners.get("message") ?? []) {
-                fn(ev);
-              }
-            },
+            getMessageHandler: () => this.onmessage,
+            emitMessage: (payload: unknown) => this.emitMessage(payload),
           };
+        }
+      }
+
+      emitMessage(payload: unknown): void {
+        const ev = { data: JSON.stringify(payload) };
+        this.onmessage?.(ev);
+        for (const fn of this.listeners.get("message") ?? []) {
+          fn(ev);
         }
       }
 
@@ -248,6 +283,81 @@ describe("Online quit confirmation during round transitions", () => {
     });
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it.each([0, 1] as const)("opens quit confirmation from the summary for seat %i and lets Escape restore it", (slot) => {
+    const { ws } = renderRoundSummary(slot);
+    fireEvent.click(screen.getByRole("button", { name: "btn_return_to_menu" }));
+
+    const confirmation = screen.getByRole("dialog", { name: "online_quit_confirm" });
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "online_quit_cancel" }));
+    expect(topLayerStack.map(({ dialog }) => dialog)).toEqual([confirmation]);
+    expect(shopIntents(ws)).toEqual([]);
+
+    fireEvent(confirmation, new Event("cancel", { cancelable: true }));
+    expect(screen.getByRole("dialog", { name: "round_summary_title" })).toBeDefined();
+    expect(shopIntents(ws)).toEqual([]);
+    expect(ws.close).not.toHaveBeenCalled();
+    expect(readOnlineSession()?.meta.slot).toBe(slot);
+  });
+
+  it.each(["button", "Escape"])("sends SHOP_ENTER for the completed round when continuing from the summary by %s", (action) => {
+    const { ws, summary } = renderRoundSummary();
+    if (action === "Escape") {
+      fireEvent(summary, new Event("cancel", { cancelable: true }));
+    } else {
+      fireEvent.click(screen.getByRole("button", { name: "btn_go_to_shop" }));
+    }
+    expect(shopIntents(ws)).toEqual([{ type: "SHOP_ENTER", roundNumber: 1 }]);
+    expect(screen.queryByRole("dialog", { name: "online_quit_confirm" })).toBeNull();
+  });
+
+  it("reveals the peer's updated shop after cancelling a quit from the summary", () => {
+    const { ws, shopState } = renderRoundSummary();
+    fireEvent.click(screen.getByRole("button", { name: "btn_return_to_menu" }));
+    const confirmation = screen.getByRole("dialog", { name: "online_quit_confirm" });
+    const cancel = screen.getByRole("button", { name: "online_quit_cancel" });
+
+    act(() => ws.emitMessage(shopState));
+    expect(topLayerStack.map(({ dialog }) => dialog)).toEqual([confirmation]);
+    expect(document.activeElement).toBe(cancel);
+    expect(screen.queryByRole("dialog", { name: "shop_header" })).toBeNull();
+    fireEvent.click(cancel);
+
+    expect(screen.getByRole("dialog", { name: "shop_header" })).toBeDefined();
+    expect(screen.queryByRole("dialog", { name: "round_summary_title" })).toBeNull();
+    expect(readOnlineSession()?.canvas.shopSession.readySlots).toEqual([1]);
+    expect(shopIntents(ws)).toEqual([]);
+    expect(ws.close).not.toHaveBeenCalled();
+  });
+
+  it("leaves the summary session even if the peer opened the shop and another update arrives after disconnect", () => {
+    const { app, ws, shopState } = renderRoundSummary(1);
+    fireEvent.click(screen.getByRole("button", { name: "btn_return_to_menu" }));
+    const confirmation = screen.getByRole("dialog", { name: "online_quit_confirm" });
+    act(() => ws.emitMessage(shopState));
+    expect(topLayerStack.map(({ dialog }) => dialog)).toEqual([confirmation]);
+
+    const lobbyKey = "tankwars-online-participation-v1";
+    window.sessionStorage.setItem(lobbyKey, JSON.stringify({ v: 1, room: "room-stack-1", slot: 1, token: "TOKEN1" }));
+    window.history.replaceState({}, "", "/?room=room-stack-1&slot=1&token=TOKEN1&keep=yes#anchor");
+    const deliverQueuedMessage = ws.getMessageHandler();
+    if (!deliverQueuedMessage) throw new Error("Missing combat message handler");
+    fireEvent.click(screen.getByRole("button", { name: "online_quit_confirm_btn" }));
+    act(() => vi.advanceTimersByTime(100));
+    expect(ws.close).toHaveBeenCalledOnce();
+    act(() => deliverQueuedMessage({ data: JSON.stringify(shopState) }));
+
+    expect(shopIntents(ws)).toEqual([]);
+    expect(screen.getByText("main_title")).toBeDefined();
+    expect(screen.queryByRole("dialog", { name: "shop_header" })).toBeNull();
+    expect(window.sessionStorage.getItem("tankwars-online-session-v2")).toBeNull();
+    expect(window.sessionStorage.getItem(lobbyKey)).toBeNull();
+    expect(window.location.search + window.location.hash).toBe("?keep=yes#anchor");
+
+    app.unmount();
+    render(<App />);
+    expect(screen.getByText("main_title")).toBeDefined();
   });
 
   it.each(["COMBAT", "SHOP"] as const)("keeps an open confirmation through a normal transition from %s", (phase) => {

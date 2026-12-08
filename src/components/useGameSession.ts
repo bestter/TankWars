@@ -944,12 +944,12 @@ export function useGameSession({
   }, [endurance, gamePhase, isFreeWeapons]);
 
   const handleNewGameFromSummary = (): void => {
-    advisor.reset();
-    clearGustAnnouncement();
     if (gameMode === "online") {
-      startShopPhase(shopRoundHost);
+      onReturnToMenu?.();
       return;
     }
+    advisor.reset();
+    clearGustAnnouncement();
     const engine = engineRef.current;
     if (engine) {
       engine.resetGame();
