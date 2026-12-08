@@ -237,6 +237,7 @@ export function chooseExpertPlan(
   cache: ExpertForecastCache = createExpertForecastCache(),
   advisorObjective?: AdvisorObjective,
   lockedTargetId?: string,
+  random = secureRandom,
 ): ExpertPlan | null {
   if (!state.localShotContext) {
     onDecision?.({
@@ -370,7 +371,7 @@ export function chooseExpertPlan(
     if (threatScore === 1) {
       enterSurvival = true;
     } else {
-      survivalRoll = secureRandom();
+      survivalRoll = random();
       enterSurvival = survivalRoll < threatScore;
     }
   }

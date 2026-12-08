@@ -1,13 +1,18 @@
+import { planRoomAITurn, type RoomAIDecision } from "./roomAI";
+import type { AimMemory } from "../../src/game/entities/ai/aimMemory";
+import { COMBAT_GRAVITY } from "../../src/game/combatConstants";
 import { tokenMatches } from './tokenComparison';
+import { createAdvisorAccount, processAdvisorMessage, refundPendingAdvice, type AdvisorAccount } from './advisorAccount';
 import { isAllowedSiteOrigin, PAGES_ORIGIN } from './siteOrigin';
 import { fragmentCombat, type ActiveCombatShot, type CombatEvent } from "../../src/game/online/combatCatchUp";
-import { validateEarnings } from "../../src/game/online/earningsValidation";
+import { confirmShotPhysics, validateEarnings } from "../../src/game/online/earningsValidation";
+import { initialRoomScene, replayRoomEvent, resolveRoomShot, type ResolvedRoomShot, type RoomPhysicsScene } from "../../src/game/online/roomPhysics";
 import { prepareRound, isRoundMap, ROUND_WIDTH, ROUND_HEIGHT, type RoundMap } from '../../src/game/round/prepareRound';
 import { createSeededRNG, seedFromRoomRound, seedFromRoomShot } from '../../src/utils/random';
 /**
  * GameRoom Durable Object (worker/src/game-room.ts)
  *
- * Responsibilities (online authority around a still-local physics simulation):
+ * Responsibilities of the online combat authority:
  * - Store room config (numPlayers, per-slot type human/ai + aiProfile)
  * - Generate per-slot join secrets/tokens
  * - Manage presence: human slots claim via WS with token
@@ -19,8 +24,7 @@ import { createSeededRNG, seedFromRoomRound, seedFromRoomShot } from '../../src/
  * - Own transactional shop sessions, AI purchases and idempotent SHOP_FINISH
  * - Persist shot history, active coordination and reconnect catch-up state
  *
- * The shared preparation is headless; projectile and damage simulation remains local.
- * The DO validates intentions and economy while clients replay persisted SHOTs.
+ * The room reconstructs physical effects headlessly and validates client earnings reports.
  *
  * Round preparation uses a private injected RNG per room/round/attempt.
  */
@@ -48,6 +52,9 @@ import {
   ONLINE_PROTOCOL_VERSION,
   PROTOCOL_MISMATCH_CLOSE_CODE,
   type GameStartMessage,
+  type AdvisorRequestMessage,
+  type AdvisorSettleMessage,
+  type AdvisorStateMessage,
   type AuthorityChangedMessage,
   type FireRejectedMessage,
   type ProtocolMismatchMessage,
@@ -73,6 +80,7 @@ import {
   type InitialPlayerCount,
 } from '../../src/game/entities/ai/aiShopHelper';
 import {
+  ADVISOR_TOKEN,
   applyShopTransaction,
   consumeWeaponForFire,
   normalizeRosterAtShopOpen,
@@ -175,6 +183,10 @@ interface LegacyPersistedFireAction {
 
 // Very small serializable state for MVP (will be enriched with real engine state later)
 interface RoomState {
+  aiRngState?: number;
+  aiMemories?: Record<string, AimMemory>;
+  freeAdvisor: boolean;
+  advisorAccounts: Record<number, AdvisorAccount>;
   combatSchemaVersion: number;
   economicRevision: number;
   roundEarningsByPlayer: Record<string, number>;
@@ -332,6 +344,8 @@ export class GameRoom extends DurableObject {
    * Settlement timeouts capture the epoch at arm time and no-op if it changed.
    */
   private shotEpoch = 0;
+  private physicsCache?: { round: number; through: number; scene: RoomPhysicsScene };
+  private pendingPhysics?: { round: number; shotId: number; result: ResolvedRoomShot };
 
   // Load state from storage on cold start
   constructor(ctx: DurableObjectState, env: unknown) {
@@ -340,6 +354,8 @@ export class GameRoom extends DurableObject {
       const stored = await ctx.storage.get<RoomState>("state");
       if (stored) {
         this.state = stored;
+        this.state.freeAdvisor ??= true;
+        this.state.advisorAccounts ??= {};
         this.state.combatJournal = [];
         this.state.earningsResults = {};
         this.state.shotHistory = [];
@@ -455,6 +471,10 @@ export class GameRoom extends DurableObject {
             await this.armLegacyRoomExpiry(expiresAt ?? (this.state.lastActivityAt ?? Date.now()) + ROOM_IDLE_TTL_MS);
           }
           return;
+        }
+        // A cold start loses the sockets to which authorizations were granted.
+        for (const account of Object.values(this.state.advisorAccounts)) {
+          if (refundPendingAdvice(account)) shouldPersistMigration = true;
         }
         if (this.state.activeZeusStrike && this.buildGameStartMessage()) {
           this.scheduleZeusStrikeCompletion(this.state.activeZeusStrike);
@@ -631,6 +651,8 @@ export class GameRoom extends DurableObject {
     this.clearShotSettledTimeout();
     this.awaitingShotFromSlot = null;
     this.shotInFlight = false;
+    this.pendingPhysics = undefined;
+    this.physicsCache = undefined;
     if (this.state) this.state.activeShot = null;
     this.shotEpoch++;
   }
@@ -658,6 +680,7 @@ export class GameRoom extends DurableObject {
     const abandoned = this.state.roundClosedWithoutReport === true;
     const abandonedShotId = abandoned ? this.state.shotHistory.at(-1)?.shotId : undefined;
     const snapshot = {
+      freeAdvisor: this.state.freeAdvisor,
       roundNumber: this.state.roundNumber, map: this.state.map!,
       initialPlayers: this.state.initialRoundPlayers, players: this.state.players,
       economicRevision: this.state.economicRevision, roundEarningsByPlayer: this.state.roundEarningsByPlayer,
@@ -690,6 +713,7 @@ export class GameRoom extends DurableObject {
         ws.send(JSON.stringify(roundEnd));
       }
       if (this.state.shopSession) ws.send(JSON.stringify(this.buildShopStateMessage()));
+      this.sendAdvisorState(slot);
     } catch {
       // ignore stale
     }
@@ -737,7 +761,8 @@ export class GameRoom extends DurableObject {
     const roomId = typeof body.roomId === 'string' ? body.roomId : undefined;
     const numPlayers = typeof body.numPlayers === 'number' ? body.numPlayers : undefined;
     const slotConfigsRaw: unknown[] | undefined = Array.isArray(body.slotConfigs) ? body.slotConfigs : undefined;
-    if (!roomId || numPlayers === undefined || !isInitialPlayerCount(numPlayers) || slotConfigsRaw?.length !== numPlayers) {
+    if (!roomId || numPlayers === undefined || !isInitialPlayerCount(numPlayers) || slotConfigsRaw?.length !== numPlayers ||
+        (body.freeAdvisor !== undefined && typeof body.freeAdvisor !== 'boolean')) {
       return new Response(JSON.stringify({ error: 'Invalid create payload' }), { status: 400 });
     }
     const slotConfigs = slotConfigsRaw.map((entry): RoomState['slotConfigs'][number] | null => {
@@ -761,6 +786,8 @@ export class GameRoom extends DurableObject {
     }
 
     this.state = {
+      freeAdvisor: body.freeAdvisor !== false,
+      advisorAccounts: {},
       combatSchemaVersion: ONLINE_PROTOCOL_VERSION, economicRevision: 0, roundEarningsByPlayer: {},
       combatJournal: [], earningsResults: {}, nextEventSequence: 1, lastResolvedShotId: 0,
       roomId,
@@ -1128,6 +1155,14 @@ export class GameRoom extends DurableObject {
       return;
     }
 
+    if (strictMessage?.type === 'ADVISOR_REQUEST' || strictMessage?.type === 'ADVISOR_SETTLE') {
+      await this.runShotOperation(async () => {
+        if (ws && (this.sockets.get(slot) !== ws || this.pendingClaimNames.has(ws))) return;
+        await this.handleAdvisorMessage(slot, strictMessage);
+      });
+      return;
+    }
+
     if (msg?.type === 'SHOT_EARNINGS') {
       await this.runShotOperation(() => this.applyAuthoritativeEarnings(slot, msg));
       return;
@@ -1193,6 +1228,36 @@ export class GameRoom extends DurableObject {
     } catch {
       // ignore stale
     }
+  }
+
+  private sendAdvisorState(slot: number): void {
+    const state = this.state;
+    const account = state?.advisorAccounts[slot];
+    if (!state || !account) return;
+    this.sendToSlot(slot, {
+      type: 'ADVISOR_STATE', roundNumber: state.roundNumber, turnId: state.nextEventSequence - 1,
+      tokens: account.tokens, purchasedThisVisit: account.purchasedThisVisit,
+      nextRequestNumber: account.nextRequestNumber,
+    } satisfies AdvisorStateMessage);
+  }
+
+  private sendAdvisorStates(): void {
+    if (!this.state || this.state.freeAdvisor) return;
+    for (const slot of this.sockets.keys()) this.sendAdvisorState(slot);
+  }
+
+  private async handleAdvisorMessage(slot: number, message: AdvisorRequestMessage | AdvisorSettleMessage): Promise<void> {
+    const state = this.state;
+    if (!state) return;
+    const player = state.players[slot];
+    const current = !state.freeAdvisor && state.started && !state.roundEnded && !state.shopSession &&
+      !state.activeShot && !this.shotInFlight && !state.activeZeusStrike && player?.isHuman && !player.tank.isDead &&
+      player.id !== state.zeusState.activeZeusId && state.currentPlayerIndex === slot &&
+      state.roundNumber === message.roundNumber && state.nextEventSequence - 1 === message.turnId;
+    const { result, changed } = processAdvisorMessage(state.advisorAccounts[slot], message, current);
+    if (changed) await this.saveState();
+    this.sendToSlot(slot, result);
+    this.sendAdvisorState(slot);
   }
 
   private rejectProtocolMismatch(
@@ -1262,6 +1327,7 @@ export class GameRoom extends DurableObject {
     await this.runShotOperation(async () => {
       if (!this.state || this.sockets.has(slot)) return;
       if (this.state.started) {
+        if (refundPendingAdvice(this.state.advisorAccounts[slot])) await this.saveState();
         if (this.buildGameStartMessage() && this.state.earningsAuthoritySlot === slot) {
           const active = this.state.activeShot;
           const next = active && !active.earningsApplied ? this.nextReportingAuthority() : undefined;
@@ -1290,6 +1356,7 @@ export class GameRoom extends DurableObject {
       this.state.map.roundNumber !== this.state.roundNumber) return null;
     const message = {
       type: 'GAME_START',
+      freeAdvisor: this.state.freeAdvisor,
       protocolVersion: ONLINE_PROTOCOL_VERSION,
       players: this.state.initialRoundPlayers,
       map: this.state.map,
@@ -1352,6 +1419,8 @@ export class GameRoom extends DurableObject {
       return;
     }
 
+    if (socket && refundPendingAdvice(this.state.advisorAccounts[slot])) await this.saveState();
+
     const existing = this.state.joinedHumans[slot];
     const normalizedName = name?.trim().slice(0, 16) || existing?.name || `Joueur-${slot + 1}`;
     const rosterChanged = existing?.name !== normalizedName || this.state.joinOrdinals[slot] === undefined;
@@ -1364,6 +1433,8 @@ export class GameRoom extends DurableObject {
     }
 
     const wasStarted = this.state.started;
+    const reconnectingIdleCombat = wasStarted && this.needsIdleRefreshOnReconnect &&
+      !this.state.activeShot && !this.state.activeZeusStrike;
     const authority = this.state.earningsAuthoritySlot;
     let elected: number | null | undefined;
     if (wasStarted && (authority === null || !this.sockets.has(authority))) {
@@ -1381,6 +1452,7 @@ export class GameRoom extends DurableObject {
       this.sendRosterUpdate();
       await this.maybeAutoStart();
     }
+    if (reconnectingIdleCombat) this.maybeRunAIServerTurn();
     if (wasStarted && socket && this.state.started && this.sockets.get(slot) === socket) {
       if (!(elected === slot && this.state.activeShot)) {
         // A lobby only consumes GAME_START. Its combat handler requests the journal
@@ -1441,6 +1513,10 @@ export class GameRoom extends DurableObject {
     }
     this.state.players = prepared.players;
     this.state.initialRoundPlayers = structuredClone(prepared.players);
+    if (!this.state.freeAdvisor) {
+      this.state.advisorAccounts = Object.fromEntries(humanSlots.map(slot =>
+        [slot, createAdvisorAccount(this.state!.numPlayers)]));
+    }
     this.state.map = prepared.map;
     this.state.currentPlayerIndex = 0;
     this.state.started = true;
@@ -1462,6 +1538,7 @@ export class GameRoom extends DurableObject {
     const gameStart = this.buildGameStartMessage();
     if (gameStart) {
       this.broadcast(gameStart);
+      this.sendAdvisorStates();
       this.broadcastAuthorityChanged();
       // Belt-and-suspenders: also send directly to each human socket (missed broadcast recovery)
       for (const humanSlot of humanSlots) {
@@ -1614,6 +1691,7 @@ export class GameRoom extends DurableObject {
     command: { angle: number; power: number; weaponId: WeaponId },
     actionId: string,
     requesterSlot?: number,
+    decision?: RoomAIDecision,
   ): Promise<void> {
     if (!this.state) return;
 
@@ -1678,6 +1756,14 @@ export class GameRoom extends DurableObject {
     const ownerId = currentPlayer.id;
 
     // Toutes les validations sont terminées avant la première mutation autoritaire.
+    const advisorRefunded = refundPendingAdvice(this.state.advisorAccounts[fromSlot]);
+    if (decision) {
+      this.state.aiRngState = decision.rngState;
+      if (!decision.fallback) {
+        if (decision.memory) (this.state.aiMemories ??= {})[currentPlayer.id] = decision.memory;
+        consumed.player.tank.hitReaction = decision.reaction;
+      }
+    }
     this.state.players[fromSlot] = consumed.player;
     this.state.economicRevision++;
     this.clearShotSettledTimeout();
@@ -1726,6 +1812,7 @@ export class GameRoom extends DurableObject {
       result: shotEvent,
     };
     await this.saveState(reportDeadlineAt);
+    if (advisorRefunded) this.sendAdvisorState(fromSlot);
     this.broadcast(shotEvent);
 
     if (currentConfig?.type === 'human') {
@@ -1838,6 +1925,13 @@ export class GameRoom extends DurableObject {
         await this.recoverShotReport();
         return;
       }
+      const state = this.state;
+      if (state?.started && !state.roundEnded && !state.shopSession &&
+          state.slotConfigs[state.currentPlayerIndex]?.type === "ai" &&
+          (state.lastActivityAt ?? now) + ROOM_IDLE_TTL_MS > now) {
+        this.maybeRunAIServerTurn();
+        return;
+      }
       const lastActivityAt = this.state?.lastActivityAt;
       const expiresAt = this.idleExpiryAt(lastActivityAt ?? now);
       if (expiresAt === undefined) return;
@@ -1943,7 +2037,7 @@ export class GameRoom extends DurableObject {
 
     await this.saveState();
 
-    // Turn coordination only — clients simulate shots locally until headless authoritative sim is wired.
+    // The client may advance only after the report and human settlement are committed.
     const update = {
       type: 'STATE_UPDATE',
       roundNumber: this.state.roundNumber, eventSequence: this.state.nextEventSequence - 1, economicRevision: this.state.economicRevision,
@@ -1951,10 +2045,38 @@ export class GameRoom extends DurableObject {
       roundEnded: false,
     };
     this.broadcast(update);
+    this.sendAdvisorStates();
     this.broadcast(this.buildZeusStateMessage());
 
     // If next is AI, let server drive it immediately (demo)
     this.maybeRunAIServerTurn();
+  }
+
+  private getCombatPhysicsForDecision(): RoomPhysicsScene {
+    const state = this.state;
+    if (!state?.map) throw new Error("Missing room map for combat reconstruction");
+    if (state.combatJournal.length !== state.nextEventSequence - 1) throw new Error("Incomplete room combat journal");
+    const through = state.activeShot ? state.activeShot.eventSequence - 1 : state.nextEventSequence - 1;
+    let cached = this.physicsCache;
+    if (!cached || cached.round !== state.roundNumber || cached.through > through) {
+      cached = { round: state.roundNumber, through: 0, scene: initialRoomScene(state.map, state.initialRoundPlayers) };
+    }
+    for (let index = cached.through; index < through; index++) {
+      const event = state.combatJournal[index];
+      if (!event || event.eventSequence !== index + 1) throw new Error("Incomplete room combat journal");
+      cached = { round: state.roundNumber, through: event.eventSequence, scene: replayRoomEvent(cached.scene, event, state.map.wind) };
+    }
+    this.physicsCache = cached;
+    // The committed roster includes shop/shot debits and tactical reactions consumed by prior AI decisions.
+    return { terrain: cached.scene.terrain, players: structuredClone(state.players) };
+  }
+
+  private resolveActiveShotPhysics(shot: ActiveCombatShot): ResolvedRoomShot {
+    if (this.pendingPhysics?.round === shot.roundNumber && this.pendingPhysics.shotId === shot.shotId) return this.pendingPhysics.result;
+    if (!this.state?.map) throw new Error("Missing room map for shot resolution");
+    const result = resolveRoomShot(this.getCombatPhysicsForDecision(), shot, this.state.map.wind);
+    this.pendingPhysics = { round: shot.roundNumber, shotId: shot.shotId, result };
+    return result;
   }
 
   private async applyAuthoritativeEarnings(slot: number, raw: unknown): Promise<void> {
@@ -1983,21 +2105,24 @@ export class GameRoom extends DurableObject {
     }
     const validated = validateEarnings(message, this.state.players, active.ownerId, active.command.weaponId, active.isFirstShotOfRound);
     if (!validated.ok) { reject(validated.reason); return; }
+    const physical = this.resolveActiveShotPhysics(active);
+    const players = confirmShotPhysics(message, physical);
+    if (!players) { reject("PHYSICS_MISMATCH"); return; }
     const totals = { ...this.state.roundEarningsByPlayer };
     for (const award of message.awards) {
       const total = (totals[award.playerId] ?? 0) + award.amount;
       if (!Number.isSafeInteger(total)) { reject("MALFORMED"); return; }
       totals[award.playerId] = total;
     }
-    const players = validated.players;
     const awardsByPlayer = new Map(message.awards.map((award) => [award.playerId, award.amount]));
     const directVictims = new Set(message.directHitVictimIds);
     for (const player of players) {
       player.money += awardsByPlayer.get(player.id) ?? 0;
       if (directVictims.has(player.id)) {
-        player.tank.lastDirectAttackerId = active.ownerId;
         this.state.lastDirectAttackerByPlayerId[player.id] = active.ownerId;
       }
+      // Network Zeus uses confirmed direct victims, independently from AI revenge and geometric contacts.
+      player.tank.lastDirectAttackerId = this.state.lastDirectAttackerByPlayerId[player.id];
     }
     this.state.players = players;
     this.state.roundEarningsByPlayer = totals;
@@ -2015,6 +2140,8 @@ export class GameRoom extends DurableObject {
     active.releaseAt = Date.now();
     if (this.state.slotConfigs[active.slot]?.type === "ai") active.shooterSettled = true;
     await this.saveState(active.shooterSettled ? undefined : active.reportRecovery?.deadlineAt);
+    this.physicsCache = { round: active.roundNumber, through: active.eventSequence, scene: physical };
+    this.pendingPhysics = undefined;
     this.broadcast(applied);
     await this.maybeCompleteActiveShot();
   }
@@ -2109,6 +2236,7 @@ export class GameRoom extends DurableObject {
       currentPlayerIndex: zeusSlot,
       roundEnded: false,
     });
+    this.sendAdvisorStates();
     this.maybeRunAIServerTurn();
   }
 
@@ -2218,6 +2346,7 @@ export class GameRoom extends DurableObject {
     await this.saveState();
     this.broadcast(result);
     this.broadcast(this.buildZeusStateMessage());
+    this.sendAdvisorStates();
 
     if (reward.roundOutcome.isRoundEnd) {
       const roundEnd: RoundEndMessage = {
@@ -2250,7 +2379,9 @@ export class GameRoom extends DurableObject {
 
   private maybeRunAIServerTurn() {
     if (!this.buildGameStartMessage()) return;
-    if (!this.state || this.state.roundEnded) return;
+    const expiredWithoutPlayers = () => this.sockets.size === 0 && this.state?.lastActivityAt !== undefined &&
+      this.state.lastActivityAt + ROOM_IDLE_TTL_MS <= Date.now();
+    if (!this.state || this.state.roundEnded || expiredWithoutPlayers()) return;
     if (this.shotInFlight || this.state.activeZeusStrike) return;
     const idx = this.state.currentPlayerIndex;
     const cfg = this.state.slotConfigs[idx];
@@ -2272,39 +2403,39 @@ export class GameRoom extends DurableObject {
 
     if (cfg?.type !== 'ai') return;
 
-    // In later step we will call the real AI strategy here (headless) and then executeFire.
-    // For skeleton: pick a safe-ish random shot so the round can progress in a multi-tab test.
-    const fakeCommand = {
-      angle: 30 + ((idx * 37) % 90),
-      power: 55 + ((idx * 13) % 30),
-      weaponId: 'MISSILE' as WeaponId,
+    const round = this.state.roundNumber;
+    const shotId = this.state.nextShotId;
+    const epoch = this.shotEpoch;
+    const isCurrent = () => {
+      const state = this.state;
+      return !!state && state.started && state.combatSchemaVersion === ONLINE_PROTOCOL_VERSION &&
+        state.roundNumber === round && state.nextShotId === shotId && epoch === this.shotEpoch &&
+        !expiredWithoutPlayers() &&
+        !state.roundEnded && !state.shopSession && !this.shotInFlight && !state.activeShot &&
+        !state.activeZeusStrike && state.currentPlayerIndex === idx && state.slotConfigs[idx]?.type === "ai" &&
+        !state.players[idx].tank.isDead && state.players[idx].id !== state.zeusState.activeZeusId;
     };
-    // Small delay so clients see the turn change
-    const epochAtSchedule = this.shotEpoch;
-    const aiTurnPromise = new Promise<void>((resolve) => {
-      setTimeout(() => {
-        // Abort if a human already fired or turn advanced while we waited.
-        if (epochAtSchedule !== this.shotEpoch || this.shotInFlight) {
-          resolve();
-          return;
-        }
-        if (this.state?.currentPlayerIndex !== idx) {
-          resolve();
-          return;
-        }
-        this.runShotOperation(async () => {
-          if (epochAtSchedule !== this.shotEpoch || this.state?.currentPlayerIndex !== idx) return;
-          await this.executeFire(idx, fakeCommand, `ai-${crypto.randomUUID()}`);
-        })
-          .then(resolve)
-          .catch((err) => {
-            const errorMessage = err instanceof Error ? err.message : String(err);
-            console.error('[GameRoom] Error executing AI fire for slot=', idx, ':', errorMessage);
-            resolve();
-          });
-      }, 1200);
-    });
-    this.ctx.waitUntil(aiTurnPromise);
+    // Keep the existing pause so people can see whose turn is starting.
+    const pause = new Promise<void>((resolve) => setTimeout(resolve, 1200));
+    this.ctx.waitUntil(pause.then(() => this.runShotOperation(async () => {
+      const state = this.state;
+      if (!state?.map || !isCurrent()) return;
+      const { players, terrain } = this.getCombatPhysicsForDecision();
+      const playerId = players[idx].id;
+      const rngState = state.aiRngState ?? seedFromRoomRound(state.roomId + "/ai", 1);
+      const zeusTurns = state.combatJournal.filter(event => event.type === "ZEUS_STRIKE_APPLIED").length;
+      const decision = await planRoomAITurn({
+        phase: "COMBAT", players, currentPlayerIndex: idx, roundNumber: round,
+        turn: 1 + state.shotNumberInRound + zeusTurns, gravity: COMBAT_GRAVITY, windForce: state.map.wind,
+        localShotContext: { playerCountAtMatchStart: state.numPlayers, isFirstShotOfRound: state.shotNumberInRound === 0 },
+      }, terrain, rngState, state.aiMemories?.[playerId], isCurrent);
+      if (decision && isCurrent()) await this.executeFire(idx, decision.command, `ai-${round}-${shotId}`, undefined, decision);
+    })).catch(async (error: unknown) => {
+      console.error("[GameRoom] Failed to commit the AI turn", { round, shotId, error });
+      if (this.state?.roundNumber === round && this.state.nextShotId === shotId && !this.state.activeShot) {
+        await this.ctx.storage.setAlarm(Date.now() + 1200);
+      }
+    }));
   }
 
   private getHumanSlots(): number[] {
@@ -2392,6 +2523,7 @@ export class GameRoom extends DurableObject {
       return;
     }
     if (guard.mode === 'RESUME') {
+      this.sendAdvisorState(slot);
       this.sendToSlot(slot, this.buildShopStateMessage());
       return;
     }
@@ -2485,6 +2617,7 @@ export class GameRoom extends DurableObject {
       : undefined;
     if (previous) {
       if (previous.slot === slot) {
+        this.sendAdvisorState(slot);
         if (previous.result.type !== 'SHOP_REJECTED' && previous.result.shopEpoch !== message.shopEpoch) {
           await this.rejectShopAction(slot, {
             type: 'SHOP_REJECTED', shopEpoch: previous.result.shopEpoch,
@@ -2552,9 +2685,18 @@ export class GameRoom extends DurableObject {
       }, 'BUY_SELL');
       return;
     }
+    const tokenPurchase = message.equipmentId === ADVISOR_TOKEN;
+    const account = tokenPurchase ? this.state.advisorAccounts[slot] : undefined;
+    if (tokenPurchase && !account) {
+      await this.rejectShopAction(slot, {
+        type: 'SHOP_REJECTED', shopEpoch: session.shopEpoch,
+        actionId: message.actionId, ...target, delta: message.delta, reason: 'NOT_SOLD',
+      }, 'BUY_SELL');
+      return;
+    }
     const result = applyShopTransaction({
-      player,
-      counters: session.purchasesByPlayerId,
+      player: account ? { ...player, advisorTokens: account.tokens } : player,
+      counters: account ? { [player.id]: { [ADVISOR_TOKEN]: account.purchasedThisVisit } } : session.purchasesByPlayerId,
       ...target,
       delta: message.delta,
     });
@@ -2570,10 +2712,15 @@ export class GameRoom extends DurableObject {
       return;
     }
     this.state.economicRevision++;
-    this.state.players = this.state.players.map((candidate, index) =>
-      index === slot ? result.player : candidate,
-    );
-    session.purchasesByPlayerId = result.counters;
+    if (account) {
+      // Roster, snapshots and action records are shared. Keep the token ledger separate.
+      account.tokens = result.player.advisorTokens!;
+      account.purchasedThisVisit = result.counters[player.id]?.[ADVISOR_TOKEN] ?? 0;
+      this.state.players[slot] = { ...player, money: result.player.money };
+    } else {
+      this.state.players[slot] = result.player;
+      session.purchasesByPlayerId = result.counters;
+    }
     const acknowledgedAction = { slot, actionId: message.actionId };
     const stateMessage = this.buildShopStateMessage(acknowledgedAction);
     this.state.processedShopActions[actionKey] = {
@@ -2581,7 +2728,13 @@ export class GameRoom extends DurableObject {
       result: stateMessage,
     };
     await this.saveState();
-    this.broadcast(stateMessage);
+    if (account) {
+      this.sendAdvisorState(slot);
+      const publicState = this.buildShopStateMessage();
+      for (const recipient of this.sockets.keys()) this.sendToSlot(recipient, recipient === slot ? stateMessage : publicState);
+    } else {
+      this.broadcast(stateMessage);
+    }
   }
 
   private async handleShopReady(
@@ -2709,6 +2862,9 @@ export class GameRoom extends DurableObject {
     this.state.initialRoundPlayers = structuredClone(nextPlayers);
     this.state.map = prepared.map;
     this.state.shopSession = null;
+    for (const account of Object.values(this.state.advisorAccounts)) {
+      account.purchasedThisVisit = 0;
+    }
     this.resetShotCoordination();
     this.state.roundEnded = false;
     delete this.state.roundClosedWithoutReport;
@@ -2729,6 +2885,7 @@ export class GameRoom extends DurableObject {
     await this.saveState();
 
     this.broadcast(finish);
+    this.sendAdvisorStates();
     this.broadcast({
       type: 'STATE_UPDATE',
       roundNumber: this.state.roundNumber, eventSequence: this.state.nextEventSequence - 1, economicRevision: this.state.economicRevision,

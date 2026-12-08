@@ -1,14 +1,13 @@
-import { secureRandom } from "../../../utils/random";
 import type { GameState } from "../../../types/game";
 import type { Player } from "../../../types/player";
 import { type WeaponId } from "../../../types/weapon";
 import type { TerrainManager } from "../../engine/Terrain";
-import type { AIEngine } from "./AIEngine";
+import type { AIDecisionRuntime, AIEngine } from "./AIEngine";
 import type { AIObserver } from "../../observation";
 import { DecisionObservation, observedFallback, captureDecisionInitial } from "./decisionObservation";
+import { DecisionRandom } from "./decisionRandom";
 import {
   ADVANCED_GAFFES,
-  applySignedCorruption,
   finalizeAdvancedAim,
 } from "./aimCorruption";
 import {
@@ -18,7 +17,6 @@ import {
 } from "./aimMemory";
 import type { SniperPhysicalChoice } from "./sniperPhysicalSelection";
 import { chooseSniperTransitionShot } from "./sniperTransitionSelection";
-import { maybeGaffe } from "./fallibleAim";
 import { consumeHitReaction, getHitReactionIntensity } from "./hitReaction";
 
 type SniperMemory = AimMemory;
@@ -26,7 +24,7 @@ type TargetRule = "mémoire" | "ia la plus faible" | "humain le plus faible" | "
   "repli vers un autre tank" | "élimination menace existante unique";
 
 function logSniperDecision(build: () => object): void {
-  if (!import.meta.env.DEV) return;
+  if (!import.meta.env?.DEV) return;
   console.info("[AI SNIPER] Décision", JSON.stringify(build()));
 }
 
@@ -88,7 +86,17 @@ function sniperDecisionPayload(
 export class AISniperStrategy implements AIEngine {
   public onDecisionObserved?: AIObserver;
   public onTargetSelected?: (playerId: string, targetId: string) => void;
-  private memories = new Map<string, SniperMemory>();
+  private readonly memories: Map<string, SniperMemory>;
+  private readonly random: DecisionRandom;
+  private readonly transitionArgs: [detector?: undefined, random?: () => number];
+
+  constructor(
+    runtime?: AIDecisionRuntime,
+  ) {
+    this.random = new DecisionRandom(runtime?.random);
+    this.transitionArgs = runtime ? [undefined, this.random.next] : [];
+    this.memories = runtime?.memories ?? new Map();
+  }
 
   private getMem(playerId: string): SniperMemory {
     const existing = this.memories.get(playerId);
@@ -157,7 +165,8 @@ export class AISniperStrategy implements AIEngine {
     }
 
     const nextAttempts = memory.currentTargetId === target.id ? memory.currentTargetAttempts + 1 : 1;
-    const selected = chooseSniperTransitionShot(self, target, gameState, terrainManager, nextAttempts, Boolean(this.onDecisionObserved));
+    const selected = chooseSniperTransitionShot(self, target, gameState, terrainManager, nextAttempts,
+      Boolean(this.onDecisionObserved), ...this.transitionArgs);
     if (selected.trace.reason === "single-existing-threat-accepted") targetRule = "élimination menace existante unique";
     else if (selected.target !== target) targetRule = selected.trace.reason === "fallback-target-accepted"
       ? "repli vers un autre tank" : "alternative sans nouvelle transition";
@@ -182,7 +191,7 @@ export class AISniperStrategy implements AIEngine {
     observation?.step("offset", null, null, { offset, offsetDirection, aimedPoint: { x: choice.point.x + offset, y: choice.point.y } });
     let before = command;
     if (reactionIntensity > 0) {
-      command = applySignedCorruption(
+      command = this.random.corrupt(
         command,
         reactionIntensity * gaffe.angleAmplitude,
         reactionIntensity * gaffe.powerAmplitude,
@@ -190,11 +199,11 @@ export class AISniperStrategy implements AIEngine {
       perturbed = true;
     }
     // Keep the decision draw even when BULLET is exempt from corruption.
-    const gaffeOccurred = maybeGaffe(gaffeChance);
+    const gaffeOccurred = this.random.gaffe(gaffeChance);
     observation?.step("reaction", before, command, { intensity: reactionIntensity });
     before = command;
     if (gaffeOccurred) {
-      command = applySignedCorruption(
+      command = this.random.corrupt(
         command,
         gaffe.angleAmplitude,
         gaffe.powerAmplitude,
@@ -218,8 +227,8 @@ export class AISniperStrategy implements AIEngine {
 
   getResolutionFallback(): { angle: number; power: number } | null {
     return {
-      angle: Math.round(45 + secureRandom() * 90),
-      power: Math.round(55 + secureRandom() * 20),
+      angle: Math.round(45 + this.random.next() * 90),
+      power: Math.round(55 + this.random.next() * 20),
     };
   }
 }

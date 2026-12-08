@@ -41,11 +41,12 @@ export function isAdvisorOpenForTurn(input: {
   readonly advisorPlayerId?: string;
 }): boolean {
   const { gameMode, gamePhase, turnInfo, advisorPlayerId } = input;
-  if (gameMode === "online" || gamePhase !== "COMBAT") return false;
+  if (gamePhase !== "COMBAT") return false;
+  if (gameMode === "online" && (!advisorPlayerId || advisorPlayerId !== turnInfo?.playerId)) return false;
   if (
     turnInfo &&
     (!turnInfo.isHuman ||
-      turnInfo.isInputLocked ||
+      turnInfo.isInputLocked || turnInfo.isSpecialTurn ||
       turnInfo.isResolving ||
       turnInfo.tanksAreFalling ||
       turnInfo.isCatchUp)

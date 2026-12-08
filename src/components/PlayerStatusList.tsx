@@ -82,7 +82,7 @@ export const PlayerStatusList = memo(function PlayerStatusList({
                   );
                 })}
               </div>
-              {!current && gameMode !== "online" && (
+              {!current && (gameMode !== "online" || onToggleLock) && (
                 <button
                   type="button"
                   className="player-status-lock"

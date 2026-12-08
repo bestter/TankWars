@@ -84,6 +84,7 @@
   "earnings_rejected_inventory_mismatch": "The inventory does not match.",
   "earnings_rejected_cap_mismatch": "Health or shield exceed the allowed limits.",
   "earnings_rejected_illegal_victim": "The direct-victim list is illegal.",
+  "earnings_rejected_physics_mismatch": "The shot effects differ from the room's simulation. The earnings report was rejected.",
   "fire_rejected_zeus_turn": "Zeus Lightning is in progress.",
   "combat_catch_up_invalid": "Combat recovery is incomplete or contradictory. Please retry.",
 
@@ -183,7 +184,7 @@
   "shop_shield_cancel": "Cancel reinforcement",
   "shop_shield_already_reinforced": "Shield points already exceed standard capacity",
   "shop_advisor_token_name": "Advisor Tokens",
-  "shop_advisor_token_description": "1 token per local shot advisor consultation (max {{max}} in stock). Cancellation is limited to tokens bought during this visit.",
+  "shop_advisor_token_description": "1 token per shot advisor consultation (max {{max}} in stock). Cancellation is limited to tokens bought during this visit.",
   "shop_advisor_token_bought_visit": "Bought this visit: {{count}}",
   "shop_advisor_token_buy_label": "Buy 1 advisor token",
   "shop_advisor_token_cancel_label": "Cancel 1 advisor token bought this visit",

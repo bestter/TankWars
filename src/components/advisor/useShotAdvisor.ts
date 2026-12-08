@@ -3,13 +3,16 @@ import type { GameEngine } from "../../game/engine/GameEngine";
 import type { GamePhase } from "../../types/game";
 import type { AdvisorObjective } from "../../game/entities/ai/expertPolicy";
 import { AdvisorController, type AdvisorView } from "./AdvisorController";
+import type { OnlineAdvisorClient } from "./OnlineAdvisorClient";
 
 export function useShotAdvisor(engineRef: RefObject<GameEngine | null>, phaseRef: RefObject<GamePhase>,
-  gameMode: "local" | "online", initialPlayerCountRef: RefObject<number>, freeAdvisor = false) {
+  gameMode: "local" | "online", initialPlayerCountRef: RefObject<number>, freeAdvisor = false,
+  online?: OnlineAdvisorClient) {
   const controllerRef = useRef<AdvisorController | null>(null);
   const [view, setView] = useState<AdvisorView>({ objective: "OPTIMISER_PROFIT", status: "idle", freeAdvisor });
   useEffect(() => {
     const controller = new AdvisorController({
+      online,
       observing: () => Boolean(engineRef.current?.diagnosticSink),
       observe(event) {
         const engine = engineRef.current;
@@ -19,10 +22,11 @@ export function useShotAdvisor(engineRef: RefObject<GameEngine | null>, phaseRef
       },
       capture() {
         const engine = engineRef.current;
-        if (gameMode !== "local" || phaseRef.current !== "COMBAT" || !engine ||
-            engine.getActiveProjectiles().length > 0 || engine.getActiveZeusId()) return null;
+        if (gameMode === "online" && (!online?.available() || online.getSnapshot().freeAdvisor !== freeAdvisor)) return null;
+        if (phaseRef.current !== "COMBAT" || !engine || engine.getActiveProjectiles().length > 0 ||
+            (gameMode === "local" && engine.getActiveZeusId())) return null;
         const state = engine.getTurnManager().captureAdvisorState();
-        if (!state) return null;
+        if (!state || (gameMode === "online" && state.players[state.currentPlayerIndex]?.id !== online?.playerId)) return null;
         if (state.localShotContext) state.localShotContext.playerCountAtMatchStart = initialPlayerCountRef.current;
         const terrain = engine.getTerrain();
         return { state, width: terrain.width, height: terrain.height,
@@ -30,9 +34,10 @@ export function useShotAdvisor(engineRef: RefObject<GameEngine | null>, phaseRef
       },
       apply(result) { return engineRef.current?.getTurnManager().applyAdvisorCommand(result.command) ?? false; },
       isFreeAdvisor: () => freeAdvisor,
-      getTokens: (playerId) => engineRef.current?.getTankManager().getAdvisorTokens(playerId) ?? 0,
+      getTokens: (playerId) => online ? (playerId === online.playerId ? online.getSnapshot().wallet?.tokens ?? 0 : 0)
+        : engineRef.current?.getTankManager().getAdvisorTokens(playerId) ?? 0,
       debitToken: (playerId) => engineRef.current?.getTankManager().debitAdvisorToken(playerId) ?? false,
-      refundToken: (playerId) => engineRef.current?.getTankManager().refundAdvisorToken(playerId),
+      refundToken: (playerId) => online ? online.settle(false) : engineRef.current?.getTankManager().refundAdvisorToken(playerId),
     }, () => new Worker(new URL("../../game/entities/ai/shotAdvisor.worker.ts", import.meta.url),
       { type: "module" }), setView);
     controllerRef.current = controller;
@@ -47,8 +52,9 @@ export function useShotAdvisor(engineRef: RefObject<GameEngine | null>, phaseRef
       controller.dispose();
       controllerRef.current = null;
     };
-  }, [engineRef, phaseRef, gameMode, initialPlayerCountRef, freeAdvisor]);
+  }, [engineRef, phaseRef, gameMode, initialPlayerCountRef, freeAdvisor, online]);
   const request = useCallback(() => controllerRef.current?.request(), []);
+  const refresh = useCallback(() => controllerRef.current?.refresh(), []);
   const setObjective = useCallback((objective: AdvisorObjective) => controllerRef.current?.setObjective(objective), []);
   const toggleLock = useCallback((targetId: string) => controllerRef.current?.toggleLock(targetId), []);
   const releaseDeadTargets = useCallback((deadIds: readonly string[]) => controllerRef.current?.releaseDeadTargets(deadIds), []);
@@ -68,5 +74,5 @@ export function useShotAdvisor(engineRef: RefObject<GameEngine | null>, phaseRef
     },
     [view],
   );
-  return { view, request, setObjective, toggleLock, releaseDeadTargets, reset, lockFor, isDepletedFor };
+  return { view, request, refresh, setObjective, toggleLock, releaseDeadTargets, reset, lockFor, isDepletedFor };
 }

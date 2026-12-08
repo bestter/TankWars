@@ -453,6 +453,7 @@ describe("GameCanvas component", () => {
       diagnostics: { read: async () => null, capture: () => {}, mark: () => {} },
       advisor: { view: { objective: "SURVIE" as const, status: "idle" as const }, request: vi.fn(), setObjective: vi.fn(), reset: vi.fn(), toggleLock: vi.fn(), releaseDeadTargets: vi.fn(), lockFor: vi.fn(), isDepletedFor: vi.fn(() => false) },
       isFreeAdvisor: false,
+      advisorWallet: { roundNumber: 1, turnId: 3, nextRequestNumber: 1, tokens: 98, purchasedThisVisit: 1 },
       canvasRef: { current: null },
       state: {
         ...defaultSessionState,
@@ -465,13 +466,16 @@ describe("GameCanvas component", () => {
       CANVAS_WIDTH: 800,
       CANVAS_HEIGHT: 480,
       isLocalShopTurn: true,
-      shopDisplayPlayer: p1,
+      shopDisplayPlayer: { ...p1, money: 50 },
       localShopDone: false,
       ...mockHandlers,
     });
 
     render(<GameCanvas gameMode="online" />);
     expect(screen.getByRole("button", { name: /btn_ready/i })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "shop_advisor_token_buy_label" }));
+    fireEvent.click(screen.getByRole("button", { name: "shop_advisor_token_cancel_label" }));
+    expect(mockHandlers.handleShopBuySell.mock.calls).toEqual([["ADVISOR_TOKEN", 1], ["ADVISOR_TOKEN", -1]]);
   });
 
   it.each([

@@ -9,6 +9,7 @@ import {
 } from "../economy/fixedPoint";
 import { ALL_WEAPON_IDS } from "../../types/weapon";
 import type { EarningsRejectedReason, RoundOutcomeWire, ShotEarningsMessage } from "./protocol";
+import type { ResolvedRoomShot } from "./roomPhysics";
 
 const DEAD_POSITION_MARGIN_PX = 2000;
 const MASS_DESTRUCTION_WEAPONS = new Set(["NUKE", "THERMONUCLEAR"]);
@@ -22,6 +23,29 @@ export function earningsPlayers(players: readonly Player[]): Player[] {
     player.tank.shield = 0;
   }
   return copy;
+}
+
+/** Compare physical wire effects at milli-point / milli-pixel precision. The room keeps its own unrounded state. */
+export function confirmShotPhysics(
+  report: ShotEarningsMessage, resolved: ResolvedRoomShot,
+): Player[] | null {
+  const equalMilli = (left: number, right: number) => Math.round(left * 1_000) === Math.round(right * 1_000);
+  const players = earningsPlayers(resolved.players);
+  const received = new Map(report.players.map(player => [player.id, player.tank]));
+  const survivors = players.filter(player => !player.tank.isDead);
+  if (report.roundOutcome.isRoundEnd !== (survivors.length <= 1) || report.roundOutcome.isDraw !== (survivors.length === 0) ||
+      report.roundOutcome.roundWinnerId !== (survivors.length === 1 ? survivors[0].id : null)) return null;
+  for (const [slot, player] of players.entries()) {
+    const actual = received.get(player.id);
+    const expected = player.tank;
+    if (!actual || expected.isDead !== actual.isDead || report.deadSlots[slot] !== expected.isDead ||
+        !equalMilli(actual.health, expected.health) || !equalMilli(actual.shield, expected.shield) ||
+        !equalMilli(actual.position.x, expected.position.x) || !equalMilli(actual.position.y, expected.position.y)) return null;
+  }
+  const directVictims = new Set(report.directHitVictimIds);
+  if (directVictims.size !== resolved.directHitVictimIds.length ||
+      resolved.directHitVictimIds.some(id => !directVictims.has(id))) return null;
+  return players;
 }
 
 export function validateEarnings(

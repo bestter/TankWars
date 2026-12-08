@@ -1,15 +1,14 @@
 import { writeDecisionConsole } from "../../../utils/decisionConsole";
 import { summarizeExpertDecision } from "./expertDecisionLog";
-import { secureRandom } from "../../../utils/random";
+import { DecisionRandom } from "./decisionRandom";
 import type { GameState } from "../../../types/game";
 import { type WeaponId } from "../../../types/weapon";
 import type { TerrainManager } from "../../engine/Terrain";
-import type { AIEngine } from "./AIEngine";
+import type { AIDecisionRuntime, AIEngine } from "./AIEngine";
 import type { AIObserver } from "../../observation";
 import { DecisionObservation, observedFallback, captureDecisionInitial } from "./decisionObservation";
 import {
   ADVANCED_GAFFES,
-  applySignedCorruption,
   finalizeAdvancedAim,
 } from "./aimCorruption";
 import {
@@ -20,7 +19,6 @@ import {
 import { createExpertForecastCache, chooseExpertFallback } from "./expertShotEvaluator";
 import { chooseExpertPlan, ordinaryExpertTarget, type ExpertDecisionTrace } from "./expertPlanner";
 import { createExpertDecisionAim } from "./expertDecisionAim";
-import { maybeGaffe } from "./fallibleAim";
 import { consumeHitReaction, getHitReactionIntensity } from "./hitReaction";
 import { chooseExpertTacticalWeapon } from "./expertTacticalWeapon";
 import { adjustWeaponForMaterial } from "./terrainMaterialTactics";
@@ -30,7 +28,15 @@ type SmartMemory = AimMemory;
 export class AISmartStrategy implements AIEngine {
   public onDecisionObserved?: AIObserver;
   public onTargetSelected?: (playerId: string, targetId: string) => void;
-  private memories = new Map<string, SmartMemory>();
+  private readonly memories: Map<string, SmartMemory>;
+  private readonly random: DecisionRandom;
+
+  constructor(
+    runtime?: AIDecisionRuntime,
+  ) {
+    this.random = new DecisionRandom(runtime?.random);
+    this.memories = runtime?.memories ?? new Map();
+  }
 
   private getMem(playerId: string): SmartMemory {
     const existing = this.memories.get(playerId);
@@ -56,15 +62,15 @@ export class AISmartStrategy implements AIEngine {
     resetAimMemoryForRound(memory, gameState.roundNumber);
 
     let decisionTrace: ExpertDecisionTrace | undefined;
-    const cache = createExpertForecastCache(import.meta.env.DEV || Boolean(this.onDecisionObserved));
-    const aim = createExpertDecisionAim(memory, gameState.roundNumber);
+    const cache = createExpertForecastCache(import.meta.env?.DEV || Boolean(this.onDecisionObserved));
+    const aim = createExpertDecisionAim(memory, gameState.roundNumber, this.random.next);
     const plan = chooseExpertPlan(self, gameState, terrainManager, aim, undefined,
-      import.meta.env.DEV || this.onDecisionObserved ? (trace) => { decisionTrace = trace; } : undefined, cache);
+      import.meta.env?.DEV || this.onDecisionObserved ? (trace) => { decisionTrace = trace; } : undefined, cache, undefined, undefined, this.random.next);
     const target = plan
       ? gameState.players.find((player) => player.id === plan.primaryTargetId)
       : ordinaryExpertTarget(self, gameState.players, memory);
     if (!target) {
-      if (import.meta.env.DEV) {
+      if (import.meta.env?.DEV) {
         writeDecisionConsole("[AI EXPERT] Décision", {
           shooterId: self.id, round: gameState.roundNumber, turn: gameState.turn,
           ...decisionTrace, finalReason: "aucun adversaire vivant",
@@ -111,18 +117,18 @@ export class AISmartStrategy implements AIEngine {
     let reactionCommand: typeof command | undefined;
     let before = command;
     if (reactionIntensity > 0) {
-      command = applySignedCorruption(
+      command = this.random.corrupt(
         command,
         reactionIntensity * gaffe.angleAmplitude,
         reactionIntensity * gaffe.powerAmplitude,
       );
-      if (import.meta.env.DEV) reactionCommand = command;
+      if (import.meta.env?.DEV) reactionCommand = command;
     }
-    const gaffeOccurred = maybeGaffe(gaffe.chance);
+    const gaffeOccurred = this.random.gaffe(gaffe.chance);
     observation?.step("reaction", before, command, { intensity: reactionIntensity });
     before = command;
     if (gaffeOccurred) {
-      command = applySignedCorruption(
+      command = this.random.corrupt(
         command,
         gaffe.angleAmplitude,
         gaffe.powerAmplitude,
@@ -133,7 +139,7 @@ export class AISmartStrategy implements AIEngine {
       ? finalizeAdvancedAim(command) : choice.command;
     observation?.step("gaffe", before, command, { chance: gaffe.chance, occurred: gaffeOccurred });
     observation?.step("finalize", command, finalAim);
-    const fallbackChoice = import.meta.env.DEV || observation ? fallback && {
+    const fallbackChoice = import.meta.env?.DEV || observation ? fallback && {
       kind: fallback.kind, targetId: target.id, weaponId, rawCommand: fallback.rawCommand,
       evaluatedCommand: fallback.command, forecast: fallback.forecast,
       selectionReason: fallback.selectionReason, conservationReason: fallback.conservationReason,
@@ -141,7 +147,7 @@ export class AISmartStrategy implements AIEngine {
     observation?.finish({ ...finalAim, weaponId }, plan ? decisionTrace?.selectionReason ?? null : fallback?.selectionReason ?? null,
       { planner: decisionTrace ?? null, fallback: fallback?.selectionReason ?? null, policy, targetSelection, fallbackChoice,
         exploration: cache.diagnostics });
-    if (import.meta.env.DEV) {
+    if (import.meta.env?.DEV) {
       const rejectedUnprofitableShots = cache.diagnostics?.rejectedUnprofitableShots;
       const conservationReason = fallback?.conservationReason;
       writeDecisionConsole("[AI EXPERT] Décision", {
@@ -216,8 +222,8 @@ export class AISmartStrategy implements AIEngine {
 
   getResolutionFallback(): { angle: number; power: number } | null {
     return {
-      angle: Math.round(45 + secureRandom() * 90),
-      power: Math.round(60 + secureRandom() * 20),
+      angle: Math.round(45 + this.random.next() * 90),
+      power: Math.round(60 + this.random.next() * 20),
     };
   }
 }

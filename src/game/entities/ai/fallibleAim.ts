@@ -158,8 +158,9 @@ export function impactOffsetMagnitude(
   attempts: number,
   profile: FallibleProfile,
   roundNumber: number | undefined,
+  random = secureRandom,
 ): number {
-  const amplitude = attempts >= SHOTS_TO_HIT[profile] ? 0 : secureRandom();
+  const amplitude = attempts >= SHOTS_TO_HIT[profile] ? 0 : random();
   return calculateImpactOffsetMagnitude(attempts, profile, roundNumber, amplitude);
 }
 
@@ -172,17 +173,18 @@ export function signedImpactOffset(
   profile: FallibleProfile,
   roundNumber: number | undefined,
   sign?: number,
+  random = secureRandom,
 ): number {
-  const magnitude = impactOffsetMagnitude(attempts, profile, roundNumber);
+  const magnitude = impactOffsetMagnitude(attempts, profile, roundNumber, random);
   const direction =
     sign === undefined
-      ? secureRandom() < 0.5
+      ? random() < 0.5
         ? -1
         : 1
       : Math.sign(sign) || 1;
   return magnitude === 0 ? 0 : direction * magnitude;
 }
 
-export function maybeGaffe(chance: number): boolean {
-  return secureRandom() < chance;
+export function maybeGaffe(chance: number, random = secureRandom): boolean {
+  return random() < chance;
 }

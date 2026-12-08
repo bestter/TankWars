@@ -17,19 +17,13 @@ export const ADVISOR_TOKEN_MAX_STOCK = 99;
 export type ShopItemId = WeaponId | typeof REINFORCED_SHIELD | typeof ADVISOR_TOKEN;
 export type ShopPurchaseTarget =
   | { readonly weaponId: WeaponId; readonly equipmentId?: never }
-  | { readonly equipmentId: typeof REINFORCED_SHIELD; readonly weaponId?: never };
-export type LocalShopPurchaseTarget =
-  | ShopPurchaseTarget
+  | { readonly equipmentId: typeof REINFORCED_SHIELD; readonly weaponId?: never }
   | { readonly equipmentId: typeof ADVISOR_TOKEN; readonly weaponId?: never };
 
-export function shopPurchaseTarget(item: ShopItemId): LocalShopPurchaseTarget {
+export function shopPurchaseTarget(item: ShopItemId): ShopPurchaseTarget {
   if (item === REINFORCED_SHIELD) return { equipmentId: REINFORCED_SHIELD };
   if (item === ADVISOR_TOKEN) return { equipmentId: ADVISOR_TOKEN };
   return { weaponId: item };
-}
-
-export function isOnlineShopPurchaseTarget(target: LocalShopPurchaseTarget): target is ShopPurchaseTarget {
-  return target.equipmentId !== ADVISOR_TOKEN;
 }
 
 export function withInitialAdvisorTokens(players: readonly Player[], playerCount: number): Player[] {
@@ -79,7 +73,7 @@ export type ShopVisitCounters = Readonly<
   >
 >;
 
-type ShopTransactionInput = LocalShopPurchaseTarget & {
+type ShopTransactionInput = ShopPurchaseTarget & {
   readonly player: Player;
   readonly counters: ShopVisitCounters;
   readonly delta: 1 | -1;

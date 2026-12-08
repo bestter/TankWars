@@ -25,6 +25,7 @@ export interface CompleteShopRoundHost {
   readonly endurance?: EnduranceSession;
   readonly gameMode: "local" | "online";
   readonly freeAdvisor?: boolean;
+  readonly advisorWallet?: { tokens: number; purchasedThisVisit: number };
   readonly initialPlayerCount: InitialPlayerCount;
   readonly roomId?: string;
   readonly localPlayerId?: string;

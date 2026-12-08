@@ -42,9 +42,10 @@ export function getRNG(): RNG {
  * Use on the server (DO) when running authoritative fast-forward so clients can replay
  * the exact same random sequence for visual effects if they receive the seed.
  */
-export function createSeededRNG(seed: number): RNG {
+export function createSeededRNG(seed: number): RNG & { state(): number } {
   let s = seed >>> 0;
   return {
+    state: () => s >>> 0,
     next() {
       s = (s + 0x6d2b79f5) | 0;
       let t = Math.imul(s ^ (s >>> 15), s | 1);

@@ -7,6 +7,7 @@ import type { Player } from "../types/player";
 import {
   clearOnlineSession,
   persistOnlineSession,
+  type OnlineCanvasSnapshot,
 } from "../utils/onlineSession";
 import type {
   EarningsOverlayState,
@@ -18,6 +19,8 @@ import type { RoundResult } from "../types/game";
 
 export function usePersistOnlineCanvas(opts: {
   readonly gameMode: "local" | "online";
+  readonly freeAdvisor?: boolean;
+  readonly advisorPreferences?: OnlineCanvasSnapshot["advisorPreferences"];
   readonly roomId?: string;
   readonly slot?: number;
   readonly token?: string;
@@ -48,6 +51,8 @@ export function usePersistOnlineCanvas(opts: {
 }): void {
   const {
     gameMode,
+    freeAdvisor = true,
+    advisorPreferences,
     roomId,
     slot,
     token,
@@ -99,6 +104,7 @@ export function usePersistOnlineCanvas(opts: {
     const persisted = persistOnlineSession({
       meta: {
         roomId,
+        freeAdvisor,
         localPlayerId,
         slot,
         token,
@@ -107,6 +113,7 @@ export function usePersistOnlineCanvas(opts: {
       },
       players: roster,
       canvas: {
+        advisorPreferences,
         map: engineRef.current!.getCombatMap(engineRef.current?.getInitialRoundMap()?.roundNumber ?? currentManche),
         gamePhase,
         currentManche,
@@ -138,6 +145,8 @@ export function usePersistOnlineCanvas(opts: {
     } else reportOnlinePersistenceFailure('online_restore_unavailable');
   }, [
     gameMode,
+    freeAdvisor,
+    advisorPreferences,
     roomId,
     slot,
     token,

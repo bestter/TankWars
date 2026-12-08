@@ -7,6 +7,10 @@ import { PhysicsEngine } from "../PhysicsEngine";
 import { TerrainManager } from "../Terrain";
 import { createZeusState } from "../../zeus/zeusDomain";
 import { TERRAIN_MATERIAL, type TerrainMaterial } from "../../../types/terrain";
+import { COMBAT_GRAVITY } from "../../combatConstants";
+import { initialRoomScene, replayRoomEvent, resolveRoomShot } from "../../online/roomPhysics";
+import { earningsPlayers } from "../../online/earningsValidation";
+import type { ShotMessage, ZeusStrikeAppliedMessage } from "../../online/protocol";
 
 describe("deterministic v3 scene reconstruction", () => {
   beforeEach(() => vi.stubGlobal("window", { addEventListener: vi.fn(), removeEventListener: vi.fn() }));
@@ -32,6 +36,47 @@ describe("deterministic v3 scene reconstruction", () => {
     expect(settled).toBe(true);
     return { map: engine.getCombatMap(1), players: structuredClone(engine.getTankManager().getPlayers()) };
   }
+
+  it.each(["GRENADE", "CLUSTER", "NUKE", "THERMONUCLEAR"] as const)("matches a real network %s, deformed ROCK, falls and Zeus after rebuilding the room", weaponId => {
+    const map = makeRoundMap();
+    map.wind = 9;
+    if (weaponId === "NUKE" || weaponId === "THERMONUCLEAR") map.materials.fill(TERRAIN_MATERIAL.ROCK);
+    const players = [120, 300, 650].map((x, i) =>
+      makePlayer({ id: String(i), tank: makeTank(String(i), x, 300, { maxShield: 40, shield: 40 }) }));
+    const engine = new GameEngine(800, 480, { gravity: COMBAT_GRAVITY, headless: true });
+    engine.setLocalMatch(false);
+    engine.setLocalPlayerId("0");
+    engine.reconstructCombat(map, players);
+    const shot: ShotMessage = { type: "SHOT", ownerId: "0", slot: 0, shotId: 17,
+      eventSequence: 1, roundNumber: 1, actionId: "actual", shotNumberInRound: 1,
+      isFirstShotOfRound: true, physicsSeed: 73, command: { angle: 35, power: 40, weaponId } };
+    const manager = engine.getTurnManager();
+    const resolved = vi.fn();
+    engine.onShotResolved = resolved;
+    manager.executeRemoteFire(shot.command, { fromSlot: 0, mode: "ACTIVE_RECOVERY", identity: shot });
+    const update = Reflect.get(engine, "update") as (dt: number) => void;
+    for (let step = 0; step < 7200 && !resolved.mock.calls.length; step++) update.call(engine, 1 / 120);
+    expect(resolved).toHaveBeenCalledTimes(1);
+    const scene = resolveRoomShot(initialRoomScene(map, players), shot, map.wind);
+    expect(scene.directHitVictimIds).toEqual(resolved.mock.calls[0][0].directHitVictimIds);
+    expect(earningsPlayers(scene.players)).toEqual(earningsPlayers(engine.getTankManager().getPlayers()));
+    expect(scene.terrain.getHeightmap()).toEqual(engine.getCombatMap(1).heights);
+    expect(scene.terrain.getMaterials()).toEqual(engine.getCombatMap(1).materials);
+    if (weaponId === "NUKE" || weaponId === "THERMONUCLEAR") {
+      expect(scene.terrain.getHeightmap()).not.toEqual(map.heights);
+      if (weaponId === "NUKE") expect(scene.players[1].tank.hitReaction?.fallDistance).toBeGreaterThan(0);
+    }
+    const survivors = scene.players.filter(p => !p.tank.isDead && p.id !== "2");
+    const zeus: ZeusStrikeAppliedMessage = { type: "ZEUS_STRIKE_APPLIED", roundNumber: 1, afterShotId: shot.shotId,
+      eventSequence: 4, strikeId: 1, zeusId: "0", targetId: "2", economicRevision: 2,
+      award: { playerId: "0", amount: 0 }, balances: [], roundEarningsByPlayer: {}, nextPlayerIndex: null,
+      deadSlots: scene.players.map(p => p.id === "2" || p.tank.isDead),
+      roundOutcome: { isRoundEnd: survivors.length <= 1, isDraw: survivors.length === 0, roundWinnerId: survivors.length === 1 ? survivors[0].id : null } };
+    const rebuilt = replayRoomEvent(replayRoomEvent(initialRoomScene(map, players), shot, map.wind), zeus, map.wind);
+    engine.applyRemoteZeusStrikeResult(zeus);
+    expect(earningsPlayers(rebuilt.players)).toEqual(earningsPlayers(engine.getTankManager().getPlayers()));
+    expect(rebuilt.terrain.getHeightmap()).toEqual(engine.getCombatMap(1).heights);
+  });
 
   it("restores one keyboard listener while keeping reconstruction locked", () => {
     const keyboard = new EventTarget();

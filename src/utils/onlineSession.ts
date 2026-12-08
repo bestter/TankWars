@@ -35,6 +35,7 @@ import {
 import { isValidActionId } from '../game/online/actionId';
 
 export interface OnlineSessionMeta {
+  freeAdvisor?: boolean;
   roomId: string;
   localPlayerId: string;
   slot: number;
@@ -43,7 +44,14 @@ export interface OnlineSessionMeta {
   initialCurrentPlayerIndex?: number;
 }
 
+export interface OnlineAdvisorPreferences {
+  roundNumber: number;
+  objective: 'OPTIMISER_PROFIT' | 'SURVIE';
+  lockedTargetId?: string;
+}
+
 export interface OnlineCanvasSnapshot {
+  advisorPreferences?: OnlineAdvisorPreferences;
   map: RoundMap;
   gamePhase: GamePhase;
   currentManche: number;
@@ -104,6 +112,12 @@ export { isShopDenial };
 
 function isWeaponId(value: unknown): value is WeaponId {
   return typeof value === 'string' && VALID_WEAPON_IDS.has(value);
+}
+
+function isAdvisorPreferences(value: unknown): value is OnlineAdvisorPreferences {
+  return isRecord(value) && isSafePositiveInteger(value.roundNumber) &&
+    (value.objective === 'OPTIMISER_PROFIT' || value.objective === 'SURVIE') &&
+    (value.lockedTargetId === undefined || isNonEmptyString(value.lockedTargetId));
 }
 
 function isGamePhase(value: unknown): value is GamePhase {
@@ -190,6 +204,7 @@ export function readOnlineSession(): PersistedOnlineSession | null {
     const meta = parsed.meta;
     const canvas = parsed.canvas;
     if (
+      (meta.freeAdvisor !== undefined && typeof meta.freeAdvisor !== 'boolean') ||
       !isSafeRoomId(meta.roomId) ||
       !isNonEmptyString(meta.localPlayerId) ||
       !isSafeNonNegativeInteger(meta.slot) ||
@@ -214,6 +229,7 @@ export function readOnlineSession(): PersistedOnlineSession | null {
 
     const parsedMeta: OnlineSessionMeta = {
       roomId: meta.roomId,
+      ...(typeof meta.freeAdvisor === 'boolean' && { freeAdvisor: meta.freeAdvisor }),
       localPlayerId: meta.localPlayerId,
       slot: meta.slot,
       token: meta.token,
@@ -247,6 +263,7 @@ export function readOnlineSession(): PersistedOnlineSession | null {
       players: parsed.players,
       canvas: {
         map: canvas.map,
+        ...(isAdvisorPreferences(canvas.advisorPreferences) && { advisorPreferences: canvas.advisorPreferences }),
         gamePhase: canvas.gamePhase,
         currentManche: canvas.currentManche,
         uiPlayers: canvas.uiPlayers,

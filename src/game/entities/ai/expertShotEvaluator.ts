@@ -100,7 +100,7 @@ export interface ExpertForecastCache {
     rejectedUnprofitableShots: ExpertUnprofitableShot[]; proposals: ExpertProposalObservation[] };
 }
 
-export function createExpertForecastCache(collectDiagnostics = import.meta.env.DEV): ExpertForecastCache {
+export function createExpertForecastCache(collectDiagnostics = import.meta.env?.DEV): ExpertForecastCache {
   return { bulldozer: new Map(), search: new Map(), physics: new Map(), survivors: new WeakMap(), diagnostics: collectDiagnostics
     ? { ownProposals: 0, adverseProposals: 0, drillerRockRejections: 0, rejectedUnprofitableShots: [], proposals: [] } : undefined };
 }

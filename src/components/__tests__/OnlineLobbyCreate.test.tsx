@@ -45,6 +45,8 @@ describe('OnlineLobbyCreate component', () => {
     render(
       <OnlineLobbyCreate
         numPlayers={2}
+        freeAdvisor={true}
+        onFreeAdvisorChange={vi.fn()}
         slotConfigs={defaultSlotConfigs}
         canCreate={true}
         isCreating={false}
@@ -82,6 +84,8 @@ describe('OnlineLobbyCreate component', () => {
     render(
       <OnlineLobbyCreate
         numPlayers={2}
+        freeAdvisor={true}
+        onFreeAdvisorChange={vi.fn()}
         slotConfigs={defaultSlotConfigs}
         canCreate={true}
         isCreating={false}
@@ -116,6 +120,8 @@ describe('OnlineLobbyCreate component', () => {
     render(
       <OnlineLobbyCreate
         numPlayers={2}
+        freeAdvisor={true}
+        onFreeAdvisorChange={vi.fn()}
         slotConfigs={slotsWithTwoHumans}
         canCreate={true}
         isCreating={false}
@@ -133,6 +139,8 @@ describe('OnlineLobbyCreate component', () => {
     const { rerender } = render(
       <OnlineLobbyCreate
         numPlayers={2}
+        freeAdvisor={true}
+        onFreeAdvisorChange={vi.fn()}
         slotConfigs={defaultSlotConfigs}
         canCreate={true}
         isCreating={false}
@@ -153,6 +161,8 @@ describe('OnlineLobbyCreate component', () => {
     rerender(
       <OnlineLobbyCreate
         numPlayers={2}
+        freeAdvisor={true}
+        onFreeAdvisorChange={vi.fn()}
         slotConfigs={defaultSlotConfigs}
         canCreate={true}
         isCreating={true}
@@ -170,6 +180,8 @@ describe('OnlineLobbyCreate component', () => {
     rerender(
       <OnlineLobbyCreate
         numPlayers={2}
+        freeAdvisor={true}
+        onFreeAdvisorChange={vi.fn()}
         slotConfigs={defaultSlotConfigs}
         canCreate={false}
         isCreating={false}
@@ -188,6 +200,8 @@ describe('OnlineLobbyCreate component', () => {
     render(
       <OnlineLobbyCreate
         numPlayers={2}
+        freeAdvisor={true}
+        onFreeAdvisorChange={vi.fn()}
         slotConfigs={defaultSlotConfigs}
         canCreate={true}
         isCreating={false}

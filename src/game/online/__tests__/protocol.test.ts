@@ -3,6 +3,7 @@ import {
   decodeFireMessage,
   decodeShopBuySellMessage,
   decodeShopReadyMessage,
+  isShopVisitCounters,
   isStrictOnlineMessage,
   parseStrictOnlineMessage,
   readProtocolVersion,
@@ -11,6 +12,20 @@ import { MAX_ACTION_ID_LENGTH } from "../actionId";
 import { makePlayer } from "../../__tests__/helpers";
 
 describe("strict online protocol", () => {
+  it("validates private advisor nonces, balances and settlement and keeps public counters private", () => {
+    const request = { type: "ADVISOR_REQUEST", requestId: 1, turnId: 0, roundNumber: 1 };
+    const state = { type: "ADVISOR_STATE", turnId: 0, roundNumber: 1, nextRequestNumber: 2, tokens: 98, purchasedThisVisit: 0 };
+    for (const value of [request, state, { ...request, type: "ADVISOR_SETTLE", applied: false },
+      { ...request, type: "ADVISOR_RESULT", status: "REFUNDED", tokens: 1 }]) {
+      expect(isStrictOnlineMessage(value)).toBe(true);
+    }
+    for (const value of [{ ...request, requestId: 0 }, { ...request, turnId: -1 },
+      { ...state, tokens: 100 }, { ...state, purchasedThisVisit: 1.5 },
+      { ...request, type: "ADVISOR_SETTLE", applied: "yes" }]) {
+      expect(isStrictOnlineMessage(value)).toBe(false);
+    }
+    expect(isShopVisitCounters({ p1: { ADVISOR_TOKEN: 1 } })).toBe(false);
+  });
   it.each(["__proto__", "constructor", "prototype", "toString", "valueOf"])(
     "refuse l’identifiant de joueur réservé %s dans SHOP_STATE",
     (id) => {
@@ -438,7 +453,7 @@ describe("strict online protocol", () => {
     expect(
       isStrictOnlineMessage({
         type: "REQUEST_GAME_START",
-        protocolVersion: 6,
+        protocolVersion: 7,
         roundNumber: 1,
         lastSeenShotId: 0,
         lastAppliedShopEpoch: 0,
@@ -454,14 +469,14 @@ describe("strict online protocol", () => {
     expect(
       isStrictOnlineMessage({
         type: "GAME_START",
-        protocolVersion: 6,
+        protocolVersion: 7,
         currentPlayerIndex: 0,
       }),
     ).toBe(false);
     expect(readProtocolVersion({ type: "GAME_START" })).toBeNull();
     expect(
-      readProtocolVersion({ type: "GAME_START", protocolVersion: 6 }),
-    ).toBe(6);
+      readProtocolVersion({ type: "GAME_START", protocolVersion: 7 }),
+    ).toBe(7);
   });
 
 

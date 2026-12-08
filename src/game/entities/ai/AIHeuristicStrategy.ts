@@ -1,14 +1,13 @@
-import { secureRandom } from "../../../utils/random";
+import { DecisionRandom } from "./decisionRandom";
 import type { GameState } from "../../../types/game";
 import type { Player } from "../../../types/player";
 import { type WeaponId } from "../../../types/weapon";
 import type { TerrainManager } from "../../engine/Terrain";
-import type { AIEngine } from "./AIEngine";
+import type { AIDecisionRuntime, AIEngine } from "./AIEngine";
 import type { AIObserver } from "../../observation";
 import { DecisionObservation, observedFallback, captureDecisionInitial } from "./decisionObservation";
 import {
   ADVANCED_GAFFES,
-  applySignedCorruption,
   finalizeAdvancedAim,
 } from "./aimCorruption";
 import {
@@ -16,7 +15,6 @@ import {
   recordAimAttempt,
   resetAimMemoryForRound,
 } from "./aimMemory";
-import { maybeGaffe, signedImpactOffset } from "./fallibleAim";
 import { solveHeuristicAim } from "./heuristicShot";
 import { consumeHitReaction, getHitReactionIntensity } from "./hitReaction";
 import { shouldPickBulldozer } from "./bulldozerTactics";
@@ -38,7 +36,15 @@ export type HeuristicWeaponSource =
 export class AIHeuristicStrategy implements AIEngine {
   public onDecisionObserved?: AIObserver;
   public onTargetSelected?: (playerId: string, targetId: string) => void;
-  private memories = new Map<string, AimMemory>();
+  private readonly memories: Map<string, AimMemory>;
+  private readonly random: DecisionRandom;
+
+  constructor(
+    runtime?: AIDecisionRuntime,
+  ) {
+    this.random = new DecisionRandom(runtime?.random);
+    this.memories = runtime?.memories ?? new Map();
+  }
 
   async executeTurn(
     tankId: string,
@@ -115,11 +121,7 @@ export class AIHeuristicStrategy implements AIEngine {
       terrainManager,
       gameState,
     );
-    const offset = signedImpactOffset(
-      nextAttempts,
-      "v2-heuristic",
-      gameState.roundNumber,
-    );
+    const offset = this.random.offset(nextAttempts, "v2-heuristic", gameState.roundNumber);
     const proposals: MaterialProposalObservation[] | undefined = this.onDecisionObserved ? [] : undefined;
     const ballisticCache = new Map<string, ReturnType<typeof solveHeuristicAim>>();
     const solveCached: MaterialSolver = (point, weapon, variant) => {
@@ -156,7 +158,7 @@ export class AIHeuristicStrategy implements AIEngine {
     );
     let before = command;
     if (reactionIntensity > 0) {
-      command = applySignedCorruption(
+      command = this.random.corrupt(
         command,
         reactionIntensity * gaffe.angleAmplitude,
         reactionIntensity * gaffe.powerAmplitude,
@@ -165,9 +167,9 @@ export class AIHeuristicStrategy implements AIEngine {
     }
     observation?.step("reaction", before, command, { intensity: reactionIntensity });
     before = command;
-    const gaffeOccurred = maybeGaffe(gaffe.chance);
+    const gaffeOccurred = this.random.gaffe(gaffe.chance);
     if (gaffeOccurred) {
-      command = applySignedCorruption(
+      command = this.random.corrupt(
         command,
         gaffe.angleAmplitude,
         gaffe.powerAmplitude,
@@ -235,10 +237,10 @@ export class AIHeuristicStrategy implements AIEngine {
       Math.abs(target.tank.position.x - self.tank.position.x) > 380 &&
       targetHealthTotal >= 40
     ) {
-      if (has("NUKE") && secureRandom() < 0.2) {
+      if (has("NUKE") && this.random.next() < 0.2) {
         return { weaponId: "NUKE", weaponSource: "nuke-roll" };
       }
-      if (has("THERMONUCLEAR") && secureRandom() < 0.1) {
+      if (has("THERMONUCLEAR") && this.random.next() < 0.1) {
         return { weaponId: "THERMONUCLEAR", weaponSource: "thermonuclear-roll" };
       }
     }
@@ -251,8 +253,8 @@ export class AIHeuristicStrategy implements AIEngine {
 
   getResolutionFallback(): { angle: number; power: number } | null {
     return {
-      angle: Math.round(30 + secureRandom() * 120),
-      power: Math.round(48 + secureRandom() * 28),
+      angle: Math.round(30 + this.random.next() * 120),
+      power: Math.round(48 + this.random.next() * 28),
     };
   }
 }

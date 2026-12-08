@@ -7,6 +7,8 @@ export interface OnlineLobbyCreateProps {
   numPlayers: 2 | 3 | 4;
   slotConfigs: RoomSlotConfig[];
   canCreate: boolean;
+  freeAdvisor: boolean;
+  onFreeAdvisorChange: (enabled: boolean) => void;
   isCreating: boolean;
   onChangeNumPlayers: (n: 2 | 3 | 4) => void;
   onUpdateSlot: (idx: number, patch: Partial<RoomSlotConfig>) => void;
@@ -18,6 +20,8 @@ export function OnlineLobbyCreate({
   numPlayers,
   slotConfigs,
   canCreate,
+  freeAdvisor,
+  onFreeAdvisorChange,
   isCreating,
   onChangeNumPlayers,
   onUpdateSlot,
@@ -53,6 +57,12 @@ export function OnlineLobbyCreate({
           Dev: Assurez-vous que <code>npm run worker:dev</code> tourne dans un autre terminal (port 8787 par défaut).
         </div>
       )}
+
+      <label className="retro-checkbox-label">
+        <input type="checkbox" checked={freeAdvisor} disabled={isCreating}
+          onChange={(event) => onFreeAdvisorChange(event.currentTarget.checked)} />
+        {t('menu_free_advisor')}
+      </label>
 
       {slotConfigs.map((cfg, idx) => (
         <div key={cfg.id} className="lobby-slot-row">

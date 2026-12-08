@@ -18,7 +18,7 @@ function fragments(json: string): string[] {
 
 /** One string per console call; long details remain recoverable as numbered JSON fragments. */
 export function writeDecisionConsole(label: "[AI EXPERT] Décision" | "[Shot advisor] Décision", summary: Record<string, unknown>, details: unknown = summary): void {
-  if (!import.meta.env.DEV) return;
+  if (!import.meta.env?.DEV) return;
   const traceId = `${performance.timeOrigin}:${++sequence}`;
   const detailParts = fragments(JSON.stringify(details) ?? "null");
   const header = { ...summary, format: FORMAT, traceId, detailParts: detailParts.length };

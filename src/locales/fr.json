@@ -84,6 +84,7 @@
   "earnings_rejected_inventory_mismatch": "L’inventaire ne correspond pas.",
   "earnings_rejected_cap_mismatch": "La santé ou le bouclier dépassent les limites autorisées.",
   "earnings_rejected_illegal_victim": "La liste des victimes directes est illégale.",
+  "earnings_rejected_physics_mismatch": "Les effets du tir ne concordent pas avec ceux de la salle. Le rapport de gains a été refusé.",
   "fire_rejected_zeus_turn": "L’Éclair de Zeus est en cours.",
   "combat_catch_up_invalid": "La reprise du combat est incomplète ou contradictoire. Réessayez.",
 
@@ -183,7 +184,7 @@
   "shop_shield_cancel": "Annuler le renfort",
   "shop_shield_already_reinforced": "Le bouclier dépasse déjà sa capacité standard",
   "shop_advisor_token_name": "Jetons de conseiller",
-  "shop_advisor_token_description": "1 jeton par consultation locale du conseiller de tir (max {{max}} en stock). Annulation limitée aux jetons achetés durant cette visite.",
+  "shop_advisor_token_description": "1 jeton par consultation du conseiller de tir (max {{max}} en stock). Annulation limitée aux jetons achetés durant cette visite.",
   "shop_advisor_token_bought_visit": "Acheté cette visite : {{count}}",
   "shop_advisor_token_buy_label": "Acheter 1 jeton de conseiller",
   "shop_advisor_token_cancel_label": "Annuler 1 jeton de conseiller acheté cette visite",

@@ -266,6 +266,7 @@ function RoundPhaseOverlay({
   localShopDone,
   freeWeapons,
   freeAdvisor,
+  advisorWallet,
   quitConfirmationOpen,
   onNextRound,
   onNewGameFromSummary,
@@ -281,6 +282,7 @@ function RoundPhaseOverlay({
   readonly localShopDone: boolean;
   readonly freeWeapons?: boolean;
   readonly freeAdvisor?: boolean;
+  readonly advisorWallet?: { tokens: number; purchasedThisVisit: number };
   readonly quitConfirmationOpen: boolean;
   readonly onNextRound: () => void;
   readonly onNewGameFromSummary: () => void;
@@ -322,6 +324,7 @@ function RoundPhaseOverlay({
         <GameShopOverlay
           gameMode={gameMode}
           freeAdvisor={freeAdvisor}
+          advisorWallet={advisorWallet}
           shopPlayers={state.shopPlayers}
           currentShopIndex={state.currentShopIndex}
           shopDisplayPlayer={shopDisplayPlayer}
@@ -492,6 +495,7 @@ export function GameCanvas({
     handleFire,
     isLocalShopTurn,
     shopDisplayPlayer,
+    advisorWallet,
     localShopDone,
     dismissEarningsOverlay,
   } = useGameSession({ endurance, initialPlayers, onReturnToMenu, gameMode, localPlayerId, roomId, initialMap, initialCurrentPlayerIndex, resumeCanvas, slot, token, ws, freeWeapons, freeAdvisor });
@@ -601,6 +605,7 @@ export function GameCanvas({
             localShopDone={localShopDone}
             freeWeapons={freeWeapons}
             freeAdvisor={isFreeAdvisor}
+            advisorWallet={advisorWallet}
             quitConfirmationOpen={quitConfirmationOpen}
             onNextRound={endurance ? noop : handleNextRound}
             onNewGameFromSummary={endurance ? noop : handleNewGameFromSummary}
@@ -632,7 +637,7 @@ export function GameCanvas({
         gameMode={gameMode}
         lockedTargetId={lockedTargetId}
         lockDisabled={lockDisabled || isGustControlsLocked}
-        onToggleLock={advisor.toggleLock}
+        onToggleLock={gameMode === "online" && advisor.view.playerId !== turnInfo?.playerId ? undefined : advisor.toggleLock}
       />
 
       <CombatAdvisor

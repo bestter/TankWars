@@ -317,7 +317,7 @@ export function chooseSniperPhysicalShot(
   solve: MaterialSolver,
   observe = false,
 ): SniperPhysicalChoice {
-  const tracing = import.meta.env.DEV || observe;
+  const tracing = import.meta.env?.DEV || observe;
   const cache = new Map<string, PhysicalResolution>();
   // Only the three ordinary-flight SNIPER weapons share this evaluation's solver.
   // Numeric Map keys preserve exact coordinates, including after the shared offset.

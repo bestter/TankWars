@@ -58,7 +58,7 @@ export function calculateShotAdvice(
   if (state.phase !== "COMBAT" || !self?.isHuman || self.tank.isDead || self.tank.health <= 0) return null;
   const terrain = new TerrainManager(width, height);
   terrain.loadHeights([...heights], [...materials]);
-  const collect = import.meta.env.DEV || Boolean(onDecision);
+  const collect = import.meta.env?.DEV || Boolean(onDecision);
   const cache = createExpertForecastCache(collect);
   const aim = createIdealExpertAim();
   const locked = livingAdvisorLock(self, state.players, lockedTargetId);
