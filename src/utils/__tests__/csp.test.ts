@@ -4,83 +4,89 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'node:vm';
 
+function readCspDirectives(policy: string | null | undefined) {
+  if (!policy) throw new Error('Content Security Policy is missing');
+
+  const directives = new Map<string, string[]>();
+  for (const directive of policy.split(';')) {
+    const [directiveName, ...sources] = directive.trim().split(/\s+/);
+    if (!directiveName) continue;
+    const name = directiveName.toLowerCase();
+    expect(directives.has(name), `Duplicate CSP directive: ${name}`).toBe(false);
+    directives.set(name, sources);
+  }
+  return directives;
+}
+
+function expectCommonCsp(directives: ReturnType<typeof readCspDirectives>) {
+  expect(directives.get('style-src')).toContain("'unsafe-inline'");
+  expect(directives.get('script-src')).toContain('https://static.cloudflareinsights.com');
+  expect(directives.get('script-src')).not.toContain("'unsafe-inline'");
+  expect(directives.get('connect-src')).toEqual(expect.arrayContaining([
+    'https://cloudflareinsights.com',
+    'https://static.cloudflareinsights.com',
+  ]));
+  expect(directives.get('connect-src')).not.toContain('ws:');
+  expect(directives.get('connect-src')).not.toContain('wss:');
+  expect(directives.get('object-src')).toEqual(["'none'"]);
+  expect(directives.get('base-uri')).toEqual(["'none'"]);
+  expect(directives.get('form-action')).toEqual(["'none'"]);
+}
+
+function readHeaderRules() {
+  const rules = new Map<string, Headers>();
+  let current: Headers | undefined;
+  const content = fs.readFileSync(path.resolve(process.cwd(), 'public/_headers'), 'utf-8');
+
+  for (const line of content.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+
+    if (/^\/[^\s?#]*$/.test(line)) {
+      current = rules.get(line) ?? new Headers();
+      rules.set(line, current);
+      continue;
+    }
+
+    // Les notes doivent commencer par #, même si leur libellé imite un en-tête.
+    const header = line.match(/^[ \t]+([A-Za-z][A-Za-z-]*):[ \t]+(.+)$/);
+    if (!current || !header || /^note$/i.test(header[1])) {
+      throw new Error(`Invalid Pages header rule: ${line}`);
+    }
+    current.append(header[1], header[2]);
+  }
+  return rules;
+}
+
 describe('Content Security Policy (CSP) Safety Checks', () => {
-  it('should require style-src to allow unsafe-inline in index.html to prevent Vite and React UI breakage', () => {
+  it('allows inline styles in index.html and forbids inline scripts', () => {
     const indexPath = path.resolve(process.cwd(), 'index.html');
     const content = fs.readFileSync(indexPath, 'utf-8');
-
-    // Regardons si la balise meta de CSP est présente
-    expect(content).toContain('http-equiv="Content-Security-Policy"');
-
-    // Recherchons spécifiquement la ligne contenant Content-Security-Policy
-    const lines = content.split('\n');
-    const cspLine = lines.find((l: string) => l.includes('Content-Security-Policy'));
-    expect(cspLine).toBeDefined();
-
-    const cspMatch = cspLine!.match(/content="([^"]+)"/);
-    expect(cspMatch).not.toBeNull();
-
-    const cspContent = cspMatch![1];
-    const directives = cspContent.split(';').map((d: string) => d.trim()).filter(Boolean);
-    const styleSrcDirective = directives.find((d: string) => d.startsWith('style-src'));
-
-    expect(styleSrcDirective).toBeDefined();
-    expect(styleSrcDirective).toContain("'unsafe-inline'");
-
-    const scriptSrcDirective = directives.find((d: string) => d.startsWith('script-src'));
-    expect(scriptSrcDirective).toContain('https://static.cloudflareinsights.com');
-    expect(cspContent).toContain('https://cloudflareinsights.com');
-    expect(cspContent).toContain('https://static.cloudflareinsights.com');
-
-    const connectSrcDirective = directives.find((d: string) => d.startsWith('connect-src'));
-    expect(connectSrcDirective).toBeDefined();
-    const connectSrcTokens = connectSrcDirective!.split(/\s+/);
-    expect(connectSrcTokens).not.toContain('ws:');
-    expect(connectSrcTokens).not.toContain('wss:');
-    expect(directives).toContain("object-src 'none'");
-    expect(directives).toContain("base-uri 'none'");
-    expect(directives).toContain("form-action 'none'");
+    const meta = content.match(/<meta\b[^>]*\bhttp-equiv="Content-Security-Policy"[^>]*>/i)?.[0];
+    expectCommonCsp(readCspDirectives(meta?.match(/\bcontent="([^"]+)"/)?.[1]));
     expect(content).toContain('<meta name="referrer" content="strict-origin-when-cross-origin" />');
   });
 
-  it('should require style-src to allow unsafe-inline in public/_headers to prevent production UI breakage', () => {
-    const headersPath = path.resolve(process.cwd(), 'public/_headers');
-    const content = fs.readFileSync(headersPath, 'utf-8');
+  it('allows inline styles in the Pages CSP header and forbids inline scripts', () => {
+    const headers = readHeaderRules().get('/*');
+    const directives = readCspDirectives(headers?.get('Content-Security-Policy'));
+    expectCommonCsp(directives);
+    expect(directives.get('frame-ancestors')).toEqual(["'none'"]);
+    expect(headers?.get('Permissions-Policy')).toBe('camera=(), geolocation=(), microphone=()');
+    expect(headers?.get('Cross-Origin-Opener-Policy')).toBe('same-origin-allow-popups');
+    expect(directives.get('connect-src')).not.toContain('http://localhost:8787');
+    expect(directives.get('connect-src')).not.toContain('ws://localhost:8787');
+  });
 
-    // Regardons si l'en-tête CSP est présent
-    expect(content).toContain('Content-Security-Policy:');
+  it('limits X-Robots-Tag to the two contact path rules in public/_headers', () => {
+    const robotRules = Array.from(readHeaderRules(), ([selector, headers]) => [
+      selector, headers.get('X-Robots-Tag'),
+    ]).filter(([, value]) => value !== null);
 
-    // Vérifions que style-src contient 'unsafe-inline'
-    const lines = content.split('\n');
-    const cspLine = lines.find((l: string) => l.includes('Content-Security-Policy:'));
-
-    expect(cspLine).toBeDefined();
-    expect(cspLine).toContain('style-src');
-    expect(cspLine).toContain("'unsafe-inline'");
-    expect(cspLine).toContain('https://static.cloudflareinsights.com');
-    expect(cspLine).toContain('https://cloudflareinsights.com');
-    expect(cspLine).toContain("object-src 'none'");
-    expect(cspLine).toContain("base-uri 'none'");
-    expect(cspLine).toContain("form-action 'none'");
-    expect(cspLine).toContain("frame-ancestors 'none'");
-    expect(content).toContain('Permissions-Policy: camera=(), geolocation=(), microphone=()');
-    expect(content).toContain('Cross-Origin-Opener-Policy: same-origin-allow-popups');
-
-    const connectSrcMatch = cspLine!.match(/connect-src\s+([^;]+)/);
-    expect(connectSrcMatch).not.toBeNull();
-    const connectSrcTokens = connectSrcMatch![1].trim().split(/\s+/);
-    expect(connectSrcTokens).not.toContain('ws:');
-    expect(connectSrcTokens).not.toContain('wss:');
-    expect(connectSrcTokens).not.toContain('http://localhost:8787');
-    expect(connectSrcTokens).not.toContain('ws://localhost:8787');
-
-    // Vérifions qu'aucune note non commentée n'est interprétée comme un en-tête HTTP
-    const nonEmptyNonCommentLines = lines
-      .map((l: string) => l.trim())
-      .filter((l: string) => l.length > 0 && !l.startsWith('#') && l !== '/*');
-    for (const headerLine of nonEmptyNonCommentLines) {
-      expect(headerLine).toMatch(/^[A-Za-z-]+:\s+.+$/);
-    }
+    expect(robotRules).toEqual([
+      ['/contact', 'noindex, nofollow'],
+      ['/contact/*', 'noindex, nofollow'],
+    ]);
   });
 });
 
@@ -185,6 +191,7 @@ describe('Service worker cache strategy', () => {
       let html = '<html>app</html>';
       if (url.pathname === '/other.html') html = '<html>other</html>';
       else if (url.pathname === '/guide' || url.pathname === '/guide/') html = '<html>guide</html>';
+      else if (url.pathname === '/contact' || url.pathname === '/contact/') html = '<html>contact</html>';
       const responseUrl = url.searchParams.has('leakTokenInRes')
         ? `${origin}/?token=leaked-in-response`
         : url.href;
@@ -229,6 +236,9 @@ describe('Service worker cache strategy', () => {
     expect((await navigate('/'))?.status).toBe(200);
     expect(await (await navigate('/guide'))?.text()).toBe('<html>guide</html>');
     expect(await (await navigate('/guide/'))?.text()).toBe('<html>guide</html>');
+    expect(await (await navigate('/contact'))?.text()).toBe('<html>contact</html>');
+    expect(await (await navigate('/contact/'))?.text()).toBe('<html>contact</html>');
+    expect(await stored.get('/index.html')?.clone().text()).toBe('<html>app</html>');
 
     const invitation = '/?room=r1&slot=1&token=secret-token';
     const guideInvitation = '/guide?room=r1&slot=1&token=secret-guide-token';

@@ -15,10 +15,46 @@ $ErrorActionPreference = "Stop"
 $siteUrl = "https://tankwars-game.com/"
 $publicPageUrl = $siteUrl
 $indexNowApiUrl = "https://api.indexnow.org/indexnow"
-$canonical = '<link\b(?=[^>]*\srel="canonical")(?=[^>]*\shref="https://tankwars-game\.com/")[^>]*>'
-$moduleScript = '<script\b(?=[^>]*\stype="module")(?=[^>]*\ssrc="(/assets/[^"]+\.js)")[^>]*>'
 $maxPublicHtmlBytes = 262144
 $requestTimeout = [TimeSpan]::FromSeconds(5)
+$regexTimeout = [TimeSpan]::FromSeconds(1)
+$nbIgnoreCaseSingle = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor
+                      [System.Text.RegularExpressions.RegexOptions]::Singleline -bor
+                      [System.Text.RegularExpressions.RegexOptions]::NonBacktracking
+$nbIgnoreCase = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor
+                [System.Text.RegularExpressions.RegexOptions]::NonBacktracking
+
+$canonicalRegex = [regex]::new(
+  '<link\b[^>]*\s(?:rel="canonical"[^>]*\shref="https://tankwars-game\.com/"|href="https://tankwars-game\.com/"[^>]*\srel="canonical")[^>]*>',
+  [System.Text.RegularExpressions.RegexOptions]::NonBacktracking,
+  $regexTimeout
+)
+$moduleScriptRegex = [regex]::new(
+  '<script\b[^>]*\s(?:type="module"[^>]*\ssrc="(?<src>/assets/[^"]+\.js)"|src="(?<src>/assets/[^"]+\.js)"[^>]*\stype="module")[^>]*>',
+  $nbIgnoreCase,
+  $regexTimeout
+)
+
+$scriptRegex = [regex]::new(
+  '<script(?<attributes>\s(?:[^>"'']|"[^"]*"|''[^'']*'')*)?>(?<data>.*?)</script\s*>',
+  $nbIgnoreCaseSingle,
+  $regexTimeout
+)
+$jsonLdTypeRegex = [regex]::new(
+  '\A(?:[^"'']|"[^"]*"|''[^'']*'')*?\s+type\s*=\s*(?:"application/ld\+json"|''application/ld\+json''|application/ld\+json(?:\s|\z))',
+  $nbIgnoreCase,
+  $regexTimeout
+)
+$jsonCompactRegex = [regex]::new(
+  '("(?:\\.|[^"\\])*")|[\t\n\r ]+',
+  [System.Text.RegularExpressions.RegexOptions]::NonBacktracking,
+  $regexTimeout
+)
+$fieldsRegex = [regex]::new(
+  '<title\b[^>]*>.*?</title>|<main\b[^>]*>.*?</main>|<meta\b[^>]*(?:\sname="(?:description|twitter:[^"]+)"|\sproperty="og:[^"]+")[^>]*>|<link\b[^>]*\srel="canonical"[^>]*>',
+  $nbIgnoreCaseSingle,
+  $regexTimeout
+)
 
 Add-Type -AssemblyName System.Net.Http
 $httpHandler = $null
@@ -27,12 +63,22 @@ $httpClient = $null
 function Get-IndexableContent {
   param([string]$Html)
 
-  # Exclure les références d'actifs hachées et les ajouts Cloudflare du contenu comparé.
-  $fields = [regex]::Matches(
-    $Html,
-    '(?is)<title\b[^>]*>.*?</title>|<main\b[^>]*>.*?</main>|<meta\b[^>]*(?:\sname="(?:description|twitter:[^"]+)"|\sproperty="og:[^"]+")[^>]*>|<link\b[^>]*\srel="canonical"[^>]*>'
-  )
-  return (($fields.Value -join ' ') -replace '\s+', ' ').Trim()
+  # Les scripts exécutables (module Vite, analytique) ne font pas partie du contenu.
+  # Extraire les blocs JSON-LD et retirer tous les <script> en une seule passe linéaire.
+  $structuredData = [System.Collections.Generic.List[string]]::new()
+  $withoutScripts = $scriptRegex.Replace($Html, {
+    param($match)
+    if ($jsonLdTypeRegex.IsMatch($match.Groups['attributes'].Value)) {
+      # Normaliser la mise en forme JSON tout en conservant les espaces dans les chaînes.
+      $json = $jsonCompactRegex.Replace($match.Groups['data'].Value, '$1')
+      $structuredData.Add('<script type="application/ld+json">' + $json + '</script>')
+    }
+    return ''
+  })
+
+  $fields = $fieldsRegex.Matches($withoutScripts)
+  $htmlContent = (($fields.Value -join ' ') -replace '\s+', ' ').Trim()
+  return (($htmlContent, ($structuredData -join ' ')) -join ' ').Trim()
 }
 
 function Read-BoundedResponseText {
@@ -145,8 +191,8 @@ try {
   if ([string]::IsNullOrEmpty($localHtml)) {
     throw "Le build Pages ne contient pas l’URL canonique attendue ou le module Vite."
   }
-  $builtModule = [regex]::Match($localHtml, $moduleScript)
-  if (-not $builtModule.Success -or $localHtml -cnotmatch $canonical) {
+  $builtModule = $moduleScriptRegex.Match($localHtml)
+  if (-not $builtModule.Success -or -not $canonicalRegex.IsMatch($localHtml)) {
     throw "Le build Pages ne contient pas l’URL canonique attendue ou le module Vite."
   }
   $builtContent = Get-IndexableContent $localHtml
@@ -159,9 +205,9 @@ try {
     $pageConfirmed = $false
     try {
       $pageHtml = Get-PublicPage
-      $liveModule = [regex]::Match($pageHtml, $moduleScript)
+      $liveModule = $moduleScriptRegex.Match($pageHtml)
       $pageConfirmed = $liveModule.Success -and
-        $liveModule.Groups[1].Value -ceq $builtModule.Groups[1].Value -and
+        $liveModule.Groups['src'].Value -ceq $builtModule.Groups['src'].Value -and
         (Get-IndexableContent $pageHtml) -ceq $builtContent
     }
     catch {

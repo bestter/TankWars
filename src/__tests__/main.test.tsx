@@ -7,10 +7,6 @@ vi.mock('react-dom/client', () => ({
   })),
 }));
 
-vi.mock('react-helmet-async', () => ({
-  HelmetProvider: ({ children }: { children: React.ReactNode }) => children,
-}));
-
 vi.mock('../App.tsx', () => ({
   default: () => null,
 }));

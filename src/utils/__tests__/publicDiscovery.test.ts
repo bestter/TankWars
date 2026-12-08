@@ -1,0 +1,98 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { TERRAIN_MATERIAL } from '../../types/terrain';
+import { WEAPON_REGISTRY } from '../../types/weapon';
+
+const officialHome = 'https://tankwars-game.com/';
+const repository = 'https://github.com/bestter/TankWars';
+const searchAndAnswerAgents = [
+  'OAI-SearchBot', 'ChatGPT-User', 'Claude-SearchBot', 'Claude-User',
+  'PerplexityBot', 'Perplexity-User', 'DuckAssistBot', 'Googlebot', 'Bingbot', 'Applebot',
+];
+const excludedAgents = [
+  'GPTBot', 'ClaudeBot', 'Google-Extended', 'Applebot-Extended',
+  'CCBot', 'Bytespider', 'meta-externalagent',
+];
+
+const robots = readFileSync('public/robots.txt', 'utf8');
+const robotGroups = robots.split(/\r?\n[ \t]*\r?\n/).map((block) => ({
+  agents: [...block.matchAll(/^User-agent:[ \t]*(\S+)[ \t]*$/gim)].map(([, agent]) => agent.toLowerCase()),
+  rules: [...block.matchAll(/^(Allow|Disallow):[ \t]*(\S+)[ \t]*$/gim)].map(([, directive, prefix]) => ({
+    allow: directive.toLowerCase() === 'allow',
+    prefix,
+  })),
+  block,
+}));
+
+function mayCrawl(agent: string, target: string): boolean | undefined {
+  const specificGroups = robotGroups.filter(({ agents }) => agents.includes(agent.toLowerCase()));
+  const groups = specificGroups.length ? specificGroups : robotGroups.filter(({ agents }) => agents.includes('*'));
+  const matchingRules = groups
+    .flatMap(({ rules }) => rules)
+    .filter(({ prefix }) => target.startsWith(prefix))
+    .sort((a, b) => b.prefix.length - a.prefix.length || Number(b.allow) - Number(a.allow));
+  return matchingRules[0]?.allow;
+}
+
+describe('Public exploration and discovery', () => {
+  it.each([...searchAndAnswerAgents, 'UnknownCrawler'])('lets %s crawl the home and read the contact noindex', (agent) => {
+    expect(mayCrawl(agent, '/')).toBe(true);
+    expect(mayCrawl(agent, '/contact')).toBe(true);
+    expect(mayCrawl(agent, '/contact/')).toBe(true);
+  });
+
+  it.each(excludedAgents)('disallows %s across the site', (agent) => {
+    expect(mayCrawl(agent, '/')).toBe(false);
+    expect(mayCrawl(agent, '/contact')).toBe(false);
+    expect(mayCrawl(agent, '/llms.txt')).toBe(false);
+  });
+
+  it('declares only the intended agents, Content Signals and sitemap', () => {
+    expect(robotGroups.flatMap(({ agents }) => agents).sort()).toEqual(
+      ['*', ...searchAndAnswerAgents, ...excludedAgents].map((agent) => agent.toLowerCase()).sort(),
+    );
+    const allowedGroups = robotGroups.filter(({ rules }) =>
+      rules.length > 0 && rules.every(({ allow }) => allow),
+    );
+    expect(allowedGroups).toHaveLength(2);
+    for (const group of allowedGroups) {
+      expect(group.rules).toEqual([{ allow: true, prefix: '/' }]);
+      expect(group.block).toMatch(/^Content-Signal: search=yes, ai-input=yes, ai-train=no$/m);
+    }
+    expect(robots.match(/^Sitemap: .+$/gm)).toEqual([`Sitemap: ${officialHome}sitemap.xml`]);
+  });
+
+  it('lists only the official home in the sitemap', () => {
+    const sitemap = readFileSync('public/sitemap.xml', 'utf8');
+    expect([...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map(([, url]) => url)).toEqual([officialHome]);
+    expect(sitemap.match(/<url>/g)).toHaveLength(1);
+    expect(sitemap).toMatch(/<lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/);
+  });
+
+  it('summarizes the game in llms.txt, using current names and existing destinations', () => {
+    const content = readFileSync('public/llms.txt', 'utf8');
+    expect(content).toMatch(/^# Bestter's TankWars\r?\n\r?\n> A free, MIT-licensed, turn-based artillery game by Martin Labelle\./);
+    for (const fact of [
+      'English or French', 'desktop or mobile', 'installable PWA', 'JavaScript', 'no account',
+      'two to four slots', 'local hotseat', 'play solo against the local AI', 'invitation-only online room',
+      'Simple, OK, Sniper and Expert', 'local Shot Advisor',
+      'Only Baby Nuke and Thermonuclear Bomb can carve `ROCK`.',
+      'Between rounds', 'reinforced shield for the next round', 'advisor token',
+      'Wind affects shots. Local play can also have temporary gusts.', 'Zeus Lightning',
+      "Kenneth Morse's 1990 MS-DOS game [*Tank Wars*](https://www.mobygames.com/game/67542/tank-wars/)",
+      ...Object.values(WEAPON_REGISTRY).map(({ name }) => name),
+      ...Object.values(TERRAIN_MATERIAL).map((material) => `\`${material}\``),
+    ]) {
+      expect(content).toContain(fact);
+    }
+    expect([...content.matchAll(/^- \[[^\]]+\]\((https:\/\/[^)]+)\)$/gm)].map(([, url]) => url)).toEqual([
+      officialHome,
+      repository,
+      `${repository}#controls`,
+      `${repository}/blob/main/LICENSE`,
+    ]);
+    expect(readFileSync('README.md', 'utf8')).toMatch(/^## Controls\s*$/m);
+    expect(readFileSync('LICENSE', 'utf8')).toContain('MIT License');
+  });
+});

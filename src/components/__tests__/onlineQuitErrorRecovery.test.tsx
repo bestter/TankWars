@@ -2,7 +2,6 @@
 import { StrictMode } from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, cleanup, act } from "@testing-library/react";
-import { HelmetProvider } from "react-helmet-async";
 import App from "../../App";
 import { makePlayer, makeRoundMap, makeTank } from "../../game/__tests__/helpers";
 import { createEmptyShopSession } from "../gameCanvasReducer";
@@ -255,9 +254,7 @@ describe("Online quit confirmation during round transitions", () => {
     const players = seedSession(phase);
     render(
       <StrictMode>
-        <HelmetProvider>
-          <App />
-        </HelmetProvider>
+        <App />
       </StrictMode>,
     );
     act(() => {
@@ -300,9 +297,7 @@ describe("Online quit confirmation during round transitions", () => {
     seedSession();
     render(
       <StrictMode>
-        <HelmetProvider>
-          <App />
-        </HelmetProvider>
+        <App />
       </StrictMode>,
     );
 
@@ -391,9 +386,7 @@ describe("Online quit confirmation during round transitions", () => {
     seedSession();
     render(
       <StrictMode>
-        <HelmetProvider>
-          <App />
-        </HelmetProvider>
+        <App />
       </StrictMode>,
     );
 
@@ -515,9 +508,7 @@ describe("Online quit confirmation during round transitions", () => {
       const players = seedSession("COMBAT");
       render(
         <StrictMode>
-          <HelmetProvider>
-            <App />
-          </HelmetProvider>
+          <App />
         </StrictMode>,
       );
 

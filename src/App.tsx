@@ -273,7 +273,7 @@ function App() {
 
   return (
     <div className={`app-shell${showMenu ? " app-shell--menu" : ""}`}>
-      {!showContact && <SEO titleKey="seo_title" descriptionKey="seo_description" />}
+      {!showContact && <SEO page="home" />}
       <header className="app-header">
         <a
           href="#main-content"

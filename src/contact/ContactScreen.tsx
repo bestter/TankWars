@@ -197,6 +197,7 @@ function ContactView({ onBack, visible }: { onBack: () => void; visible: boolean
   return (
     <div className="retro-menu-container">
       {visible && <SEO
+        page="contact"
         titleKey={sent ? 'contact_sent_seo_title' : 'contact_seo_title'}
         descriptionKey={sent ? sentDescription : 'contact_description'}
       />}

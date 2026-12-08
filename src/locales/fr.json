@@ -1,6 +1,6 @@
 {
   "contact_title": "Nous joindre",
-  "contact_seo_title": "Nous joindre | TankWars",
+  "contact_seo_title": "Nous joindre | Bestter's TankWars",
   "contact_description": "Envoyez un message à l’équipe de TankWars.",
   "contact_name": "Nom (facultatif)",
   "contact_email": "Courriel (obligatoire)",
@@ -12,7 +12,7 @@
   "contact_sending": "Envoi en cours…",
   "contact_back": "Retour au menu",
   "contact_sent_title": "Message envoyé",
-  "contact_sent_seo_title": "Message envoyé | TankWars",
+  "contact_sent_seo_title": "Message envoyé | Bestter's TankWars",
   "contact_sent_description": "Merci! Votre message a été transmis à l’équipe de TankWars.",
   "contact_simulated_description": "Envoi simulé. Aucun courriel n’a été expédié.",
   "contact_local_worker_description": "Le Worker local a simulé l’envoi. Aucun courriel n’a été expédié.",
@@ -251,8 +251,9 @@
   "wind_no_drift": "pas de dérive",
   "wind_title": "VENT",
   "winner_wins": "{{name}} GAGNE !",
-  "seo_title": "TankWars - Jeu de Combat de Tanks Multijoueur en Ligne",
-  "seo_description": "Jouez à TankWars, le jeu de guerre de chars ultime sur navigateur. Rejoignez des batailles multijoueurs épiques, améliorez votre blindé et dominez le champ de bataille.",
+  "seo_title": "Bestter's TankWars | Jeu d’artillerie au tour par tour",
+  "seo_description": "Jouez à Bestter's TankWars, un jeu d’artillerie gratuit au tour par tour avec terrain destructible. Jouez en solo contre l’IA, en local avec des amis ou en ligne sur invitation.",
+  "seo_mirror_description": "Jouez à Bestter's TankWars en local sur ce miroir. Visitez le site officiel pour jouer en ligne sur invitation.",
 
   "online_multiplayer_button": "Jouer en ligne avec des amis (beta)",
   "online_back_to_local": "← Retour au mode local (hotseat)",
