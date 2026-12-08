@@ -6,11 +6,14 @@ import type { Player } from "../../types/player";
 
 import { validateScenario, prepareScenarioRound } from "./scenario";
 
+export const MAX_ENDURANCE_SEED = 0xffffffff;
+
 function positive(n: number): boolean { return Number.isSafeInteger(n) && n > 0; }
 export function validateConfig(config: EnduranceConfig): EnduranceConfig {
   if (!positive(config.roundsPerBlock) || (config.maxBlocks === null && config.maxDurationMs === null) ||
     (config.maxBlocks !== null && !positive(config.maxBlocks)) ||
     (config.maxDurationMs !== null && !positive(config.maxDurationMs)) ||
+    (config.seed != null && (!Number.isSafeInteger(config.seed) || config.seed < 0 || config.seed > MAX_ENDURANCE_SEED)) ||
     !Object.values(config.limits).every(positive) || config.players.length < 2 || config.players.length > 4 ||
     config.players.some(p => p.isHuman || !["v1-random", "v2-heuristic", "v3-sniper", "v4-smart"].includes(p.aiProfile ?? "")) ||
     (config.freeWeapons !== undefined && typeof config.freeWeapons !== "boolean") ||

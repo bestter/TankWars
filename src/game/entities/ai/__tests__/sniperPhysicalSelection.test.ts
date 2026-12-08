@@ -633,7 +633,7 @@ describe("SNIPER turn wiring", () => {
       // A second turn must not reuse the consumed hit reaction.
       rng.mockClear().mockReturnValue(0.99);
       await strategy.executeTurn("self", f.state, f.terrain);
-      expect(rng).toHaveBeenCalledTimes(2); // Offset, then gaffe decision only.
+      expect(rng).toHaveBeenCalledTimes(1); // At the plateau, only the gaffe decision remains.
       rng.mockRestore();
     }
   });
@@ -675,10 +675,15 @@ describe("SNIPER turn wiring", () => {
     expect(payload.choice.rawCommand).toEqual(raw);
   });
 
-  it.each([1, 5, 12] as const)("shares one signed offset for round %s across attempts, including a target change", async (round) => {
+  it.each([
+    [1, [-48, 12, -12]], [5, [-39.75, 6, -6]], [12, [-36.5, 0, 0]],
+  ] as const)("shares one signed offset for round %s across attempts, including a target change", async (round, expectedOffsets) => {
     const f = fixture({ bullet: 0, driller: 0 });
+    f.target.tank.position.x = 500;
     f.state.roundNumber = round;
     const strategy = new AISniperStrategy();
+    const details: AIObservation[] = [];
+    strategy.onDecisionObserved = value => details.push(value);
     const solve = vi.spyOn(sniperAim, "solveSniperAim")
       .mockReturnValue({ command: { angle: 40, power: 55 }, complete: false });
     const offset = vi.spyOn(fallible, "calculateImpactOffsetMagnitude");
@@ -691,12 +696,17 @@ describe("SNIPER turn wiring", () => {
       offset.mockClear();
       solve.mockClear();
       await strategy.executeTurn("self", f.state, f.terrain);
-      const sign = f.target.tank.position.x > f.terrain.width - f.target.tank.position.x ? -1 : 1;
-      const direction = attempt === 2 ? -sign : sign;
-      expect(offset).toHaveBeenCalledExactlyOnceWith(attempt, "v3-sniper", round, attempt < 3 ? 0.25 : 0);
+      const expectedOffset = expectedOffsets[attempt - 1];
+      expect(offset).toHaveBeenCalledExactlyOnceWith(attempt, "v3-sniper", round, attempt < 2 ? 0.25 : 0);
       const tankXs = solve.mock.calls.filter((call) => call[2] === 330).map((call) => call[1]);
-      expect(new Set(tankXs).size).toBe(1);
-      expect(Math.sign((tankXs[0] ?? 0) - 400)).toBe(direction);
+      expect(new Set(tankXs)).toEqual(new Set([500 + expectedOffset]));
+      const detail = details.at(-1)!;
+      expect(detail.target?.playerId).toBe(f.target.id);
+      expect(detail.steps[0].parameters.offset).toBe(expectedOffset);
+      expect(detail.steps[0].parameters.aimedPoint).toEqual({ x: 500 + expectedOffset, y: 330 });
+      expect(detail.diagnostics).toMatchObject({ lethalTransition: { final: {
+        targetId: f.target.id, attempts: attempt, offset: expectedOffset,
+      } } });
     }
     const other = makePlayer({ id: "other", tank: makeTank("other", 600, 336) });
     f.state.players[1] = other;

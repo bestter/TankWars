@@ -29,9 +29,9 @@ const anchors = {
     [12, 47, 57, 9],
   ],
   "v3-sniper": [
-    [1, 57, 62, 18],
-    [5, 47, 57, 10],
-    [12, 39, 47, 4],
+    [1, 45, 57, 12],
+    [5, 38, 45, 6],
+    [12, 36, 38, 0],
   ],
   "v4-smart": [
     [1, 45, 57, 12],
@@ -49,7 +49,7 @@ describe("fallibleAim", () => {
     expect(SHOTS_TO_HIT).toEqual({
       "v1-random": 7,
       "v2-heuristic": 5,
-      "v3-sniper": 3,
+      "v3-sniper": 2,
       "v4-smart": 2,
     });
   });
@@ -68,12 +68,16 @@ describe("fallibleAim", () => {
       firstBand: { min: 59.5, max: 67 },
       residual: 27,
     });
+    expect(getAimParameters("v3-sniper", 3)).toEqual({
+      firstBand: { min: 41.5, max: 51 },
+      residual: 9,
+    });
     expect(getAimParameters("v3-sniper", 8)).toEqual({
       firstBand: {
-        min: 43.57142857142857,
-        max: 52.714285714285715,
+        min: 37.142857142857146,
+        max: 42,
       },
-      residual: 7.428571428571429,
+      residual: 3.428571428571429,
     });
   });
 
@@ -99,6 +103,8 @@ describe("fallibleAim", () => {
     );
 
     randomSpy.mockClear();
+    expect(impactOffsetMagnitude(2, "v3-sniper", 1)).toBe(12);
+    expect(randomSpy).not.toHaveBeenCalled();
     expect(impactOffsetMagnitude(5, "v2-heuristic", 1)).toBe(36);
     expect(randomSpy).not.toHaveBeenCalled();
     expect(impactOffsetMagnitude(8, "v2-heuristic", 12)).toBe(9);
@@ -108,7 +114,6 @@ describe("fallibleAim", () => {
   it("interpole les tentatives pré-lock et la fraction EXPERT", () => {
     vi.spyOn(random, "secureRandom").mockReturnValue(0);
     expect(impactOffsetMagnitude(1.5, "v4-smart", 1)).toBe(28.5);
-    expect(impactOffsetMagnitude(2, "v3-sniper", 1)).toBe(37.5);
     expect(impactOffsetMagnitude(3, "v2-heuristic", 1)).toBe(49);
     expect(impactOffsetMagnitude(4, "v1-random", 1)).toBe(61);
   });
@@ -149,8 +154,18 @@ describe("fallibleAim", () => {
         expect(signedImpactOffset(attempt, profile, round)).toBe(magnitude);
         expect(rng).toHaveBeenCalledTimes(attempt >= SHOTS_TO_HIT[profile] ? 1 : 2);
         rng.mockClear();
-        expect(signedImpactOffset(attempt, profile, round, -1)).toBe(-magnitude);
+        const signed = signedImpactOffset(attempt, profile, round, -1);
+        expect(signed).toBe(profile === "v3-sniper" && magnitude === 0 ? 0 : -magnitude);
         expect(rng).toHaveBeenCalledTimes(attempt >= SHOTS_TO_HIT[profile] ? 0 : 1);
+      }
+    }
+  });
+
+  it.each([0, 0.25, 1])("égale la magnitude EXPERT pour l’amplitude %s", amplitude => {
+    for (const round of [undefined, Number.NaN, -2, 1, 3, 5, 8, 12, 99]) {
+      for (const attempt of [1, 2, 3, 9]) {
+        expect(calculateImpactOffsetMagnitude(attempt, "v3-sniper", round, amplitude))
+          .toBe(calculateImpactOffsetMagnitude(attempt, "v4-smart", round, amplitude));
       }
     }
   });
@@ -164,7 +179,7 @@ describe("fallibleAim", () => {
         impactOffsetMagnitude(1, "v2-heuristic", round),
         impactOffsetMagnitude(1, "v1-random", round),
       ];
-      expect(firstShots[0]).toBeLessThan(firstShots[1]);
+      expect(firstShots[0]).toBe(firstShots[1]);
       expect(firstShots[1]).toBeLessThan(firstShots[2]);
       expect(firstShots[2]).toBeLessThan(firstShots[3]);
 
@@ -178,7 +193,7 @@ describe("fallibleAim", () => {
         ),
         impactOffsetMagnitude(SHOTS_TO_HIT["v1-random"], "v1-random", round),
       ];
-      expect(locks[0]).toBeLessThan(locks[1]);
+      expect(locks[0]).toBe(locks[1]);
       expect(locks[1]).toBeLessThan(locks[2]);
       expect(locks[2]).toBeLessThan(locks[3]);
     }
@@ -186,12 +201,12 @@ describe("fallibleAim", () => {
 
   it("ne tire pas le côté quand un signe explicite est fourni", () => {
     const randomSpy = vi.spyOn(random, "secureRandom").mockReturnValue(0);
-    expect(signedImpactOffset(1, "v3-sniper", 1, -1)).toBe(-57);
+    expect(signedImpactOffset(1, "v3-sniper", 1, -1)).toBe(-45);
     expect(randomSpy).toHaveBeenCalledTimes(1);
 
     randomSpy.mockClear();
     randomSpy.mockReturnValueOnce(0).mockReturnValueOnce(0.5);
-    expect(signedImpactOffset(1, "v3-sniper", 1)).toBe(57);
+    expect(signedImpactOffset(1, "v3-sniper", 1)).toBe(45);
     expect(randomSpy).toHaveBeenCalledTimes(2);
   });
 

@@ -36,6 +36,7 @@ def arguments(argv=None):
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--expected-build", required=True, help="Exact session build identity, including timestamp")
     parser.add_argument("--scenario", type=Path, help="Custom JSON map; overrides config scenario")
+    parser.add_argument("--seed", type=int, help="Initial block seed (0..4294967295); overrides config seed")
     parser.add_argument("--config", type=Path, required=True, help="See config.example.json")
     parser.add_argument("--duration-ms", type=int, required=True)
     parser.add_argument("--completed-blocks", type=int)
@@ -54,7 +55,11 @@ def arguments(argv=None):
         require(args.safety_seconds > args.duration_ms / 1000 + args.finalization_seconds, "SAFETY_MUST_INCLUDE_FINALIZATION")
         config = read(args.config)
         require(isinstance(config, dict), "INVALID_CONFIG")
-        require(set(config) - {"scenario", "freeAdvisor"} == {"profiles", "roundsPerBlock", "archiveBudgetMiB", "freeWeapons", "stopOnIncident", "limits"}, "INVALID_CONFIG_KEYS")
+        require(set(config) - {"scenario", "seed", "freeAdvisor"} == {"profiles", "roundsPerBlock", "archiveBudgetMiB", "freeWeapons", "stopOnIncident", "limits"}, "INVALID_CONFIG_KEYS")
+        for seed in (config.get("seed"), args.seed):
+            require(seed is None or type(seed) is int and 0 <= seed <= 0xFFFFFFFF, "INVALID_SEED: expected 0..4294967295")
+        if args.seed is not None:
+            config["seed"] = args.seed
         require(type(config["profiles"]) is list and 2 <= len(config["profiles"]) <= 4 and all(p in PROFILES for p in config["profiles"]), "INVALID_PROFILES")
         require(type(config["roundsPerBlock"]) is int and 0 < config["roundsPerBlock"] <= 9007199254740991, "INVALID_ROUNDS")
         require(type(config["archiveBudgetMiB"]) is int and 64 <= config["archiveBudgetMiB"] <= 4096, "INVALID_ARCHIVE_BUDGET")
@@ -220,6 +225,9 @@ class Driver:
             await count.select_option(str(len(config["profiles"])))
         for index, profile in enumerate(config["profiles"], 1):
             await page.get_by_label(re.compile(rf"^Profil IA {index}")).select_option(profile)
+        seed = config.get("seed")
+        if seed is not None:
+            await page.locator('input[name="seed"]').fill(str(seed))
         values = {"Manches par bloc": config["roundsPerBlock"], "Blocs tentés maximum (0 : sans limite)": 0,
                   "Durée maximale en minutes (0 : sans limite)": self.args.duration_ms / 60000,
                   "Budget d’archive (Mio)": config["archiveBudgetMiB"], "Tours par manche": config["limits"]["turns"],
@@ -248,6 +256,8 @@ class Driver:
         actual = session["config"]
         require(actual["maxBlocks"] is None and actual["maxDurationMs"] == self.args.duration_ms, "NATIVE_LIMITS_MISMATCH")
         require([p["aiProfile"] for p in actual["players"]] == config["profiles"], "ROSTER_MISMATCH")
+        actual_seed = actual.get("seed")
+        require(type(actual_seed) is type(seed) and actual_seed == seed, "CONFIGURATION_MISMATCH: seed")
         for key in ("roundsPerBlock", "archiveBudgetMiB", "freeWeapons", "freeAdvisor", "stopOnIncident", "limits"):
             require(key in actual and actual[key] == config[key], "CONFIGURATION_MISMATCH: " + key)
         self.status.proof("configuration", [self.status.output / "initial.json"])

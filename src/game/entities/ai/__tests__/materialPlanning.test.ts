@@ -491,9 +491,10 @@ describe("selected material aim is transported once to the real shot", () => {
     vi.spyOn(physical, "resolvePhysicalShot").mockReturnValue(forecast());
     const strategy = new AISniperStrategy();
     await strategy.executeTurn("self", f.state, f.terrain);
+    expect(rng).toHaveBeenCalledTimes(1); // Opening amplitude.
+    rng.mockClear();
     await strategy.executeTurn("self", f.state, f.terrain);
-    // Only the primitive amplitudes are drawn; there is no BULLET selection roll.
-    expect(rng).toHaveBeenCalledTimes(2);
+    expect(rng).not.toHaveBeenCalled(); // Fixed residual in a duel.
   });
 });
 

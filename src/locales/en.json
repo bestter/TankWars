@@ -333,6 +333,8 @@
   "endurance_profile": "AI profile {{number}}",
   "endurance_rounds": "Rounds per block",
   "endurance_blocks": "Maximum attempted blocks (0: unlimited)",
+  "endurance_seed": "Initial seed for block 1 (optional)",
+  "endurance_seed_hint": "Enter an integer from 0 to 4294967295. Leave blank to draw a random seed for each block.",
   "endurance_minutes": "Maximum minutes (0: unlimited)",
   "endurance_limit_turns": "Turns per round",
   "endurance_limit_roundMs": "Combat duration per round (ms)",

@@ -2,7 +2,7 @@ import type { GameState } from "../../../types/game";
 import type { Player } from "../../../types/player";
 import { secureRandom } from "../../../utils/random";
 import type { TerrainManager } from "../../engine/Terrain";
-import { calculateImpactOffsetMagnitude } from "./fallibleAim";
+import { calculateImpactOffsetMagnitude, SHOTS_TO_HIT } from "./fallibleAim";
 import { LethalTransitionDetector, transitionCommandKey, type TransitionAnalysis } from "./lethalTransition";
 import { solveSniperAim } from "./sniperAim";
 import { searchSniperFallbacks } from "./sniperFallbackSelection";
@@ -36,12 +36,13 @@ export function chooseSniperTransitionShot(self: Player, initialTarget: Player, 
   detector = new LethalTransitionDetector(undefined, { enforceSingleExistingThreat: true, collectAllRiskyVictims: false }),
 ) {
   const started = performance.now();
-  let amplitude = initialAttempts < 3 ? secureRandom() : undefined;
+  let amplitude = initialAttempts < SHOTS_TO_HIT["v3-sniper"] ? secureRandom() : undefined;
   let extraAmplitude: number | undefined;
   const evaluate = (target: Player, attempts: number): VirtualChoice => {
     const x = target.tank.position.x;
     const offsetDirection = (x > terrain.width - x ? -1 : 1) * (attempts === 2 ? -1 : 1);
-    const offset = offsetDirection * calculateImpactOffsetMagnitude(attempts, "v3-sniper", state.roundNumber, amplitude ?? 0);
+    const magnitude = calculateImpactOffsetMagnitude(attempts, "v3-sniper", state.roundNumber, amplitude ?? 0);
+    const offset = magnitude === 0 ? 0 : offsetDirection * magnitude;
     const choice = chooseSniperPhysicalShot(self, target, state, terrain, offset,
       (point, weapon, variant) => solveSniperAim(self, point.x, point.y, state.weather ?? state.windForce, state.gravity, terrain, weapon, variant), observe);
     return { target, attempts, offsetDirection, offset, choice };

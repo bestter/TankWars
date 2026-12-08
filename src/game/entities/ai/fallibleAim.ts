@@ -35,12 +35,18 @@ type AimAnchorTable = {
 export const SHOTS_TO_HIT: Record<FallibleProfile, number> = {
   "v1-random": 7,
   "v2-heuristic": 5,
-  "v3-sniper": 3,
+  "v3-sniper": 2,
   "v4-smart": 2,
 };
 
 /** Empêche une visée directe intentionnelle au premier tir, pas un splash. */
 export const FIRST_SHOT_FLOOR_PX = 36;
+
+const EXPERT_ANCHORS: AimAnchorTable = {
+  m1: { firstBand: { min: 45, max: 57 }, residual: 12 },
+  m5: { firstBand: { min: 38, max: 45 }, residual: 6 },
+  m12: { firstBand: { min: 36, max: 38 }, residual: 0 },
+};
 
 const AIM_ANCHORS: Record<FallibleProfile, AimAnchorTable> = {
   "v1-random": {
@@ -53,16 +59,8 @@ const AIM_ANCHORS: Record<FallibleProfile, AimAnchorTable> = {
     m5: { firstBand: { min: 57, max: 62 }, residual: 18 },
     m12: { firstBand: { min: 47, max: 57 }, residual: 9 },
   },
-  "v3-sniper": {
-    m1: { firstBand: { min: 57, max: 62 }, residual: 18 },
-    m5: { firstBand: { min: 47, max: 57 }, residual: 10 },
-    m12: { firstBand: { min: 39, max: 47 }, residual: 4 },
-  },
-  "v4-smart": {
-    m1: { firstBand: { min: 45, max: 57 }, residual: 12 },
-    m5: { firstBand: { min: 38, max: 45 }, residual: 6 },
-    m12: { firstBand: { min: 36, max: 38 }, residual: 0 },
-  },
+  "v3-sniper": EXPERT_ANCHORS,
+  "v4-smart": EXPERT_ANCHORS,
 };
 
 function clamp01(value: number): number {
@@ -182,6 +180,8 @@ export function signedImpactOffset(
         ? -1
         : 1
       : Math.sign(sign) || 1;
+  // Le décalage nul de SNIPER vaut +0 des deux côtés du terrain.
+  if (profile === "v3-sniper" && magnitude === 0) return 0;
   return direction * magnitude;
 }
 
