@@ -1,9 +1,8 @@
-# .github/workflows/deploy.yml
 name: Deploy TankWars to GitHub Pages
 
 on:
   push:
-    branches: [ main ] # Déploie automatiquement quand tu push sur main
+    branches: [ main ]
   pull_request:
     branches: [ main ]
     paths: [ '.github/workflows/deploy.yml' ]
@@ -11,8 +10,8 @@ on:
 permissions: {}
 
 concurrency:
-  group: ${{ github.event_name == 'push' && 'pages' || format('pages-pr-{0}', github.event.pull_request.number) }}
-  cancel-in-progress: true
+  group: ${{ github.event_name == 'pull_request' && format('pages-pr-{0}', github.event.pull_request.number) || 'pages' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -20,6 +19,7 @@ jobs:
       contents: read
       pages: read
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     outputs:
       artifact_name: ${{ steps.artifact.outputs.name }}
       artifact_id: ${{ steps.upload.outputs.artifact_id }}
@@ -59,7 +59,7 @@ jobs:
       - name: React Doctor
         run: npm run doctor -- --verbose --scope full --blocking error
 
-      # A deploy-only retry inherits these build outputs even when its own run_attempt changes.
+      # Une relance du déploiement seul reprend le nom fourni par le build réussi.
       - name: Name the Pages artifact
         id: artifact
         run: echo "name=github-pages-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
@@ -84,23 +84,35 @@ jobs:
           : "${ARTIFACT_ID:?Missing Pages artifact ID}" "${ARTIFACT_NAME:?Missing Pages artifact name}"
           echo "Verifying $ARTIFACT_NAME (ID $ARTIFACT_ID)"
 
-      # Query the current run's artifact service, as deploy-pages does.
-      - name: Read the uploaded Pages artifact by ID
+      - name: Download the Pages artifact by name
         id: first_read
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
-          artifact-ids: ${{ env.ARTIFACT_ID }}
+          name: ${{ env.ARTIFACT_NAME }}
+          path: ${{ runner.temp }}/verify-attempt-1
 
       - name: Wait for artifact visibility
         if: steps.first_read.outcome == 'failure'
         run: sleep 15
 
-      - name: Retry the same Pages artifact by ID
+      - name: Retry the same Pages artifact by name
+        id: retry_read
         if: steps.first_read.outcome == 'failure'
         uses: actions/download-artifact@v8
         with:
-          artifact-ids: ${{ env.ARTIFACT_ID }}
+          name: ${{ env.ARTIFACT_NAME }}
+          path: ${{ runner.temp }}/verify-attempt-2
+
+      - name: Check the Pages archive
+        env:
+          DOWNLOAD_DIR: ${{ steps.retry_read.outputs.download-path || steps.first_read.outputs.download-path }}
+        run: |
+          archive="${DOWNLOAD_DIR:?Missing artifact download path}/artifact.tar"
+          if [[ ! -f "$archive" || ! -s "$archive" ]]; then
+            echo "::error::Missing or empty Pages archive at $archive"
+            exit 1
+          fi
 
   deploy:
     needs: [build, verify-artifact]
@@ -112,6 +124,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
