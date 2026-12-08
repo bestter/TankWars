@@ -45,25 +45,32 @@ describe("endurance session contracts", () => {
     expect(() => validateConfig({ ...f.config, freeAdvisor: "yes" as unknown as boolean })).toThrow();
     expect(() => validateConfig({ ...f.config, players: [{ ...f.players[0], advisorTokens: 100 }, f.players[1]] })).toThrow();
   });
-  it.each([{}, { seed: null }])("draws a seed for each block with random configuration %j", async config => {
+  it.each([
+    ["absent", {}, false],
+    ["undefined", { seed: undefined }, false],
+    ["null", { seed: null }, true],
+  ] as const)("draws a seed for each block when the configured seed is %s", async (_label, config, preservesSeed) => {
     const f = fixture();
     const draw = vi.spyOn(f.clock, "seed").mockReturnValueOnce(4294967295).mockReturnValueOnce(42);
     const run = new EnduranceSession({ ...f.config, ...config }, f.storage, f.clock, "test-build");
     expect(run.ready).toBe(false);
     await run.start();
     expect(f.storage.writes.at(-1)?.block).toMatchObject({ seed: 4294967295, build: "test-build", physics: "local" });
+    expect(Object.hasOwn(run.session.config, "seed")).toBe(preservesSeed);
+    expect(run.session.config.seed).toBe(preservesSeed ? null : undefined);
     expect(run.ready).toBe(true);
     run.incident("exception", "abandon");
     await settled();
     expect(run.block).toMatchObject({ index: 2, seed: 42 });
     expect(draw).toHaveBeenCalledTimes(2);
   });
-  it.each([[0, 1], [4106073387, 4106073388], [4294967295, 0]])("derives block seeds from %i and persists the configured seed", async (seed, next) => {
+  it.each([[0, 0, 1], [-0, 0, 1], [4106073387, 4106073387, 4106073388], [4294967295, 4294967295, 0]])("derives block seeds from %j and persists the canonical seed", async (seed, first, next) => {
     const f = fixture();
     const draw = vi.spyOn(f.clock, "seed");
     const run = new EnduranceSession({ ...f.config, roundsPerBlock: 1, seed }, f.storage, f.clock);
     await run.start();
-    expect(run.block).toMatchObject({ index: 1, seed });
+    expect(run.block).toMatchObject({ index: 1, seed: first });
+    expect(f.storage.writes.at(-1)?.block?.config.seed).toBe(first);
     run.attach(f.host);
     f.players[1].tank.isDead = true;
     run.completeRound([f.players[0].id]);
@@ -72,8 +79,8 @@ describe("endurance session contracts", () => {
     expect(run.block).toMatchObject({ index: 2, seed: next });
     await run.stop();
     const exported = await run.export();
-    expect(exported.session.config.seed).toBe(seed);
-    expect(exported.blocks.map(block => block.seed)).toEqual([seed, next]);
+    expect(exported.session.config.seed).toBe(first);
+    expect(exported.blocks.map(block => block.seed)).toEqual([first, next]);
     expect(draw).not.toHaveBeenCalled();
   });
   it.each([-1, 1.5, 4294967296, NaN, Infinity, true, "0"])("rejects non-uint32 seed %s", seed => {

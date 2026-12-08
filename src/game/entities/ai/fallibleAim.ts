@@ -11,24 +11,24 @@ import { secureRandom } from "../../../utils/random";
 export type FallibleProfile = AiProfile;
 
 interface OffsetBand {
-  min: number;
-  max: number;
+  readonly min: number;
+  readonly max: number;
 }
 
 interface AimAnchors {
+  readonly firstBand: OffsetBand;
+  readonly residual: number;
+}
+
+export interface AimParameters {
   firstBand: OffsetBand;
   residual: number;
 }
 
-export interface AimParameters {
-  firstBand: Readonly<OffsetBand>;
-  residual: number;
-}
-
 type AimAnchorTable = {
-  m1: AimAnchors;
-  m5: AimAnchors;
-  m12: AimAnchors;
+  readonly m1: AimAnchors;
+  readonly m5: AimAnchors;
+  readonly m12: AimAnchors;
 };
 
 /** Tentative inclusive à laquelle le profil atteint son résidu. */
@@ -48,7 +48,7 @@ const EXPERT_ANCHORS: AimAnchorTable = {
   m12: { firstBand: { min: 36, max: 38 }, residual: 0 },
 };
 
-const AIM_ANCHORS: Record<FallibleProfile, AimAnchorTable> = {
+const AIM_ANCHORS: Readonly<Record<FallibleProfile, AimAnchorTable>> = {
   "v1-random": {
     m1: { firstBand: { min: 74, max: 84 }, residual: 48 },
     m5: { firstBand: { min: 69, max: 74 }, residual: 30 },
@@ -165,7 +165,7 @@ export function impactOffsetMagnitude(
 
 /**
  * Offset horizontal signé. Sans signe explicite, le côté est tiré séparément
- * de la magnitude.
+ * de la magnitude. Un décalage nul vaut toujours +0.
  */
 export function signedImpactOffset(
   attempts: number,
@@ -180,9 +180,7 @@ export function signedImpactOffset(
         ? -1
         : 1
       : Math.sign(sign) || 1;
-  // Le décalage nul de SNIPER vaut +0 des deux côtés du terrain.
-  if (profile === "v3-sniper" && magnitude === 0) return 0;
-  return direction * magnitude;
+  return magnitude === 0 ? 0 : direction * magnitude;
 }
 
 export function maybeGaffe(chance: number): boolean {

@@ -77,6 +77,34 @@ describe("JSONL and native exports through the interface (combat replaced by a f
     expect(seed.checkValidity()).toBe(true);
   });
 
+  it("rejects a file in the submitted seed field", () => {
+    language.value = "fr";
+    render(<EnduranceScreen onExit={vi.fn()} />);
+    vi.spyOn(FormData.prototype, "get").mockReturnValueOnce(new File(["0"], "seed.txt"));
+    fireEvent.click(screen.getByRole("button", { name: fr.endurance_start }));
+    expect(screen.getByRole("alert").textContent).toContain("INVALID_ENDURANCE_CONFIG");
+    expect(screen.queryByRole("button", { name: fr.endurance_stop })).toBeNull();
+  });
+
+  it.each([" ", "-0"])("preserves blank or canonical zero from seed %j in the native summary", async rawSeed => {
+    language.value = "fr";
+    render(<EnduranceScreen onExit={vi.fn()} />);
+    const field = screen.getByRole("spinbutton", { name: fr.endurance_seed });
+    expect(field.getAttribute("inputmode")).toBe("numeric");
+    if (rawSeed === "-0") {
+      fireEvent.change(field, { target: { value: rawSeed } });
+    } else {
+      // A number input sanitizes whitespace before FormData reads the value.
+      vi.spyOn(FormData.prototype, "get").mockReturnValueOnce(rawSeed);
+    }
+    fireEvent.click(screen.getByRole("button", { name: fr.endurance_start }));
+    const stop = await screen.findByRole("button", { name: fr.endurance_stop });
+    fireEvent.click(stop);
+    await waitFor(() => expect((screen.getByRole("button", { name: fr.btn_menu }) as HTMLButtonElement).disabled).toBe(false));
+    const summary = await window.__tankwarsEnduranceBundle?.summary();
+    expect(summary?.session.config.seed).toBe(rawSeed === "-0" ? 0 : null);
+  });
+
   it.each(["fr", "en"])("exports a stopped journal and global shots archive through the %s interface", async locale => {
     language.value = locale;
     const dict = locale === "fr" ? fr : en;

@@ -24,6 +24,9 @@ export function validateConfig(config: EnduranceConfig): EnduranceConfig {
   }
   assertRoster(config.players);
   const clone = structuredClone(config);
+  // Aligner la configuration persistée sur sa représentation JSON.
+  if (clone.seed === undefined) delete clone.seed;
+  else if (Object.is(clone.seed, -0)) clone.seed = 0;
   if (config.scenario != null) {
     clone.scenario = validateScenario(config.scenario);
     clone.players = prepareScenarioRound(clone.scenario, clone.players, 1).players;

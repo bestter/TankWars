@@ -128,9 +128,14 @@ function Configuration({ onStart, onExit }: { onStart: (config: EnduranceConfig)
     event.preventDefault();
     if (selection.error || selection.loading) return;
     try {
-      const seed = new FormData(event.currentTarget).get("seed");
+      const rawSeed = new FormData(event.currentTarget).get("seed");
+      if (rawSeed !== null && typeof rawSeed !== "string") {
+        throw new Error("INVALID_ENDURANCE_CONFIG");
+      }
+      const seedText = rawSeed?.trim();
+      const seed = seedText ? Number(seedText) : null;
       const players = createLocalPlayers(profiles.slice(0, playerCount).map((profile, index) => ({ name: `${profile}-${index + 1}`, isHuman: false, aiProfile: profile, color: COLORS[index] })));
-      onStart({ ...defaultConfig(players), seed: seed ? Number(seed) : null, scenario: selection.scenario, freeWeapons, freeAdvisor: effectiveFreeAdvisor, archiveBudgetMiB, roundsPerBlock: rounds, maxBlocks: blocks === 0 ? null : blocks,
+      onStart({ ...defaultConfig(players), seed, scenario: selection.scenario, freeWeapons, freeAdvisor: effectiveFreeAdvisor, archiveBudgetMiB, roundsPerBlock: rounds, maxBlocks: blocks === 0 ? null : blocks,
         maxDurationMs: minutes === 0 ? null : Math.round(minutes * 60000), stopOnIncident, limits });
     } catch (e) { setError(`${t("endurance_invalid")}: ${String(e)}`); }
   };
@@ -155,7 +160,7 @@ function Configuration({ onStart, onExit }: { onStart: (config: EnduranceConfig)
       <label>{t("endurance_rounds")}<input type="number" min="1" required value={rounds} onChange={e => setRounds(e.target.valueAsNumber)} /></label>
       <label>{t("endurance_blocks")}<input type="number" min="0" required value={blocks} onChange={e => setBlocks(e.target.valueAsNumber)} /></label>
       <label htmlFor={seedId}>{t("endurance_seed")}
-        <input id={seedId} name="seed" type="number" min={0} max={MAX_ENDURANCE_SEED} step={1} aria-describedby={`${seedId}-hint`} />
+        <input id={seedId} name="seed" type="number" inputMode="numeric" min={0} max={MAX_ENDURANCE_SEED} step={1} aria-describedby={`${seedId}-hint`} />
       </label>
       <p id={`${seedId}-hint`} className="endurance-field-help">{t("endurance_seed_hint")}</p>
       <label>{t("diagnostics_budget")}<input type="number" min="64" max="4096" required value={archiveBudgetMiB} onChange={e => setArchiveBudgetMiB(e.target.valueAsNumber)} /></label>

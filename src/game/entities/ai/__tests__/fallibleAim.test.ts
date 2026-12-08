@@ -154,11 +154,16 @@ describe("fallibleAim", () => {
         expect(signedImpactOffset(attempt, profile, round)).toBe(magnitude);
         expect(rng).toHaveBeenCalledTimes(attempt >= SHOTS_TO_HIT[profile] ? 1 : 2);
         rng.mockClear();
-        const signed = signedImpactOffset(attempt, profile, round, -1);
-        expect(signed).toBe(profile === "v3-sniper" && magnitude === 0 ? 0 : -magnitude);
+        expect(signedImpactOffset(attempt, profile, round, -1)).toBe(magnitude === 0 ? 0 : -magnitude);
         expect(rng).toHaveBeenCalledTimes(attempt >= SHOTS_TO_HIT[profile] ? 0 : 1);
       }
     }
+  });
+
+  it.each(["v3-sniper", "v4-smart"] as const)("normalise le décalage nul de %s après un tirage de côté négatif", profile => {
+    const rng = vi.spyOn(random, "secureRandom").mockReturnValue(0.25);
+    expect(signedImpactOffset(SHOTS_TO_HIT[profile], profile, 12)).toBe(0);
+    expect(rng).toHaveBeenCalledTimes(1);
   });
 
   it.each([0, 0.25, 1])("égale la magnitude EXPERT pour l’amplitude %s", amplitude => {
