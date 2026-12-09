@@ -7,7 +7,7 @@ import type {
   ShopDenial,
   ShopVisitCounters,
 } from "../game/shop/shopTransaction";
-import type { FireRejectedReason } from "../game/online/protocol";
+import type { FireRejectedReason, RoundReadyStateMessage } from "../game/online/protocol";
 
 export const ZEUS_ANNOUNCEMENT_DURATION_MS = 3_000;
 export const GUST_ANNOUNCEMENT_DURATION_MS = 3_500;
@@ -120,6 +120,7 @@ export interface FreeRoundReadyState {
   humanCount: number;
   status: "syncing" | "ready" | "pending" | "confirmed";
   preparationFailed: boolean;
+  writeFailure?: RoundReadyStateMessage["writeFailure"];
 }
 
 export type GameCanvasAction =

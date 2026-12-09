@@ -493,6 +493,11 @@ describe("strict online protocol", () => {
     expect(isStrictOnlineMessage({ ...confirmed, humanSlots: [], readySlots: [] })).toBe(false);
     expect(isStrictOnlineMessage({ ...confirmed, preparationFailed: true })).toBe(false);
     expect(isStrictOnlineMessage({ ...confirmed, preparationFailed: true, readySlots: [2, 0] })).toBe(true);
+    expect(isStrictOnlineMessage({ ...confirmed, writeFailure: "CONFIRMATION" })).toBe(true);
+    expect(isStrictOnlineMessage({ ...confirmed, writeFailure: "TRANSITION" })).toBe(false);
+    expect(isStrictOnlineMessage({ ...confirmed, writeFailure: "TRANSITION", readySlots: [2, 0] })).toBe(true);
+    expect(isStrictOnlineMessage({ ...confirmed, writeFailure: "CONFIRMATION", readySlots: [2, 0] })).toBe(false);
+    expect(isStrictOnlineMessage({ ...confirmed, writeFailure: "UNKNOWN" })).toBe(false);
   });
 
   it("rejects legacy FIRE and shop intentions without an adapter", () => {

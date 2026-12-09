@@ -1925,20 +1925,59 @@ describe('Authoritative free-weapon rounds', () => {
     expect(restored.getRoster()!.players[1].inventory.GRENADE).toBe(12);
   });
 
-  it('keeps both confirmations durable when writing the next round fails', async () => {
+  it('lets only the affected player retry an uncommitted confirmation', async () => {
     const { room, sockets, storage, mockStorage } = await boot();
     await finishRound(room);
     await send(room, 0, ready(), sockets[0]);
+    storage.transaction.mockRejectedValueOnce(new Error('confirmation write failed'));
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await send(room, 1, ready(), sockets[1]);
+    error.mockRestore();
+
+    const failure = { type: 'ROUND_READY_STATE', roundNumber: 1, readySlots: [0],
+      humanSlots: [0, 1], preparationFailed: false, writeFailure: 'CONFIRMATION' };
+    expect(sockets[1].getLastMessage()).toEqual(failure);
+    expect(sockets[0].getAllMessages()).not.toContainEqual(failure);
+    expect(room.getRoster()).toMatchObject({ roundNumber: 1, freeRoundEnd: { ready: { readySlots: [0] } } });
+    expect(mockStorage.storageData.get('state')).toMatchObject({ roundNumber: 1, freeRoundEnd: { ready: { readySlots: [0] } } });
+
+    await send(room, 1, ready(), sockets[1]);
+    expect(sockets[0].getAllMessages()).toContainEqual(expect.objectContaining({ type: 'FREE_ROUND_START', nextRoundNumber: 2 }));
+    expect(room.getRoster()!.roundNumber).toBe(2);
+  });
+
+  it.each([false, true])('lets confirmed players retry after a transition write fails (preparation exhausted: %s)', async (exhausted) => {
+    const { room, sockets, storage, mockStorage } = await boot();
+    await finishRound(room);
+    await send(room, 0, ready(), sockets[0]);
+    if (exhausted) {
+      const prepare = room as unknown as { prepareRoomRound: (players: Player[], round: number) => PreparedRound };
+      vi.spyOn(prepare, 'prepareRoomRound').mockReturnValueOnce({ ok: false, reason: 'ROUND_PREPARATION_FAILED' });
+    }
     storage.transaction.mockImplementationOnce(storage.transaction.getMockImplementation()!)
       .mockRejectedValueOnce(new Error('round write failed'));
-    await expect(send(room, 1, ready(), sockets[1])).rejects.toThrow('round write failed');
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await send(room, 1, ready(), sockets[1]);
     expect(mockStorage.storageData.get('state')).toMatchObject({ roundNumber: 1, freeRoundEnd: { ready: { readySlots: [0, 1] } } });
     expect(room.getRoster()).toMatchObject({ roundNumber: 1, freeRoundEnd: { ready: { readySlots: [0, 1] } } });
-    expect(sockets[1].getAllMessages()).not.toContainEqual(expect.objectContaining({ type: 'FREE_ROUND_START' }));
+    const failure = { type: 'ROUND_READY_STATE', roundNumber: 1, readySlots: [0, 1],
+      humanSlots: [0, 1], preparationFailed: false, writeFailure: 'TRANSITION' };
+    for (const socket of sockets) {
+      expect(socket.getLastMessage()).toEqual(failure);
+      expect(socket.getAllMessages()).not.toContainEqual(expect.objectContaining({ type: 'FREE_ROUND_START' }));
+    }
 
+    storage.transaction.mockRejectedValueOnce(new Error('retry write failed'));
     await send(room, 1, request(), sockets[1]);
+    error.mockRestore();
+    expect(catchUpSnapshot(sockets[1])?.freeRoundEnd?.ready).toEqual(failure);
+
+    await Promise.all([send(room, 0, ready(), sockets[0]), send(room, 1, ready(), sockets[1])]);
     expect(room.getRoster()!.roundNumber).toBe(2);
-    expect(sockets[1].getAllMessages()).toContainEqual(expect.objectContaining({ type: 'FREE_ROUND_START', nextRoundNumber: 2 }));
+    for (const socket of sockets) {
+      expect(socket.getAllMessages<FreeRoundStartMessage>().filter(message => message.type === 'FREE_ROUND_START'))
+        .toEqual([expect.objectContaining({ nextRoundNumber: 2 })]);
+    }
   });
 
   it('settles an abandoned shot as a draw without restoring its ammunition during catch-up', async () => {

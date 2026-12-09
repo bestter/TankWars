@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type RefObject, type SyntheticEvent } from "react";
+import { useEffect, useId, useRef, type SyntheticEvent } from "react";
 import { useTranslation } from "react-i18next";
 import type { Player } from "../types/player";
 import type { RoundResult } from "../types/game";
@@ -22,7 +22,6 @@ export interface RoundSummaryProps {
   onNewGame: () => void;
   freeWeapons?: boolean;
   onlineReadiness?: FreeRoundReadyState | null;
-  onRetryPreparation?: () => void;
 }
 
 const READY_STATUS_KEYS = {
@@ -32,10 +31,18 @@ const READY_STATUS_KEYS = {
   confirmed: "free_round_ready_confirmed",
 } as const;
 
+const WRITE_FAILURE_KEYS = {
+  CONFIRMATION: "free_round_confirmation_write_failed",
+  TRANSITION: "free_round_transition_write_failed",
+} as const;
+
 function FreeRoundReadiness({ readiness }: { readiness?: FreeRoundReadyState | null }) {
   const { t } = useTranslation();
   if (readiness === undefined) return null;
-  const statusKey = READY_STATUS_KEYS[readiness?.status ?? "syncing"];
+  const errorKey = readiness?.writeFailure ? WRITE_FAILURE_KEYS[readiness.writeFailure]
+    : readiness?.preparationFailed ? "round_preparation_failed" : null;
+  const statusKey = readiness?.status === "pending" && errorKey
+    ? "free_round_retry_pending" : READY_STATUS_KEYS[readiness?.status ?? "syncing"];
   return (
     <>
       <div role="status">
@@ -44,27 +51,19 @@ function FreeRoundReadiness({ readiness }: { readiness?: FreeRoundReadyState | n
         )}
         {statusKey && t(statusKey)}
       </div>
-      {readiness?.preparationFailed && <p role="alert">{t("round_preparation_failed")}</p>}
+      {errorKey && <p role="alert">{t(errorKey)}</p>}
     </>
   );
 }
 
-function RetryRoundPreparation({
-  readiness,
-  onRetry,
-  buttonRef,
-}: {
-  readiness?: FreeRoundReadyState | null;
-  onRetry?: () => void;
-  buttonRef?: RefObject<HTMLButtonElement | null>;
-}) {
-  const { t } = useTranslation();
-  if (!readiness?.preparationFailed) return null;
-  return (
-    <button ref={buttonRef} type="button" className="round-summary-menu-btn" onClick={onRetry} disabled={readiness.status === "syncing"}>
-      {t("btn_retry")}
-    </button>
-  );
+function getRoundSummaryActions(canContinue: boolean, readiness: RoundSummaryProps["onlineReadiness"]) {
+  const showRetry = Boolean(readiness?.preparationFailed || readiness?.writeFailure);
+  const ready = readiness?.status === "ready";
+  return {
+    showRetry,
+    confirmEnabled: canContinue && (readiness === undefined || (ready && !showRetry)),
+    retryEnabled: canContinue && showRetry && (ready || readiness?.status === "confirmed"),
+  };
 }
 
 export function RoundSummary({
@@ -76,7 +75,6 @@ export function RoundSummary({
   onNewGame,
   freeWeapons = false,
   onlineReadiness,
-  onRetryPreparation,
 }: RoundSummaryProps) {
   const { t } = useTranslation();
   const titleId = useId();
@@ -93,12 +91,7 @@ export function RoundSummary({
         (result?.earningsByPlayer[left.player.id] ?? 0);
       return earningsDifference || left.index - right.index;
     });
-  const canContinue = players.length >= 2;
-  const confirmEnabled = canContinue &&
-    (onlineReadiness === undefined || onlineReadiness?.status === "ready");
-  const retryEnabled = Boolean(
-    onlineReadiness?.preparationFailed && onlineReadiness.status !== "syncing",
-  );
+  const { showRetry, confirmEnabled, retryEnabled } = getRoundSummaryActions(players.length >= 2, onlineReadiness);
 
   useEffect(() => {
     if (confirmEnabled) {
@@ -243,7 +236,11 @@ export function RoundSummary({
       >
         {freeWeapons ? t("btn_next_round") : t("btn_go_to_shop")}
       </button>
-      <RetryRoundPreparation readiness={onlineReadiness} onRetry={onRetryPreparation} buttonRef={retryBtnRef} />
+      {showRetry && (
+        <button ref={retryBtnRef} type="button" className="round-summary-menu-btn" onClick={onNextRound} disabled={!retryEnabled}>
+          {t("btn_retry")}
+        </button>
+      )}
 
       <button
         ref={newGameBtnRef}

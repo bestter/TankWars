@@ -168,6 +168,42 @@ describe("online authoritative economy updates", () => {
     expect(f.opts.applyShopFinish).not.toHaveBeenCalled();
   });
 
+  it.each(["CONFIRMATION", "TRANSITION"] as const)("releases a failed %s for a retry on the same connection", (writeFailure) => {
+    const f = setup(undefined, true);
+    for (const part of fragmentCombat(endedFreeSnapshot(f.players, []), "ended-with-retry")) f.receive(part);
+    f.send.mockClear();
+    f.handle.confirmFreeRound(1);
+
+    const transition = writeFailure === "TRANSITION";
+    const readySlots = transition ? [0, 1] : [];
+    if (transition) f.receive(readyState(readySlots));
+    const failure = { ...readyState(readySlots), writeFailure };
+    f.receive(failure);
+    if (!transition) f.receive(readyState([1]));
+    expect(f.dispatch).toHaveBeenLastCalledWith({
+      type: "SET_FREE_ROUND_READY",
+      readiness: { roundNumber: 1, readyCount: transition ? 2 : 1, humanCount: 2, preparationFailed: false,
+        writeFailure, status: transition ? "confirmed" : "ready" },
+    });
+
+    f.handle.confirmFreeRound(2);
+    f.handle.confirmFreeRound(1);
+    f.handle.confirmFreeRound(1);
+    expect(f.send.mock.calls).toEqual(Array.from({ length: 2 }, () => [JSON.stringify({ type: "ROUND_READY", roundNumber: 1 })]));
+    expect(f.dispatch).toHaveBeenLastCalledWith(expect.objectContaining({
+      type: "SET_FREE_ROUND_READY",
+      readiness: expect.objectContaining({ status: "pending", writeFailure }),
+    }));
+
+    f.receive({ ...failure, readySlots: transition ? [0, 1] : [1] });
+    f.handle.confirmFreeRound(1);
+    expect(f.send).toHaveBeenCalledTimes(3);
+    if (!transition) f.receive(readyState([0, 1]));
+    f.receive({ type: "FREE_ROUND_START", completedRoundNumber: 1, nextRoundNumber: 2, map: makeRoundMap(2), players: f.players });
+    expect(f.opts.gamePhaseRef.current).toBe("COMBAT");
+    expect(f.engine.getInitialRoundMap()?.roundNumber).toBe(2);
+  });
+
   it.each([false, true])("applies the next round's first settlement after replaying the previous round (lethal=%s)", (lethal) => {
     const f = setup(undefined, true, undefined, 1);
     const tm = f.engine.getTurnManager();

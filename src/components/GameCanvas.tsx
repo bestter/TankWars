@@ -327,7 +327,6 @@ function RoundPhaseOverlay({
           onNextRound={onNextRound}
           onNewGame={onNewGameFromSummary}
           freeWeapons={freeWeapons}
-          onRetryPreparation={onRetry}
         />
       );
     case "SHOP":

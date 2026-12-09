@@ -212,9 +212,10 @@ export function attachOnlineCombat(
         readyCount: ready.readySlots.length,
         humanCount: ready.humanSlots.length,
         preparationFailed: ready.preparationFailed,
+        ...(ready.writeFailure && { writeFailure: ready.writeFailure }),
         status: !synchronized ? "syncing"
-          : ready.readySlots.includes(localSlotNum) ? "confirmed"
-          : pendingFreeRound === ready.roundNumber ? "pending" : "ready",
+          : pendingFreeRound === ready.roundNumber ? "pending"
+          : ready.readySlots.includes(localSlotNum) ? "confirmed" : "ready",
       },
     });
   }
@@ -227,8 +228,11 @@ export function attachOnlineCombat(
         message.humanSlots.some(slot => !roster[slot]?.isHuman)) {
       throw new Error("Invalid free round confirmation roster");
     }
-    freeRoundReady = message;
-    if (message.readySlots.includes(localSlotNum)) pendingFreeRound = null;
+    const confirmed = message.readySlots.includes(localSlotNum);
+    // A peer's confirmation must not clear the local write error before a retry succeeds.
+    freeRoundReady = !confirmed && !message.writeFailure && freeRoundReady?.roundNumber === message.roundNumber &&
+      freeRoundReady.writeFailure === "CONFIRMATION" ? { ...message, writeFailure: "CONFIRMATION" } : message;
+    if (confirmed || message.writeFailure === "CONFIRMATION") pendingFreeRound = null;
     publishFreeRoundReady();
   }
 
@@ -237,7 +241,8 @@ export function attachOnlineCombat(
     if (!opts.freeWeapons || !isMounted || !synchronized || protocolMismatchRef.current ||
         opts.gamePhaseRef.current !== "SUMMARY" || ws?.readyState !== WebSocket.OPEN ||
         freeRoundReady?.roundNumber !== roundNumber || pendingFreeRound !== null ||
-        freeRoundReady.readySlots.includes(localSlotNum)) return;
+        (freeRoundReady.readySlots.includes(localSlotNum) && !freeRoundReady.preparationFailed &&
+          freeRoundReady.writeFailure !== "TRANSITION")) return;
     pendingFreeRound = roundNumber;
     publishFreeRoundReady();
     try {

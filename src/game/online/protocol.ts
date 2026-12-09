@@ -267,6 +267,7 @@ export interface RoundReadyStateMessage {
   readySlots: number[];
   humanSlots: number[];
   preparationFailed: boolean;
+  writeFailure?: "CONFIRMATION" | "TRANSITION";
 }
 
 export interface FreeRoundStartMessage {
@@ -787,12 +788,14 @@ export function isStrictOnlineMessage(value: unknown): value is StrictOnlineMess
     case "ROUND_READY":
       return isSafeNonNegativeInteger(value.roundNumber) && value.roundNumber > 0;
     case "ROUND_READY_STATE": {
-      const { roundNumber, humanSlots, readySlots, preparationFailed } = value;
+      const { roundNumber, humanSlots, readySlots, preparationFailed, writeFailure } = value;
       if (!isDistinctRoomSlotArray(humanSlots) || humanSlots.length === 0) return false;
       const eligibleSlots = new Set(humanSlots);
+      if (!isDistinctRoomSlotArray(readySlots) || !readySlots.every((slot) => eligibleSlots.has(slot))) return false;
+      const allReady = readySlots.length === eligibleSlots.size;
       return isSafeNonNegativeInteger(roundNumber) && roundNumber > 0 &&
-        isDistinctRoomSlotArray(readySlots) && readySlots.every((slot) => eligibleSlots.has(slot)) &&
-        typeof preparationFailed === "boolean" && (!preparationFailed || readySlots.length === eligibleSlots.size);
+        typeof preparationFailed === "boolean" && (!preparationFailed || allReady) &&
+        (writeFailure === undefined || writeFailure === (allReady ? "TRANSITION" : "CONFIRMATION"));
     }
     case "FREE_ROUND_START":
       return isSafeNonNegativeInteger(value.completedRoundNumber) && value.completedRoundNumber > 0 &&

@@ -64,6 +64,7 @@ import {
   type ProtocolMismatchMessage,
   type RequestGameStartMessage,
   type RoundEndMessage,
+  type RoundReadyStateMessage,
   type ShopFinishMessage,
   type ShopActionAcknowledgement,
   type ShopBuySellMessage,
@@ -3009,10 +3010,22 @@ export class GameRoom extends DurableObject {
     const ready = this.state?.freeRoundEnd?.ready;
     if (!ready || ready.roundNumber !== roundNumber || !ready.humanSlots.includes(slot)) return;
     if (ready.readySlots.includes(slot)) {
-      this.sendToSlot(slot, ready);
+      if (ready.readySlots.length < ready.humanSlots.length) {
+        this.sendToSlot(slot, ready);
+        return;
+      }
     } else {
       ready.readySlots = [...ready.readySlots, slot].sort((left, right) => left - right);
-      await this.saveState();
+      try {
+        await this.saveState();
+      } catch (error) {
+        console.error('[GameRoom] Failed to save round confirmation', { roundNumber, slot, error });
+        const restored = this.state?.freeRoundEnd?.ready;
+        if (restored?.roundNumber === roundNumber) {
+          this.sendToSlot(slot, { ...restored, writeFailure: 'CONFIRMATION' } satisfies RoundReadyStateMessage);
+        }
+        return;
+      }
       this.broadcast(ready);
     }
     await this.completeFreeRound();
@@ -3024,23 +3037,34 @@ export class GameRoom extends DurableObject {
     if (!ready || ready.readySlots.length !== ready.humanSlots.length) return;
     const nextRoundNumber = ready.roundNumber + 1;
     const prepared = this.prepareRoomRound(this.state.players, nextRoundNumber);
-    if (!prepared.ok) {
-      ready.preparationFailed = true;
-      await this.preparationFailed(nextRoundNumber);
-      this.broadcast(ready);
+    try {
+      if (!prepared.ok) {
+        delete ready.writeFailure;
+        ready.preparationFailed = true;
+        await this.preparationFailed(nextRoundNumber);
+        this.broadcast(ready);
+        return;
+      }
+      const start: FreeRoundStartMessage = {
+        type: 'FREE_ROUND_START',
+        completedRoundNumber: ready.roundNumber,
+        nextRoundNumber,
+        map: prepared.map,
+        players: structuredClone(prepared.players),
+      };
+      this.installNextRound(this.state, prepared.map, prepared.players);
+      await this.saveState();
+      this.broadcast(start);
+    } catch (error) {
+      console.error('[GameRoom] Failed to save free round transition', { roundNumber: nextRoundNumber, error });
+      const restored = this.state?.freeRoundEnd?.ready;
+      if (restored?.roundNumber === ready.roundNumber) {
+        // The confirmations are already committed. A reconnect attempts the transition again.
+        restored.writeFailure = 'TRANSITION';
+        this.broadcast(restored);
+      }
       return;
     }
-    const start: FreeRoundStartMessage = {
-      type: 'FREE_ROUND_START',
-      completedRoundNumber: ready.roundNumber,
-      nextRoundNumber,
-      map: prepared.map,
-      players: structuredClone(prepared.players),
-    };
-    this.installNextRound(this.state, prepared.map, prepared.players);
-    await this.saveState();
-
-    this.broadcast(start);
     this.broadcastNextRoundState();
   }
 
