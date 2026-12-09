@@ -38,7 +38,8 @@ async function fetchInvitationSettings(
 }
 
 function createInvitationSettingsSource(roomId?: string, slot?: number, token?: string) {
-  let snapshot: LobbyRoomSettings | null | undefined;
+  let snapshot: LobbyRoomSettings | null | undefined =
+    roomId && slot !== undefined && !token ? null : undefined;
   return {
     getSnapshot: () => snapshot,
     subscribe(onChange: () => void) {
@@ -56,9 +57,10 @@ function createInvitationSettingsSource(roomId?: string, slot?: number, token?: 
         if (signal.aborted) return;
         void fetchInvitationSettings(roomId, slot, token, signal)
           .then(publish)
-          .catch(() => {
+          .catch((error: unknown) => {
             if (signal.aborted) return;
-            console.warn('[OnlineLobby] Could not load invitation settings');
+            const reason = error instanceof Error ? error.message : String(error);
+            console.error('[OnlineLobby] Could not load invitation settings:', reason);
             publish(null);
           });
       });

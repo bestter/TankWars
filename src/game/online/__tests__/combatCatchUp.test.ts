@@ -56,6 +56,22 @@ describe("coherent bounded combat transport", () => {
       expect(() => restore({ ...source, freeRoundEnd: { isDraw: true, roundWinnerId: null, ready } }))
         .toThrow("Invalid free round summary");
     }
+    expect(() => restore({
+      ...source,
+      zeus: {
+        ...source.zeus,
+        activeStrike: {
+          roundNumber: 1,
+          eventSequence: 1,
+          afterShotId: 0,
+          type: "ZEUS_STRIKE",
+          strikeId: 1,
+          zeusId: "a",
+          targetId: "b",
+          resolveAt: 800,
+        },
+      },
+    })).toThrow("Invalid free round summary");
   });
 
   it("requires END and every fragment, tolerates identical duplicates and late delivery", () => {

@@ -124,6 +124,7 @@ function validateFreeRoundEnd(snapshot: CombatSnapshot): void {
   const ready: unknown = end?.ready;
   const humanSlots = new Set(snapshot.initialPlayers.flatMap((player, slot) => player.isHuman ? [slot] : []));
   if (!snapshot.freeWeapons || !end || snapshot.activeShot !== null ||
+      snapshot.zeus.activeStrike !== null ||
       !isStrictOnlineMessage(ready) || ready.type !== "ROUND_READY_STATE" || ready.roundNumber !== snapshot.roundNumber ||
       ready.humanSlots.length !== humanSlots.size || ready.humanSlots.some((slot) => !humanSlots.has(slot)) ||
       typeof end.isDraw !== "boolean" ||

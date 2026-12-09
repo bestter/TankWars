@@ -332,6 +332,13 @@ export default {
           headers: { 'content-type': 'application/json' },
         }));
       }
+      const contentLength = Number(request.headers.get('content-length'));
+      if (Number.isFinite(contentLength) && contentLength > 2048) {
+        return withResponseHeaders(new Response(JSON.stringify({ error: 'Payload too large' }), {
+          status: 413,
+          headers: { 'content-type': 'application/json' },
+        }));
+      }
       const rateLimitResponse = await enforceRateLimit();
       if (rateLimitResponse) {
         return withResponseHeaders(rateLimitResponse);

@@ -313,6 +313,19 @@ describe('Worker Entrypoint', () => {
       expect(response.headers.get('Retry-After')).toBe('42');
       expect(mockNamespace.idFromName).not.toHaveBeenCalled();
     });
+
+    it('rejects oversized Content-Length on /api/rooms/:roomId/join before waking a GameRoom DO', async () => {
+      const { env, mockNamespace } = createMockEnv();
+      const request = new Request(`https://tankwars.pages.dev/api/rooms/${TEST_ROOM_ID}/join`, {
+        method: 'POST',
+        headers: { 'Content-Length': '3000' },
+      });
+      const response = await worker.fetch(request, env);
+
+      expect(response.status).toBe(413);
+      await expect(response.json()).resolves.toEqual({ error: 'Payload too large' });
+      expect(mockNamespace.idFromName).not.toHaveBeenCalled();
+    });
   });
 
   describe('/api/rooms/:roomId/ws', () => {

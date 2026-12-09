@@ -174,6 +174,24 @@ describe("appReducer", () => {
       expect(newState.resumeCanvas).toBeNull();
     });
 
+    it("forces freeAdvisor when START_ONLINE_GAME enables freeWeapons", () => {
+      const action: AppAction = {
+        type: "START_ONLINE_GAME",
+        players: [mockPlayer],
+        meta: {
+          roomId: "room-123",
+          localPlayerId: "p1",
+          freeWeapons: true,
+          freeAdvisor: false,
+        },
+      };
+
+      const newState = appReducer(initialState, action);
+
+      expect(newState.freeWeapons).toBe(true);
+      expect(newState.freeAdvisor).toBe(true);
+    });
+
     it("should handle RETURN_TO_MENU", () => {
       const combatState: AppState = {
         phase: "COMBAT",

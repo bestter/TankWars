@@ -488,6 +488,12 @@ export function attachOnlineCombat(
   };
 
   const applyFreeRoundStart = (message: FreeRoundStartMessage): void => {
+    const buffered = nextFreeRound?.roundNumber === message.nextRoundNumber
+      ? nextFreeRound.messages
+      : [];
+    if (nextFreeRound?.roundNumber === message.nextRoundNumber) {
+      nextFreeRound = null;
+    }
     if (message.completedRoundNumber !== opts.lastCompletedRoundNumberRef.current ||
         message.completedRoundNumber !== engine.getInitialRoundMap()?.roundNumber) return;
     clearCompletedShot();
@@ -513,9 +519,7 @@ export function attachOnlineCombat(
     });
     seenBatchIds.clear();
     shotQueue.resetForNextRound();
-    const buffered = nextFreeRound?.messages ?? [];
-    nextFreeRound = null;
-    for (const message of buffered) dispatchMessage(message);
+    for (const bufferedMessage of buffered) dispatchMessage(bufferedMessage);
   };
 
   const applyShopStateMessage = (message: ShopStateMessage): void => {
@@ -769,6 +773,7 @@ export function attachOnlineCombat(
       snapshotPending = null;
       deferredControl = [];
       liveBuffered = [];
+      nextFreeRound = null;
       engine.invalidateCombatSimulation();
       shotQueue.abandonRound(roundNumber);
       applyRoundEndMessage(item.message);
@@ -868,7 +873,9 @@ export function attachOnlineCombat(
           return;
         case "FREE_ROUND_START":
           if (parsed.completedRoundNumber === engine.getInitialRoundMap()?.roundNumber) {
-            nextFreeRound ??= { roundNumber: parsed.nextRoundNumber, messages: [] };
+            if (shotQueue.replayActiveNow || shotQueue.pendingCount > 0) {
+              nextFreeRound ??= { roundNumber: parsed.nextRoundNumber, messages: [] };
+            }
             scheduleTransition({ kind: "FREE_ROUND_START", message: parsed });
           }
           return;
@@ -970,10 +977,11 @@ export function attachOnlineCombat(
             synchronized = true;
             const displayedResult = opts.getDisplayedRoundResult?.();
             if (snapshot.freeRoundEnd && displayedResult &&
-                opts.gamePhaseRef.current === "SUMMARY" &&
+                (opts.gamePhaseRef.current === "SUMMARY" || opts.gamePhaseRef.current === "CELEBRATION") &&
                 snapshot.roundNumber === opts.lastCompletedRoundNumberRef.current) {
               // Confirmation can change without invalidating a locally restored summary.
               pendingFreeRound = null;
+              dispatch({ type: "SET_NETWORK_ERROR", key: null });
               applySnapshotEconomy(snapshot);
               receiveFreeRoundReady(snapshot.freeRoundEnd.ready);
               restoreFreeRoundSummary(snapshot, displayedResult);
@@ -1018,7 +1026,7 @@ export function attachOnlineCombat(
             if (opts.freeWeapons) {
               opts.clearCelebrationTimer();
               pendingFreeRound = null;
-              if (nextFreeRound && snapshot.roundNumber >= nextFreeRound.roundNumber) nextFreeRound = null;
+              nextFreeRound = null;
               if (!snapshot.freeRoundEnd && freeRoundReady) {
                 freeRoundReady = null;
                 publishFreeRoundReady();
@@ -1038,6 +1046,7 @@ export function attachOnlineCombat(
             dispatch({ type: "SET_NETWORK_ERROR", key: null });
             dispatch({ type: "RESET_COMBAT_PROGRESS", roundNumber: snapshot.roundNumber });
             if (opts.freeWeapons) {
+              setRNG(createSeededRNG(seedFromRoomRound(roomId, snapshot.roundNumber)));
               dispatch({
                 type: "ADVANCE_ROUND_FREE_WEAPONS",
                 uiPlayers: [...engine.getTankManager().getPlayers()],
@@ -1066,6 +1075,7 @@ export function attachOnlineCombat(
         } else dispatchMessage(parsed);
       } catch (e) {
         synchronized = false;
+        nextFreeRound = null;
         if (opts.freeWeapons && freeRoundReady) publishFreeRoundReady();
         console.error("[Game] invalid WS message", e);
         tm.lockForCatchUp();
@@ -1079,6 +1089,7 @@ export function attachOnlineCombat(
       if (gameWsRef.current === ws) {
         gameWsRef.current = null;
         synchronized = false;
+        nextFreeRound = null;
         if (opts.freeWeapons) {
           pendingFreeRound = null;
           if (freeRoundReady) publishFreeRoundReady();
@@ -1149,6 +1160,7 @@ export function attachOnlineCombat(
     isReceivingCatchUp: () => shotQueue.isReceivingCatchUp,
     detach: () => {
       isMounted = false;
+      nextFreeRound = null;
       opts.advisor?.disconnect();
       if (combatStartTimer !== null) {
         clearTimeout(combatStartTimer);

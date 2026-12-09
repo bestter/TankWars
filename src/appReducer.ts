@@ -68,7 +68,8 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         phase: "COMBAT",
       };
     }
-    case "START_ONLINE_GAME":
+    case "START_ONLINE_GAME": {
+      const freeWeapons = action.meta.freeWeapons ?? false;
       return {
         ...state,
         players: action.players,
@@ -76,10 +77,11 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         resumeCanvas: null,
         onlineMatchStarted: true,
         forceShowOnlineLobby: false,
-        freeWeapons: action.meta.freeWeapons ?? false,
-        freeAdvisor: action.meta.freeAdvisor ?? true,
+        freeWeapons,
+        freeAdvisor: freeWeapons || (action.meta.freeAdvisor ?? true),
         phase: "COMBAT",
       };
+    }
     case "RETURN_TO_MENU":
       return {
         ...state,

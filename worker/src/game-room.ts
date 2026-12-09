@@ -323,6 +323,40 @@ function migrateAcceptedFireActions(
   };
 }
 
+const MAX_INVITATION_BODY_BYTES = 2048;
+const MAX_INVITATION_TOKEN_LENGTH = 256;
+
+async function readBoundedInvitationBody(
+  request: Request,
+): Promise<{ ok: true; data: unknown } | { ok: false; status: 400 | 413 }> {
+  const contentLength = Number(request.headers.get('content-length'));
+  if (Number.isFinite(contentLength) && contentLength > MAX_INVITATION_BODY_BYTES) {
+    return { ok: false, status: 413 };
+  }
+  if (!request.body) return { ok: false, status: 400 };
+  const reader = request.body.getReader();
+  const bytes = new Uint8Array(MAX_INVITATION_BODY_BYTES);
+  let length = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value.byteLength > MAX_INVITATION_BODY_BYTES - length) {
+        void reader.cancel().catch(() => { /* The rejected body is no longer used. */ });
+        return { ok: false, status: 413 };
+      }
+      bytes.set(value, length);
+      length += value.byteLength;
+    }
+    const raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes.subarray(0, length));
+    return { ok: true, data: JSON.parse(raw) };
+  } catch {
+    return { ok: false, status: 400 };
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export class GameRoom extends DurableObject {
   private state: RoomState | null = null;
   private committedState: RoomState | null = null;
@@ -1017,18 +1051,23 @@ export class GameRoom extends DurableObject {
     const state = this.state;
     if (!state || state.roomId !== roomId) return new Response('Room not found', { status: 404 });
 
-    let body: unknown;
-    try {
-      body = await request.json();
-    } catch {
-      return new Response('Invalid invitation payload', { status: 400 });
+    const parsed = await readBoundedInvitationBody(request);
+    if (!parsed.ok) {
+      return parsed.status === 413
+        ? new Response('Payload too large', { status: 413 })
+        : new Response('Invalid invitation payload', { status: 400 });
     }
+    const body = parsed.data;
     if (typeof body !== 'object' || body === null || Array.isArray(body) ||
         !('slot' in body) || typeof body.slot !== 'number' || !Number.isInteger(body.slot) ||
+        body.slot < 0 || body.slot >= state.numPlayers ||
         state.slotConfigs[body.slot]?.type !== 'human') {
       return new Response('Invalid human slot', { status: 400 });
     }
-    if (!tokenMatches('token' in body && typeof body.token === 'string' ? body.token : '', state.tokens[body.slot])) {
+    const token = 'token' in body && typeof body.token === 'string' && body.token.length <= MAX_INVITATION_TOKEN_LENGTH
+      ? body.token
+      : '';
+    if (!tokenMatches(token, state.tokens[body.slot])) {
       return new Response('Invalid token for slot', { status: 403 });
     }
     if (!isRoomSettings(state)) return new Response('Room settings unavailable', { status: 503 });
@@ -1569,9 +1608,7 @@ export class GameRoom extends DurableObject {
       const isHuman = cfg.type === 'human';
       const configProfile = resolveAiProfileForFreeWeapons(cfg.aiProfile);
       // The free supply accepts unknown profiles, while the roster only carries recognized profiles.
-      const profile = this.state!.freeWeapons
-        ? (configProfile === cfg.aiProfile ? configProfile : undefined)
-        : cfg.aiProfile as Player['aiProfile'];
+      const profile = configProfile === cfg.aiProfile ? configProfile : undefined;
       const joinedName = this.state!.joinedHumans[idx]?.name || `Joueur-${idx + 1}`;
       const name = isHuman ? joinedName : `IA-${idx + 1}`;
       const color = this.assignColor(idx); // deterministic from slot for now (server truth)

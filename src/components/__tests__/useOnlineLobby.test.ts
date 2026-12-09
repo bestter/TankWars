@@ -124,6 +124,20 @@ describe('useOnlineLobby', () => {
     expect(result.current.roomSettings).toEqual({ numPlayers: 3, freeWeapons: false, freeAdvisor: false });
   });
 
+  it('marks invitation settings unavailable immediately when token is missing', async () => {
+    const lookup = vi.fn();
+    vi.stubGlobal('fetch', lookup);
+    const { result } = renderHook(() => useOnlineLobby({
+      initialRoomId: 'room-test',
+      initialSlot: 1,
+      onStartGame: vi.fn(),
+    }));
+    await act(async () => {});
+    expect(result.current.view).toBe('joining');
+    expect(result.current.roomSettings).toBeNull();
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
   it('updates slot configs when changing number of players', () => {
     const { result } = renderHook(() =>
       useOnlineLobby({

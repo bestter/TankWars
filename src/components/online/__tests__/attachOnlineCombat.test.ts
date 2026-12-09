@@ -344,6 +344,96 @@ describe("online authoritative economy updates", () => {
     });
   });
 
+  it("clears nextFreeRound when FREE_ROUND_START is ignored and does not swallow subsequent settlements", () => {
+    const f = setup(undefined, true);
+    const tm = f.engine.getTurnManager();
+    tm.setLocalPlayerId("a");
+    vi.spyOn(tm, "executeRemoteFire");
+    f.receive(shot(1, 1, 1));
+    // FREE_ROUND_START arrives while replay is active, but lastCompletedRoundNumberRef is still 0.
+    f.receive({ type: "FREE_ROUND_START", completedRoundNumber: 1, nextRoundNumber: 2, map: makeRoundMap(2), players: f.players });
+    f.engine.getPhysicsEngine().clear(false);
+    Reflect.set(tm, "awaitingTankStabilization", true);
+    tm.update(0.016);
+
+    f.dispatch.mockClear();
+    f.receive(result([{ playerId: "a", money: 1200 }, { playerId: "b", money: 800 }]));
+    expect(f.opts.lastAppliedShotIdRef.current).toBe(1);
+    expect(f.engine.getTankManager().getPlayers()[0].money).toBe(1200);
+  });
+
+  it("purges nextFreeRound on WebSocket close so stale buffered messages do not apply after reconnect", () => {
+    class ReconnectSocket {
+      static readonly OPEN = 1;
+      static readonly CONNECTING = 0;
+      readonly readyState = 1;
+      readonly send = vi.fn();
+      readonly close = vi.fn();
+    }
+    vi.stubGlobal("WebSocket", ReconnectSocket);
+    const f = setup(undefined, true);
+    const tm = f.engine.getTurnManager();
+    tm.setLocalPlayerId("a");
+    vi.spyOn(tm, "executeRemoteFire");
+    const snapshot = { ...endedFreeSnapshot(f.players, [1]), events: [shot(1)] };
+    for (const part of fragmentCombat(snapshot, "replay-then-drop")) f.receive(part);
+
+    const round2Players = [{ ...f.players[0], money: 1250 }, f.players[1]];
+    f.receive({ type: "FREE_ROUND_START", completedRoundNumber: 1, nextRoundNumber: 2, map: makeRoundMap(2), players: round2Players });
+    f.receive({
+      ...result([{ playerId: "a", money: 1555 }, { playerId: "b", money: 800 }]),
+      shotId: 2,
+      economicRevision: 2,
+      roundEarningsByPlayer: { a: 555, b: 0 },
+    });
+
+    const previous = f.opts.gameWsRef.current!;
+    previous.onclose?.call(previous, { code: 1006 } as CloseEvent);
+    vi.advanceTimersByTime(2_000);
+    // Replay settles without applying stale buffered messages from the closed socket.
+    f.engine.getPhysicsEngine().clear(false);
+    Reflect.set(tm, "awaitingTankStabilization", true);
+    tm.update(0.016);
+    expect(f.engine.getInitialRoundMap()?.roundNumber).toBe(2);
+    expect(f.opts.lastAppliedShotIdRef.current).toBe(0);
+    expect(f.engine.getTankManager().getPlayers()[0].money).toBe(1250);
+  });
+
+  it.each(["SUMMARY", "CELEBRATION"] as const)(
+    "clears network errors and restores free-round summary without full replay from %s",
+    (phase) => {
+      const f = setup(undefined, true, {
+        damageDealt: { a: 32 }, earningsByPlayer: { a: 250, b: 0 }, terrainDestroyed: 0, survivors: ["a"],
+      });
+      f.opts.lastCompletedRoundNumberRef.current = 1;
+      f.opts.currentMancheRef.current = 2;
+      f.opts.gamePhaseRef.current = phase;
+      const reconstruct = vi.spyOn(f.engine, "reconstructCombat");
+      for (const part of fragmentCombat(endedFreeSnapshot(f.players, [0]), `fast-${phase}`)) f.receive(part);
+      expect(reconstruct).not.toHaveBeenCalled();
+      expect(f.dispatch).toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: null });
+      expect(f.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+        type: "RESTORE_FREE_ROUND_SUMMARY",
+        roundResult: expect.objectContaining({ damageDealt: { a: 32 } }),
+      }));
+    },
+  );
+
+  it("reseeds combat RNG on direct round reconstruction in free-weapons mode", async () => {
+    const { createSeededRNG, seedFromRoomRound, secureRandom } = await import("../../../utils/random");
+    const f = setup(undefined, true);
+    const snapshot: CombatSnapshot = {
+      ...endedFreeSnapshot(f.players, []),
+      roundNumber: 2,
+      map: makeRoundMap(2),
+      freeRoundEnd: undefined,
+      events: [],
+    };
+    for (const part of fragmentCombat(snapshot, "reseed-round-2")) f.receive(part);
+    const expected = createSeededRNG(seedFromRoomRound("room", 2));
+    expect(secureRandom()).toBe(expected.next());
+  });
+
   function preview(shotId: number): ResolvedShotPreview {
     return {
       shotId, awards: [], balances: [], damageDealtMilliByPlayer: {},

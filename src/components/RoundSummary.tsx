@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type SyntheticEvent } from "react";
+import { useEffect, useId, useRef, type RefObject, type SyntheticEvent } from "react";
 import { useTranslation } from "react-i18next";
 import type { Player } from "../types/player";
 import type { RoundResult } from "../types/game";
@@ -52,14 +52,16 @@ function FreeRoundReadiness({ readiness }: { readiness?: FreeRoundReadyState | n
 function RetryRoundPreparation({
   readiness,
   onRetry,
+  buttonRef,
 }: {
   readiness?: FreeRoundReadyState | null;
   onRetry?: () => void;
+  buttonRef?: RefObject<HTMLButtonElement | null>;
 }) {
   const { t } = useTranslation();
   if (!readiness?.preparationFailed) return null;
   return (
-    <button type="button" className="round-summary-menu-btn" onClick={onRetry} disabled={readiness.status === "syncing"}>
+    <button ref={buttonRef} type="button" className="round-summary-menu-btn" onClick={onRetry} disabled={readiness.status === "syncing"}>
       {t("btn_retry")}
     </button>
   );
@@ -80,6 +82,7 @@ export function RoundSummary({
   const titleId = useId();
   const { dialogRef, handleClose } = useModalDialog();
   const nextRoundBtnRef = useRef<HTMLButtonElement | null>(null);
+  const retryBtnRef = useRef<HTMLButtonElement | null>(null);
   const newGameBtnRef = useRef<HTMLButtonElement | null>(null);
   const alivePlayers = players.filter((p) => !p.tank.isDead);
   const sorted = players
@@ -93,14 +96,19 @@ export function RoundSummary({
   const canContinue = players.length >= 2;
   const confirmEnabled = canContinue &&
     (onlineReadiness === undefined || onlineReadiness?.status === "ready");
+  const retryEnabled = Boolean(
+    onlineReadiness?.preparationFailed && onlineReadiness.status !== "syncing",
+  );
 
   useEffect(() => {
-    if (canContinue) {
+    if (confirmEnabled) {
       nextRoundBtnRef.current?.focus();
+    } else if (retryEnabled) {
+      retryBtnRef.current?.focus();
     } else {
       newGameBtnRef.current?.focus();
     }
-  }, [canContinue]);
+  }, [confirmEnabled, retryEnabled]);
 
   const handleCancel = (event: SyntheticEvent<HTMLDialogElement, Event>) => {
     event.preventDefault();
@@ -235,7 +243,7 @@ export function RoundSummary({
       >
         {freeWeapons ? t("btn_next_round") : t("btn_go_to_shop")}
       </button>
-      <RetryRoundPreparation readiness={onlineReadiness} onRetry={onRetryPreparation} />
+      <RetryRoundPreparation readiness={onlineReadiness} onRetry={onRetryPreparation} buttonRef={retryBtnRef} />
 
       <button
         ref={newGameBtnRef}

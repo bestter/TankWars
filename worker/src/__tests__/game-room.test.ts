@@ -2032,6 +2032,17 @@ describe('Authoritative free-weapon rounds', () => {
     expect((await read('free-rounds', -1, token)).status).toBe(400);
     expect((await read('free-rounds', 1, token)).status).toBe(400);
     expect((await read('free-rounds', 0, '')).status).toBe(403);
+    expect((await read('free-rounds', 'bad' as unknown as number, token)).status).toBe(400);
+    expect((await read('free-rounds', 2, token)).status).toBe(400);
+    expect((await read('free-rounds', 0, 'x'.repeat(257))).status).toBe(403);
+    expect((await room.fetch(new Request(
+      'http://localhost/api/rooms/free-rounds/join',
+      { method: 'POST', body: JSON.stringify({ slot: 0, token: 'a'.repeat(2100) }) },
+    ))).status).toBe(413);
+    expect((await room.fetch(new Request(
+      'http://localhost/api/rooms/free-rounds/join',
+      { method: 'POST' },
+    ))).status).toBe(400);
     const response = await read('free-rounds', 0, token);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true, numPlayers: 2, freeWeapons: true, freeAdvisor: true });

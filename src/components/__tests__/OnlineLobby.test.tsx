@@ -107,7 +107,7 @@ describe('OnlineLobby', () => {
   });
 
   it.each([400, 403, 404, 503])('keeps Join accessible when the settings lookup returns %s', async status => {
-    const unavailable = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const unavailable = vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status }));
 
     try {
@@ -116,6 +116,8 @@ describe('OnlineLobby', () => {
 
       await screen.findByText('lobby_settings_unavailable');
       expect(screen.getByRole('button', { name: 'join_room_btn' }).hasAttribute('disabled')).toBe(false);
+      expect(unavailable).toHaveBeenCalledWith('[OnlineLobby] Could not load invitation settings:', `HTTP ${status}`);
+      expect(JSON.stringify(unavailable.mock.calls)).not.toContain('test-token');
     } finally {
       unavailable.mockRestore();
     }

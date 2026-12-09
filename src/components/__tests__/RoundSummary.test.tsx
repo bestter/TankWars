@@ -241,6 +241,41 @@ describe('RoundSummary', () => {
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'btn_return_to_menu' }));
   });
 
+  it('never focuses a disabled continue button and moves focus when online readiness changes', () => {
+    const baseReadiness = { roundNumber: 3, readyCount: 1, humanCount: 2, preparationFailed: false };
+    const { rerender } = render(
+      <RoundSummary {...defaultProps} freeWeapons={true} onlineReadiness={null} />,
+    );
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'btn_return_to_menu' }));
+
+    rerender(
+      <RoundSummary
+        {...defaultProps}
+        freeWeapons={true}
+        onlineReadiness={{ ...baseReadiness, status: 'confirmed' }}
+      />,
+    );
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'btn_return_to_menu' }));
+
+    rerender(
+      <RoundSummary
+        {...defaultProps}
+        freeWeapons={true}
+        onlineReadiness={{ ...baseReadiness, status: 'ready' }}
+      />,
+    );
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'btn_next_round' }));
+
+    rerender(
+      <RoundSummary
+        {...defaultProps}
+        freeWeapons={true}
+        onlineReadiness={{ ...baseReadiness, status: 'confirmed', preparationFailed: true }}
+      />,
+    );
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'btn_retry' }));
+  });
+
   it('intercepts cancel event and triggers onNextRound only when canContinue is true', () => {
     const { rerender } = render(<RoundSummary {...defaultProps} />);
     const dialog = screen.getByRole('dialog', { name: 'round_summary_title 3' });
