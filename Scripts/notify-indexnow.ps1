@@ -46,6 +46,13 @@ $scriptRegex = [regex]::new(
   $nbIgnoreCaseSingle,
   $regexTimeout
 )
+$metaTagRegex = [regex]::new(
+  '<!--.*?(?:-->|\z)|<script\b[^>]*>.*?(?:</script\s*>|\z)|<meta\b(?<attributes>\s(?:[^>"'']|"[^"]*"|''[^'']*'')*)>',
+  $nbIgnoreCaseSingle,
+  $regexTimeout
+)
+$noIndexDirectiveRegex = [regex]::new('(?:\A|,)\s*(?:noindex|none)\s*(?:,|\z)', $nbIgnoreCase, $regexTimeout)
+$noIndexHeaderRegex = [regex]::new('(?:\A|,)\s*(?:bingbot\s*:\s*)?(?:noindex|none)\s*(?:,|\z)', $nbIgnoreCase, $regexTimeout)
 $jsonLdTypeRegex = [regex]::new(
   '\A(?:[^"'']|"[^"]*"|''[^'']*'')*?\s+type\s*=\s*(?:"application/ld\+json"|''application/ld\+json''|application/ld\+json(?:\s|\z))',
   $nbIgnoreCase,
@@ -120,6 +127,41 @@ function Test-HtmlCanonical {
     }
   }
   return $foundMatch
+}
+
+function Test-HtmlNoIndex {
+  param([string]$Html)
+
+  foreach ($tag in $metaTagRegex.Matches($Html)) {
+    $attributes = @{}
+    foreach ($attr in $attrRegex.Matches($tag.Groups['attributes'].Value)) {
+      $name = $attr.Groups['name'].Value
+      if (-not $attributes.ContainsKey($name)) {
+        $attributes[$name] = [System.Net.WebUtility]::HtmlDecode(
+          $attr.Groups['dq'].Value + $attr.Groups['sq'].Value + $attr.Groups['uq'].Value
+        )
+      }
+    }
+    if ($attributes['name'] -in 'robots', 'bingbot' -and
+        $noIndexDirectiveRegex.IsMatch([string]$attributes['content'])) {
+      return $true
+    }
+  }
+  return $false
+}
+
+function Test-RobotsHeaderNoIndex {
+  param([System.Net.Http.Headers.HttpResponseHeaders]$Headers)
+
+  $values = $null
+  if ($Headers.TryGetValues('X-Robots-Tag', [ref]$values)) {
+    foreach ($value in $values) {
+      if ($noIndexHeaderRegex.IsMatch($value)) {
+        return $true
+      }
+    }
+  }
+  return $false
 }
 
 function Resolve-SitemapPath {
@@ -284,6 +326,9 @@ function Invoke-PublicPageGet {
     }
     try {
       $html = Read-BoundedResponseText -Response $response -MaxBytes $maxPublicHtmlBytes -CancellationToken $requestCancellation.Token
+      if ((Test-RobotsHeaderNoIndex -Headers $response.Headers) -or (Test-HtmlNoIndex -Html $html)) {
+        return [pscustomobject]@{ Kind = "noindex"; StatusCode = 200 }
+      }
       return [pscustomobject]@{ Kind = "ok"; StatusCode = 200; Html = $html }
     }
     catch {
@@ -338,7 +383,7 @@ try {
     $firstError = $null
     foreach ($entry in $sitemapEntries) {
       $result = Invoke-PublicPageGet -Url $entry.PublicUrl
-      if ($result.Kind -eq "missing") {
+      if ($result.Kind -in 'missing', 'noindex') {
         $usableCount++
         $pages[$entry.CanonicalUrl] = [ordered]@{ status = "missing" }
       } elseif ($result.Kind -eq "ok") {
@@ -379,6 +424,10 @@ try {
     }
     if (-not (Test-HtmlCanonical -Html $localHtml -ExpectedCanonical $entry.CanonicalUrl)) {
       throw "Le fichier $($entry.LocalRelativePath) ne contient pas l’URL canonique attendue ($($entry.CanonicalUrl))."
+    }
+    if (Test-HtmlNoIndex -Html $localHtml) {
+      Write-Warning "IndexNow : page exclue de l’indexation dans le build ($($entry.CanonicalUrl))."
+      continue
     }
     $builtModuleSrc = $null
     if ($entry.IsPlayable) {
@@ -441,6 +490,8 @@ try {
         } else {
           $unconfirmedReasons[$candidate.CanonicalUrl] = "contenu ou ressource publique encore périmée"
         }
+      } elseif ($result.Kind -eq "noindex") {
+        $unconfirmedReasons[$candidate.CanonicalUrl] = "la page publique exclut l’indexation (noindex)"
       } elseif ($result.Kind -eq "missing") {
         $unconfirmedReasons[$candidate.CanonicalUrl] = "HTTP 404"
       } else {

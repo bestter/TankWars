@@ -34,6 +34,7 @@ public sealed class IndexNowRouteBehavior {
   public int ExactChunkedBytes = 0;
   public int DelaySuccessAfterAttempts = 0;
   public string StaleHtml = "";
+  public string[] RobotsHeaders = Array.Empty<string>();
   public int Attempts = 0;
 }
 
@@ -85,13 +86,14 @@ public sealed class IndexNowLocalHttpServer : IDisposable {
     }
   }
 
-  public void SetRoute(string path, string mode, string html, int statusCode = 200, int delaySuccessAfterAttempts = 0, string staleHtml = "") {
+  public void SetRoute(string path, string mode, string html, int statusCode = 200, int delaySuccessAfterAttempts = 0, string staleHtml = "", string[] robotsHeaders = null) {
     Routes[path] = new IndexNowRouteBehavior {
       Mode = mode,
       Html = html ?? "",
       StatusCode = statusCode,
       DelaySuccessAfterAttempts = delaySuccessAfterAttempts,
-      StaleHtml = staleHtml ?? ""
+      StaleHtml = staleHtml ?? "",
+      RobotsHeaders = robotsHeaders ?? Array.Empty<string>()
     };
   }
 
@@ -249,7 +251,7 @@ public sealed class IndexNowLocalHttpServer : IDisposable {
           return;
         }
 
-        await WriteChunkedHeaderAsync(stream, statusCode);
+        await WriteChunkedHeaderAsync(stream, statusCode, robotsHeaders: route?.RobotsHeaders);
         byte[] bodyBytes = Encoding.UTF8.GetBytes(html);
         if (bodyBytes.Length > 0) {
           await WriteChunkAsync(stream, bodyBytes);
@@ -369,10 +371,14 @@ public sealed class IndexNowLocalHttpServer : IDisposable {
     await stream.FlushAsync();
   }
 
-  private static async Task WriteChunkedHeaderAsync(NetworkStream stream, int statusCode, bool closeConnection = true) {
+  private static async Task WriteChunkedHeaderAsync(NetworkStream stream, int statusCode, bool closeConnection = true, string[] robotsHeaders = null) {
     string reason = statusCode == 200 ? "OK" : "Status";
     string connectionHeader = closeConnection ? "Connection: close\r\n" : "";
-    string headers = "HTTP/1.1 " + statusCode + " " + reason + "\r\nContent-Type: text/html; charset=utf-8\r\nTransfer-Encoding: chunked\r\n" + connectionHeader + "\r\n";
+    string robots = "";
+    foreach (string value in robotsHeaders ?? Array.Empty<string>()) {
+      robots += "X-Robots-Tag: " + value + "\r\n";
+    }
+    string headers = "HTTP/1.1 " + statusCode + " " + reason + "\r\nContent-Type: text/html; charset=utf-8\r\nTransfer-Encoding: chunked\r\n" + robots + connectionHeader + "\r\n";
     byte[] headerBytes = Encoding.ASCII.GetBytes(headers);
     await stream.WriteAsync(headerBytes, 0, headerBytes.Length);
     await stream.FlushAsync();
@@ -605,6 +611,51 @@ try {
   }
   Assert-True $threw "Une panne réseau totale doit lever une exception dans -Snapshot."
   Write-Output "PASS : distinction 404 vs erreur de lecture et échec réseau"
+
+  # Les pages noindex restent candidates si un futur déploiement les rend indexables.
+  $frNoIndex = '<META CONTENT=''follow, NO&#73;NDEX'' NAME=Robots>' + $frNew
+  $homeIndexable = '<!-- <meta name="robots" content="noindex"> --><script>const sample = ''<meta name="robots" content="none">'';</script>' + $homeNew
+  $blockedHeaders = [string[]]@('max-image-preview: none', 'noimageindex, Bingbot: NoIndex')
+  $server.Reset("normal", "")
+  $server.SetRoute("/", "normal", $homeIndexable, 200, 0, "", [string[]]@('max-image-preview: none, noimageindex'))
+  $server.SetRoute("/fr/", "normal", $frNoIndex)
+  $server.SetRoute("/guide/", "normal", $guideNew, 200, 0, "", $blockedHeaders)
+  $robotsSnapshot = & $scriptUnderTest -Snapshot -DistPath $distDir
+  $robotsPages = (ConvertFrom-Json -InputObject $robotsSnapshot -AsHashtable).pages
+  Assert-True ($robotsPages["https://tankwars-game.com/"].status -eq "present") "Les directives sans noindex et les exemples inertes ne bloquent pas /."
+  Assert-True ($robotsPages["https://tankwars-game.com/fr/"].status -eq "missing") "La balise robots noindex doit rendre /fr/ manquante dans le cliché."
+  Assert-True ($robotsPages["https://tankwars-game.com/guide/"].status -eq "missing") "X-Robots-Tag noindex doit rendre /guide/ manquante dans le cliché."
+
+  $warnings = (& $scriptUnderTest -DistPath $distDir 3>&1 | Where-Object { $_ -is [System.Management.Automation.WarningRecord] }) -join "`n"
+  $posts = @($server.Requests.ToArray() | Where-Object { $_.Method -eq "POST" })
+  Assert-True ($posts.Count -eq 1) "Un seul POST attendu pour la page indexable."
+  $postBody = ConvertFrom-Json -InputObject $posts[0].Body
+  Assert-True (($postBody.urlList -join ',') -eq "https://tankwars-game.com/") "Le lot doit exclure les deux pages noindex : $($postBody.urlList -join ',')"
+  Assert-True ($warnings -match '/fr/\).*noindex' -and $warnings -match '/guide/\).*noindex') "Un avertissement noindex est attendu pour chaque URL exclue. $warnings"
+
+  $server.Reset("normal", "")
+  $server.SetRoute("/fr/", "normal", $frNew)
+  $server.SetRoute("/guide/", "normal", $guideNew)
+  & $scriptUnderTest -DistPath $distDir -PreviousContent $robotsSnapshot
+  $posts = @($server.Requests.ToArray() | Where-Object { $_.Method -eq "POST" })
+  Assert-True ($posts.Count -eq 1) "Un POST attendu après le retrait de noindex."
+  $postBody = ConvertFrom-Json -InputObject $posts[0].Body
+  Assert-True (($postBody.urlList -join ',') -eq "https://tankwars-game.com/fr/,https://tankwars-game.com/guide/") "Les pages redevenues indexables doivent être soumises même si leur contenu est identique."
+
+  $frFile = Join-Path $distDir "fr/index.html"
+  try {
+    [System.IO.File]::WriteAllText($frFile, $frNoIndex)
+    $server.Reset("normal", "")
+    $server.SetRoute("/", "normal", $homeNew)
+    $server.SetRoute("/guide/", "normal", $guideNew)
+    $warnings = (& $scriptUnderTest -DistPath $distDir 3>&1 | Where-Object { $_ -is [System.Management.Automation.WarningRecord] }) -join "`n"
+    $frRequests = @($server.Requests.ToArray() | Where-Object { $_.Target -eq "/fr/" })
+    Assert-True ($frRequests.Count -eq 0 -and $warnings -match "exclue de l’indexation dans le build.*?/fr/") "La page locale noindex doit être signalée et écartée avant toute requête."
+  }
+  finally {
+    [System.IO.File]::WriteAllText($frFile, $frNew)
+  }
+  Write-Output "PASS : exclusion noindex (HTML et HTTP), avertissements et reprise après retrait"
 
   # === Tests historiques mono-URL (JSON-LD, bornes taille, slow-drip, 302, HTML pathologique) ===
   Write-SingleSitemap -DistDir $distDir

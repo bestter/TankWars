@@ -395,10 +395,10 @@ function renderWeaponsBody(lang: AppLanguage, base: string): string {
             <tbody>
 ${content.weapons.map((weapon) => `              <tr>
                 <th scope="row">${htmlText(weapon.name)}</th>
-                <td data-label="${htmlText(content.columns.damage)}">${htmlText(weapon.damage)}</td>
-                <td data-label="${htmlText(content.columns.radius)}">${htmlText(weapon.blastRadius)}</td>
-                <td data-label="${htmlText(content.columns.shop)}">${htmlText(weapon.priceAndAvailability)}</td>
-                <td data-label="${htmlText(content.columns.effect)}">${htmlText(weapon.effect)}</td>
+                <td>${htmlText(weapon.damage)}</td>
+                <td>${htmlText(weapon.blastRadius)}</td>
+                <td>${htmlText(weapon.priceAndAvailability)}</td>
+                <td>${htmlText(weapon.effect)}</td>
               </tr>`).join('\n')}
             </tbody>
           </table>

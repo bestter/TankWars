@@ -343,11 +343,11 @@ body {
   margin: 16px 0 20px;
   border: 1px solid var(--vga-dark-cyan);
   background: var(--vga-panel);
-  container-type: inline-size;
 }
 
 .doc-table {
   inline-size: 100%;
+  min-inline-size: 40rem;
   border-collapse: separate;
   border-spacing: 0;
   text-align: start;
@@ -380,6 +380,11 @@ body {
   border-block-end: 2px solid var(--vga-dark-cyan);
 }
 
+.doc-table thead th:first-child {
+  inset-inline-start: 0;
+  z-index: 3;
+}
+
 .doc-table tbody th {
   position: sticky;
   inset-inline-start: 0;
@@ -387,49 +392,6 @@ body {
   background: #121212;
   color: var(--vga-yellow);
   font-weight: bold;
-}
-
-@container (inline-size < 640px) {
-  .doc-table,
-  .doc-table thead,
-  .doc-table tbody,
-  .doc-table tr,
-  .doc-table th,
-  .doc-table td {
-    display: block;
-  }
-
-  .doc-table caption {
-    display: block;
-  }
-
-  .doc-table thead {
-    display: none;
-  }
-
-  .doc-table tr {
-    margin: 10px;
-    border: 1px solid var(--vga-dark-cyan);
-    background: var(--vga-surface);
-  }
-
-  .doc-table tbody th {
-    position: static;
-    background: #002626;
-    color: var(--vga-yellow);
-    border-inline-end: 0;
-    border-block-end: 1px solid var(--vga-dark-cyan);
-  }
-
-  .doc-table td {
-    border-inline-end: 0;
-  }
-
-  .doc-table td::before {
-    content: attr(data-label) ": ";
-    font-weight: bold;
-    color: var(--vga-cyan);
-  }
 }
 
 .doc-cta-row {

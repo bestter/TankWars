@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
 import { build } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { version } from '../../package.json';
@@ -110,6 +111,41 @@ function expectDocAssets(doc: Document, base: string, expectSwRegister: boolean)
     expect(swScript?.hasAttribute('defer')).toBe(true);
   } else {
     expect(swScript).toBeNull();
+  }
+}
+
+function* styleRules(rules: CSSRuleList): Generator<CSSStyleRule> {
+  for (const rule of Array.from(rules)) {
+    if (rule instanceof CSSStyleRule) {
+      yield rule;
+    } else if (rule instanceof CSSGroupingRule) {
+      yield* styleRules(rule.cssRules);
+    }
+  }
+}
+
+function expectScrollableNativeTable(table: HTMLTableElement) {
+  const wrapper = table.parentElement!;
+  expect(wrapper.getAttribute('role')).toBe('region');
+  expect(wrapper.tabIndex).toBe(0);
+  expect(wrapper.getAttribute('aria-labelledby')).toBe(table.caption?.id);
+
+  const stylesheet = document.createElement('style');
+  stylesheet.textContent = readFileSync('public/docs.css', 'utf8');
+  document.head.append(stylesheet);
+  try {
+    // jsdom does not lay out narrow viewports. Inspect conditional rules as well.
+    const tableElements = [table, ...table.querySelectorAll('caption, thead, tbody, tr, th, td')];
+    const rules = [...styleRules(stylesheet.sheet!.cssRules)];
+    expect(rules.some((rule) => wrapper.matches(rule.selectorText) && rule.style.getPropertyValue('overflow') === 'auto')).toBe(true);
+    for (const rule of rules) {
+      if (tableElements.some((element) => element.matches(rule.selectorText))) {
+        expect(rule.style.getPropertyValue('display'), rule.selectorText).not.toMatch(/\b(?:block|flex|grid|contents|none)\b/);
+        expect(rule.style.getPropertyValue('visibility'), rule.selectorText).not.toMatch(/^(?:hidden|collapse)$/);
+      }
+    }
+  } finally {
+    stylesheet.remove();
   }
 }
 
@@ -320,24 +356,20 @@ describe('static client documents', () => {
       expect(nodes.find((n) => n['@type'] === 'BreadcrumbList')).toBeDefined();
     }
 
-    // Weapons EN & FR: table caption, headers, data-labels, all 8 weapons + shield + tokens + ItemList
+    // Weapons EN & FR: native table headers at every width, weapons, equipment and ItemList
     for (const [doc, lang, locale] of [
       [weaponsEn, 'en', en],
       [weaponsFr, 'fr', fr],
     ] as const) {
-      const table = doc.querySelector('table.doc-table')!;
+      const table = doc.querySelector<HTMLTableElement>('table.doc-table')!;
       expect(table.querySelector('caption')?.textContent).toBeTruthy();
-      const colHeaders = [...table.querySelectorAll('thead th[scope="col"]')].map((th) => th.textContent);
-      expect(colHeaders).toHaveLength(5);
+      expect(table.querySelectorAll('thead th[scope="col"]')).toHaveLength(5);
+      expectScrollableNativeTable(table);
       const rows = [...table.querySelectorAll('tbody tr')];
       expect(rows).toHaveLength(8);
       for (const row of rows) {
         expect(row.querySelector('th[scope="row"]')).not.toBeNull();
-        const cells = [...row.querySelectorAll('td')];
-        expect(cells).toHaveLength(4);
-        cells.forEach((td, i) => {
-          expect(td.getAttribute('data-label')).toBe(colHeaders[i + 1]);
-        });
+        expect(row.querySelectorAll('td')).toHaveLength(4);
       }
       const text = doc.querySelector('main')?.textContent ?? '';
       for (const id of SHOP_WEAPON_IDS) {
