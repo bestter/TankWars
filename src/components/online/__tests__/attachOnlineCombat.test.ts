@@ -414,7 +414,7 @@ describe("online authoritative economy updates", () => {
     const snapshot = { ...endedFreeSnapshot(f.players, [1]), events: [shot(1)] };
     for (const part of fragmentCombat(snapshot, "replay-then-drop")) f.receive(part);
 
-    const round2Players = [{ ...f.players[0], money: 1250 }, f.players[1]];
+    const round2Players = [{ ...f.players[0], money: 1333 }, f.players[1]];
     f.receive({ type: "FREE_ROUND_START", completedRoundNumber: 1, nextRoundNumber: 2, map: makeRoundMap(2), players: round2Players });
     f.receive({
       ...result([{ playerId: "a", money: 1555 }, { playerId: "b", money: 800 }]),
@@ -426,13 +426,84 @@ describe("online authoritative economy updates", () => {
     const previous = f.opts.gameWsRef.current!;
     previous.onclose?.call(previous, { code: 1006 } as CloseEvent);
     vi.advanceTimersByTime(2_000);
-    // Replay settles without applying stale buffered messages from the closed socket.
+    // Replay settles without applying the stale FREE_ROUND_START or buffered messages from the closed socket.
     f.engine.getPhysicsEngine().clear(false);
     Reflect.set(tm, "awaitingTankStabilization", true);
     tm.update(0.016);
-    expect(f.engine.getInitialRoundMap()?.roundNumber).toBe(2);
+    expect(f.engine.getInitialRoundMap()?.roundNumber).toBe(1);
+    expect(f.opts.gamePhaseRef.current).toBe("SUMMARY");
     expect(f.opts.lastAppliedShotIdRef.current).toBe(0);
     expect(f.engine.getTankManager().getPlayers()[0].money).toBe(1250);
+  });
+
+  it("purges transitionBuffer on catch-up reconstruction so deferred round transitions do not outlive a catch-up", () => {
+    const f = setup(undefined, true);
+    const tm = f.engine.getTurnManager();
+    tm.setLocalPlayerId("a");
+    vi.spyOn(tm, "executeRemoteFire");
+    const snapshot = { ...endedFreeSnapshot(f.players, [1]), events: [shot(1)] };
+    for (const part of fragmentCombat(snapshot, "replay-before-catchup")) f.receive(part);
+
+    const round2Players = [{ ...f.players[0], money: 1333 }, f.players[1]];
+    f.receive({ type: "FREE_ROUND_START", completedRoundNumber: 1, nextRoundNumber: 2, map: makeRoundMap(2), players: round2Players });
+    f.receive({
+      ...result([{ playerId: "a", money: 1555 }, { playerId: "b", money: 800 }]),
+      shotId: 2,
+      economicRevision: 2,
+      roundEarningsByPlayer: { a: 555, b: 0 },
+    });
+
+    const replacement = { ...endedFreeSnapshot(f.players, [0, 1]), events: [shot(1)] };
+    for (const part of fragmentCombat(replacement, "fresh-round-1-catchup")) f.receive(part);
+    f.engine.getPhysicsEngine().clear(false);
+    Reflect.set(tm, "awaitingTankStabilization", true);
+    tm.update(0.016);
+    expect(f.engine.getInitialRoundMap()?.roundNumber).toBe(1);
+    expect(f.opts.gamePhaseRef.current).toBe("SUMMARY");
+    expect(f.opts.lastAppliedShotIdRef.current).toBe(0);
+    expect(f.engine.getTankManager().getPlayers()[0].money).toBe(1250);
+  });
+
+  it("releases a timed-out pending free-round confirmation so the player can retry", () => {
+    const f = setup(undefined, true);
+    for (const part of fragmentCombat(endedFreeSnapshot(f.players, []), "pending-timeout")) f.receive(part);
+    f.send.mockClear();
+
+    f.handle.confirmFreeRound(1);
+    f.handle.confirmFreeRound(1);
+    expect(f.send).toHaveBeenCalledTimes(1);
+    expect(f.dispatch).toHaveBeenLastCalledWith({
+      type: "SET_FREE_ROUND_READY",
+      readiness: { roundNumber: 1, readyCount: 0, humanCount: 2, preparationFailed: false, status: "pending" },
+    });
+
+    vi.advanceTimersByTime(5_000);
+    expect(f.dispatch).toHaveBeenLastCalledWith({
+      type: "SET_FREE_ROUND_READY",
+      readiness: { roundNumber: 1, readyCount: 0, humanCount: 2, preparationFailed: false, status: "ready" },
+    });
+
+    f.handle.confirmFreeRound(1);
+    expect(f.send).toHaveBeenCalledTimes(2);
+
+    f.receive({ ...readyState([0, 1]), writeFailure: "TRANSITION" });
+    f.handle.confirmFreeRound(1);
+    expect(f.send).toHaveBeenCalledTimes(3);
+    expect(f.dispatch).toHaveBeenLastCalledWith({
+      type: "SET_FREE_ROUND_READY",
+      readiness: {
+        roundNumber: 1, readyCount: 2, humanCount: 2, preparationFailed: false,
+        writeFailure: "TRANSITION", status: "pending",
+      },
+    });
+    vi.advanceTimersByTime(5_000);
+    expect(f.dispatch).toHaveBeenLastCalledWith({
+      type: "SET_FREE_ROUND_READY",
+      readiness: {
+        roundNumber: 1, readyCount: 2, humanCount: 2, preparationFailed: false,
+        writeFailure: "TRANSITION", status: "confirmed",
+      },
+    });
   });
 
   it.each(["SUMMARY", "CELEBRATION"] as const)(

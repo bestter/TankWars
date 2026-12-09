@@ -85,6 +85,38 @@ describe('useOnlineLobby', () => {
     vi.unstubAllGlobals();
   });
 
+  it('keeps roomSettings loading in waiting view when restored without initialToken', async () => {
+    const session: OnlineParticipation = { version: 1, room: 'synthetic-room', slot: 0,
+      token: 'synthetic-token', name: 'Host', engaged: true, mode: 'host', slots: [
+        { slot: 0, type: 'human', url: 'http://localhost/?room=synthetic-room&slot=0&token=synthetic-token' },
+        { slot: 1, type: 'human', url: 'http://localhost/?room=synthetic-room&slot=1&token=synthetic-guest' },
+      ] };
+    const socket = { close: vi.fn(), send: vi.fn(), readyState: 0,
+      onopen: null, onmessage: null as ((ev: { data: string }) => void) | null, onclose: null, onerror: null };
+    vi.stubGlobal('WebSocket', vi.fn(function () { return socket; }));
+    const { result } = renderHook(() => useOnlineLobby({
+      initialRoomId: session.room,
+      initialSlot: session.slot,
+      initialParticipation: session,
+      onStartGame: vi.fn(),
+    }));
+    await act(async () => {});
+    expect(result.current.view).toBe('waiting');
+    expect(result.current.roomSettings).toBeUndefined();
+
+    act(() => {
+      socket.onmessage?.({ data: JSON.stringify({
+        type: 'ROSTER_UPDATE',
+        numPlayers: 2,
+        freeWeapons: false,
+        freeAdvisor: true,
+        roster: [{ slot: 0, type: 'human', name: 'Host' }],
+      }) });
+    });
+    expect(result.current.roomSettings).toEqual({ numPlayers: 2, freeWeapons: false, freeAdvisor: true });
+    vi.unstubAllGlobals();
+  });
+
   it('cancels a pending invitation lookup when the guest joins', async () => {
     const lookup = vi.fn().mockReturnValue(new Promise<Response>(() => {}));
     vi.stubGlobal('fetch', lookup);

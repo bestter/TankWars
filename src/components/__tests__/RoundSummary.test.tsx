@@ -293,6 +293,8 @@ describe('RoundSummary', () => {
 
     rerender(<RoundSummary {...defaultProps} freeWeapons onlineReadiness={{ ...readiness, status: 'pending' }} />);
     expect(retry.hasAttribute('disabled')).toBe(true);
+    expect(document.activeElement).toBe(screen.getByRole('dialog', { name: 'round_summary_title 3' }));
+    expect(document.activeElement).not.toBe(screen.getByRole('button', { name: 'btn_return_to_menu' }));
     expect(screen.getByRole('status').textContent).toContain('free_round_retry_pending');
     fireEvent.click(retry);
     expect(onNextRoundMock).toHaveBeenCalledTimes(1);

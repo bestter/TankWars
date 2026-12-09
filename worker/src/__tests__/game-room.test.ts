@@ -1972,12 +1972,77 @@ describe('Authoritative free-weapon rounds', () => {
     error.mockRestore();
     expect(catchUpSnapshot(sockets[1])?.freeRoundEnd?.ready).toEqual(failure);
 
-    await Promise.all([send(room, 0, ready(), sockets[0]), send(room, 1, ready(), sockets[1])]);
+    await send(room, 0, { type: 'IDENTIFY', name: 'Renamed' }, sockets[0]);
+    expect((mockStorage.storageData.get('state') as { freeRoundEnd?: { ready: RoundReadyStateMessage } })
+      ?.freeRoundEnd?.ready).toEqual({
+      type: 'ROUND_READY_STATE', roundNumber: 1, readySlots: [0, 1], humanSlots: [0, 1], preparationFailed: false,
+    });
+
+    const reconnecting = new MockWebSocket();
+    roomSocket(room).set(1, reconnecting);
+    (Reflect.get(room, 'pendingClaimNames') as Map<MockWebSocket, string | undefined>).set(reconnecting, 'Seat 1');
+    await send(room, 1, request(), reconnecting);
+    const catchUpBegins = reconnecting.getAllMessages<{ type: string; roundNumber: number }>()
+      .filter(message => message.type === 'COMBAT_CATCH_UP_BEGIN');
+    expect(catchUpBegins).toHaveLength(1);
+    expect(catchUpBegins[0].roundNumber).toBe(2);
     expect(room.getRoster()!.roundNumber).toBe(2);
-    for (const socket of sockets) {
+    for (const socket of [sockets[0], reconnecting]) {
       expect(socket.getAllMessages<FreeRoundStartMessage>().filter(message => message.type === 'FREE_ROUND_START'))
         .toEqual([expect.objectContaining({ nextRoundNumber: 2 })]);
     }
+  });
+
+  it('clears persisted preparationFailed cleanly when reporting a transition write failure', async () => {
+    const { room, sockets, storage, mockStorage } = await boot();
+    await finishRound(room);
+    const prepare = room as unknown as { prepareRoomRound: (players: Player[], round: number) => PreparedRound };
+    vi.spyOn(prepare, 'prepareRoomRound').mockReturnValueOnce({ ok: false, reason: 'ROUND_PREPARATION_FAILED' });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await send(room, 0, ready(), sockets[0]);
+    await send(room, 1, ready(), sockets[1]);
+    expect(mockStorage.storageData.get('state')).toMatchObject({
+      freeRoundEnd: { ready: { readySlots: [0, 1], preparationFailed: true } },
+    });
+
+    storage.transaction.mockRejectedValueOnce(new Error('retry write failed'));
+    await send(room, 1, ready(), sockets[1]);
+    error.mockRestore();
+
+    expect(sockets[1].getLastMessage()).toEqual({
+      type: 'ROUND_READY_STATE', roundNumber: 1, readySlots: [0, 1],
+      humanSlots: [0, 1], preparationFailed: false, writeFailure: 'TRANSITION',
+    });
+    expect((mockStorage.storageData.get('state') as { freeRoundEnd?: { ready: RoundReadyStateMessage } })
+      ?.freeRoundEnd?.ready).toEqual({
+      type: 'ROUND_READY_STATE', roundNumber: 1, readySlots: [0, 1], humanSlots: [0, 1], preparationFailed: true,
+    });
+  });
+
+  it('sends a single catch-up and does not emit duplicate transitions when an unclaimed reconnect hits another transition write failure', async () => {
+    const { room, sockets, storage } = await boot();
+    await finishRound(room);
+    await send(room, 0, ready(), sockets[0]);
+    storage.transaction.mockImplementationOnce(storage.transaction.getMockImplementation()!)
+      .mockRejectedValueOnce(new Error('round write failed'));
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await send(room, 1, ready(), sockets[1]);
+
+    const reconnecting = new MockWebSocket();
+    roomSocket(room).set(1, reconnecting);
+    (Reflect.get(room, 'pendingClaimNames') as Map<MockWebSocket, string | undefined>).set(reconnecting, 'Seat 1');
+    storage.transaction.mockRejectedValueOnce(new Error('retry write failed'));
+    await send(room, 1, request(), reconnecting);
+    error.mockRestore();
+
+    const catchUpBegins = reconnecting.getAllMessages<{ type: string; roundNumber: number }>()
+      .filter(message => message.type === 'COMBAT_CATCH_UP_BEGIN');
+    expect(catchUpBegins).toHaveLength(1);
+    expect(catchUpBegins[0].roundNumber).toBe(1);
+    expect(catchUpSnapshot(reconnecting)?.freeRoundEnd?.ready).toEqual({
+      type: 'ROUND_READY_STATE', roundNumber: 1, readySlots: [0, 1],
+      humanSlots: [0, 1], preparationFailed: false, writeFailure: 'TRANSITION',
+    });
   });
 
   it('settles an abandoned shot as a draw without restoring its ammunition during catch-up', async () => {

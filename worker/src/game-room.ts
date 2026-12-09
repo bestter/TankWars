@@ -392,6 +392,23 @@ export class GameRoom extends DurableObject {
   private aiRetryAt?: number;
   private physicsCache?: { round: number; through: number; scene: RoomPhysicsScene };
   private pendingPhysics?: { round: number; shotId: number; result: ResolvedRoomShot };
+  private freeRoundTransitionWriteFailureRound: number | null = null;
+
+  private effectiveFreeRoundReady(ready: RoundReadyStateMessage): RoundReadyStateMessage {
+    if (this.freeRoundTransitionWriteFailureRound !== ready.roundNumber ||
+        ready.readySlots.length !== ready.humanSlots.length) {
+      return ready;
+    }
+    return { ...ready, preparationFailed: false, writeFailure: 'TRANSITION' };
+  }
+
+  private hasPendingRoundTransition(state: RoomState): boolean {
+    const ready = state.freeRoundEnd?.ready;
+    if (state.freeWeapons) {
+      return state.roundEnded && Boolean(ready && ready.readySlots.length === ready.humanSlots.length);
+    }
+    return Boolean(state.shopSession?.closingAction && this.allHumansReady(state.shopSession));
+  }
 
   // Load state from storage on cold start
   constructor(ctx: DurableObjectState, env: unknown) {
@@ -736,7 +753,12 @@ export class GameRoom extends DurableObject {
     const snapshot: CombatSnapshot = {
       freeAdvisor: this.state.freeAdvisor,
       freeWeapons: this.state.freeWeapons,
-      ...(this.state.freeRoundEnd ? { freeRoundEnd: this.state.freeRoundEnd } : {}),
+      ...(this.state.freeRoundEnd ? {
+        freeRoundEnd: {
+          ...this.state.freeRoundEnd,
+          ready: this.effectiveFreeRoundReady(this.state.freeRoundEnd.ready),
+        },
+      } : {}),
       roundNumber: this.state.roundNumber, map: this.state.map!,
       initialPlayers: this.state.initialRoundPlayers, players: this.state.players,
       economicRevision: this.state.economicRevision, roundEarningsByPlayer: this.state.roundEarningsByPlayer,
@@ -1181,11 +1203,19 @@ export class GameRoom extends DurableObject {
       await this.runShotOperation(async () => {
         if (!this.state || (ws && this.sockets.get(slot) !== ws)) return;
         const wsConn = this.sockets.get(slot);
+        const deferCatchUp = this.state.started && Boolean(this.buildGameStartMessage()) &&
+          this.hasPendingRoundTransition(this.state);
         let handledInitialCatchUp = false;
         if (wsConn && this.pendingClaimNames.has(wsConn)) {
           const hadStarted = this.state.started;
-          await this.claimHumanSlotLocked(slot, this.pendingClaimNames.get(wsConn), wsConn, strictMessage);
-          handledInitialCatchUp = hadStarted;
+          await this.claimHumanSlotLocked(
+            slot,
+            this.pendingClaimNames.get(wsConn),
+            wsConn,
+            deferCatchUp ? undefined : strictMessage,
+            deferCatchUp,
+          );
+          handledInitialCatchUp = hadStarted && !deferCatchUp;
         }
         if (!this.state.started) await this.maybeAutoStart();
         if (this.state.started && !this.buildGameStartMessage()) {
@@ -1538,6 +1568,7 @@ export class GameRoom extends DurableObject {
     name?: string,
     socket?: WebSocket,
     request?: RequestGameStartMessage,
+    deferInitialSend = false,
   ): Promise<void> {
     if (socket) this.pendingClaimNames.delete(socket);
     if (this.state?.slotConfigs[slot]?.type !== 'human' ||
@@ -1581,7 +1612,7 @@ export class GameRoom extends DurableObject {
       await this.maybeAutoStart();
     }
     if (reconnectingIdleCombat) this.maybeRunAIServerTurn();
-    if (wasStarted && socket && this.state.started && this.sockets.get(slot) === socket) {
+    if (!deferInitialSend && wasStarted && socket && this.state.started && this.sockets.get(slot) === socket) {
       if (!(elected === slot && this.state.activeShot)) {
         // A lobby only consumes GAME_START. Its combat handler requests the journal
         // once it takes over the socket. An authority handoff still sends it first.
@@ -2143,6 +2174,7 @@ export class GameRoom extends DurableObject {
 
   private markRoundEnded(roundWinnerId: string | null, isDraw: boolean): void {
     if (!this.state) return;
+    this.freeRoundTransitionWriteFailureRound = null;
     this.state.roundEnded = true;
     if (this.state.freeWeapons) {
       this.state.freeRoundEnd = {
@@ -3039,6 +3071,7 @@ export class GameRoom extends DurableObject {
     const prepared = this.prepareRoomRound(this.state.players, nextRoundNumber);
     try {
       if (!prepared.ok) {
+        this.freeRoundTransitionWriteFailureRound = null;
         delete ready.writeFailure;
         ready.preparationFailed = true;
         await this.preparationFailed(nextRoundNumber);
@@ -3059,9 +3092,9 @@ export class GameRoom extends DurableObject {
       console.error('[GameRoom] Failed to save free round transition', { roundNumber: nextRoundNumber, error });
       const restored = this.state?.freeRoundEnd?.ready;
       if (restored?.roundNumber === ready.roundNumber) {
-        // The confirmations are already committed. A reconnect attempts the transition again.
-        restored.writeFailure = 'TRANSITION';
-        this.broadcast(restored);
+        // The confirmations are already committed. Keep the transient failure out of RoomState.
+        this.freeRoundTransitionWriteFailureRound = ready.roundNumber;
+        this.broadcast(this.effectiveFreeRoundReady(restored));
       }
       return;
     }
@@ -3123,6 +3156,7 @@ export class GameRoom extends DurableObject {
   }
 
   private installNextRound(state: RoomState, map: RoundMap, players: Player[]): void {
+    this.freeRoundTransitionWriteFailureRound = null;
     state.players = players;
     state.economicRevision++;
     state.initialRoundPlayers = structuredClone(players);

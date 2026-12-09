@@ -92,16 +92,19 @@ export function RoundSummary({
       return earningsDifference || left.index - right.index;
     });
   const { showRetry, confirmEnabled, retryEnabled } = getRoundSummaryActions(players.length >= 2, onlineReadiness);
+  const isPending = onlineReadiness?.status === "pending";
 
   useEffect(() => {
     if (confirmEnabled) {
       nextRoundBtnRef.current?.focus();
     } else if (retryEnabled) {
       retryBtnRef.current?.focus();
+    } else if (isPending) {
+      dialogRef.current?.focus();
     } else {
       newGameBtnRef.current?.focus();
     }
-  }, [confirmEnabled, retryEnabled]);
+  }, [confirmEnabled, retryEnabled, isPending, dialogRef]);
 
   const handleCancel = (event: SyntheticEvent<HTMLDialogElement, Event>) => {
     event.preventDefault();
@@ -120,6 +123,7 @@ export function RoundSummary({
   return (
     <dialog
       ref={dialogRef}
+      tabIndex={-1}
       className="retro-modal retro-modal-summary"
       aria-labelledby={titleId}
       onCancel={handleCancel}

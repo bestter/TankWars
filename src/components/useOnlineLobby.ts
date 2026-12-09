@@ -672,7 +672,7 @@ export function useOnlineLobby({
     freeWeapons,
     setFreeAdvisorPreference,
     setFreeWeapons,
-    roomSettings: roomSettings ?? invitationSettings,
+    roomSettings: roomSettings ?? (view === 'joining' ? invitationSettings : undefined),
     slotConfigs,
     roomId,
     myName,

@@ -316,11 +316,12 @@ export default {
 
     // POST /api/rooms/:roomId/join (authenticated, read-only invitation settings)
     if (pathname.startsWith('/api/rooms/') && pathname.endsWith('/join') && request.method === 'POST') {
+      const joinHeaders = { 'content-type': 'application/json', 'cache-control': 'no-store' };
       // Strict origin validation to prevent CSRF
       if (origin !== null && !isAllowedOrigin) {
         return withResponseHeaders(new Response(JSON.stringify({ error: 'Forbidden: Invalid Origin' }), {
           status: 403,
-          headers: { 'content-type': 'application/json' },
+          headers: joinHeaders,
         }));
       }
       if (isWebSocketUpgrade) return rejectRestUpgrade();
@@ -329,14 +330,14 @@ export default {
       if (parts.length !== 5 || !roomId || !UUID_V4_RE.test(roomId)) {
         return withResponseHeaders(new Response(JSON.stringify({ error: 'Invalid room ID' }), {
           status: 400,
-          headers: { 'content-type': 'application/json' },
+          headers: joinHeaders,
         }));
       }
       const contentLength = Number(request.headers.get('content-length'));
       if (Number.isFinite(contentLength) && contentLength > 2048) {
         return withResponseHeaders(new Response(JSON.stringify({ error: 'Payload too large' }), {
           status: 413,
-          headers: { 'content-type': 'application/json' },
+          headers: joinHeaders,
         }));
       }
       const rateLimitResponse = await enforceRateLimit();
@@ -352,17 +353,17 @@ export default {
           console.error('[Worker] join room 500 error:', joinText);
           return withResponseHeaders(new Response(JSON.stringify({ error: 'Internal Server Error' }), {
             status: joinResp.status,
-            headers: { 'content-type': 'application/json' },
+            headers: joinHeaders,
           }));
         }
         return withResponseHeaders(new Response(JSON.stringify({ error: joinText || 'Error joining room' }), {
           status: joinResp.status,
-          headers: { 'content-type': 'application/json' },
+          headers: joinHeaders,
         }));
       }
       return withResponseHeaders(new Response(joinText, {
         status: joinResp.status,
-        headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+        headers: joinHeaders,
       }));
     }
 

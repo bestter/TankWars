@@ -247,6 +247,7 @@ describe('Worker Entrypoint', () => {
 
       expect(response.status).toBe(403);
       expect(response.headers.get('content-type')).toBe('application/json');
+      expect(response.headers.get('cache-control')).toBe('no-store');
       await expect(response.json()).resolves.toEqual({
         error: 'Forbidden: Invalid Origin',
       });
@@ -264,6 +265,7 @@ describe('Worker Entrypoint', () => {
         const response = await worker.fetch(request, env);
 
         expect(response.status).toBe(400);
+        expect(response.headers.get('cache-control')).toBe('no-store');
         const data = (await response.json()) as { error: string };
         expect(data.error).toBe('Invalid room ID');
         expect(mockNamespace.idFromName).not.toHaveBeenCalled();
@@ -323,8 +325,23 @@ describe('Worker Entrypoint', () => {
       const response = await worker.fetch(request, env);
 
       expect(response.status).toBe(413);
+      expect(response.headers.get('cache-control')).toBe('no-store');
       await expect(response.json()).resolves.toEqual({ error: 'Payload too large' });
       expect(mockNamespace.idFromName).not.toHaveBeenCalled();
+    });
+
+    it('marks forwarded join error responses as non-cacheable', async () => {
+      const { env, mockStub } = createMockEnv();
+      mockStub.fetch.mockResolvedValue(new Response('Invalid token for slot', { status: 403 }));
+      const request = new Request(`https://tankwars.pages.dev/api/rooms/${TEST_ROOM_ID}/join`, {
+        method: 'POST',
+        body: JSON.stringify({ slot: 0, token: 'bad' }),
+      });
+      const response = await worker.fetch(request, env);
+
+      expect(response.status).toBe(403);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      await expect(response.json()).resolves.toEqual({ error: 'Invalid token for slot' });
     });
   });
 

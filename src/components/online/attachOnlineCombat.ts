@@ -47,6 +47,7 @@ import type { OnlineAdvisorClient } from "../advisor/OnlineAdvisorClient";
 
 let combatWsEffectGen = 0;
 export const SHOP_ACTION_ACK_RETRY_MS = 5_000;
+export const FREE_ROUND_READY_TIMEOUT_MS = 5_000;
 
 interface AuthoritativeEconomyPlayer {
   readonly id: string;
@@ -141,6 +142,7 @@ export function attachOnlineCombat(
   let synchronized = false;
   let freeRoundReady: RoundReadyStateMessage | null = null;
   let pendingFreeRound: number | null = null;
+  let freeRoundPendingTimer: ReturnType<typeof setTimeout> | null = null;
   let combatReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let combatStartTimer: ReturnType<typeof setTimeout> | null = null;
   let shopActionRetryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -220,6 +222,13 @@ export function attachOnlineCombat(
     });
   }
 
+  const clearFreeRoundPendingTimer = (): void => {
+    if (freeRoundPendingTimer !== null) {
+      clearTimeout(freeRoundPendingTimer);
+      freeRoundPendingTimer = null;
+    }
+  };
+
   function receiveFreeRoundReady(message: RoundReadyStateMessage): void {
     if (message.roundNumber !== engine.getInitialRoundMap()?.roundNumber) return;
     const roster = engine.getTankManager().getPlayers();
@@ -232,7 +241,10 @@ export function attachOnlineCombat(
     // A peer's confirmation must not clear the local write error before a retry succeeds.
     freeRoundReady = !confirmed && !message.writeFailure && freeRoundReady?.roundNumber === message.roundNumber &&
       freeRoundReady.writeFailure === "CONFIRMATION" ? { ...message, writeFailure: "CONFIRMATION" } : message;
-    if (confirmed || message.writeFailure === "CONFIRMATION") pendingFreeRound = null;
+    if (confirmed || message.writeFailure === "CONFIRMATION") {
+      pendingFreeRound = null;
+      clearFreeRoundPendingTimer();
+    }
     publishFreeRoundReady();
   }
 
@@ -248,10 +260,18 @@ export function attachOnlineCombat(
     try {
       // Confirmation belongs to this connection only. The generic sender retries queued messages.
       ws.send(JSON.stringify({ type: "ROUND_READY", roundNumber }));
+      clearFreeRoundPendingTimer();
+      freeRoundPendingTimer = setTimeout(() => {
+        freeRoundPendingTimer = null;
+        if (!isMounted || pendingFreeRound !== roundNumber) return;
+        pendingFreeRound = null;
+        publishFreeRoundReady();
+      }, FREE_ROUND_READY_TIMEOUT_MS);
     } catch (error) {
       console.error("[Game] Failed to send round confirmation", { roundNumber, error });
       synchronized = false;
       pendingFreeRound = null;
+      clearFreeRoundPendingTimer();
       publishFreeRoundReady();
       ws.close();
     }
@@ -516,6 +536,7 @@ export function attachOnlineCombat(
     tm.publishHud();
     freeRoundReady = null;
     pendingFreeRound = null;
+    clearFreeRoundPendingTimer();
     synchronized = true;
     dispatch({
       type: "ADVANCE_ROUND_FREE_WEAPONS",
@@ -986,6 +1007,7 @@ export function attachOnlineCombat(
                 snapshot.roundNumber === opts.lastCompletedRoundNumberRef.current) {
               // Confirmation can change without invalidating a locally restored summary.
               pendingFreeRound = null;
+              clearFreeRoundPendingTimer();
               dispatch({ type: "SET_NETWORK_ERROR", key: null });
               applySnapshotEconomy(snapshot);
               receiveFreeRoundReady(snapshot.freeRoundEnd.ready);
@@ -1028,9 +1050,11 @@ export function attachOnlineCombat(
             reconstructionGeneration++;
             shotQueue.beginReconstruction();
             deferredControl = [];
+            transitionBuffer.drain();
             if (opts.freeWeapons) {
               opts.clearCelebrationTimer();
               pendingFreeRound = null;
+              clearFreeRoundPendingTimer();
               nextFreeRound = null;
               if (!snapshot.freeRoundEnd && freeRoundReady) {
                 freeRoundReady = null;
@@ -1081,6 +1105,9 @@ export function attachOnlineCombat(
       } catch (e) {
         synchronized = false;
         nextFreeRound = null;
+        pendingFreeRound = null;
+        clearFreeRoundPendingTimer();
+        transitionBuffer.drain();
         if (opts.freeWeapons && freeRoundReady) publishFreeRoundReady();
         console.error("[Game] invalid WS message", e);
         tm.lockForCatchUp();
@@ -1096,7 +1123,9 @@ export function attachOnlineCombat(
         synchronized = false;
         nextFreeRound = null;
         if (opts.freeWeapons) {
+          transitionBuffer.drain();
           pendingFreeRound = null;
+          clearFreeRoundPendingTimer();
           if (freeRoundReady) publishFreeRoundReady();
         }
         opts.advisor?.disconnect();
@@ -1166,6 +1195,8 @@ export function attachOnlineCombat(
     detach: () => {
       isMounted = false;
       nextFreeRound = null;
+      pendingFreeRound = null;
+      clearFreeRoundPendingTimer();
       opts.advisor?.disconnect();
       if (combatStartTimer !== null) {
         clearTimeout(combatStartTimer);

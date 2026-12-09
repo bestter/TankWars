@@ -9,7 +9,7 @@
  *
  * Uses native WebSocket (no extra deps). Fully retro VGA styling.
  * All user-facing strings come from i18n (t()).
- * */
+ */
 
 import { useTranslation } from 'react-i18next';
 import { VGA_PALETTE } from '../types/game';
