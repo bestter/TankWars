@@ -22,6 +22,12 @@ const ASSETS = [
   DOCS_CSS_PATH,
 ];
 
+function logWarn(message, err) {
+  if (typeof console !== "undefined") {
+    console.warn(message, err);
+  }
+}
+
 async function findCachedManifest(request) {
   const options = { cacheName: CACHE_NAME };
   const exact = await caches.match(request, options);
@@ -87,6 +93,32 @@ function isJsonResponse(response) {
 
 function isCacheableStaticAsset(pathname) {
   return pathname.startsWith("/assets/");
+}
+
+function isValidCachedAssetResponse(response, expectedPath) {
+  if (
+    response?.status !== 200 ||
+    response.redirected ||
+    isHtmlResponse(response) ||
+    hasInvitationToken(response.url)
+  ) {
+    return false;
+  }
+  if (!response.url) {
+    return true;
+  }
+  try {
+    const url = new URL(response.url, self.location.origin);
+    if (url.origin !== self.location.origin) return false;
+    return expectedPath ? url.pathname === expectedPath && !url.search : true;
+  } catch {
+    return false;
+  }
+}
+
+function isExplicitFrenchQuery(searchParams) {
+  const values = searchParams.getAll("lng");
+  return values.length === 1 && values[0].trim().toLowerCase() === "fr";
 }
 
 function canCacheDocumentResponse(response, requestHasToken, expectedCheck) {
@@ -169,6 +201,34 @@ function offlineGameUnavailableResponse(isFr) {
   );
 }
 
+function extractStartupAssets(html) {
+  const stripped = html.replace(/<!--[\s\S]*?-->/g, "");
+  const modules = [];
+  for (const match of stripped.matchAll(/<script\b([^>]*)>/gi)) {
+    const attrs = match[1];
+    if (!/(?:^|\s)type\s*=\s*(["'])module\1/i.test(attrs)) continue;
+    const src = attrs.match(/(?:^|\s)src\s*=\s*(["'])(\/assets\/[\w.-]+\.js)\1/i);
+    if (src) modules.push(src[2]);
+  }
+  if (modules.length === 0) return [];
+
+  const assets = new Set(modules);
+  for (const match of stripped.matchAll(/<link\b([^>]*)>/gi)) {
+    const attrs = match[1];
+    const rel = attrs
+      .match(/(?:^|\s)rel\s*=\s*(["'])(stylesheet|modulepreload)\1/i)?.[2]
+      ?.toLowerCase();
+    if (!rel) continue;
+    const href = attrs.match(
+      rel === "stylesheet"
+        ? /(?:^|\s)href\s*=\s*(["'])(\/assets\/[\w.-]+\.css)\1/i
+        : /(?:^|\s)href\s*=\s*(["'])(\/assets\/[\w.-]+\.js)\1/i
+    );
+    if (href) assets.add(href[2]);
+  }
+  return [...assets];
+}
+
 async function findCachedPlayableApp(appCacheKey) {
   const options = { cacheName: CACHE_NAME };
   try {
@@ -176,21 +236,17 @@ async function findCachedPlayableApp(appCacheKey) {
     if (!canCacheDocumentResponse(page, false, (pathname) => isStrictAppFetchPath(pathname, appCacheKey))) {
       return null;
     }
-    // Les entrées Vite utilisent des chemins absolus et des attributs à guillemets doubles.
     const html = await page.clone().text();
-    const modules = Array.from(
-      html.matchAll(/<script\b[^>]*\stype="module"[^>]*\ssrc="(\/assets\/[\w.-]+\.js)"/gi),
-      (module) => module[1]
+    const assets = extractStartupAssets(html);
+    if (assets.length === 0) return null;
+    const cached = await Promise.all(
+      assets.map((asset) =>
+        caches.match(asset, options).then((res) => isValidCachedAssetResponse(res, asset))
+      )
     );
-    if (modules.length === 0) return null;
-    const links = html.matchAll(/<link\b[^>]*\srel="(?:stylesheet|modulepreload)"[^>]*\shref="(\/assets\/[\w.-]+\.(?:css|js))"/gi);
-    const assets = [...modules, ...Array.from(links, (link) => link[1])];
-    const cached = await Promise.all(assets.map((asset) => caches.match(asset, options)));
-    return cached.every((asset) => asset?.status === 200 && !asset.redirected && !isHtmlResponse(asset))
-      ? page
-      : null;
+    return cached.every(Boolean) ? page : null;
   } catch (err) {
-    console.warn("[sw] Cached game lookup failed", err);
+    logWarn("[sw] Cached game lookup failed", err);
     return null;
   }
 }
@@ -230,10 +286,53 @@ async function cacheDocKey(cache, docKey) {
       await cache.put(docKey, response);
     }
   } catch (err) {
-    if (typeof console !== "undefined") {
-      console.warn("[sw] Active document precache skipped", err);
-    }
+    logWarn("[sw] Active document precache skipped", err);
   }
+}
+
+async function cacheStartupAsset(cache, assetPath) {
+  try {
+    const existing = await caches.match(assetPath, { cacheName: CACHE_NAME });
+    if (isValidCachedAssetResponse(existing, assetPath)) return;
+    const fetchOptions = {};
+    if (
+      typeof AbortSignal !== "undefined" &&
+      typeof AbortSignal.timeout === "function"
+    ) {
+      fetchOptions.signal = AbortSignal.timeout(DOC_REFRESH_TIMEOUT_MS);
+    }
+    const response = await fetch(
+      new URL(assetPath, self.location.origin).href,
+      fetchOptions
+    );
+    if (isValidCachedAssetResponse(response, assetPath)) {
+      await cache.put(assetPath, response);
+    }
+  } catch (err) {
+    logWarn("[sw] Startup asset precache skipped", err);
+  }
+}
+
+async function cacheActiveAppStartupAssets(cache, appKeys) {
+  if (appKeys.size === 0) return;
+  const assetPaths = new Set();
+  await Promise.all(
+    [...appKeys].map(async (appKey) => {
+      try {
+        const page = await caches.match(appKey, { cacheName: CACHE_NAME });
+        if (!canCacheDocumentResponse(page, false, (pathname) => isStrictAppFetchPath(pathname, appKey))) {
+          return;
+        }
+        const html = await page.clone().text();
+        for (const assetPath of extractStartupAssets(html)) {
+          assetPaths.add(assetPath);
+        }
+      } catch (err) {
+        logWarn("[sw] Active app startup lookup skipped", err);
+      }
+    })
+  );
+  await Promise.all([...assetPaths].map((assetPath) => cacheStartupAsset(cache, assetPath)));
 }
 
 function parseCacheVersion(cacheName) {
@@ -246,6 +345,47 @@ function olderCacheNames(keys) {
   return keys
     .filter((key) => parseCacheVersion(key) >= 0 && parseCacheVersion(key) < currentVersion)
     .sort((a, b) => parseCacheVersion(b) - parseCacheVersion(a));
+}
+
+function otherVersionedCacheNames(keys) {
+  return keys
+    .filter((key) => parseCacheVersion(key) >= 0 && key !== CACHE_NAME)
+    .sort((a, b) => parseCacheVersion(b) - parseCacheVersion(a));
+}
+
+async function pruneRetainedCache(cacheName) {
+  try {
+    const retainedCache = await caches.open(cacheName);
+    if (
+      typeof retainedCache?.keys !== "function" ||
+      typeof retainedCache?.delete !== "function"
+    ) {
+      return;
+    }
+    const requests = await retainedCache.keys();
+    await Promise.all(
+      requests.map(async (request) => {
+        try {
+          const url = new URL(
+            typeof request === "string" ? request : request.url,
+            self.location.origin
+          );
+          if (
+            url.origin === self.location.origin &&
+            !url.search &&
+            DOC_PATHS.has(url.pathname)
+          ) {
+            return;
+          }
+        } catch {
+          // Supprimer toute entrée invalide d'un cache conservé.
+        }
+        await retainedCache.delete(request);
+      })
+    );
+  } catch (err) {
+    logWarn("[sw] Retained cache pruning skipped", err);
+  }
 }
 
 async function matchPreservedDoc(docKey, cacheName, retainedCaches) {
@@ -262,9 +402,7 @@ async function matchPreservedDoc(docKey, cacheName, retainedCaches) {
     }
   } catch (err) {
     retainedCaches?.add(cacheName);
-    if (typeof console !== "undefined") {
-      console.warn("[sw] Previous document lookup failed", err);
-    }
+    logWarn("[sw] Previous document lookup failed", err);
   }
   return null;
 }
@@ -294,17 +432,20 @@ async function findCachedDocumentation(docKey) {
     const olderNames = olderCacheNames(await caches.keys());
     return (await findPreservedDoc(docKey, olderNames))?.response;
   } catch (err) {
-    console.warn("[sw] Older document caches lookup failed", err);
+    logWarn("[sw] Older document caches lookup failed", err);
     return null;
   }
 }
 
-async function collectActiveDocumentationKeys() {
+async function collectActiveClientKeys() {
   const docKeys = new Set();
-  if (typeof self.clients?.matchAll !== "function") return docKeys;
+  const appKeys = new Set();
+  if (typeof self.clients?.matchAll !== "function") {
+    return { docKeys, appKeys };
+  }
   const windowClients = await self.clients.matchAll({ type: "window" });
   for (const client of windowClients) {
-    if (!client?.url || hasInvitationToken(client.url)) continue;
+    if (!client?.url) continue;
     let clientUrl;
     try {
       clientUrl = new URL(client.url, self.location.origin);
@@ -312,10 +453,16 @@ async function collectActiveDocumentationKeys() {
       continue;
     }
     if (clientUrl.origin !== self.location.origin) continue;
+    const appKey = canonicalAppCacheKey(clientUrl.pathname);
+    if (appKey) {
+      appKeys.add(appKey);
+      continue;
+    }
+    if (hasInvitationToken(client.url)) continue;
     const docKey = normalizeDocPath(clientUrl.pathname);
     if (docKey) docKeys.add(docKey);
   }
-  return docKeys;
+  return { docKeys, appKeys };
 }
 
 async function seedPreservedDocumentationEntries(cache, preservedDocs, retainedCaches) {
@@ -327,9 +474,7 @@ async function seedPreservedDocumentationEntries(cache, preservedDocs, retainedC
         await cache.put(docKey, response);
       } catch (err) {
         retainedCaches.add(cacheName);
-        if (typeof console !== "undefined") {
-          console.warn("[sw] Preserved document migration skipped", err);
-        }
+        logWarn("[sw] Preserved document migration skipped", err);
       }
     })
   );
@@ -361,7 +506,8 @@ self.addEventListener("install", (e) => {
 self.addEventListener("activate", (e) => {
   e.waitUntil(
     (async () => {
-      const oldKeys = olderCacheNames(await caches.keys());
+      const allOtherKeys = otherVersionedCacheNames(await caches.keys());
+      const oldKeys = olderCacheNames(allOtherKeys);
       const retainedCaches = new Set();
       const [preservedDocs, cache] = await Promise.all([
         collectPreservedDocumentationEntries(oldKeys, retainedCaches),
@@ -369,12 +515,19 @@ self.addEventListener("activate", (e) => {
       ]);
       await seedPreservedDocumentationEntries(cache, preservedDocs, retainedCaches);
       await Promise.all([
-        ...oldKeys.filter((key) => !retainedCaches.has(key)).map((key) => caches.delete(key)),
+        ...allOtherKeys
+          .filter((key) => !retainedCaches.has(key))
+          .map((key) => caches.delete(key)),
+        ...[...retainedCaches].map((key) => pruneRetainedCache(key)),
         self.clients.claim(),
       ]);
-      const activeDocKeys = await collectActiveDocumentationKeys();
+      const { docKeys: activeDocKeys, appKeys: activeAppKeys } =
+        await collectActiveClientKeys();
       const docKeys = new Set([...preservedDocs.keys(), ...activeDocKeys]);
-      await Promise.all([...docKeys].map((docKey) => cacheDocKey(cache, docKey)));
+      await Promise.all([
+        ...[...docKeys].map((docKey) => cacheDocKey(cache, docKey)),
+        cacheActiveAppStartupAssets(cache, activeAppKeys),
+      ]);
     })()
   );
 });
@@ -433,7 +586,7 @@ self.addEventListener("fetch", (e) => {
             try {
               return (await findCachedManifest(e.request)) ?? response;
             } catch (err) {
-              console.warn("[sw] Cached manifest lookup failed", err);
+              logWarn("[sw] Cached manifest lookup failed", err);
               return response;
             }
           }
@@ -449,9 +602,7 @@ self.addEventListener("fetch", (e) => {
               .open(CACHE_NAME)
               .then((cache) => cache.put(MANIFEST_PATH, copy))
               .catch((err) => {
-                if (typeof console !== "undefined") {
-                  console.warn("[sw] Cache update failed", err);
-                }
+                logWarn("[sw] Cache update failed", err);
               });
             if (typeof e.waitUntil === "function") {
               e.waitUntil(cacheWrite);
@@ -485,9 +636,7 @@ self.addEventListener("fetch", (e) => {
               .open(CACHE_NAME)
               .then((cache) => cache.put(appCacheKey, copy))
               .catch((err) => {
-                if (typeof console !== "undefined") {
-                  console.warn("[sw] Cache update failed", err);
-                }
+                logWarn("[sw] Cache update failed", err);
               });
             if (typeof e.waitUntil === "function") {
               e.waitUntil(cacheWrite);
@@ -497,7 +646,7 @@ self.addEventListener("fetch", (e) => {
         })
         .catch(async () => {
           const fallback = await findCachedPlayableApp(appCacheKey);
-          const isFr = appCacheKey === APP_PATH_FR || requestUrl.searchParams.get("lng") === "fr";
+          const isFr = appCacheKey === APP_PATH_FR || isExplicitFrenchQuery(requestUrl.searchParams);
           return fallback ?? offlineGameUnavailableResponse(isFr);
         })
     );
@@ -520,9 +669,7 @@ self.addEventListener("fetch", (e) => {
               .open(CACHE_NAME)
               .then((cache) => cache.put(docCacheKey, copy))
               .catch((err) => {
-                if (typeof console !== "undefined") {
-                  console.warn("[sw] Document cache update failed", err);
-                }
+                logWarn("[sw] Document cache update failed", err);
               });
             if (typeof e.waitUntil === "function") {
               e.waitUntil(cacheWrite);
@@ -560,20 +707,15 @@ self.addEventListener("fetch", (e) => {
         return fetch(e.request).then((response) => {
           if (
             assetCacheKey &&
-            response?.status === 200 &&
-            !isHtmlResponse(response) &&
-            !response.redirected &&
             !hasInvitationToken(requestUrl) &&
-            !hasInvitationToken(response.url)
+            isValidCachedAssetResponse(response, assetCacheKey)
           ) {
             const copy = response.clone();
             const cacheWrite = caches
               .open(CACHE_NAME)
               .then((cache) => cache.put(assetCacheKey, copy))
               .catch((err) => {
-                if (typeof console !== "undefined") {
-                  console.warn("[sw] Asset cache update failed", err);
-                }
+                logWarn("[sw] Asset cache update failed", err);
               });
             if (typeof e.waitUntil === "function") {
               e.waitUntil(cacheWrite);

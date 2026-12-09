@@ -1034,4 +1034,456 @@ describe('Service worker cache strategy', () => {
     networkAvailable = false;
     expect(await (await swV13.navigate('/guide/'))?.text()).toBe('<html>guide-v10</html>');
   });
+
+  it('caches startup assets on first active game visit regardless of attribute order and skips them when only docs are open', async () => {
+    const origin = 'https://tankwars.example';
+    const swSource = fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8');
+    const gameHtmlAssets =
+      '<!-- <script type="module" src="/assets/commented.js"></script> -->' +
+      '<script crossorigin src="/assets/index-abc.js" type="module"></script>' +
+      '<link href="/assets/index-abc.css" crossorigin rel="stylesheet">' +
+      "<link crossorigin href='/assets/shared.js' rel='modulepreload'>" +
+      '<link rel="modulepreload" href="/assets/shared.js">';
+
+    const attachUrl = (response: Response, url: string): Response => {
+      Object.defineProperty(response, 'url', { value: url });
+      const origClone = response.clone.bind(response);
+      response.clone = () => attachUrl(origClone(), url);
+      return response;
+    };
+
+    const runCase = async (openClientUrls: string[]) => {
+      const cacheStorage = new Map<string, Map<string, Response>>();
+      const fetchCalls: Array<{ path: string; cache: RequestCache | undefined; signal: unknown }> = [];
+      let networkAvailable = true;
+      const abortTimeoutSpy = vi.fn((ms: number) => ({ aborted: false, timeoutMs: ms }));
+
+      const mockFetch = vi.fn<
+        (input: string | Request, init?: RequestInit) => Promise<Response>
+      >(async (input, init) => {
+        const rawUrl = typeof input === 'string' ? input : input.url;
+        const url = new URL(rawUrl, origin);
+        const cache = init?.cache ?? (typeof input === 'string' ? undefined : input.cache);
+        fetchCalls.push({ path: url.pathname, cache, signal: init?.signal });
+        if (!networkAvailable) {
+          throw new Error('Offline');
+        }
+        if (url.pathname === '/manifest.json') {
+          return attachUrl(
+            new Response('{"orientation":"any"}', {
+              status: 200,
+              headers: { 'Content-Type': 'application/manifest+json' },
+            }),
+            url.href,
+          );
+        }
+        if (url.pathname === '/' || url.pathname === '/index.html') {
+          return attachUrl(
+            new Response(`<!doctype html><html lang="en"><head>${gameHtmlAssets}</head><body>EN</body></html>`, {
+              status: 200,
+              headers: { 'Content-Type': 'text/html; charset=utf-8' },
+            }),
+            url.href,
+          );
+        }
+        if (url.pathname === '/fr/' || url.pathname === '/fr/index.html') {
+          return attachUrl(
+            new Response(`<!doctype html><html lang="fr"><head>${gameHtmlAssets}</head><body>FR</body></html>`, {
+              status: 200,
+              headers: { 'Content-Type': 'text/html; charset=utf-8' },
+            }),
+            url.href,
+          );
+        }
+        if (url.pathname === '/guide/') {
+          return attachUrl(
+            new Response('<html>guide-en</html>', {
+              status: 200,
+              headers: { 'Content-Type': 'text/html; charset=utf-8' },
+            }),
+            url.href,
+          );
+        }
+        if (url.pathname === '/assets/index-abc.css' || url.pathname === '/docs.css') {
+          return attachUrl(
+            new Response(`css:${url.pathname}`, { status: 200, headers: { 'Content-Type': 'text/css' } }),
+            url.href,
+          );
+        }
+        return attachUrl(
+          new Response(`js:${url.pathname}`, { status: 200, headers: { 'Content-Type': 'application/javascript' } }),
+          url.href,
+        );
+      });
+
+      const resolveKey = (input: string | Request): string => {
+        const rawUrl = typeof input === 'string' ? input : input.url;
+        return new URL(rawUrl, origin).pathname;
+      };
+
+      const mockCaches = {
+        async open(cacheName: string) {
+          let store = cacheStorage.get(cacheName);
+          if (!store) {
+            store = new Map();
+            cacheStorage.set(cacheName, store);
+          }
+          return {
+            async addAll(requests: Array<string | Request>) {
+              for (const request of requests) {
+                store!.set(resolveKey(request), await mockFetch(request));
+              }
+            },
+            async put(request: string | Request, response: Response) {
+              store!.set(resolveKey(request), response);
+            },
+          };
+        },
+        async keys() {
+          return Array.from(cacheStorage.keys());
+        },
+        async delete(cacheName: string) {
+          return cacheStorage.delete(cacheName);
+        },
+        async match(request: string | Request, options?: { cacheName?: string }) {
+          const key = resolveKey(request);
+          if (options?.cacheName) {
+            return cacheStorage.get(options.cacheName)?.get(key)?.clone();
+          }
+          for (const store of cacheStorage.values()) {
+            const hit = store.get(key);
+            if (hit) return hit.clone();
+          }
+          return undefined;
+        },
+      };
+
+      const listeners = new Map<string, (event: {
+        request?: { url: string; method: string; mode: string; destination: string; headers?: { get: (name: string) => string | null } };
+        waitUntil?: (promise: Promise<unknown>) => void;
+        respondWith?: (promise: Promise<Response>) => void;
+      }) => void>();
+
+      vm.runInNewContext(swSource, {
+        self: {
+          location: { origin },
+          addEventListener: listeners.set.bind(listeners),
+          async skipWaiting() {},
+          clients: {
+            async claim() {},
+            async matchAll() {
+              return openClientUrls.map((url) => ({ url }));
+            },
+          },
+        },
+        caches: mockCaches,
+        fetch: mockFetch,
+        Request,
+        Response,
+        URL,
+        Promise,
+        Error,
+        AbortSignal: { timeout: abortTimeoutSpy },
+        console: { warn: vi.fn() },
+      });
+
+      const runLifecycle = async (type: 'install' | 'activate') => {
+        const waits: Promise<unknown>[] = [];
+        listeners.get(type)?.({
+          waitUntil(promise) {
+            waits.push(promise);
+          },
+        });
+        await Promise.all(waits);
+      };
+
+      await runLifecycle('install');
+      await runLifecycle('activate');
+
+      const navigateOffline = async (route: string) => {
+        networkAvailable = false;
+        let pending: Promise<Response> | undefined;
+        const waits: Promise<unknown>[] = [];
+        listeners.get('fetch')?.({
+          request: {
+            url: `${origin}${route}`,
+            method: 'GET',
+            mode: 'navigate',
+            destination: 'document',
+            headers: { get: () => null },
+          },
+          waitUntil(promise) {
+            waits.push(promise);
+          },
+          respondWith(promise) {
+            pending = promise;
+          },
+        });
+        const response = await pending;
+        await Promise.all(waits);
+        return response;
+      };
+
+      return { cacheStorage, fetchCalls, navigateOffline };
+    };
+
+    // Cas A : onglet de jeu actif dès la première visite (y compris avec jeton d'invitation)
+    const activeGame = await runCase([`${origin}/?room=r1&slot=1&token=secret-active`]);
+    const currentCache = activeGame.cacheStorage.get('tankwars-v9');
+    expect(currentCache?.has('/assets/index-abc.js')).toBe(true);
+    expect(currentCache?.has('/assets/index-abc.css')).toBe(true);
+    expect(currentCache?.has('/assets/shared.js')).toBe(true);
+    expect(currentCache?.has('/assets/commented.js')).toBe(false);
+    expect(activeGame.fetchCalls.filter((call) => call.path === '/assets/shared.js')).toHaveLength(1);
+    expect(activeGame.fetchCalls.some((call) => call.path === '/assets/commented.js')).toBe(false);
+    for (const assetPath of ['/assets/index-abc.js', '/assets/index-abc.css', '/assets/shared.js']) {
+      const call = activeGame.fetchCalls.find((entry) => entry.path === assetPath);
+      expect(call?.cache).toBeUndefined();
+      expect(call?.signal).toEqual({ aborted: false, timeoutMs: 4000 });
+    }
+    for (const [key, res] of currentCache?.entries() ?? []) {
+      expect(key.toLowerCase()).not.toContain('token');
+      expect(res.url.toLowerCase()).not.toContain('token');
+    }
+
+    const offlineEn = await activeGame.navigateOffline('/');
+    expect(offlineEn?.status).toBe(200);
+    expect(await offlineEn?.text()).toContain('/assets/index-abc.js');
+    const offlineFr = await activeGame.navigateOffline('/fr/');
+    expect(offlineFr?.status).toBe(200);
+    expect(await offlineFr?.text()).toContain('lang="fr"');
+    const offlineEnQuery = await activeGame.navigateOffline('/?lng=en');
+    expect(offlineEnQuery?.status).toBe(200);
+
+    // Cas B : aucun onglet de jeu ouvert (seulement /guide/) — ne télécharge pas les bundles du jeu
+    const docsOnly = await runCase([`${origin}/guide/`]);
+    expect(docsOnly.fetchCalls.some((call) => call.path.startsWith('/assets/'))).toBe(false);
+    const offlineDocsGame = await docsOnly.navigateOffline('/');
+    expect(offlineDocsGame?.status).toBe(503);
+    expect(await offlineDocsGame?.text()).toContain('Game unavailable offline');
+    expect((await docsOnly.navigateOffline('/guide/'))?.status).toBe(200);
+  });
+
+  it('deletes higher-version rollback caches, prunes non-doc entries from quota-retained caches, normalizes ?lng= on offline 503, and tolerates missing console', async () => {
+    const origin = 'https://tankwars.example';
+    const swSource = fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8');
+    const attachUrl = (response: Response, url: string): Response => {
+      Object.defineProperty(response, 'url', { value: url });
+      const origClone = response.clone.bind(response);
+      response.clone = () => attachUrl(origClone(), url);
+      return response;
+    };
+
+    const cacheStorage = new Map<string, Map<string, Response>>([
+      ['tankwars-v10', new Map([['/index.html', attachUrl(new Response('<html>v10</html>', { status: 200, headers: { 'Content-Type': 'text/html' } }), `${origin}/`)]])],
+      [
+        'tankwars-v8',
+        new Map([
+          ['/guide/', attachUrl(new Response('<html>guide-v8</html>', { status: 200, headers: { 'Content-Type': 'text/html' } }), `${origin}/guide/`)],
+          ['/assets/old-bundle.js', attachUrl(new Response('old js', { status: 200, headers: { 'Content-Type': 'application/javascript' } }), `${origin}/assets/old-bundle.js`)],
+          ['/index.html', attachUrl(new Response('<html>app-v8</html>', { status: 200, headers: { 'Content-Type': 'text/html' } }), `${origin}/`)],
+          ['/guide/?extra=1', attachUrl(new Response('<html>guide-query</html>', { status: 200, headers: { 'Content-Type': 'text/html' } }), `${origin}/guide/?extra=1`)],
+        ]),
+      ],
+      ['other-app-v1', new Map([['/index.html', new Response('other')]])],
+    ]);
+
+    const resolveKey = (input: string | Request): string => {
+      const rawUrl = typeof input === 'string' ? input : input.url;
+      const url = new URL(rawUrl, origin);
+      return `${url.pathname}${url.search}`;
+    };
+
+    let networkAvailable = true;
+    const failGuideWrite = true;
+
+    const mockFetch = vi.fn<(input: string | Request) => Promise<Response>>(async (input) => {
+      if (!networkAvailable) throw new Error('Offline');
+      const rawUrl = typeof input === 'string' ? input : input.url;
+      const url = new URL(rawUrl, origin);
+      if (url.pathname === '/guide/') {
+        throw new Error('Refresh skipped');
+      }
+      if (url.pathname === '/manifest.json') {
+        return attachUrl(new Response('{"version":"v9"}', { status: 200, headers: { 'Content-Type': 'application/manifest+json' } }), url.href);
+      }
+      if (url.pathname === '/' || url.pathname === '/fr/') {
+        return attachUrl(new Response('<html>app-v9-no-modules</html>', { status: 200, headers: { 'Content-Type': 'text/html' } }), url.href);
+      }
+      return attachUrl(new Response('static', { status: 200, headers: { 'Content-Type': 'text/css' } }), url.href);
+    });
+
+    const mockCaches = {
+      async open(cacheName: string) {
+        let store = cacheStorage.get(cacheName);
+        if (!store) {
+          store = new Map();
+          cacheStorage.set(cacheName, store);
+        }
+        return {
+          async addAll(requests: Array<string | Request>) {
+            for (const request of requests) {
+              store!.set(resolveKey(request), await mockFetch(request));
+            }
+          },
+          async put(request: string | Request, response: Response) {
+            const key = resolveKey(request);
+            if (failGuideWrite && cacheName === 'tankwars-v9' && key === '/guide/') {
+              throw new DOMException('Quota exceeded', 'QuotaExceededError');
+            }
+            store!.set(key, response);
+          },
+          async keys() {
+            return Array.from(store!.keys(), (key) => new Request(`${origin}${key}`));
+          },
+          async delete(request: string | Request) {
+            return store!.delete(resolveKey(request));
+          },
+        };
+      },
+      async keys() {
+        return Array.from(cacheStorage.keys());
+      },
+      async delete(cacheName: string) {
+        return cacheStorage.delete(cacheName);
+      },
+      async match(request: string | Request, options?: { cacheName?: string }) {
+        const key = resolveKey(request);
+        if (options?.cacheName) {
+          return cacheStorage.get(options.cacheName)?.get(key)?.clone();
+        }
+        for (const store of cacheStorage.values()) {
+          const hit = store.get(key);
+          if (hit) return hit.clone();
+        }
+        return undefined;
+      },
+    };
+
+    const listeners = new Map<string, (event: {
+      request?: { url: string; method: string; mode: string; destination: string; headers?: { get: (name: string) => string | null } };
+      waitUntil?: (promise: Promise<unknown>) => void;
+      respondWith?: (promise: Promise<Response>) => void;
+    }) => void>();
+
+    vm.runInNewContext(swSource, {
+      self: {
+        location: { origin },
+        addEventListener: listeners.set.bind(listeners),
+        async skipWaiting() {},
+        clients: {
+          async claim() {},
+          async matchAll() {
+            return [];
+          },
+        },
+      },
+      caches: mockCaches,
+      fetch: mockFetch,
+      Request,
+      Response,
+      URL,
+      Promise,
+      Error,
+    });
+
+    const runLifecycle = async (type: 'install' | 'activate') => {
+      const waits: Promise<unknown>[] = [];
+      listeners.get(type)?.({ waitUntil: (promise) => { waits.push(promise); } });
+      await Promise.all(waits);
+    };
+
+    await runLifecycle('install');
+    await runLifecycle('activate');
+
+    expect(cacheStorage.has('tankwars-v10')).toBe(false);
+    expect(cacheStorage.has('tankwars-v9')).toBe(true);
+    expect(cacheStorage.has('other-app-v1')).toBe(true);
+    expect(cacheStorage.has('tankwars-v8')).toBe(true);
+    expect([...(cacheStorage.get('tankwars-v8')?.keys() ?? [])]).toEqual(['/guide/']);
+
+    const dispatch = async (req: { url: string; mode: string; destination: string }) => {
+      let pending: Promise<Response> | undefined;
+      const waits: Promise<unknown>[] = [];
+      listeners.get('fetch')?.({
+        request: {
+          url: `${origin}${req.url}`,
+          method: 'GET',
+          mode: req.mode,
+          destination: req.destination,
+          headers: { get: () => null },
+        },
+        waitUntil(promise) { waits.push(promise); },
+        respondWith(promise) { pending = promise; },
+      });
+      const response = await pending;
+      await Promise.all(waits);
+      return response;
+    };
+
+    networkAvailable = false;
+    const guideFallback = await dispatch({ url: '/guide/', mode: 'navigate', destination: 'document' });
+    expect(guideFallback?.status).toBe(200);
+    expect(await guideFallback?.text()).toBe('<html>guide-v8</html>');
+
+    const normalizedFr503 = await dispatch({ url: '/?lng=%20FR%20', mode: 'navigate', destination: 'document' });
+    expect(normalizedFr503?.status).toBe(503);
+    const normalizedFrBody = await normalizedFr503?.text();
+    expect(normalizedFrBody).toContain('<html lang="fr">');
+    expect(normalizedFrBody).toContain('Jeu non disponible hors ligne');
+
+    const duplicateLng503 = await dispatch({ url: '/?lng=fr&lng=en', mode: 'navigate', destination: 'document' });
+    expect(duplicateLng503?.status).toBe(503);
+    const duplicateLngBody = await duplicateLng503?.text();
+    expect(duplicateLngBody).toContain('<html lang="en">');
+    expect(duplicateLngBody).toContain('Game unavailable offline');
+
+    const frAuthoritative503 = await dispatch({ url: '/fr/?lng=en', mode: 'navigate', destination: 'document' });
+    expect(frAuthoritative503?.status).toBe(503);
+    const frAuthoritativeBody = await frAuthoritative503?.text();
+    expect(frAuthoritativeBody).toContain('<html lang="fr">');
+    expect(frAuthoritativeBody).toContain('Jeu non disponible hors ligne');
+
+    // Vérifier aussi la tolérance sans console globale quand le stockage lève une erreur
+    const throwingListeners = new Map<string, (event: {
+      request: { url: string; method: string; mode: string; destination: string; headers?: { get: (name: string) => string | null } };
+      waitUntil: (promise: Promise<unknown>) => void;
+      respondWith: (promise: Promise<Response>) => void;
+    }) => void>();
+    const server503Manifest = new Response('Unavailable', { status: 503 });
+    vm.runInNewContext(swSource, {
+      self: { location: { origin }, addEventListener: throwingListeners.set.bind(throwingListeners) },
+      fetch: async (input: string | Request) => {
+        const url = new URL(typeof input === 'string' ? input : input.url, origin);
+        if (url.pathname === '/manifest.json') return server503Manifest;
+        throw new Error('Offline');
+      },
+      caches: {
+        match: async () => { throw new Error('Storage failed'); },
+        keys: async () => { throw new Error('Storage keys failed'); },
+      },
+      URL,
+      Response,
+    });
+
+    const dispatchWithoutConsole = async (route: string, mode: string, destination: string) => {
+      let pending: Promise<Response> | undefined;
+      throwingListeners.get('fetch')?.({
+        request: {
+          url: `${origin}${route}`,
+          method: 'GET',
+          mode,
+          destination,
+          headers: { get: () => null },
+        },
+        waitUntil: () => {},
+        respondWith(promise) { pending = promise; },
+      });
+      return await pending;
+    };
+
+    expect((await dispatchWithoutConsole('/', 'navigate', 'document'))?.status).toBe(503);
+    expect((await dispatchWithoutConsole('/guide/', 'navigate', 'document'))?.status).toBe(503);
+    expect(await dispatchWithoutConsole('/manifest.json', 'cors', 'manifest')).toBe(server503Manifest);
+  });
 });
