@@ -433,6 +433,10 @@ body {
 }
 
 .doc-footer a {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 24px;
+  min-inline-size: 24px;
   color: var(--vga-cyan);
 }
 
@@ -460,6 +464,7 @@ body {
   .doc-breadcrumb a,
   .doc-footer a {
     min-block-size: 44px;
+    min-inline-size: 44px;
     padding-inline: 10px;
   }
 }

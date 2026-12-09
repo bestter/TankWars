@@ -42,8 +42,8 @@ $attrRegex = [regex]::new(
   $regexTimeout
 )
 $moduleScriptRegex = [regex]::new(
-  '<script\b[^>]*\s(?:type="module"[^>]*\ssrc="(?<src>/assets/[^"]+\.js)"|src="(?<src>/assets/[^"]+\.js)"[^>]*\stype="module")[^>]*>',
-  $nbIgnoreCase,
+  '<!--.*?(?:-->|\z)|<script\b[^>]*\s(?:type="module"[^>]*\ssrc="(?<src>/assets/[^"]+\.js)"|src="(?<src>/assets/[^"]+\.js)"[^>]*\stype="module")[^>]*>',
+  $nbIgnoreCaseSingle,
   $regexTimeout
 )
 $metaTagRegex = [regex]::new(
@@ -92,6 +92,17 @@ function Get-IndexableContent {
   $fields = $fieldsRegex.Matches($cleaned)
   $htmlContent = (($fields.Value -join ' ') -replace '\s+', ' ').Trim()
   return (($htmlContent, ($structuredData -join ' ')) -join ' ').Trim()
+}
+
+function Get-BuiltModuleSrc {
+  param([string]$Html)
+
+  foreach ($match in $moduleScriptRegex.Matches($Html)) {
+    if ($match.Groups['src'].Success) {
+      return $match.Groups['src'].Value
+    }
+  }
+  return $null
 }
 
 function Test-HtmlCanonical {
@@ -447,11 +458,10 @@ try {
     $indexableBuildCount++
     $builtModuleSrc = $null
     if ($entry.IsPlayable) {
-      $builtModule = $moduleScriptRegex.Match($localHtml)
-      if (-not $builtModule.Success) {
+      $builtModuleSrc = Get-BuiltModuleSrc -Html $localHtml
+      if ([string]::IsNullOrEmpty($builtModuleSrc)) {
         throw "Le fichier $($entry.LocalRelativePath) ne contient pas le module Vite attendu."
       }
-      $builtModuleSrc = $builtModule.Groups['src'].Value
     }
     $builtContent = Get-IndexableContent $localHtml
 
@@ -501,8 +511,8 @@ try {
         $contentOk = (Get-IndexableContent $result.Html) -ceq $candidate.BuiltContent
         $moduleOk = $true
         if ($candidate.IsPlayable) {
-          $liveModule = $moduleScriptRegex.Match($result.Html)
-          $moduleOk = $liveModule.Success -and ($liveModule.Groups['src'].Value -ceq $candidate.BuiltModuleSrc)
+          $liveModuleSrc = Get-BuiltModuleSrc -Html $result.Html
+          $moduleOk = (-not [string]::IsNullOrEmpty($liveModuleSrc)) -and ($liveModuleSrc -ceq $candidate.BuiltModuleSrc)
         }
         if ($canonicalOk -and $contentOk -and $moduleOk) {
           [void]$confirmedSet.Add($candidate.CanonicalUrl)

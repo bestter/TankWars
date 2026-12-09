@@ -159,6 +159,30 @@ function expectScrollableNativeTable(table: HTMLTableElement) {
   }
 }
 
+function expectCoarseTouchTargets(doc: Document) {
+  const docsCss = readFileSync('public/docs.css', 'utf8');
+  const stylesheet = document.createElement('style');
+  stylesheet.textContent = docsCss;
+  document.head.append(stylesheet);
+  try {
+    const rules = [...styleRules(stylesheet.sheet!.cssRules)];
+    for (const selector of ['.doc-brand', '.doc-nav-link', '.doc-lang-link', '.doc-breadcrumb a', '.doc-footer a']) {
+      const target = doc.querySelector(selector);
+      expect(target, `Expected ${selector} in rendered doc`).not.toBeNull();
+      const hasInlineFlex = rules.some(
+        (rule) => target!.matches(rule.selectorText) && rule.style.getPropertyValue('display') === 'inline-flex',
+      );
+      expect(hasInlineFlex, `${selector} must not stay display: inline so min-block-size applies`).toBe(true);
+    }
+    const coarseBlock = docsCss.match(/@media\s*\(\s*pointer:\s*coarse\s*\)\s*\{([\s\S]*?)\n\}/);
+    expect(coarseBlock?.[1]).toContain('.doc-footer a');
+    expect(coarseBlock?.[1]).toContain('min-block-size: 44px');
+    expect(coarseBlock?.[1]).toContain('min-inline-size: 44px');
+  } finally {
+    stylesheet.remove();
+  }
+}
+
 function resolveBuiltFileFromHref(href: string, base: string): string | null {
   if (href.startsWith('https://') || href.startsWith('http://') || href.startsWith('#')) {
     return null;
@@ -260,6 +284,7 @@ describe('static client documents', () => {
     for (const doc of [guideEn, guideFr, weaponsEn, weaponsFr, faqEn, faqFr]) {
       expectDocAssets(doc, '/', true);
     }
+    expectCoarseTouchTargets(guideEn);
     expectDocAssets(notFound, '/', false);
 
     expectHreflangReciprocity(docs);

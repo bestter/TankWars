@@ -278,7 +278,7 @@ function renderSharedDocHead(params: {
   return tags.map((tag) => `    ${tag}`).join('\n');
 }
 
-// Compromise UX/SEO assumé : les liens internes des guides anglais utilisent ?lng=en
+// Compromis UX/SEO assumé : les liens internes des guides anglais utilisent ?lng=en
 // pour préserver la langue choisie même si fr est stocké dans localStorage (consolidé vers / par rel="canonical").
 function renderDocBodyHeader(slug: DocSlug, lang: AppLanguage, base: string): string {
   const homeHref = explicitMenuPathForLanguage(lang, base);
