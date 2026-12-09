@@ -27,7 +27,7 @@ describe("online authoritative economy updates", () => {
     vi.unstubAllGlobals();
   });
 
-  function setup(advisor?: OnlineAdvisorClient, freeWeapons = false, displayedRoundResult?: RoundResult) {
+  function setup(advisor?: OnlineAdvisorClient, freeWeapons = false, displayedRoundResult?: RoundResult, slot = 0) {
     const engine = new GameEngine(800, 480);
     const players = [
       makePlayer({ id: "a", money: 1000 }),
@@ -48,7 +48,7 @@ describe("online authoritative economy updates", () => {
     } as unknown as WebSocket;
     const dispatch = vi.fn<(action: GameCanvasAction) => void>();
     const opts: AttachOnlineCombatOptions = {
-      engine, dispatch, advisor, roomId: "room", slot: 0, token: "token", incomingWs: ws,
+      engine, dispatch, advisor, roomId: "room", slot, token: "token", incomingWs: ws,
       freeWeapons,
       gameWsRef: { current: null },
       protocolMismatchRef: { current: false },
@@ -166,6 +166,69 @@ describe("online authoritative economy updates", () => {
     expect(f.engine.getInitialRoundMap()?.roundNumber).toBe(2);
     expect(f.opts.gamePhaseRef.current).toBe("COMBAT");
     expect(f.opts.applyShopFinish).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("applies the next round's first settlement after replaying the previous round (lethal=%s)", (lethal) => {
+    const f = setup(undefined, true, undefined, 1);
+    const tm = f.engine.getTurnManager();
+    tm.setLocalPlayerId("b");
+    const execute = vi.spyOn(tm, "executeRemoteFire");
+    const finishRound = vi.spyOn(f.engine, "syncRoundEndFromRemote");
+    const snapshot = { ...endedFreeSnapshot(f.players, [1]), events: [shot(1)] };
+    for (const part of fragmentCombat(snapshot, "free-ended-with-replay")) f.receive(part);
+    expect(execute).toHaveBeenCalledTimes(1);
+
+    const players = [{ ...f.players[0], money: 1250 }, f.players[1]];
+    f.receive({ type: "FREE_ROUND_START", completedRoundNumber: 1, nextRoundNumber: 2, map: makeRoundMap(2), players });
+    f.receive({ type: "STATE_UPDATE", roundNumber: 2, eventSequence: 0, currentPlayerIndex: 0, roundEnded: false, players });
+    f.receive(shot(2, 2, 1));
+    f.receive({
+      ...result([{ playerId: "a", money: 1300 }, { playerId: "b", money: 800 }]),
+      shotId: 2,
+      economicRevision: 2,
+      roundEarningsByPlayer: { a: 50, b: 0 },
+      roundOutcome: { isRoundEnd: lethal, isDraw: false, roundWinnerId: lethal ? "a" : null },
+    });
+    const finalPlayers = [
+      { ...players[0], money: 1300 },
+      { ...players[1], tank: { ...players[1].tank, health: 0, shield: 0, isDead: true } },
+    ];
+    if (lethal) {
+      f.receive({ type: "ROUND_END", roundNumber: 2, players: finalPlayers, roundWinnerId: "a", isDraw: false });
+      f.receive({ ...readyState([]), roundNumber: 2 });
+    } else {
+      f.receive({ type: "STATE_UPDATE", roundNumber: 2, eventSequence: 1, currentPlayerIndex: 1, roundEnded: false });
+    }
+    expect(f.engine.getInitialRoundMap()?.roundNumber).toBe(1);
+    expect(f.opts.lastAppliedShotIdRef.current).toBe(0);
+    expect(execute).toHaveBeenCalledTimes(1);
+
+    const settleReplay = () => {
+      f.engine.getPhysicsEngine().clear(false);
+      Reflect.set(tm, "awaitingTankStabilization", true);
+      tm.update(0.016);
+    };
+    settleReplay();
+    expect(f.engine.getInitialRoundMap()?.roundNumber).toBe(2);
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(execute).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+      identity: expect.objectContaining({ shotId: 2 }),
+    }));
+    expect(finishRound).not.toHaveBeenCalled();
+    settleReplay();
+
+    if (lethal) {
+      expect(finishRound).toHaveBeenCalledExactlyOnceWith(finalPlayers, "a", false);
+      expect(f.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+        type: "SET_FREE_ROUND_READY",
+        readiness: expect.objectContaining({ roundNumber: 2, readyCount: 0, status: "ready" }),
+      }));
+    } else {
+      expect(tm.getCurrentTurnInfo()).toMatchObject({ playerId: "b", isAwaitingServerTurn: false, isInputLocked: false });
+    }
+    expect(f.engine.buildRoundResult().earningsByPlayer).toEqual({ a: 50, b: 0 });
+    expect(f.opts.lastAppliedShotIdRef.current).toBe(2);
+    expect(f.handle.activeServerShotId()).toBeNull();
   });
 
   it("requires a fresh click if confirmation was lost and restores an acknowledgement lost after commit", () => {

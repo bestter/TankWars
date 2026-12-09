@@ -33,6 +33,7 @@ import {
   type ShopStateMessage,
   type ShotEarningsMessage,
   type ShotMessage,
+  type StrictOnlineMessage,
 } from "../../game/online/protocol";
 import { getOnlineWsBase } from "../../utils/onlineApi";
 import type {
@@ -128,7 +129,7 @@ export function attachOnlineCombat(
   let reconstructionGeneration = 0;
   let deferredControl: unknown[] = [];
   let liveBuffered: CombatEvent[] = [];
-  let futureFreeRoundEvents: CombatEvent[] = [];
+  let nextFreeRound: { roundNumber: number; messages: StrictOnlineMessage[] } | null = null;
   let receivingBatchId: string | null = null;
   let abandonedRoundNumber = 0;
   const seenBatchIds = new Set<string>();
@@ -512,9 +513,9 @@ export function attachOnlineCombat(
     });
     seenBatchIds.clear();
     shotQueue.resetForNextRound();
-    const events = futureFreeRoundEvents.filter(event => event.roundNumber === message.nextRoundNumber);
-    futureFreeRoundEvents = [];
-    shotQueue.enqueueCombat(events, event => event.type === "SHOT" && event.slot === localSlotNum ? "LIVE_LOCAL" : "LIVE_REMOTE");
+    const buffered = nextFreeRound?.messages ?? [];
+    nextFreeRound = null;
+    for (const message of buffered) dispatchMessage(message);
   };
 
   const applyShopStateMessage = (message: ShopStateMessage): void => {
@@ -851,12 +852,23 @@ export function attachOnlineCombat(
 
   function dispatchMessage(parsed: unknown): void {
     if (opts.freeWeapons && isStrictOnlineMessage(parsed)) {
+      // FREE_ROUND_START precedes the new round's live messages. Keep their wire
+      // order while the previous round is still replaying, including settlements
+      // and authority changes that do not carry a round number.
+      if (nextFreeRound && (
+        ("roundNumber" in parsed && parsed.roundNumber === nextFreeRound.roundNumber) ||
+        parsed.type === "SHOT_EARNINGS_APPLIED" || parsed.type === "AUTHORITY_CHANGED"
+      )) {
+        nextFreeRound.messages.push(parsed);
+        return;
+      }
       switch (parsed.type) {
         case "ROUND_READY_STATE":
           receiveFreeRoundReady(parsed);
           return;
         case "FREE_ROUND_START":
           if (parsed.completedRoundNumber === engine.getInitialRoundMap()?.roundNumber) {
+            nextFreeRound ??= { roundNumber: parsed.nextRoundNumber, messages: [] };
             scheduleTransition({ kind: "FREE_ROUND_START", message: parsed });
           }
           return;
@@ -869,6 +881,14 @@ export function attachOnlineCombat(
         case "SHOP_REJECTED":
           return;
       }
+    }
+    if (isCombatEvent(parsed)) {
+      if (parsed.roundNumber <= opts.lastCompletedRoundNumberRef.current) return;
+      if (receivingBatchId) {
+        liveBuffered.push(parsed);
+        return;
+      }
+      if (opts.freeWeapons && parsed.roundNumber > (engine.getInitialRoundMap()?.roundNumber ?? 0)) return;
     }
     dispatchCombatMessage({
       advisor: opts.advisor,
@@ -884,9 +904,6 @@ export function attachOnlineCombat(
   }
 
   const finishCatchUpReception = (roundNumber: number, boundary: number): void => {
-    if (opts.freeWeapons) {
-      futureFreeRoundEvents.push(...liveBuffered.filter(event => event.roundNumber > roundNumber));
-    }
     shotQueue.enqueueCombat(liveBuffered.filter((e) => e.roundNumber === roundNumber && e.eventSequence > boundary), "LIVE_REMOTE");
     liveBuffered = [];
     shotQueue.finishReceiving();
@@ -1001,7 +1018,7 @@ export function attachOnlineCombat(
             if (opts.freeWeapons) {
               opts.clearCelebrationTimer();
               pendingFreeRound = null;
-              futureFreeRoundEvents = [];
+              if (nextFreeRound && snapshot.roundNumber >= nextFreeRound.roundNumber) nextFreeRound = null;
               if (!snapshot.freeRoundEnd && freeRoundReady) {
                 freeRoundReady = null;
                 publishFreeRoundReady();
@@ -1046,11 +1063,6 @@ export function attachOnlineCombat(
             shotQueue.enqueueCombat(replay, (event) => event.type === "SHOT" && event.shotId === snapshot.activeShotId ? "ACTIVE_RECOVERY" : "CATCH_UP");
             finishCatchUpReception(snapshot.roundNumber, part.boundary);
           }
-        } else if (isCombatEvent(parsed)) {
-          if (parsed.roundNumber <= opts.lastCompletedRoundNumberRef.current) return;
-          if (receivingBatchId) liveBuffered.push(parsed);
-          else if (opts.freeWeapons && parsed.roundNumber > (engine.getInitialRoundMap()?.roundNumber ?? 0)) futureFreeRoundEvents.push(parsed);
-          else dispatchMessage(parsed);
         } else dispatchMessage(parsed);
       } catch (e) {
         synchronized = false;
