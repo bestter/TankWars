@@ -1,33 +1,90 @@
 import { parseCreatedParticipation, persistParticipation, type OnlineEntryMessage, type OnlineParticipation } from '../utils/onlineParticipation';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { RoomSlotConfig, ServerGameMessage, ServerRosterUpdate } from '../types/room';
+import type { LobbyRoomSettings, RoomSlotConfig, ServerGameMessage, ServerRosterUpdate } from '../types/room';
 import type { Player } from '../types/player';
 import { getOnlineApiBase, getOnlineWsBase } from '../utils/onlineApi';
-import { isStrictOnlineMessage, ONLINE_PROTOCOL_VERSION } from '../game/online/protocol';
+import { isRoomSettings, isStrictOnlineMessage, ONLINE_PROTOCOL_VERSION } from '../game/online/protocol';
 import type { CopySlotFeedback, CopySlotStatus, JoinedInfo, LobbyView, OnlineLobbyProps, SlotUI } from './onlineLobbyTypes';
 
+function isLobbyRoomSettings(value: unknown): value is LobbyRoomSettings {
+  return isRoomSettings(value) && 'numPlayers' in value
+    && (value.numPlayers === 2 || value.numPlayers === 3 || value.numPlayers === 4);
+}
+
+function readRoomSettingsResponse(value: unknown): LobbyRoomSettings | null {
+  if (!isLobbyRoomSettings(value) || !('ok' in value) || value.ok !== true) return null;
+  return { numPlayers: value.numPlayers, freeWeapons: value.freeWeapons, freeAdvisor: value.freeAdvisor };
+}
+
+async function fetchInvitationSettings(
+  roomId: string,
+  slot: number,
+  token: string,
+  signal: AbortSignal,
+): Promise<LobbyRoomSettings> {
+  const url = `${getOnlineApiBase()}/api/rooms/${encodeURIComponent(roomId)}/join`;
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ slot, token }),
+    signal,
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const payload: unknown = await response.json();
+  const settings = readRoomSettingsResponse(payload);
+  if (!settings) throw new Error('Invalid room settings');
+  return settings;
+}
+
+function createInvitationSettingsSource(roomId?: string, slot?: number, token?: string) {
+  let snapshot: LobbyRoomSettings | null | undefined;
+  return {
+    getSnapshot: () => snapshot,
+    subscribe(onChange: () => void) {
+      if (!roomId || slot === undefined || !token || snapshot !== undefined) return () => {};
+      const controller = new AbortController();
+      const { signal } = controller;
+      const publish = (value: LobbyRoomSettings | null) => {
+        if (signal.aborted) return;
+        snapshot = value;
+        onChange();
+      };
+
+      // A development Strict Mode probe unsubscribes before this request starts.
+      queueMicrotask(() => {
+        if (signal.aborted) return;
+        void fetchInvitationSettings(roomId, slot, token, signal)
+          .then(publish)
+          .catch(() => {
+            if (signal.aborted) return;
+            console.warn('[OnlineLobby] Could not load invitation settings');
+            publish(null);
+          });
+      });
+
+      return () => controller.abort();
+    },
+  };
+}
+
+function subscribeToNoSettings() {
+  return () => {};
+}
+
 function isServerRosterUpdate(value: unknown): value is ServerRosterUpdate {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const record = value as Record<string, unknown>;
-  if (record.type !== 'ROSTER_UPDATE' || !Array.isArray(record.roster)) return false;
-  if (
-    record.numPlayers !== undefined &&
-    (typeof record.numPlayers !== 'number' || !Number.isInteger(record.numPlayers) || record.numPlayers < 2 || record.numPlayers > 4)
-  ) {
-    return false;
-  }
-  if (record.gameStarted !== undefined && typeof record.gameStarted !== 'boolean') return false;
-  const maxSlots = typeof record.numPlayers === 'number' ? record.numPlayers : 4;
+  if (!isLobbyRoomSettings(value) || !('type' in value) || value.type !== 'ROSTER_UPDATE'
+    || !('roster' in value) || !Array.isArray(value.roster)
+    || ('gameStarted' in value && typeof value.gameStarted !== 'boolean')) return false;
   const seenSlots = new Set<number>();
-  return record.roster.every((entry: unknown) => {
+  return value.roster.every((entry: unknown) => {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
     const item = entry as Record<string, unknown>;
     if (
       typeof item.slot !== 'number' ||
       !Number.isInteger(item.slot) ||
       item.slot < 0 ||
-      item.slot >= maxSlots ||
+      item.slot >= value.numPlayers ||
       seenSlots.has(item.slot)
     ) {
       return false;
@@ -53,7 +110,18 @@ export function useOnlineLobby({
   const { t } = useTranslation();
 
   const [view, setView] = useState<LobbyView>(initialParticipation?.engaged ? 'waiting' : initialRoomId && initialSlot !== undefined ? 'joining' : 'create');
-  const [freeAdvisor, setFreeAdvisor] = useState(true);
+  const [freeWeapons, setFreeWeapons] = useState(false);
+  const [freeAdvisorPreference, setFreeAdvisorPreference] = useState(true);
+  const freeAdvisor = freeWeapons || freeAdvisorPreference;
+  const invitationSource = useMemo(
+    () => createInvitationSettingsSource(initialRoomId, initialSlot, initialToken),
+    [initialRoomId, initialSlot, initialToken],
+  );
+  const invitationSettings = useSyncExternalStore(
+    view === 'joining' ? invitationSource.subscribe : subscribeToNoSettings,
+    invitationSource.getSnapshot,
+  );
+  const [roomSettings, setRoomSettings] = useState<LobbyRoomSettings>();
   const [numPlayers, setNumPlayers] = useState<2 | 3 | 4>(initialParticipation?.mode === 'host' ? initialParticipation.slots.length as 2 | 3 | 4 : 2);
 
   // Host creation config (per slot)
@@ -179,6 +247,7 @@ export function useOnlineLobby({
         localPlayerId,
         gameMode: 'online',
         freeAdvisor: start.freeAdvisor,
+        freeWeapons: start.freeWeapons,
         initialMap: start.map,
         initialCurrentPlayerIndex: start.currentPlayerIndex,
         slot,
@@ -270,9 +339,12 @@ export function useOnlineLobby({
           if (!isServerRosterUpdate(parsed)) return;
           setRoster(parsed.roster);
           rosterRef.current = parsed.roster;
-          if (typeof parsed.numPlayers === 'number') {
-            serverNumPlayersRef.current = parsed.numPlayers;
-          }
+          serverNumPlayersRef.current = parsed.numPlayers;
+          setRoomSettings({
+            numPlayers: parsed.numPlayers,
+            freeWeapons: parsed.freeWeapons,
+            freeAdvisor: parsed.freeAdvisor,
+          });
 
           const rosterComplete = isRosterReadyToStart(parsed.roster);
 
@@ -411,6 +483,7 @@ export function useOnlineLobby({
         numPlayers,
         slots: slotConfigs,
         freeAdvisor,
+        freeWeapons,
         // Send the current origin so the server can generate correct shareable links (important for local dev on localhost:5173)
         origin: typeof window !== 'undefined' ? window.location.origin : undefined,
       };
@@ -430,8 +503,10 @@ export function useOnlineLobby({
       const response: unknown = await res.json();
       if (!mountedRef.current) return;
       const host = parseCreatedParticipation(response, t('default_player_name_1').slice(0, 16));
-      if (!host) throw new Error('Invalid room response');
+      const settings = readRoomSettingsResponse(response);
+      if (!host || !settings || settings.numPlayers !== host.slots.length) throw new Error('Invalid room response');
       const data = { roomId: host.room, slots: host.slots };
+      setRoomSettings(settings);
       setRoomId(data.roomId);
       setSlotsInfo(data.slots);
 
@@ -592,7 +667,10 @@ export function useOnlineLobby({
     },
     numPlayers,
     freeAdvisor,
-    setFreeAdvisor,
+    freeWeapons,
+    setFreeAdvisorPreference,
+    setFreeWeapons,
+    roomSettings: roomSettings ?? invitationSettings,
     slotConfigs,
     roomId,
     myName,

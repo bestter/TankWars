@@ -88,6 +88,7 @@ interface ActiveShotLedger {
   weaponId: WeaponId;
   isFirstShotOfRound: boolean;
   suppressEconomyReport: boolean;
+  countReplayDamage: boolean;
   aliveBeforeShot: string[];
   damageEvents: CombatDamageEvent[];
   destructionEvents: CombatDestructionEvent[];
@@ -490,6 +491,7 @@ export class GameEngine {
       shotId: number;
       isFirstShotOfRound: boolean;
       suppressEconomyReport?: boolean;
+      countReplayDamage?: boolean;
       physicsSeed?: number;
     },
   ): boolean {
@@ -523,6 +525,7 @@ export class GameEngine {
       weaponId: command.weaponId,
       isFirstShotOfRound,
       suppressEconomyReport: identity?.suppressEconomyReport === true,
+      countReplayDamage: identity?.countReplayDamage === true,
       aliveBeforeShot,
       damageEvents: [],
       destructionEvents: [],
@@ -623,7 +626,7 @@ export class GameEngine {
     if (this.pendingShotResult) this.countConfirmedOnlineShotDamage(this.pendingShotResult);
   }
 
-  private countConfirmedOnlineShotDamage(preview: ResolvedShotPreview): void {
+  private countConfirmedOnlineShotDamage(preview: ShotRewardResult): void {
     if (preview.shotId > this.lastConfirmedOnlineShotId || preview.shotId <= this.lastCountedOnlineShotId) return;
     this.lastCountedOnlineShotId = preview.shotId;
     this.addRoundDamage(preview);
@@ -656,6 +659,14 @@ export class GameEngine {
     if (!this.activeShotLedger) return this.pendingShotResult;
     const ledger = this.activeShotLedger;
     if (ledger.suppressEconomyReport) {
+      if (ledger.countReplayDamage) {
+        const reward = calculateShotRewards({
+          ...ledger,
+          playerCountAtMatchStart: this.tankManager.getPlayers().length,
+          survivorsAfterShot: this.tankManager.getAlivePlayers().map(player => player.id),
+        });
+        this.countConfirmedOnlineShotDamage(reward);
+      }
       this.activeShotLedger = null;
       this.pendingShotResult = null;
       this.tankManager.clearShotAttribution();
@@ -1558,8 +1569,14 @@ export class GameEngine {
   }
 
   /** Discard transient simulation and callbacks; retain economic acknowledgements. */
-  public reconstructCombat(map: RoundMap, initialPlayers: readonly Player[]): void {
+  public reconstructCombat(map: RoundMap, initialPlayers: readonly Player[], restoreRoundStatistics = false): void {
     this.invalidateCombatSimulation();
+    if (restoreRoundStatistics) {
+      this.roundDamageDealt = {};
+      this.roundTerrainDestroyed = 0;
+      this.lastCountedOnlineShotId = 0;
+      this.lastConfirmedOnlineShotId = 0;
+    }
     this.activeShotLedger = null; this.pendingShotResult = null;
     this.currentFirerId = null; this.pendingSpecialRoundOutcome = null;
     this.pendingZeusAppointment = null;

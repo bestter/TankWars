@@ -1,14 +1,15 @@
 import { CombatCatchUpAssembler, type CombatCatchUpMessage, type CombatSnapshot } from "../../../src/game/online/combatCatchUp";
 import type { RoundMap } from "../../../src/game/round/prepareRound";
 import { hasValidSpawnRoster, type PreparedRound } from "../../../src/game/round/prepareRound";
-import type { GameStartMessage, ShopFinishMessage, ShopActionAcknowledgement, ShopStateMessage, ShopRejectedMessage } from "../../../src/game/online/protocol";
+import { ONLINE_PROTOCOL_VERSION, type FreeRoundStartMessage, type GameStartMessage, type RoundReadyStateMessage, type ShopFinishMessage, type ShopActionAcknowledgement, type ShopStateMessage, type ShopRejectedMessage } from "../../../src/game/online/protocol";
 import { describe, it, expect, expectTypeOf, vi, beforeEach, afterEach } from 'vitest';
 import { GameRoom } from '../game-room';
 import * as roomPhysics from '../../../src/game/online/roomPhysics';
 import * as roomAI from '../roomAI';
 import { earningsPlayers, validateEarnings } from '../../../src/game/online/earningsValidation';
 import type { ShotEarningsMessage } from '../../../src/game/online/protocol';
-import type { WeaponId } from '../../../src/types/weapon';
+import { DEFAULT_INVENTORY, type WeaponId } from '../../../src/types/weapon';
+import { replenishRosterFreeWeapons } from '../../../src/game/shop/freeWeapons';
 import type { Player } from '../../../src/types/player';
 import type { ShotMessage } from '../../../src/game/online/protocol';
 import type { AdvisorRequestMessage, AdvisorResultMessage, AdvisorStateMessage } from '../../../src/game/online/protocol';
@@ -50,7 +51,7 @@ interface MockStorageState {
   alarmAt?: number;
 }
 
-function createMockCtx(): { ctx: unknown; mockStorage: MockStorageState } {
+function createMockCtx() {
   const storageData = new Map<string, unknown>();
   const mockStorage: MockStorageState = { storageData };
 
@@ -99,7 +100,7 @@ function createMockCtx(): { ctx: unknown; mockStorage: MockStorageState } {
     waitUntil: vi.fn(), storage,
   };
 
-  return { ctx, mockStorage };
+  return { ctx: ctx as unknown, mockStorage, storage, blockConcurrencyWhile: ctx.blockConcurrencyWhile };
 }
 
 function catchUpSnapshot(ws: MockWebSocket): CombatSnapshot | null {
@@ -910,7 +911,7 @@ describe('Zeus v3 durable settlement', () => {
     const reconnecting = claim.call(room, 1, 'Reconnected', sockets[1]);
     const identifying = send(1, { type: 'IDENTIFY', name: 'Identified' });
     const catchingUp = send(1, {
-      type: 'REQUEST_GAME_START', protocolVersion: 7, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0,
+      type: 'REQUEST_GAME_START', protocolVersion: ONLINE_PROTOCOL_VERSION, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0,
     });
     await Promise.resolve();
     const transactionsDuringFire = storage.transaction.mock.calls.length;
@@ -1010,7 +1011,7 @@ describe('Zeus v3 durable settlement', () => {
     const onceMore = await restart();
     const handle = (slot: number, message: object) => (Reflect.get(onceMore, 'handleClientMessage') as
       (slot: number, raw: string) => Promise<void>).call(onceMore, slot, JSON.stringify(message));
-    await handle(0, { type: 'REQUEST_GAME_START', protocolVersion: 7, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0 });
+    await handle(0, { type: 'REQUEST_GAME_START', protocolVersion: ONLINE_PROTOCOL_VERSION, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0 });
     expect(messages()).toEqual([draw, draw]);
     expect(catchUpSnapshot(sockets[0])).toMatchObject({ activeShotId: null, abandonedShotId: pending.shotId });
     await handle(1, { ...report(pending.shotId, 100), authorityEpoch: onceMore.getRoster()!.authorityEpoch });
@@ -1176,7 +1177,7 @@ describe('Zeus v3 durable settlement', () => {
 
     const readying = send(1, { type: 'SHOP_READY', shopEpoch, actionId: 'ready-1' });
     const identifying = send(1, { type: 'IDENTIFY', name: 'UpdatedBob' });
-    const catchingUp = send(0, { type: 'REQUEST_GAME_START', protocolVersion: 7, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0 });
+    const catchingUp = send(0, { type: 'REQUEST_GAME_START', protocolVersion: ONLINE_PROTOCOL_VERSION, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0 });
     await Promise.resolve();
     const transactionsWhilePaused = storage.transaction.mock.calls.length;
 
@@ -1310,7 +1311,7 @@ describe('Zeus v3 durable settlement', () => {
         const state = room.getRoster()!;
         const token = state.tokens[slot];
         const response = await room.fetch(new Request(
-          `http://localhost/ws?room=${state.roomId}&slot=${slot}&token=${token}&protocolVersion=7`,
+          `http://localhost/ws?room=${state.roomId}&slot=${slot}&token=${token}&protocolVersion=${ONLINE_PROTOCOL_VERSION}`,
           { headers: { Upgrade: 'websocket' } },
         ));
         expect(response.status).toBe(101);
@@ -1343,7 +1344,7 @@ describe('Zeus v3 durable settlement', () => {
     const earlyWs = await connectViaFetch(room, 0);
     earlyWs.dispatch('message', {
       data: JSON.stringify({
-        type: 'REQUEST_GAME_START', protocolVersion: 7, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0,
+        type: 'REQUEST_GAME_START', protocolVersion: ONLINE_PROTOCOL_VERSION, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0,
       }),
     });
     await (Reflect.get(room, 'shotOperation') as Promise<void>);
@@ -1365,7 +1366,7 @@ describe('Zeus v3 durable settlement', () => {
 
     lateWs.dispatch('message', {
       data: JSON.stringify({
-        type: 'REQUEST_GAME_START', protocolVersion: 7, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0,
+        type: 'REQUEST_GAME_START', protocolVersion: ONLINE_PROTOCOL_VERSION, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0,
       }),
     });
     await (Reflect.get(room, 'shotOperation') as Promise<void>);
@@ -1374,7 +1375,7 @@ describe('Zeus v3 durable settlement', () => {
 
     lateWs.dispatch('message', {
       data: JSON.stringify({
-        type: 'REQUEST_GAME_START', protocolVersion: 7, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0,
+        type: 'REQUEST_GAME_START', protocolVersion: ONLINE_PROTOCOL_VERSION, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0,
       }),
     });
     await (Reflect.get(room, 'shotOperation') as Promise<void>);
@@ -1569,7 +1570,7 @@ describe('Zeus v3 durable settlement', () => {
     expect(room.getRoster()!.activeZeusStrike).not.toBeNull();
   });
 
-  it.each([3, 4, 6])('requires a new match for an old schema (%i) even when its map and physical roster are complete', async (legacySchemaVersion) => {
+  it.each([3, 4, 6, 7])('requires a new match for an old schema (%i) even when its map and physical roster are complete', async (legacySchemaVersion) => {
     const { setup, restart, sockets } = await boot();
     const persisted = structuredClone(setup.mockStorage.storageData.get('state')) as Record<string, unknown>;
     persisted.combatSchemaVersion = legacySchemaVersion;
@@ -1577,7 +1578,7 @@ describe('Zeus v3 durable settlement', () => {
     const restored = await restart();
     const before = structuredClone(restored.getRoster());
     await (Reflect.get(restored, 'handleClientMessage') as (slot: number, raw: string) => Promise<void>).call(restored, 0,
-      JSON.stringify({ type: 'REQUEST_GAME_START', protocolVersion: 7, roundNumber: 1, lastSeenShotId: 999, lastAppliedShopEpoch: 0 }));
+      JSON.stringify({ type: 'REQUEST_GAME_START', protocolVersion: ONLINE_PROTOCOL_VERSION, roundNumber: 1, lastSeenShotId: 999, lastAppliedShopEpoch: 0 }));
     expect(sockets[0].getLastMessage()).toMatchObject({ type: 'ROUND_PREPARATION_FAILED', reason: 'NEW_GAME_REQUIRED' });
     expect(restored.getRoster()).toEqual(before);
     expect(restored.getRoster()!.activeShot).toBeNull();
@@ -1711,6 +1712,334 @@ function humanInvitationTokens(json: CreatedRoomSlots): string[] {
     });
 }
 
+
+describe('Authoritative free-weapon rounds', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  });
+
+  type Seat = { type: 'human' | 'ai'; aiProfile?: string };
+  const humans: Seat[] = [{ type: 'human' }, { type: 'human' }];
+  const ready = (roundNumber = 1) => ({ type: 'ROUND_READY', roundNumber });
+  const request = (roundNumber = 1) => ({
+    type: 'REQUEST_GAME_START', protocolVersion: ONLINE_PROTOCOL_VERSION,
+    roundNumber, lastSeenShotId: 0, lastAppliedShopEpoch: 0,
+  });
+  const roomSocket = (room: GameRoom) => Reflect.get(room, 'sockets') as Map<number, MockWebSocket>;
+  const send = (room: GameRoom, slot: number, value: object, socket?: MockWebSocket) =>
+    (Reflect.get(room, 'handleClientMessage') as (slot: number, raw: string, ws?: MockWebSocket) => Promise<void>)
+      .call(room, slot, JSON.stringify(value), socket);
+
+  async function boot(slotConfigs: Seat[] = humans, claim = true) {
+    const setup = createMockCtx();
+    const room = new GameRoom(setup.ctx as DurableObjectState, {});
+    Object.defineProperty(room, 'ctx', { value: setup.ctx });
+    const response = await room.fetchCreate(new Request('http://localhost/create', {
+      method: 'POST',
+      body: JSON.stringify({ roomId: 'free-rounds', numPlayers: slotConfigs.length, slotConfigs, freeWeapons: true }),
+    }));
+    expect(response.status).toBe(200);
+    const sockets = slotConfigs.map(() => new MockWebSocket());
+    for (const [slot, config] of slotConfigs.entries()) {
+      if (config.type !== 'human') continue;
+      roomSocket(room).set(slot, sockets[slot]);
+      if (claim) {
+        await (Reflect.get(room, 'claimHumanSlot') as (slot: number, name: string) => Promise<void>)
+          .call(room, slot, "Seat " + slot);
+      }
+    }
+
+    const restart = async () => {
+      const restored = new GameRoom(setup.ctx as DurableObjectState, {});
+      Object.defineProperty(restored, 'ctx', { value: setup.ctx });
+      await setup.blockConcurrencyWhile.mock.results.at(-1)!.value;
+      return restored;
+    };
+
+    return { ...setup, room, sockets, restart };
+  }
+
+  async function finishRound(room: GameRoom, winningSlot = 0) {
+    const state = room.getRoster()!;
+    for (const [slot, player] of state.players.entries()) {
+      if (slot !== winningSlot) Object.assign(player.tank, { health: 0, shield: 0, isDead: true });
+    }
+    const finish = Reflect.get(room, 'closeShotRound') as (winner: string, draw: boolean) => Promise<void>;
+    await finish.call(room, state.players[winningSlot].id, false);
+  }
+
+  const profiles = ['v1-random', 'v2-heuristic', 'v3-sniper', 'v4-smart', undefined, 'unknown'];
+  const rosterCases = ([2, 3, 4] as const).flatMap((count) =>
+    profiles.map((aiProfile) => ({ count, aiProfile })),
+  );
+
+  it.each(rosterCases)('uses the shared supply for $count seats and AI profile $aiProfile in both rounds', async ({ count, aiProfile }) => {
+    const bots: Seat[] = Array.from({ length: count - 1 }, () => ({ type: 'ai', aiProfile }));
+    const { room, sockets } = await boot([{ type: 'human' }, ...bots]);
+    const state = room.getRoster()!;
+    const first = sockets[0].getAllMessages<GameStartMessage>().find((message) => message.type === 'GAME_START')!;
+    const withInitialStock = state.players.map((player) => ({ ...player, inventory: { ...DEFAULT_INVENTORY } }));
+    const firstSupply = replenishRosterFreeWeapons(withInitialStock, count);
+    expect(first).toMatchObject({ freeAdvisor: true, freeWeapons: true });
+    expect(first.players).toEqual(firstSupply);
+    expect(state.advisorAccounts).toEqual({});
+    expect(state.players.every((player) => player.money === 250)).toBe(true);
+    if (count === 2 && aiProfile === 'v1-random') {
+      expect(first.players[1].inventory).toEqual({ GRENADE: 2, CLUSTER: 1 });
+    }
+    Object.assign(state.players[1].inventory, { GRENADE: 0, BULLET: 25, NUKE: 3, THERMONUCLEAR: 2 });
+    state.players[1].money = 322;
+    state.roundEarningsByPlayer[state.players[1].id] = 72;
+    await finishRound(room);
+    const expected = replenishRosterFreeWeapons(state.players, count);
+    await send(room, 0, ready(), sockets[0]);
+
+    expect(state.roundNumber).toBe(2);
+    for (const roster of [state.players, state.initialRoundPlayers]) {
+      expect(roster.map(({ inventory, money }) => ({ inventory, money })))
+        .toEqual(expected.map(({ inventory, money }) => ({ inventory, money })));
+      expect(roster[1].tank.isDead).toBe(false);
+      expect(roster[1].inventory).toMatchObject({ BULLET: 25, NUKE: 2, THERMONUCLEAR: 1 });
+    }
+    expect(state.roundEarningsByPlayer[state.players[1].id]).toBe(0);
+    expect(state.freeRoundEnd).toBeUndefined();
+    expect(state.shopEpoch).toBe(0);
+    expect(state.lastCompletedShop).toBeNull();
+  });
+
+  it.each([false, true])('rejects shop traffic without storage writes (started: %s)', async (started) => {
+    const { room, sockets, storage } = await boot(humans, started);
+    storage.transaction.mockClear();
+    for (const command of [
+      { type: 'SHOP_ENTER', roundNumber: 1 },
+      { type: 'SHOP_BUY_SELL', shopEpoch: 1, actionId: 'buy', weaponId: 'GRENADE', delta: 1 },
+      { type: 'SHOP_READY', shopEpoch: 1, actionId: 'ready' },
+    ]) {
+      await send(room, 0, command, sockets[0]);
+      expect(sockets[0].getLastMessage()).toEqual({
+        type: 'SHOP_REJECTED', shopEpoch: null, reason: 'SHOP_NOT_AVAILABLE',
+      });
+    }
+    expect(storage.transaction).not.toHaveBeenCalled();
+    expect(room.getRoster()!.shopSession).toBeNull();
+  });
+
+  it('serializes competing ready messages and binds them to the current connection and round', async () => {
+    const { room, sockets, restart, mockStorage } = await boot();
+    await finishRound(room);
+    expect(sockets[1].getLastMessage<RoundReadyStateMessage>()).toEqual({
+      type: 'ROUND_READY_STATE', roundNumber: 1, readySlots: [], humanSlots: [0, 1], preparationFailed: false,
+    });
+
+    let unlock!: () => void;
+    const block = new Promise<void>((resolve) => { unlock = resolve; });
+    const run = Reflect.get(room, 'runShotOperation') as (operation: () => Promise<void>) => Promise<void>;
+    const blocked = run.call(room, () => block);
+    const lost = send(room, 0, ready(), sockets[0]);
+    const replacement = new MockWebSocket();
+    roomSocket(room).set(0, replacement);
+    unlock();
+    await Promise.all([blocked, lost]);
+    await send(room, 0, request(), replacement);
+    expect(catchUpSnapshot(replacement)?.freeRoundEnd?.ready.readySlots).toEqual([]);
+
+    await send(room, 0, ready(), replacement);
+    expect(mockStorage.storageData.get('state')).toMatchObject({ freeRoundEnd: { ready: { readySlots: [0] } } });
+    const restored = await restart();
+    const connected = new MockWebSocket();
+    roomSocket(restored).set(1, connected);
+    await send(restored, 1, request(), connected);
+    expect(catchUpSnapshot(connected)?.freeRoundEnd).toMatchObject({
+      roundWinnerId: 'player-1', isDraw: false,
+      ready: { readySlots: [0], humanSlots: [0, 1] },
+    });
+    expect(restored.getRoster()!.players[1].tank.isDead).toBe(true);
+
+    const returning = new MockWebSocket();
+    roomSocket(restored).set(0, returning);
+    await Promise.all([
+      send(restored, 1, ready(), connected),
+      send(restored, 0, ready(), returning),
+      send(restored, 1, ready(), connected),
+    ]);
+    const transitions = connected.getAllMessages<FreeRoundStartMessage>().filter((message) => message.type === 'FREE_ROUND_START');
+    expect(transitions).toHaveLength(1);
+    expect(returning.getAllMessages()).toContainEqual(transitions[0]);
+    expect(mockStorage.storageData.get('state')).toMatchObject({
+      roundNumber: 2, map: transitions[0].map, players: transitions[0].players, economicRevision: 1,
+      currentPlayerIndex: 0, roundEnded: false, roundEarningsByPlayer: { 'player-1': 0, 'player-2': 0 },
+    });
+    const secondRoundFire = {
+      type: 'FIRE', actionId: 'round-2-grenade',
+      command: { weaponId: 'GRENADE', angle: 45, power: 60 },
+    };
+    await send(restored, 0, secondRoundFire, returning);
+    await send(restored, 0, secondRoundFire, returning);
+    const joining = new MockWebSocket();
+    roomSocket(restored).set(0, joining);
+    await send(restored, 0, request(2), joining);
+    const snapshot = catchUpSnapshot(joining);
+    expect(snapshot).toMatchObject({
+      roundNumber: 2, freeWeapons: true,
+      events: [{ type: 'SHOT', actionId: secondRoundFire.actionId }],
+      activeShot: { roundNumber: 2, slot: 0 },
+    });
+    expect(snapshot!.initialPlayers[0].inventory.GRENADE).toBe(12);
+    expect(snapshot!.players[0].inventory.GRENADE).toBe(11);
+    expect(snapshot!.freeRoundEnd).toBeUndefined();
+
+    await finishRound(restored);
+    await send(restored, 0, ready(1), returning);
+    expect(restored.getRoster()!.freeRoundEnd?.ready.readySlots).toEqual([]);
+  });
+
+  it.each(['ready', 'request'] as const)('preserves ready seats and final stocks across exhausted preparation and restart (%s)', async (trigger) => {
+    const { room, sockets, restart } = await boot();
+    room.getRoster()!.players[1].inventory.GRENADE = 3;
+    await finishRound(room);
+    const roster = structuredClone(room.getRoster()!.players);
+    const prepare = room as unknown as { prepareRoomRound: (players: Player[], round: number) => PreparedRound };
+    vi.spyOn(prepare, 'prepareRoomRound').mockReturnValueOnce({ ok: false, reason: 'ROUND_PREPARATION_FAILED' });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await send(room, 0, ready(), sockets[0]);
+    await send(room, 1, ready(), sockets[1]);
+    error.mockRestore();
+    expect(sockets[1].getAllMessages()).toContainEqual({ type: 'ROUND_PREPARATION_FAILED', reason: 'EXHAUSTED', roundNumber: 2 });
+    expect(sockets[1].getLastMessage()).toMatchObject({
+      type: 'ROUND_READY_STATE', roundNumber: 1, readySlots: [0, 1], preparationFailed: true,
+    });
+    expect(room.getRoster()!.players).toEqual(roster);
+
+    const restored = await restart();
+    expect(restored.getRoster()).toMatchObject({
+      roundNumber: 1, players: roster, preparationAttempt: 1,
+      freeRoundEnd: { ready: { readySlots: [0, 1], preparationFailed: true } },
+    });
+    const connected = new MockWebSocket();
+    roomSocket(restored).set(1, connected);
+    await send(restored, 1, trigger === 'ready' ? ready() : request(), connected);
+    expect(connected.getAllMessages()).toContainEqual(expect.objectContaining({ type: 'FREE_ROUND_START', nextRoundNumber: 2 }));
+    expect(restored.getRoster()).toMatchObject({ roundNumber: 2 });
+    expect(restored.getRoster()!.players[1].inventory.GRENADE).toBe(12);
+  });
+
+  it('keeps both confirmations durable when writing the next round fails', async () => {
+    const { room, sockets, storage, mockStorage } = await boot();
+    await finishRound(room);
+    await send(room, 0, ready(), sockets[0]);
+    storage.transaction.mockImplementationOnce(storage.transaction.getMockImplementation()!)
+      .mockRejectedValueOnce(new Error('round write failed'));
+    await expect(send(room, 1, ready(), sockets[1])).rejects.toThrow('round write failed');
+    expect(mockStorage.storageData.get('state')).toMatchObject({ roundNumber: 1, freeRoundEnd: { ready: { readySlots: [0, 1] } } });
+    expect(room.getRoster()).toMatchObject({ roundNumber: 1, freeRoundEnd: { ready: { readySlots: [0, 1] } } });
+    expect(sockets[1].getAllMessages()).not.toContainEqual(expect.objectContaining({ type: 'FREE_ROUND_START' }));
+
+    await send(room, 1, request(), sockets[1]);
+    expect(room.getRoster()!.roundNumber).toBe(2);
+    expect(sockets[1].getAllMessages()).toContainEqual(expect.objectContaining({ type: 'FREE_ROUND_START', nextRoundNumber: 2 }));
+  });
+
+  it('settles an abandoned shot as a draw without restoring its ammunition during catch-up', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { room, sockets, restart } = await boot();
+    const fire = { type: 'FIRE', actionId: 'free-shot', command: { weaponId: 'GRENADE', angle: 45, power: 60 } };
+    await send(room, 0, fire, sockets[0]);
+    const shotId = room.getRoster()!.activeShot!.shotId;
+    await send(room, 0, { ...fire, actionId: 'free-shot-refused' }, sockets[0]);
+    expect(sockets[0].getLastMessage()).toMatchObject({ type: 'FIRE_REJECTED' });
+    expect(room.getRoster()!.players[0].inventory.GRENADE).toBe(11);
+    await vi.advanceTimersByTimeAsync(20_000);
+    await room.alarm();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await room.alarm();
+    warn.mockRestore();
+
+    const restored = await restart();
+    const connected = new MockWebSocket();
+    roomSocket(restored).set(0, connected);
+    await send(restored, 0, request(), connected);
+    expect(catchUpSnapshot(connected)).toMatchObject({
+      abandonedShotId: shotId, activeShotId: null,
+      players: [expect.objectContaining({ inventory: expect.objectContaining({ GRENADE: 11 }) }), expect.anything()],
+      freeRoundEnd: { roundWinnerId: null, isDraw: true, ready: { readySlots: [] } },
+    });
+  });
+
+  it('schedules seat zero to use its replenished stock if it is an AI', async () => {
+    const plan = vi.spyOn(roomAI, 'planRoomAITurn').mockResolvedValue({
+      command: { weaponId: 'GRENADE', angle: 45, power: 60 }, rngState: 123, fallback: false,
+    });
+    const { room, sockets } = await boot([{ type: 'ai', aiProfile: 'v1-random' }, { type: 'human' }]);
+    await finishRound(room, 1);
+    await send(room, 1, ready(), sockets[1]);
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(plan).toHaveBeenCalledTimes(1);
+    expect(plan.mock.calls[0][0]).toMatchObject({ roundNumber: 2, currentPlayerIndex: 0 });
+    expect(room.getRoster()).toMatchObject({ roundNumber: 2, activeShot: { slot: 0 } });
+    expect(room.getRoster()!.players[0].inventory.GRENADE).toBe(1);
+  });
+
+  it.each([undefined, false] as const)('starts legacy waiting rooms in ordinary mode and preserves their advisor setting (%s)', async (freeAdvisor) => {
+    const { mockStorage, restart } = await boot(humans, false);
+    const oldLobby = structuredClone(mockStorage.storageData.get('state')) as Record<string, unknown>;
+    oldLobby.combatSchemaVersion = 7;
+    delete oldLobby.freeWeapons;
+    if (freeAdvisor === undefined) delete oldLobby.freeAdvisor;
+    else oldLobby.freeAdvisor = freeAdvisor;
+    mockStorage.storageData.set('state', oldLobby);
+
+    const restored = await restart();
+    const sockets = [new MockWebSocket(), new MockWebSocket()];
+    for (const [slot, socket] of sockets.entries()) {
+      roomSocket(restored).set(slot, socket);
+      await (Reflect.get(restored, 'claimHumanSlot') as (slot: number, name: string) => Promise<void>)
+        .call(restored, slot, "Seat " + slot);
+    }
+    expect(restored.getRoster()).toMatchObject({
+      combatSchemaVersion: ONLINE_PROTOCOL_VERSION, freeWeapons: false, freeAdvisor: freeAdvisor ?? true, started: true,
+    });
+    expect(restored.getRoster()!.players.map((player) => player.inventory)).toEqual([DEFAULT_INVENTORY, DEFAULT_INVENTORY]);
+  });
+
+  it.each([
+    { freeWeapons: null }, { freeWeapons: 'true' }, { freeAdvisor: null }, { freeAdvisor: 'true' },
+    { freeWeapons: true, freeAdvisor: false },
+  ])('refuses to create a room with invalid mode settings %o', async (settings) => {
+    const setup = createMockCtx();
+    const room = new GameRoom(setup.ctx as DurableObjectState, {});
+    Object.defineProperty(room, 'ctx', { value: setup.ctx });
+    const response = await room.fetchCreate(new Request('http://localhost/create', {
+      method: 'POST',
+      body: JSON.stringify({ roomId: 'free-rounds', numPlayers: 2, slotConfigs: humans, ...settings }),
+    }));
+    expect(response.status).toBe(400);
+    expect(room.getRoster()).toBeNull();
+    expect(setup.storage.transaction).not.toHaveBeenCalled();
+  });
+
+  it('exposes settings only to the invited human seat and leaves it unclaimed', async () => {
+    const { room, storage } = await boot([{ type: 'human' }, { type: 'ai' }], false);
+    const token = room.getRoster()!.tokens[0];
+    const read = (roomId: string, slot: number, candidateToken: string) => room.fetch(new Request(
+      'http://localhost/api/rooms/' + roomId + '/join',
+      { method: 'POST', body: JSON.stringify({ slot, token: candidateToken }) },
+    ));
+    storage.transaction.mockClear();
+
+    expect((await read('unknown', 0, token)).status).toBe(404);
+    expect((await read('free-rounds', -1, token)).status).toBe(400);
+    expect((await read('free-rounds', 1, token)).status).toBe(400);
+    expect((await read('free-rounds', 0, '')).status).toBe(403);
+    const response = await read('free-rounds', 0, token);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true, numPlayers: 2, freeWeapons: true, freeAdvisor: true });
+    expect(room.getRoster()).toMatchObject({ joinedHumans: {}, started: false });
+    expect(storage.transaction).not.toHaveBeenCalled();
+  });
+});
+
 describe('Authoritative safe round preparation', () => {
   async function startedRoom(withAI = false, freeAdvisor?: boolean) {
     const setup = createMockCtx();
@@ -1748,7 +2077,7 @@ describe('Authoritative safe round preparation', () => {
     expect(setup.mockStorage.storageData.get('state')).toMatchObject({ map: first.map, initialRoundPlayers: first.players });
     state.players[1].tank.health = 0;
     state.players[1].tank.isDead = true;
-    await send(0, { type: 'REQUEST_GAME_START', protocolVersion: 7, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0 });
+    await send(0, { type: 'REQUEST_GAME_START', protocolVersion: ONLINE_PROTOCOL_VERSION, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0 });
     const retry = sockets[0].getAllMessages<GameStartMessage>().filter((m) => m.type === 'GAME_START').at(-1);
     expect(retry).toEqual(first); // initial combat baseline survives live damage
   });
@@ -1822,7 +2151,7 @@ describe('Authoritative safe round preparation', () => {
     await claim.call(active, 0, 'Alice', replacement as unknown as WebSocket);
     const handle = Reflect.get(active, 'handleClientMessage') as (slot: number, data: string) => Promise<void>;
     await handle.call(active, 0, JSON.stringify({
-      type: 'REQUEST_GAME_START', protocolVersion: 7, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0,
+      type: 'REQUEST_GAME_START', protocolVersion: ONLINE_PROTOCOL_VERSION, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0,
     }));
     await handle.call(active, 0, JSON.stringify({ ...request, type: 'ADVISOR_SETTLE', applied: true }));
     expect(replacement.getAllMessages()).toContainEqual(expect.objectContaining({ type: 'ADVISOR_RESULT', status: 'REFUNDED', tokens: 2 }));
@@ -1870,7 +2199,7 @@ describe('Authoritative safe round preparation', () => {
     expect(sockets[1].getLastMessage<ShopStateMessage>()?.players[0].money).toBe(0);
     await send(0, { ...intent, actionId: 'cap' });
     expect(sockets[0].getLastMessage()).toMatchObject({ reason: 'STOCK_CAP' });
-    await send(1, { type: 'REQUEST_GAME_START', protocolVersion: 7, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0 });
+    await send(1, { type: 'REQUEST_GAME_START', protocolVersion: ONLINE_PROTOCOL_VERSION, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0 });
     expect(sockets[1].sent.join(' ')).not.toMatch(/ADVISOR_TOKEN|advisorTokens|private-purchase|sell-grant/);
     expect(sockets[0].getAllMessages()).toContainEqual(expect.objectContaining({
       type: 'SHOP_STATE', acknowledgedAction: { slot: 0, actionId: 'private-purchase' },
@@ -1919,7 +2248,7 @@ describe('Authoritative safe round preparation', () => {
     (Reflect.get(restored, 'sockets') as Map<number, WebSocket>).set(0, socket as unknown as WebSocket);
     const claim = Reflect.get(restored, 'claimHumanSlot') as (slot: number, name: string) => Promise<void>;
     await claim.call(restored, 0, 'Alice');
-    expect(socket.getAllMessages()).toContainEqual(expect.objectContaining({ type: 'GAME_START', freeAdvisor: true, protocolVersion: 7 }));
+    expect(socket.getAllMessages()).toContainEqual(expect.objectContaining({ type: 'GAME_START', freeAdvisor: true, protocolVersion: ONLINE_PROTOCOL_VERSION }));
     expect(restored.getRoster()!.advisorAccounts).toEqual({});
   });
 
@@ -1971,7 +2300,7 @@ describe('Authoritative safe round preparation', () => {
     const retrySend = (slot: number, value: object) => retryHandle.call(retryRoom, slot, JSON.stringify(value));
     const retryState = Reflect.get(retryRoom, 'state') as typeof state;
     if (retry === 'REQUEST_GAME_START') {
-      await retrySend(0, { type: 'REQUEST_GAME_START', protocolVersion: 7, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0 });
+      await retrySend(0, { type: 'REQUEST_GAME_START', protocolVersion: ONLINE_PROTOCOL_VERSION, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0 });
     } else {
       const slot = retry === 'last READY' ? 1 : 0;
       await retrySend(slot, { type: 'SHOP_READY', shopEpoch: epoch, actionId: `ready-${slot}` });
@@ -2005,8 +2334,8 @@ describe('Authoritative safe round preparation', () => {
     expect(finish.players[0].tank.isDead).toBe(false);
   });
 
-  it('rejects a persisted schema v6 closing shop session with NEW_GAME_REQUIRED without advancing or broadcasting round 2, while v7 completes normally', async () => {
-    const setupClosingShop = async (schemaVersion: 6 | 7) => {
+  it('rejects a persisted schema v7 closing shop session with NEW_GAME_REQUIRED without advancing or broadcasting round 2, while the current schema completes normally', async () => {
+    const setupClosingShop = async (schemaVersion: number) => {
       const { setup, room, state, send } = await startedRoom(true);
       state.roundEnded = true;
       await send(0, { type: 'SHOP_ENTER', roundNumber: 1 });
@@ -2038,39 +2367,39 @@ describe('Authoritative safe round preparation', () => {
       return { setup, restored, storage: context.storage };
     };
 
-    // 1. Persisted v4 room: must refuse with NEW_GAME_REQUIRED before completeShopPhase / authority election / IDENTIFY
-    const v4 = await setupClosingShop(6);
-    const v4BeforeState = structuredClone(v4.restored.getRoster());
-    const v4BeforeStorage = structuredClone(v4.setup.mockStorage.storageData);
+    // 1. Persisted v7 room: must refuse with NEW_GAME_REQUIRED before completeShopPhase / authority election / IDENTIFY
+    const legacy = await setupClosingShop(7);
+    const legacyBeforeState = structuredClone(legacy.restored.getRoster());
+    const legacyBeforeStorage = structuredClone(legacy.setup.mockStorage.storageData);
     const ws0 = new MockWebSocket();
     const ws1 = new MockWebSocket();
-    const connections = Reflect.get(v4.restored, 'sockets') as Map<number, WebSocket>;
+    const connections = Reflect.get(legacy.restored, 'sockets') as Map<number, WebSocket>;
     connections.set(0, ws0 as unknown as WebSocket);
     connections.set(1, ws1 as unknown as WebSocket);
-    v4.storage.transaction.mockClear();
+    legacy.storage.transaction.mockClear();
 
-    const handleV4 = Reflect.get(v4.restored, 'handleClientMessage') as (slot: number, raw: string) => Promise<void>;
-    await handleV4.call(v4.restored, 0, JSON.stringify({
+    const handleV4 = Reflect.get(legacy.restored, 'handleClientMessage') as (slot: number, raw: string) => Promise<void>;
+    await handleV4.call(legacy.restored, 0, JSON.stringify({
       type: 'REQUEST_GAME_START',
-      protocolVersion: 7,
+      protocolVersion: ONLINE_PROTOCOL_VERSION,
       roundNumber: 1,
       lastSeenShotId: 0,
       lastAppliedShopEpoch: 0,
     }));
-    await handleV4.call(v4.restored, 0, JSON.stringify({ type: 'IDENTIFY', name: 'RenamedV4' }));
+    await handleV4.call(legacy.restored, 0, JSON.stringify({ type: 'IDENTIFY', name: 'RenamedV4' }));
     expect(ws0.getAllMessages()).toHaveLength(1);
-    await handleV4.call(v4.restored, 0, JSON.stringify({ type: 'SHOP_ENTER', roundNumber: 1 }));
-    const disconnectV4 = Reflect.get(v4.restored, 'handleSocketDisconnect') as (slot: number, ws: WebSocket) => Promise<void>;
-    await disconnectV4.call(v4.restored, 0, ws0 as unknown as WebSocket);
+    await handleV4.call(legacy.restored, 0, JSON.stringify({ type: 'SHOP_ENTER', roundNumber: 1 }));
+    const disconnectV4 = Reflect.get(legacy.restored, 'handleSocketDisconnect') as (slot: number, ws: WebSocket) => Promise<void>;
+    await disconnectV4.call(legacy.restored, 0, ws0 as unknown as WebSocket);
 
     expect(ws0.getAllMessages()).toEqual([
       { type: 'ROUND_PREPARATION_FAILED', reason: 'NEW_GAME_REQUIRED', roundNumber: 1 },
       { type: 'ROUND_PREPARATION_FAILED', reason: 'NEW_GAME_REQUIRED', roundNumber: 1 },
     ]);
     expect(ws1.getAllMessages()).toEqual([]);
-    expect(v4.storage.transaction).not.toHaveBeenCalled();
-    expect(v4.restored.getRoster()).toEqual(v4BeforeState);
-    expect(v4.setup.mockStorage.storageData).toEqual(v4BeforeStorage);
+    expect(legacy.storage.transaction).not.toHaveBeenCalled();
+    expect(legacy.restored.getRoster()).toEqual(legacyBeforeState);
+    expect(legacy.setup.mockStorage.storageData).toEqual(legacyBeforeStorage);
 
     // 1b. Also verify real WebSocket upgrade path (claimHumanSlotLocked + pendingClaimNames) on v4
     class MockUpgradeWebSocket extends MockWebSocket {
@@ -2105,61 +2434,61 @@ describe('Authoritative safe round preparation', () => {
     vi.stubGlobal('WebSocketPair', MockWebSocketPair);
     vi.stubGlobal('Response', WrappedResponse);
     try {
-      const stateV4 = v4.restored.getRoster()!;
-      const res = await v4.restored.fetch(new Request(
-        `http://localhost/ws?room=${stateV4.roomId}&slot=0&token=${stateV4.tokens[0]}&protocolVersion=7`,
+      const legacyState = legacy.restored.getRoster()!;
+      const res = await legacy.restored.fetch(new Request(
+        `http://localhost/ws?room=${legacyState.roomId}&slot=0&token=${legacyState.tokens[0]}&protocolVersion=${ONLINE_PROTOCOL_VERSION}`,
         { headers: { Upgrade: 'websocket' } },
       ));
       expect(res.status).toBe(101);
       upgradedWs.dispatch('message', {
         data: JSON.stringify({
           type: 'REQUEST_GAME_START',
-          protocolVersion: 7,
+          protocolVersion: ONLINE_PROTOCOL_VERSION,
           roundNumber: 1,
           lastSeenShotId: 0,
           lastAppliedShopEpoch: 0,
         }),
       });
-      await (Reflect.get(v4.restored, 'shotOperation') as Promise<void>);
-      const waitUntilCalls = (v4.setup.ctx as { waitUntil: ReturnType<typeof vi.fn> }).waitUntil.mock.calls;
+      await (Reflect.get(legacy.restored, 'shotOperation') as Promise<void>);
+      const waitUntilCalls = (legacy.setup.ctx as { waitUntil: ReturnType<typeof vi.fn> }).waitUntil.mock.calls;
       await waitUntilCalls.at(-1)?.[0];
-      await (Reflect.get(v4.restored, 'shotOperation') as Promise<void>);
+      await (Reflect.get(legacy.restored, 'shotOperation') as Promise<void>);
       expect(upgradedWs.getAllMessages()).toEqual([
         { type: 'ROUND_PREPARATION_FAILED', reason: 'NEW_GAME_REQUIRED', roundNumber: 1 },
       ]);
-      expect(v4.storage.transaction).not.toHaveBeenCalled();
-      expect(v4.restored.getRoster()).toEqual(v4BeforeState);
-      expect(v4.setup.mockStorage.storageData).toEqual(v4BeforeStorage);
+      expect(legacy.storage.transaction).not.toHaveBeenCalled();
+      expect(legacy.restored.getRoster()).toEqual(legacyBeforeState);
+      expect(legacy.setup.mockStorage.storageData).toEqual(legacyBeforeStorage);
     } finally {
       vi.unstubAllGlobals();
     }
 
-    // 2. Persisted v5 room with identical closing shop session: must still advance to round 2 normally
-    const v5 = await setupClosingShop(7);
-    const v5Ws0 = new MockWebSocket();
-    const v5Ws1 = new MockWebSocket();
-    const v5Connections = Reflect.get(v5.restored, 'sockets') as Map<number, WebSocket>;
-    v5Connections.set(0, v5Ws0 as unknown as WebSocket);
-    v5Connections.set(1, v5Ws1 as unknown as WebSocket);
-    const handleV5 = Reflect.get(v5.restored, 'handleClientMessage') as (slot: number, raw: string) => Promise<void>;
+    // 2. Current room with identical closing shop session: must still advance to round 2 normally
+    const current = await setupClosingShop(ONLINE_PROTOCOL_VERSION);
+    const currentWs0 = new MockWebSocket();
+    const currentWs1 = new MockWebSocket();
+    const currentConnections = Reflect.get(current.restored, 'sockets') as Map<number, WebSocket>;
+    currentConnections.set(0, currentWs0 as unknown as WebSocket);
+    currentConnections.set(1, currentWs1 as unknown as WebSocket);
+    const handleCurrent = Reflect.get(current.restored, 'handleClientMessage') as (slot: number, raw: string) => Promise<void>;
 
-    await handleV5.call(v5.restored, 0, JSON.stringify({
+    await handleCurrent.call(current.restored, 0, JSON.stringify({
       type: 'REQUEST_GAME_START',
-      protocolVersion: 7,
+      protocolVersion: ONLINE_PROTOCOL_VERSION,
       roundNumber: 1,
       lastSeenShotId: 0,
       lastAppliedShopEpoch: 0,
     }));
 
-    expect(v5.restored.getRoster()).toMatchObject({
+    expect(current.restored.getRoster()).toMatchObject({
       roundNumber: 2,
       roundEnded: false,
       shopSession: null,
     });
-    expect(v5Ws0.getAllMessages<{ type: string }>().map((m) => m.type)).toEqual(
+    expect(currentWs0.getAllMessages<{ type: string }>().map((m) => m.type)).toEqual(
       expect.arrayContaining(['SHOP_FINISH', 'STATE_UPDATE', 'GAME_START', 'COMBAT_CATCH_UP_BEGIN']),
     );
-    expect(v5Ws1.getAllMessages<{ type: string }>().map((m) => m.type)).toEqual(
+    expect(currentWs1.getAllMessages<{ type: string }>().map((m) => m.type)).toEqual(
       expect.arrayContaining(['SHOP_FINISH', 'STATE_UPDATE']),
     );
   });
@@ -2183,7 +2512,7 @@ describe('Authoritative safe round preparation', () => {
     (Reflect.get(restored, 'sockets') as Map<number, WebSocket>).set(0, socket as unknown as WebSocket);
     const handle = Reflect.get(restored, 'handleClientMessage') as (slot: number, raw: string) => Promise<void>;
     const prepare = vi.spyOn(restored as unknown as { prepareRoomRound: (players: Player[], round: number) => PreparedRound }, 'prepareRoomRound');
-    await handle.call(restored, 0, JSON.stringify({ type: 'REQUEST_GAME_START', protocolVersion: 7,
+    await handle.call(restored, 0, JSON.stringify({ type: 'REQUEST_GAME_START', protocolVersion: ONLINE_PROTOCOL_VERSION,
       roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0 }));
     expect(prepare).not.toHaveBeenCalled();
     expect(socket.getAllMessages<{ type: string }>().some((m) => m.type === 'SHOP_STATE')).toBe(true);
@@ -2815,7 +3144,7 @@ describe('GameRoom Durable Object', () => {
       expect(ws0.closeCode).toBeUndefined();
     });
 
-    it.each([4, 5, 6, 99])('closes unsupported numeric protocol version %i with 4402', async (receivedVersion) => {
+    it.each([4, 5, 6, 7, 99])('closes unsupported numeric protocol version %i with 4402', async (receivedVersion) => {
       const handleClientMessage = Reflect.get(room, 'handleClientMessage') as (
         slot: number,
         raw: string
@@ -2828,13 +3157,13 @@ describe('GameRoom Durable Object', () => {
         ws0.getAllMessages<{ type: string; requiredVersion?: number; receivedVersion?: number | null }>(),
       ).toContainEqual({
         type: 'PROTOCOL_MISMATCH',
-        requiredVersion: 7,
+        requiredVersion: ONLINE_PROTOCOL_VERSION,
         receivedVersion,
       });
       expect(ws0.closeCode).toBe(4402);
     });
 
-    it('accepts REQUEST_GAME_START with protocolVersion 7 and still sends catch-up', async () => {
+    it('accepts REQUEST_GAME_START with the current protocol version and still sends catch-up', async () => {
       const handleClientMessage = Reflect.get(room, 'handleClientMessage') as (
         slot: number,
         raw: string
@@ -2845,7 +3174,7 @@ describe('GameRoom Durable Object', () => {
         0,
         JSON.stringify({
           type: 'REQUEST_GAME_START',
-          protocolVersion: 7,
+          protocolVersion: ONLINE_PROTOCOL_VERSION,
           roundNumber: 1,
           lastSeenShotId: 0,
           lastAppliedShopEpoch: 0,
@@ -3301,7 +3630,7 @@ describe('GameRoom Durable Object', () => {
       ws0.sent.length = 0;
       await handleClientMessage.call(room, 0, JSON.stringify({
         type: 'REQUEST_GAME_START',
-        protocolVersion: 7,
+        protocolVersion: ONLINE_PROTOCOL_VERSION,
         roundNumber: 1,
         lastSeenShotId: shot?.shotId,
         lastAppliedShopEpoch: 0,
@@ -4241,7 +4570,7 @@ describe('GameRoom Durable Object', () => {
       ws0.sent.length = 0;
       await handleClientMessage.call(room, 0, JSON.stringify({
         type: 'REQUEST_GAME_START',
-        protocolVersion: 7,
+        protocolVersion: ONLINE_PROTOCOL_VERSION,
         roundNumber: 2,
         lastSeenShotId: 0,
         lastAppliedShopEpoch: 0,
@@ -4517,7 +4846,7 @@ describe('GameRoom Durable Object', () => {
       const before = structuredClone(state);
       for (const token of ['Synthetic-token', 'synthetic-Token', 'synthetic-tokeN', '', 'short', 'synthetic-token-long', 'é']) {
         const response = await room.fetch(new Request(
-          'http://localhost/ws?room=synthetic-room&slot=0&protocolVersion=7&token=' + encodeURIComponent(token),
+          `http://localhost/ws?room=synthetic-room&slot=0&protocolVersion=${ONLINE_PROTOCOL_VERSION}&token=${encodeURIComponent(token)}`,
           { headers: { Upgrade: 'websocket' } },
         ));
         expect(response.status).toBe(403);
@@ -4530,7 +4859,7 @@ describe('GameRoom Durable Object', () => {
     });
 
     it.each([
-      ['protocolVersion=4', 4],
+      ['protocolVersion=7', 7],
       ['missing protocolVersion', null],
     ] as const)('rejects WebSocket handshake with %s via PROTOCOL_MISMATCH and close 4402', async (_label, expectedReceived) => {
       await room.fetchCreate(new Request('http://localhost/internal/create', {
@@ -4570,7 +4899,7 @@ describe('GameRoom Durable Object', () => {
         expect(response.status).toBe(101);
         expect(capturedServer.accept).toHaveBeenCalledOnce();
         expect(capturedServer.getAllMessages()).toEqual([
-          { type: 'PROTOCOL_MISMATCH', requiredVersion: 7, receivedVersion: expectedReceived },
+          { type: 'PROTOCOL_MISMATCH', requiredVersion: ONLINE_PROTOCOL_VERSION, receivedVersion: expectedReceived },
         ]);
         expect(capturedServer.closeCode).toBe(4402);
       } finally {
@@ -4885,7 +5214,7 @@ describe('GameRoom Durable Object', () => {
       ) => Promise<void>;
       await handleClientMessage.call(room, 0, JSON.stringify({
         type: 'REQUEST_GAME_START',
-        protocolVersion: 7,
+        protocolVersion: ONLINE_PROTOCOL_VERSION,
         roundNumber: 1,
         lastSeenShotId: 0,
         lastAppliedShopEpoch: 0,
@@ -4918,7 +5247,7 @@ describe('GameRoom Durable Object', () => {
       ws0.sent.length = 0;
       await handleClientMessage.call(room, 0, JSON.stringify({
         type: 'REQUEST_GAME_START',
-        protocolVersion: 7,
+        protocolVersion: ONLINE_PROTOCOL_VERSION,
         roundNumber: 1,
         lastSeenShotId: 1,
         lastAppliedShopEpoch: 0,
@@ -5492,7 +5821,9 @@ describe('GameRoom Durable Object', () => {
 
         // Même après un POST /join réussi sur le DO redémarré sans socket actif, l'alarme reste armée et purge la salle
         const joinResp = await restartedWithoutClose.fetch(
-          new Request('https://internal/api/rooms/reconnect-alarm-room/join', { method: 'POST' }),
+          new Request('https://internal/api/rooms/reconnect-alarm-room/join', {
+            method: 'POST', body: JSON.stringify({ slot: 0, token: restartedWithoutClose.getRoster()!.tokens[0] }),
+          }),
         );
         expect(joinResp.status).toBe(200);
         expect(setup.mockStorage.alarmAt).toBe(occupiedAlarmAt + idleTtlMs);
@@ -5532,7 +5863,7 @@ describe('GameRoom Durable Object', () => {
           await claim.call(fresh, 0, 'Alice');
           sockets.set(1, new MockWebSocket());
           await claim.call(fresh, 1, 'Bob');
-          expect(fresh.getRoster()).toMatchObject({ started: true, combatSchemaVersion: 7 });
+          expect(fresh.getRoster()).toMatchObject({ started: true, combatSchemaVersion: ONLINE_PROTOCOL_VERSION });
         }
         const persisted = setup.mockStorage.storageData.get('state') as { lastActivityAt?: number };
         delete persisted.lastActivityAt;
@@ -5541,7 +5872,9 @@ describe('GameRoom Durable Object', () => {
         const firstWake = createdAt + 60_000;
         vi.setSystemTime(firstWake);
         const first = await restore();
-        const join = await first.fetch(new Request('https://internal/api/rooms/old-compatible-room/join', { method: 'POST' }));
+        const join = await first.fetch(new Request('https://internal/api/rooms/old-compatible-room/join', {
+          method: 'POST', body: JSON.stringify({ slot: 0, token: first.getRoster()!.tokens[0] }),
+        }));
         expect(join.status).toBe(200);
         expect(setup.mockStorage.alarmAt).toBe(firstWake + idleTtl);
         expect(setup.mockStorage.storageData.get('state')).toMatchObject({ started, lastActivityAt: firstWake });
@@ -5665,7 +5998,9 @@ describe('GameRoom Durable Object', () => {
         expect(setup.mockStorage.alarmAt).toBe(afterZeusExpiry);
 
         const joinResp = await healedRoom.fetch(
-          new Request('https://internal/api/rooms/deadline-handoff-room/join', { method: 'POST' }),
+          new Request('https://internal/api/rooms/deadline-handoff-room/join', {
+            method: 'POST', body: JSON.stringify({ slot: 0, token: healedRoom.getRoster()!.tokens[0] }),
+          }),
         );
         expect(joinResp.status).toBe(200);
 
@@ -6140,7 +6475,7 @@ describe('GameRoom Durable Object', () => {
         ));
         expect(res.status).toBe(101);
         expect(capturedServer.getAllMessages()).toEqual([
-          { type: 'PROTOCOL_MISMATCH', requiredVersion: 7, receivedVersion: null },
+          { type: 'PROTOCOL_MISMATCH', requiredVersion: ONLINE_PROTOCOL_VERSION, receivedVersion: null },
         ]);
         expect(capturedServer.closeCode).toBe(4402);
       } finally {

@@ -5,6 +5,7 @@
 
 import type {
   GameStartMessage,
+  RoomSettings,
   ClientFireMessage,
   ShotMessage,
   StateUpdateMessage,
@@ -20,6 +21,7 @@ export interface RoomSlotConfig {
 
 export interface CreateRoomRequest {
   freeAdvisor?: boolean;
+  freeWeapons?: boolean;
   numPlayers: 2 | 3 | 4;
   /** Exactly numPlayers entries. Order = slot 0..N-1 */
   slots: RoomSlotConfig[];
@@ -33,10 +35,13 @@ export interface RoomSlotInfo {
   url: string | null;
 }
 
-export interface CreateRoomResponse {
+export interface LobbyRoomSettings extends RoomSettings {
+  numPlayers: 2 | 3 | 4;
+}
+
+export interface CreateRoomResponse extends LobbyRoomSettings {
   ok: true;
   roomId: string;
-  numPlayers: number;
   slots: RoomSlotInfo[];
 }
 
@@ -47,14 +52,13 @@ export type ServerShotMessage = ShotMessage;
 /** Shared protocol alias; protocol.ts owns the wire contract. */
 export type ServerStateUpdate = StateUpdateMessage;
 
-/** Sent once when the lobby is full and the game begins (MVP = 1 round). */
+/** Sent once when the lobby is full and the game begins. */
 export type ServerGameStartMessage = GameStartMessage;
 
 /** Roster update while still in the waiting lobby (human names + AI placeholders). */
-export interface ServerRosterUpdate {
+export interface ServerRosterUpdate extends LobbyRoomSettings {
   type: 'ROSTER_UPDATE';
   roster: Array<{ slot: number; name: string; type: 'human' | 'ai' }>;
-  numPlayers?: number;
   /** True when the match has already started (late reconnect / catch-up). */
   gameStarted?: boolean;
 }

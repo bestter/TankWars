@@ -35,6 +35,7 @@ import {
 import { isValidActionId } from '../game/online/actionId';
 
 export interface OnlineSessionMeta {
+  freeWeapons?: boolean;
   freeAdvisor?: boolean;
   roomId: string;
   localPlayerId: string;
@@ -204,7 +205,9 @@ export function readOnlineSession(): PersistedOnlineSession | null {
     const meta = parsed.meta;
     const canvas = parsed.canvas;
     if (
+      (meta.freeWeapons !== undefined && typeof meta.freeWeapons !== 'boolean') ||
       (meta.freeAdvisor !== undefined && typeof meta.freeAdvisor !== 'boolean') ||
+      (meta.freeWeapons === true && meta.freeAdvisor !== true) ||
       !isSafeRoomId(meta.roomId) ||
       !isNonEmptyString(meta.localPlayerId) ||
       !isSafeNonNegativeInteger(meta.slot) ||
@@ -217,6 +220,7 @@ export function readOnlineSession(): PersistedOnlineSession | null {
       !isSafeNonNegativeInteger(canvas.currentShopIndex) ||
       !isFiniteNumber(canvas.wind)
     ) return null;
+    if (meta.freeWeapons === true && (canvas.gamePhase === 'SHOP' || canvas.shopPlayers.length > 0)) return null;
     if (
       meta.slot >= parsed.players.length ||
       parsed.players[meta.slot]?.id !== meta.localPlayerId ||
@@ -229,6 +233,7 @@ export function readOnlineSession(): PersistedOnlineSession | null {
 
     const parsedMeta: OnlineSessionMeta = {
       roomId: meta.roomId,
+      ...(typeof meta.freeWeapons === 'boolean' && { freeWeapons: meta.freeWeapons }),
       ...(typeof meta.freeAdvisor === 'boolean' && { freeAdvisor: meta.freeAdvisor }),
       localPlayerId: meta.localPlayerId,
       slot: meta.slot,

@@ -19,6 +19,7 @@ import type { RoundResult } from "../types/game";
 
 export function usePersistOnlineCanvas(opts: {
   readonly gameMode: "local" | "online";
+  readonly freeWeapons: boolean;
   readonly freeAdvisor?: boolean;
   readonly advisorPreferences?: OnlineCanvasSnapshot["advisorPreferences"];
   readonly roomId?: string;
@@ -51,6 +52,7 @@ export function usePersistOnlineCanvas(opts: {
 }): void {
   const {
     gameMode,
+    freeWeapons,
     freeAdvisor = true,
     advisorPreferences,
     roomId,
@@ -104,6 +106,7 @@ export function usePersistOnlineCanvas(opts: {
     const persisted = persistOnlineSession({
       meta: {
         roomId,
+        freeWeapons,
         freeAdvisor,
         localPlayerId,
         slot,
@@ -145,6 +148,7 @@ export function usePersistOnlineCanvas(opts: {
     } else reportOnlinePersistenceFailure('online_restore_unavailable');
   }, [
     gameMode,
+    freeWeapons,
     freeAdvisor,
     advisorPreferences,
     roomId,

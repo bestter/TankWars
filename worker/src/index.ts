@@ -17,6 +17,7 @@ export { RateLimiter } from './rate-limiter';
 import {
   MINIMUM_CLIENT_PROTOCOL_VERSION,
   ONLINE_PROTOCOL_VERSION,
+  parseRoomSettings,
 } from '../../src/game/online/protocol';
 import { CONTACT_RATE_LIMIT_PATH, ROOM_RATE_LIMIT_PATH, WEBSOCKET_RATE_LIMIT_PATH } from './rate-limiter';
 import { handleContact, type ContactEmailEnv } from './contact';
@@ -252,10 +253,10 @@ export default {
         body = {};
       }
 
-      if (body.freeAdvisor !== undefined && typeof body.freeAdvisor !== 'boolean') {
-        return withResponseHeaders(Response.json({ error: 'Invalid freeAdvisor' }, { status: 400 }));
+      const settings = parseRoomSettings(body);
+      if (!settings) {
+        return withResponseHeaders(Response.json({ error: 'Invalid room settings' }, { status: 400 }));
       }
-      const freeAdvisor = body.freeAdvisor ?? true;
       const numPlayers = Math.floor(Math.max(2, Math.min(4, Number(body.numPlayers) || 2)));
       const validAiProfiles = ['v1-random', 'v2-heuristic', 'v3-sniper', 'v4-smart'] as const;
       type SlotAiProfile = (typeof validAiProfiles)[number];
@@ -288,7 +289,7 @@ export default {
       // Use the server-validated allowedOrigin instead of trusting body.origin
       const createResp = await stub.fetch('https://internal/create', {
         method: 'POST',
-        body: JSON.stringify({ roomId, numPlayers, slotConfigs, freeAdvisor, origin: allowedOrigin }),
+        body: JSON.stringify({ roomId, numPlayers, slotConfigs, ...settings, origin: allowedOrigin }),
         headers: { 'content-type': 'application/json' },
       });
 
@@ -313,7 +314,7 @@ export default {
       }));
     }
 
-    // POST /api/rooms/:roomId/join (optional REST fallback; primary join is via WS)
+    // POST /api/rooms/:roomId/join (authenticated, read-only invitation settings)
     if (pathname.startsWith('/api/rooms/') && pathname.endsWith('/join') && request.method === 'POST') {
       // Strict origin validation to prevent CSRF
       if (origin !== null && !isAllowedOrigin) {
@@ -354,7 +355,7 @@ export default {
       }
       return withResponseHeaders(new Response(joinText, {
         status: joinResp.status,
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
       }));
     }
 

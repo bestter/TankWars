@@ -69,11 +69,11 @@ import { useCombatWakeLock } from "./useCombatWakeLock";
 import { wireEngineSessionCallbacks } from "./wireEngineSession";
 
 function buildInitialCanvasState(
-  resume?: OnlineCanvasSnapshot,
+  { resume, skipCelebration }: { resume?: OnlineCanvasSnapshot; skipCelebration: boolean },
 ): typeof INITIAL_STATE {
   if (!resume) return INITIAL_STATE;
   // The aiming list is republished by the next HUD update (#372).
-  return { ...INITIAL_STATE, ...resume, playerStatus: null };
+  return { ...INITIAL_STATE, ...resume, gamePhase: skipCelebration ? "SUMMARY" : resume.gamePhase, playerStatus: null };
 }
 
 const CANVAS_WIDTH = 800;
@@ -112,7 +112,7 @@ function seedMatchRoster(
     opts.gameMode === "local" && !opts.isFreeAdvisor
       ? withInitialAdvisorTokens(cloned, opts.playerCount)
       : cloned;
-  return opts.isFreeWeapons
+  return opts.gameMode === "local" && opts.isFreeWeapons
     ? replenishRosterFreeWeapons(endowed, opts.playerCount)
     : endowed;
 }
@@ -206,6 +206,7 @@ export function useGameSession({
   const fireRejectionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const protocolMismatchRef = useRef(false);
   const combatSendRef = useRef<(message: object) => void>(() => {});
+  const confirmFreeRoundRef = useRef<(roundNumber: number) => void>(() => {});
   const combatActiveShotIdRef = useRef<() => number | null>(() => null);
   // Appointment IDs only deduplicate broadcasts during this mounted session.
   // Reconnects restore the active Zeus from ZEUS_STATE without replaying the appointment.
@@ -223,9 +224,10 @@ export function useGameSession({
     (players: Player[], shopEpoch: number, nextRoundNumber: number, map: RoundMap) => void
   >(() => {});
 
+  const skipSavedCelebration = gameMode === "online" && freeWeapons && resumeCanvas?.gamePhase === "CELEBRATION";
   const [state, dispatch] = useReducer(
     gameCanvasReducer,
-    resumeCanvas,
+    { resume: resumeCanvas, skipCelebration: skipSavedCelebration },
     buildInitialCanvasState,
   );
   useCombatWakeLock(state);
@@ -246,6 +248,11 @@ export function useGameSession({
     lastCompletedRoundNumber,
     lastSeenShotId,
   } = state;
+  const displayedRoundResultRef = useRef(roundResult);
+  useEffect(() => {
+    displayedRoundResultRef.current = roundResult;
+  }, [roundResult]);
+
   // Ref to avoid stale closure in engine callbacks registered in mount effect (gamePhase updates)
   const gamePhaseRef = useRef<GamePhase>(gamePhase);
 
@@ -336,6 +343,7 @@ export function useGameSession({
 
   usePersistOnlineCanvas({
     gameMode,
+    freeWeapons: isFreeWeapons,
     freeAdvisor: isFreeAdvisor,
     advisorPreferences: advisorSession.preferences,
     roomId,
@@ -610,6 +618,7 @@ export function useGameSession({
         slot,
         token,
         incomingWs: initialWsRef.current,
+        freeWeapons: isFreeWeapons,
         gameWsRef,
         protocolMismatchRef,
         authoritySlotRef,
@@ -628,6 +637,7 @@ export function useGameSession({
         pendingShotPreviewsRef,
         submitShotEarningsRef,
         roundEndFromNetworkRef,
+        getDisplayedRoundResult: () => displayedRoundResultRef.current,
         applyShopFinish: (players, shopEpoch, nextRoundNumber, map) => {
           applyShopFinishRef.current(players, shopEpoch, nextRoundNumber, map);
         },
@@ -636,6 +646,7 @@ export function useGameSession({
         buildOverlayAwards,
       });
       combatSendRef.current = onlineCombat.send;
+      confirmFreeRoundRef.current = onlineCombat.confirmFreeRound;
       combatActiveShotIdRef.current = onlineCombat.activeServerShotId;
     }
 
@@ -692,8 +703,8 @@ export function useGameSession({
       engine.restoreRoundTerrain(resumed.map, initialMap);
       engine.getTankManager().setPlayers(resumed.uiPlayers.map((p) => ({ ...p })));
       engine.restoreRoundEarningsByPlayer(resumed.roundEarningsByPlayer);
-      engine.setRoundNumber(resumed.currentManche);
-      gamePhaseRef.current = resumed.gamePhase;
+      engine.setRoundNumber(resumed.map.roundNumber);
+      gamePhaseRef.current = skipSavedCelebration ? "SUMMARY" : resumed.gamePhase;
       shopPlayersRef.current = resumed.shopPlayers;
       currentShopIndexRef.current = resumed.currentShopIndex;
 
@@ -798,6 +809,7 @@ export function useGameSession({
       onlineCombat?.detach();
       if (gameMode === "online") resetRNG();
       combatSendRef.current = () => {};
+      confirmFreeRoundRef.current = () => {};
       combatActiveShotIdRef.current = () => null;
       if (celebrationTimerRef.current !== null) {
         clearTimeout(celebrationTimerRef.current);
@@ -912,6 +924,12 @@ export function useGameSession({
   const handleNextRound = (): void => {
     if (endurance && !endurance.ready) return;
     if (isFreeWeapons) {
+      if (gameMode === "online") {
+        if (gamePhaseRef.current === "SUMMARY") {
+          confirmFreeRoundRef.current(lastCompletedRoundNumberRef.current);
+        }
+        return;
+      }
       advanceToNextRoundDirect(shopRoundHost);
       return;
     }
@@ -1022,7 +1040,7 @@ export function useGameSession({
   const retryRoundPreparation = (): void => {
     if (gameMode === "online") {
       const pending = shopSessionRef.current.pendingIntent;
-      if (pending?.kind === "READY") {
+      if (!isFreeWeapons && pending?.kind === "READY") {
         sendCombatMessage({ type: "SHOP_READY", shopEpoch: pending.shopEpoch, actionId: pending.actionId });
       } else {
         sendCombatMessage({ type: "REQUEST_GAME_START", protocolVersion: ONLINE_PROTOCOL_VERSION,

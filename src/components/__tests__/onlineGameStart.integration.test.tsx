@@ -6,6 +6,7 @@ import { useGameSession } from "../useGameSession";
 import { makePlayer, makeTank, makeRoundMap } from "../../game/__tests__/helpers";
 import { TERRAIN_MATERIAL, type TerrainMaterial } from "../../types/terrain";
 import type { Player } from "../../types/player";
+import { ONLINE_PROTOCOL_VERSION } from "../../game/online/protocol";
 import type { ServerGameMessage } from "../../types/room";
 import { TerrainManager } from "../../game/engine/Terrain";
 import { TankManager } from "../../game/entities/TankManager";
@@ -49,9 +50,14 @@ describe("Online GAME_START with materials integration", () => {
     resetRNG();
     vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
-  it("lobby receives GAME_START with materials and transfers them to onStartGame", async () => {
+  it.each([false, true])("lobby transfers the authoritative GAME_START settings and materials (%s)", async freeWeapons => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ ok: true, numPlayers: 2, freeWeapons: false, freeAdvisor: true }),
+    }));
     const onStartGame = vi.fn();
     const heights = Array.from({ length: CANVAS_WIDTH }, (_, i) => 300 + (i % 20));
     const materials: TerrainMaterial[] = Array.from({ length: CANVAS_WIDTH }, (_, i) => {
@@ -123,12 +129,13 @@ describe("Online GAME_START with materials integration", () => {
       // Simulate GAME_START message broadcast from server
       const gameStartMsg: ServerGameMessage = {
         type: "GAME_START",
-        freeAdvisor: false,
+        freeAdvisor: freeWeapons,
+        freeWeapons,
         players: [
           makePlayer({ id: "player-1", name: "Player 1", isHuman: true, tank: makeTank("tank-1", 120, heights[120]) }),
           makePlayer({ id: "player-2", name: "Player 2", isHuman: true, tank: makeTank("tank-2", 600, heights[600]) }),
         ],
-        protocolVersion: 7,
+        protocolVersion: ONLINE_PROTOCOL_VERSION,
         map: { ...makeRoundMap(), heights, materials, wind: 8 },
         currentPlayerIndex: 0,
       };
@@ -142,7 +149,8 @@ describe("Online GAME_START with materials integration", () => {
     const [startedPlayers, meta] = onStartGame.mock.calls[0];
     expect(startedPlayers.length).toBe(2);
     expect(meta.gameMode).toBe("online");
-    expect(meta.freeAdvisor).toBe(false);
+    expect(meta.freeAdvisor).toBe(freeWeapons);
+    expect(meta.freeWeapons).toBe(freeWeapons);
     expect(meta.roomId).toBe("room-abc");
     expect(meta.initialMap.heights).toEqual(heights);
     expect(meta.initialMap.materials).toEqual(materials);

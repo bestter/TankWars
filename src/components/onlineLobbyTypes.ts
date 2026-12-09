@@ -38,6 +38,7 @@ export interface OnlineLobbyProps {
     localPlayerId: string;
     gameMode: 'online';
     freeAdvisor: boolean;
+    freeWeapons: boolean;
     initialMap?: RoundMap;
     initialCurrentPlayerIndex?: number;
     slot?: number;

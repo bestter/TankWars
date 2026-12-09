@@ -45,8 +45,8 @@ describe('Worker Entrypoint', () => {
       };
       expect(data.ok).toBe(true);
       expect(data.service).toBe('tankwars-api');
-      expect(data.protocolVersion).toBe(7);
-      expect(data.minimumClientProtocolVersion).toBe(7);
+      expect(data.protocolVersion).toBe(8);
+      expect(data.minimumClientProtocolVersion).toBe(8);
       expectSecurityHeaders(response);
     });
   });
@@ -85,20 +85,35 @@ describe('Worker Entrypoint', () => {
   });
 
   describe('/api/rooms', () => {
-    it.each([undefined, true, false, null, 'false'])('validates and forwards freeAdvisor=%s', async freeAdvisor => {
+    it.each([
+      [{}, { freeWeapons: false, freeAdvisor: true }],
+      [{ freeAdvisor: false }, { freeWeapons: false, freeAdvisor: false }],
+      [{ freeWeapons: true }, { freeWeapons: true, freeAdvisor: true }],
+      [{ freeWeapons: true, freeAdvisor: true }, { freeWeapons: true, freeAdvisor: true }],
+      [{ freeWeapons: false, freeAdvisor: false }, { freeWeapons: false, freeAdvisor: false }],
+    ])('forwards effective room settings from %j', async (payload, settings) => {
       const { env, mockStub } = createMockEnv();
       const response = await worker.fetch(new Request('https://tankwars.pages.dev/api/rooms', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ numPlayers: 2, freeAdvisor }),
+        body: JSON.stringify({ numPlayers: 2, ...payload }),
       }), env);
-      if (freeAdvisor !== undefined && typeof freeAdvisor !== 'boolean') {
-        expect(response.status).toBe(400);
-        expect(mockStub.fetch).not.toHaveBeenCalled();
-      } else {
-        expect(response.status).toBe(200);
-        const forwarded = mockStub.fetch.mock.calls[0]?.[1] as RequestInit;
-        expect(JSON.parse(String(forwarded.body))).toMatchObject({ freeAdvisor: freeAdvisor ?? true });
-      }
+      expect(response.status).toBe(200);
+      const forwarded = mockStub.fetch.mock.calls[0]?.[1] as RequestInit;
+      expect(JSON.parse(String(forwarded.body))).toMatchObject(settings);
+    });
+
+    it.each([
+      { freeAdvisor: null }, { freeAdvisor: 'false' },
+      { freeWeapons: null }, { freeWeapons: 'true' },
+      { freeWeapons: true, freeAdvisor: false },
+    ])('rejects invalid room settings %j before resolving the Durable Object', async (payload) => {
+      const { env, mockNamespace } = createMockEnv();
+      const response = await worker.fetch(new Request('https://tankwars.pages.dev/api/rooms', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ numPlayers: 2, ...payload }),
+      }), env);
+      expect(response.status).toBe(400);
+      expect(mockNamespace.idFromName).not.toHaveBeenCalled();
     });
 
     it('rejects a disallowed browser Origin before creating a room', async () => {
@@ -203,6 +218,24 @@ describe('Worker Entrypoint', () => {
   });
 
   describe('/api/rooms/:roomId/join', () => {
+    it('forwards the invitation credentials in the body and returns non-cacheable settings', async () => {
+      const { env, mockStub } = createMockEnv();
+      const settings = { ok: true, numPlayers: 2, freeWeapons: true, freeAdvisor: true };
+      mockStub.fetch.mockResolvedValue(Response.json(settings));
+      const invitation = { slot: 1, token: 'synthetic-token' };
+      const request = new Request(`https://tankwars.pages.dev/api/rooms/${TEST_ROOM_ID}/join`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(invitation),
+      });
+      const response = await worker.fetch(request, env);
+      const forwarded = mockStub.fetch.mock.calls[0]?.[0] as Request;
+      expect(new URL(forwarded.url).search).toBe('');
+      await expect(forwarded.json()).resolves.toEqual(invitation);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      await expect(response.json()).resolves.toEqual(settings);
+    });
+
     it('rejects a disallowed browser Origin before joining a room', async () => {
       const { env, mockNamespace } = createMockEnv();
       const request = new Request(`https://tankwars.pages.dev/api/rooms/${TEST_ROOM_ID}/join`, {

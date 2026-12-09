@@ -1,4 +1,5 @@
 import type {
+  FreeRoundStartMessage,
   RoundEndMessage,
   ShopFinishMessage,
   ShopStateMessage,
@@ -6,6 +7,7 @@ import type {
 
 export type DeferredAuthoritativeTransition =
   | { readonly kind: "ROUND_END"; readonly message: RoundEndMessage }
+  | { readonly kind: "FREE_ROUND_START"; readonly message: FreeRoundStartMessage }
   | { readonly kind: "SHOP_STATE"; readonly message: ShopStateMessage }
   | { readonly kind: "SHOP_FINISH"; readonly message: ShopFinishMessage };
 
@@ -22,10 +24,18 @@ export class DeferredTransitionBuffer {
     DeferredAuthoritativeTransition,
     { kind: "SHOP_FINISH" }
   > | null = null;
+  private pendingFreeRoundStart: Extract<
+    DeferredAuthoritativeTransition,
+    { kind: "FREE_ROUND_START" }
+  > | null = null;
 
   enqueue(item: DeferredAuthoritativeTransition): void {
     if (item.kind === "ROUND_END") {
       this.pendingRoundEnd = item;
+      return;
+    }
+    if (item.kind === "FREE_ROUND_START") {
+      this.pendingFreeRoundStart = item;
       return;
     }
     if (item.kind === "SHOP_FINISH") {
@@ -40,6 +50,7 @@ export class DeferredTransitionBuffer {
   drain(): DeferredAuthoritativeTransition[] {
     const ordered: DeferredAuthoritativeTransition[] = [];
     if (this.pendingRoundEnd) ordered.push(this.pendingRoundEnd);
+    if (this.pendingFreeRoundStart) ordered.push(this.pendingFreeRoundStart);
     const shopState = this.pendingShopState;
     const shopFinish = this.pendingShopFinish;
     if (
@@ -53,6 +64,7 @@ export class DeferredTransitionBuffer {
       if (shopFinish) ordered.push(shopFinish);
     }
     this.pendingRoundEnd = null;
+    this.pendingFreeRoundStart = null;
     this.pendingShopState = null;
     this.pendingShopFinish = null;
     return ordered;
@@ -61,6 +73,7 @@ export class DeferredTransitionBuffer {
   get isEmpty(): boolean {
     return (
       this.pendingRoundEnd === null &&
+      this.pendingFreeRoundStart === null &&
       this.pendingShopState === null &&
       this.pendingShopFinish === null
     );

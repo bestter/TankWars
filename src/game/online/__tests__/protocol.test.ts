@@ -453,7 +453,7 @@ describe("strict online protocol", () => {
     expect(
       isStrictOnlineMessage({
         type: "REQUEST_GAME_START",
-        protocolVersion: 7,
+        protocolVersion: 8,
         roundNumber: 1,
         lastSeenShotId: 0,
         lastAppliedShopEpoch: 0,
@@ -479,6 +479,21 @@ describe("strict online protocol", () => {
     ).toBe(7);
   });
 
+
+  it("validates free-round confirmation identities and distinct human seats", () => {
+    const confirmed = { type: "ROUND_READY_STATE", roundNumber: 1, humanSlots: [0, 2], readySlots: [2],
+      preparationFailed: false };
+    expect(isStrictOnlineMessage({ type: "ROUND_READY", roundNumber: 1 })).toBe(true);
+    expect(isStrictOnlineMessage({ type: "ROUND_READY", roundNumber: 0 })).toBe(false);
+    expect(isStrictOnlineMessage(confirmed)).toBe(true);
+    expect(isStrictOnlineMessage({ ...confirmed, readySlots: [2, 2] })).toBe(false);
+    expect(isStrictOnlineMessage({ ...confirmed, readySlots: [1] })).toBe(false);
+    expect(isStrictOnlineMessage({ ...confirmed, humanSlots: [0, 4] })).toBe(false);
+    expect(isStrictOnlineMessage({ ...confirmed, humanSlots: [2, 2] })).toBe(false);
+    expect(isStrictOnlineMessage({ ...confirmed, humanSlots: [], readySlots: [] })).toBe(false);
+    expect(isStrictOnlineMessage({ ...confirmed, preparationFailed: true })).toBe(false);
+    expect(isStrictOnlineMessage({ ...confirmed, preparationFailed: true, readySlots: [2, 0] })).toBe(true);
+  });
 
   it("rejects legacy FIRE and shop intentions without an adapter", () => {
     for (const payload of [

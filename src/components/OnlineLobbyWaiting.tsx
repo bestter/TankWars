@@ -1,6 +1,7 @@
 import { useCallback, useId, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { VGA_PALETTE } from '../types/game';
+import type { LobbyRoomSettings } from '../types/room';
 import type { CopySlotFeedback, JoinedInfo, LobbyView, SlotUI } from './onlineLobbyTypes';
 
 const AI_SLOT_KEYS = {
@@ -14,6 +15,7 @@ export interface OnlineLobbyWaitingProps {
   view: LobbyView;
   roomId: string | null;
   numPlayers: 2 | 3 | 4;
+  roomSettings?: LobbyRoomSettings | null;
   myName: string;
   setMyName: (name: string) => void;
   slotsInfo: SlotUI[];
@@ -105,10 +107,25 @@ function InviteActions({
   );
 }
 
+function RoomSettingsStatus({ settings }: { readonly settings: LobbyRoomSettings | null | undefined }) {
+  const { t } = useTranslation();
+  return (
+    <div role="status" aria-label={t('lobby_room_settings')} style={{ marginBottom: 8, fontSize: 12 }}>
+      {settings ? (
+        <>
+          <div>{t(settings.freeWeapons ? 'lobby_weapons_free' : 'lobby_weapons_standard')}</div>
+          <div>{t(settings.freeAdvisor ? 'lobby_advisor_free' : 'lobby_advisor_paid')}</div>
+        </>
+      ) : t(settings === null ? 'lobby_settings_unavailable' : 'lobby_settings_loading')}
+    </div>
+  );
+}
+
 export function OnlineLobbyWaiting({
   view,
   roomId,
   numPlayers,
+  roomSettings,
   myName,
   setMyName,
   slotsInfo,
@@ -142,6 +159,8 @@ export function OnlineLobbyWaiting({
       <div className="lobby-room-code" style={{ color: VGA_PALETTE.CYAN, marginBottom: 8, fontSize: 13 }}>
         {roomId ? `${t('room_code_label')}: ${roomId}` : t('connecting')}
       </div>
+
+      <RoomSettingsStatus settings={roomSettings} />
 
       {view === 'joining' && (
         <form

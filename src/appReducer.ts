@@ -8,6 +8,7 @@ import type {
 
 export interface OnlineMeta {
   freeAdvisor?: boolean;
+  freeWeapons?: boolean;
   roomId: string;
   localPlayerId: string;
   initialMap?: RoundMap;
@@ -49,7 +50,7 @@ export function createInitialAppState(
     forceShowOnlineLobby: false,
     onlineMatchStarted: !!savedSession,
     resumeCanvas: savedSession?.canvas ?? null,
-    freeWeapons: false,
+    freeWeapons: savedSession?.meta.freeWeapons ?? false,
     freeAdvisor: savedSession?.meta.freeAdvisor ?? !!savedSession,
   };
 }
@@ -75,7 +76,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         resumeCanvas: null,
         onlineMatchStarted: true,
         forceShowOnlineLobby: false,
-        freeWeapons: false,
+        freeWeapons: action.meta.freeWeapons ?? false,
         freeAdvisor: action.meta.freeAdvisor ?? true,
         phase: "COMBAT",
       };

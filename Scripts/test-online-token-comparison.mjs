@@ -27,16 +27,38 @@ try {
 } finally { await runtime.dispose(); }
 
 const base = 'http://127.0.0.1:8787';
+const localHeaders = { 'Content-Type': 'application/json', Origin: 'http://localhost:5173' };
+const health = await fetch(`${base}/api/health`);
+if (!health.ok) throw new Error('Local Worker health check failed');
+const { protocolVersion, minimumClientProtocolVersion } = await health.json();
+assert.equal(protocolVersion, 8);
+assert.equal(minimumClientProtocolVersion, 8);
 const response = await fetch(`${base}/api/rooms`, { method: 'POST',
-  headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:5173' },
-  body: JSON.stringify({ numPlayers: 2, slots: [{ type: 'human' }, { type: 'human' }] }),
+  headers: localHeaders,
+  body: JSON.stringify({
+    numPlayers: 3,
+    slots: [{ type: 'human' }, { type: 'human' }, { type: 'ai' }],
+    freeWeapons: true,
+  }),
 });
 assert.equal(response.status, 200);
 if (!response.ok) throw new Error('Local room creation failed');
 const room = await response.json();
-const invitation = new URL(room.slots[0].url);
-const token = invitation.searchParams.get('token');
-const path = `${base}/api/rooms/${room.roomId}/ws?protocolVersion=7&slot=0&token=`;
+assert.equal(room.freeWeapons, true);
+assert.equal(room.freeAdvisor, true);
+const getToken = (slot) => new URL(room.slots[slot].url).searchParams.get('token');
+const inviteStatus = (roomId, slot, token) => fetch(`${base}/api/rooms/${roomId}/join`, {
+  method: 'POST', headers: localHeaders, body: JSON.stringify({ slot, token }),
+});
+const settings = await inviteStatus(room.roomId, 1, getToken(1));
+assert.equal(settings.status, 200);
+assert.deepEqual(await settings.json(), { ok: true, numPlayers: 3, freeWeapons: true, freeAdvisor: true });
+assert.equal((await inviteStatus(crypto.randomUUID(), 1, getToken(1))).status, 404);
+assert.equal((await inviteStatus(room.roomId, 2, getToken(1))).status, 400);
+assert.equal((await inviteStatus(room.roomId, 1, 'invalid')).status, 403);
+console.log('Worker invitations: authenticated settings and 404/400/403 verified');
+const token = getToken(0);
+const path = `${base}/api/rooms/${room.roomId}/ws?protocolVersion=${protocolVersion}&slot=0&token=`;
 const socket = new WebSocket(path.replace('http:', 'ws:') + encodeURIComponent(token) + '&name=Smoke');
 try {
   await new Promise((resolve, reject) => {

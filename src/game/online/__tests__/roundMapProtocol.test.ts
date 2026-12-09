@@ -3,7 +3,7 @@ import { makePlayer, makeRoundMap, makeTank } from "../../__tests__/helpers";
 import { isStrictOnlineMessage, type GameStartMessage } from "../protocol";
 
 function start(): GameStartMessage {
-  return { type: "GAME_START", protocolVersion: 7, freeAdvisor: true, currentPlayerIndex: 0, map: makeRoundMap(),
+  return { type: "GAME_START", protocolVersion: 8, freeWeapons: false, freeAdvisor: true, currentPlayerIndex: 0, map: makeRoundMap(),
     players: [makePlayer({ tank: makeTank("t1", 120, 300) }),
       makePlayer({ id: "p2", tank: makeTank("t2", 620, 300) })] };
 }
@@ -14,12 +14,26 @@ describe("mandatory v2 round maps", () => {
     expect(isStrictOnlineMessage({ ...start(), freeAdvisor: false })).toBe(true);
     expect(isStrictOnlineMessage({ ...start(), freeAdvisor: undefined })).toBe(false);
     expect(isStrictOnlineMessage({ ...start(), freeAdvisor: 'false' })).toBe(false);
+    expect(isStrictOnlineMessage({ ...start(), freeWeapons: true })).toBe(true);
+    expect(isStrictOnlineMessage({ ...start(), freeWeapons: undefined })).toBe(false);
+    expect(isStrictOnlineMessage({ ...start(), freeWeapons: 'true' })).toBe(false);
+    expect(isStrictOnlineMessage({ ...start(), freeWeapons: true, freeAdvisor: false })).toBe(false);
+    expect(isStrictOnlineMessage({ ...start(), protocolVersion: 7 })).toBe(false);
     expect(isStrictOnlineMessage({ ...start(), protocolVersion: 6 })).toBe(false);
     expect(isStrictOnlineMessage({ ...start(), map: undefined })).toBe(false);
     expect(isStrictOnlineMessage({ ...start(), protocolVersion: 1 })).toBe(false);
     expect(isStrictOnlineMessage({ ...start(), protocolVersion: 3 })).toBe(false);
     expect(isStrictOnlineMessage({ ...start(), protocolVersion: 4 })).toBe(false);
     expect(isStrictOnlineMessage({ ...start(), players: [] })).toBe(false);
+  });
+
+  it("accepts a free transition only for the following round with a conforming map and roster", () => {
+    const message = { type: "FREE_ROUND_START", completedRoundNumber: 1, nextRoundNumber: 2,
+      map: makeRoundMap(2), players: start().players };
+    expect(isStrictOnlineMessage(message)).toBe(true);
+    expect(isStrictOnlineMessage({ ...message, completedRoundNumber: 0 })).toBe(false);
+    expect(isStrictOnlineMessage({ ...message, map: makeRoundMap(3) })).toBe(false);
+    expect(isStrictOnlineMessage({ ...message, players: [] })).toBe(false);
   });
 
   it("rejects malformed arrays, dimensions, materials, nonfinite values and round identities", () => {

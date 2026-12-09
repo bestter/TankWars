@@ -42,6 +42,12 @@ vi.mock("react-i18next", async () => {
         if (key === "gust_announcement_calm" && options) {
           return `${key}:${String(options.direction)}`;
         }
+        if (key === "round_summary_title" && options) {
+          return `${key}:${String(options.round)}`;
+        }
+        if (key === "free_round_ready_count" && options) {
+          return `${String(options.ready)}/${String(options.total)}`;
+        }
         if (options && options.name !== undefined) {
           return `${key}_${options.name}`;
         }
@@ -93,6 +99,7 @@ describe("GameCanvas component", () => {
 
   const defaultSessionState = {
     gamePhase: "COMBAT" as GamePhase,
+    freeRoundReady: null,
     wind: 5,
     turnInfo: defaultTurnInfo,
     winner: null as Player | null,
@@ -357,6 +364,33 @@ describe("GameCanvas component", () => {
 
     expect(screen.getByText("PHASE: SUMMARY")).toBeDefined();
     expect(screen.getByText(/round_summary_title/i)).toBeDefined();
+  });
+
+  it("uses the completed free round and disables confirmation while it is pending or acknowledged", () => {
+    const session = vi.mocked(useGameSession)({});
+    const state = { ...defaultSessionState, gamePhase: "SUMMARY" as const, currentManche: 2, lastCompletedRoundNumber: 1 };
+    const ready = { roundNumber: 1, readyCount: 1, humanCount: 2, preparationFailed: false };
+    const setReadiness = (status: "ready" | "pending" | "confirmed") => {
+      vi.mocked(useGameSession).mockReturnValue({
+        ...session, state: { ...state, freeRoundReady: { ...ready, status } },
+      });
+    };
+    setReadiness("ready");
+    const view = render(<GameCanvas gameMode="online" freeWeapons />);
+    const summary = screen.getByRole("dialog", { name: "round_summary_title:1" });
+    const nextRound = screen.getByRole<HTMLButtonElement>("button", { name: "btn_next_round" });
+    expect(screen.getByRole("status").textContent).toBe("1/2");
+    expect(nextRound.disabled).toBe(false);
+    fireEvent(summary, new Event("cancel", { cancelable: true }));
+    expect(mockHandlers.handleNextRound).toHaveBeenCalledTimes(1);
+    for (const status of ["pending", "confirmed"] as const) {
+      setReadiness(status);
+      view.rerender(<GameCanvas gameMode="online" freeWeapons />);
+      expect(nextRound.disabled).toBe(true);
+      fireEvent(summary, new Event("cancel", { cancelable: true }));
+      expect(screen.getByRole("status").textContent).toContain(`free_round_ready_${status}`);
+    }
+    expect(mockHandlers.handleNextRound).toHaveBeenCalledTimes(1);
   });
 
   it("renders Celebration banner during CELEBRATION phase", () => {

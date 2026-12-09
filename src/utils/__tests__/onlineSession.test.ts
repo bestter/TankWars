@@ -101,6 +101,26 @@ describe('onlineSession', () => {
     expect(readOnlineSession()).toBeNull();
   });
 
+  it('restores free weapons and rejects invalid or contradictory room settings', () => {
+    const session = makeSession();
+    session.meta.freeWeapons = true;
+    session.meta.freeAdvisor = true;
+    session.canvas.shopPlayers = [];
+    persistOnlineSession(session);
+    expect(readOnlineSession()).toEqual(session);
+    const storeMeta = (meta: object) => {
+      store.set('tankwars-online-session-v2', JSON.stringify({ ...session, meta: { ...session.meta, ...meta } }));
+    };
+    storeMeta({ freeWeapons: "true" });
+    expect(readOnlineSession()).toBeNull();
+    storeMeta({ freeWeapons: null });
+    expect(readOnlineSession()).toBeNull();
+    storeMeta({ freeAdvisor: false });
+    expect(readOnlineSession()).toBeNull();
+    storeMeta({ freeAdvisor: undefined });
+    expect(readOnlineSession()).toBeNull();
+  });
+
   it('accepts the two-field hitReaction contract', () => {
     const session = makeSession();
     const player = {
