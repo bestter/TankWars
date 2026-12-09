@@ -836,4 +836,35 @@ describe('App component (State and Lifecycle integration)', () => {
     expect(window.history.state).toEqual({ keep: true });
     expectMetadata('seo_title', 'seo_mirror_description', 'noindex, follow', 'https://tankwars-game.com/fr/');
   });
+
+  it('strips explicit ?lng=en on the visible menu while keeping other params, hash, state, and mirror base', () => {
+    translationState.language = 'en';
+    window.history.replaceState({ keep: 7 }, '', '/?utm=1&lng=en#top');
+    const first = render(<App />);
+
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe('/?utm=1#top');
+    expect(window.history.state).toEqual({ keep: 7 });
+    expectMetadata('seo_title', 'seo_description', undefined, 'https://tankwars-game.com/');
+    first.unmount();
+
+    deploymentMode.hotseatOnly = true;
+    vi.stubEnv('MODE', 'github-pages');
+    vi.stubEnv('BASE_URL', '/TankWars/');
+    window.history.replaceState({ keep: 8 }, '', '/TankWars/?lng=en#m');
+    render(<App />);
+
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe('/TankWars/#m');
+    expect(window.history.state).toEqual({ keep: 8 });
+  });
+
+  it('keeps ?lng=en untouched during online lobby invitation capture and cleans only invitation params', () => {
+    translationState.language = 'en';
+    window.history.replaceState({ keep: 12 }, '', '/?room=ROOM77&slot=1&token=TOK77&lng=en#invite');
+    render(<App />);
+
+    expect(screen.getByRole('button', { name: 'join_room_btn' })).toBeDefined();
+    expect(readParticipation()?.token).toBe('TOK77');
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe('/?lng=en#invite');
+    expect(window.history.state).toEqual({ keep: 12 });
+  });
 });

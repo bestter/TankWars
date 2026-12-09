@@ -4,7 +4,11 @@ import { initReactI18next } from 'react-i18next';
 import LanguageDetector from 'i18next-browser-languagedetector';
 import en from './locales/en.json';
 import fr from './locales/fr.json';
-import { isFrenchEntryPath } from './utils/siteRoutes';
+import {
+  isFrenchEntryPath,
+  readExplicitLanguageQuery,
+  type AppLanguage,
+} from './utils/siteRoutes';
 
 export const defaultNS = 'translation';
 export const resources = {
@@ -12,17 +16,36 @@ export const resources = {
   fr: { translation: fr },
 } as const;
 
-export function detectRouteLanguage(pathname: string, base = '/'): 'fr' | undefined {
-  return isFrenchEntryPath(pathname, base) ? 'fr' : undefined;
+export const APP_I18N_DETECTION = {
+  order: ['routeFrPath', 'explicitLanguageQuery', 'localStorage', 'navigator', 'htmlTag'],
+  caches: ['localStorage'],
+};
+
+export function detectRouteLanguage(
+  pathname: string,
+  base = '/',
+  search = '',
+): AppLanguage | undefined {
+  if (isFrenchEntryPath(pathname, base)) {
+    return 'fr';
+  }
+  return readExplicitLanguageQuery(search);
 }
 
-function createAppLanguageDetector(base = import.meta.env.BASE_URL): LanguageDetector {
+export function createAppLanguageDetector(base = import.meta.env.BASE_URL): LanguageDetector {
   const detector = new LanguageDetector();
   detector.addDetector({
     name: 'routeFrPath',
     lookup() {
       if (typeof window === 'undefined') return undefined;
-      return detectRouteLanguage(window.location.pathname, base);
+      return isFrenchEntryPath(window.location.pathname, base) ? 'fr' : undefined;
+    },
+  });
+  detector.addDetector({
+    name: 'explicitLanguageQuery',
+    lookup() {
+      if (typeof window === 'undefined') return undefined;
+      return readExplicitLanguageQuery(window.location.search);
     },
   });
   return detector;
@@ -37,10 +60,7 @@ i18n
     interpolation: {
       escapeValue: false, // React protège déjà contre les attaques XSS
     },
-    detection: {
-      order: ['routeFrPath', 'localStorage', 'navigator', 'htmlTag'],
-      caches: ['localStorage'],
-    },
+    detection: APP_I18N_DETECTION,
   });
 
 export default i18n;

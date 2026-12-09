@@ -1,4 +1,5 @@
 const CACHE_NAME = "tankwars-v9";
+const CACHE_PREFIX = "tankwars-";
 const APP_PATH_EN = "/index.html";
 const APP_PATH_FR = "/fr/index.html";
 const DOCS_CSS_PATH = "/docs.css";
@@ -139,7 +140,7 @@ function offlineDocUnavailableResponse(docPath) {
         <h1>${heading}</h1>
         <p>${body}</p>
         <div class="doc-cta-row">
-          <a class="doc-cta" href="/" hreflang="en">${playEn}</a>
+          <a class="doc-cta" href="/?lng=en" hreflang="en">${playEn}</a>
           <a class="doc-cta" href="/fr/" hreflang="fr">${playFr}</a>
         </div>
       </main>
@@ -191,13 +192,61 @@ async function cacheDocKey(cache, docKey) {
   }
 }
 
-async function cacheActiveDocumentationClients() {
-  if (typeof self.clients?.matchAll !== "function") return;
-  const [windowClients, cache] = await Promise.all([
-    self.clients.matchAll({ type: "window" }),
-    caches.open(CACHE_NAME),
-  ]);
+function parseCacheVersion(cacheName) {
+  const match = /^tankwars-v(\d+)$/.exec(cacheName);
+  return match ? Number(match[1]) : -1;
+}
+
+function sortOldCacheKeysNewestFirst(keys) {
+  return keys.toSorted((a, b) => parseCacheVersion(b) - parseCacheVersion(a));
+}
+
+async function matchPreservedDoc(docKey, cacheName) {
+  try {
+    const cached = await caches.match(docKey, { cacheName });
+    if (
+      canCacheDocumentResponse(
+        cached,
+        false,
+        (responsePath) => normalizeDocPath(responsePath) === docKey
+      )
+    ) {
+      return cached;
+    }
+  } catch (err) {
+    if (typeof console !== "undefined") {
+      console.warn("[sw] Previous document lookup failed", err);
+    }
+  }
+  return null;
+}
+
+async function collectPreservedDocumentationEntries(oldKeys) {
+  const preserved = new Map();
+  const candidateCaches = sortOldCacheKeysNewestFirst(
+    oldKeys.filter((key) => key.startsWith(CACHE_PREFIX))
+  );
+  if (candidateCaches.length === 0) return preserved;
+
+  const entries = await Promise.all(
+    [...DOC_PATHS].map(async (docKey) => {
+      const candidates = await Promise.all(
+        candidateCaches.map((cacheName) => matchPreservedDoc(docKey, cacheName))
+      );
+      const newestValid = candidates.find((response) => response !== null);
+      return newestValid ? [docKey, newestValid] : null;
+    })
+  );
+  for (const entry of entries) {
+    if (entry) preserved.set(entry[0], entry[1]);
+  }
+  return preserved;
+}
+
+async function collectActiveDocumentationKeys() {
   const docKeys = new Set();
+  if (typeof self.clients?.matchAll !== "function") return docKeys;
+  const windowClients = await self.clients.matchAll({ type: "window" });
   for (const client of windowClients) {
     if (!client?.url || hasInvitationToken(client.url)) continue;
     let clientUrl;
@@ -210,7 +259,21 @@ async function cacheActiveDocumentationClients() {
     const docKey = normalizeDocPath(clientUrl.pathname);
     if (docKey) docKeys.add(docKey);
   }
-  await Promise.all([...docKeys].map((docKey) => cacheDocKey(cache, docKey)));
+  return docKeys;
+}
+
+async function seedPreservedDocumentationEntries(cache, preservedDocs) {
+  await Promise.all(
+    [...preservedDocs.entries()].map(async ([docKey, response]) => {
+      try {
+        await cache.put(docKey, response.clone());
+      } catch (err) {
+        if (typeof console !== "undefined") {
+          console.warn("[sw] Preserved document migration skipped", err);
+        }
+      }
+    })
+  );
 }
 
 self.addEventListener("install", (e) => {
@@ -238,19 +301,22 @@ self.addEventListener("install", (e) => {
 
 self.addEventListener("activate", (e) => {
   e.waitUntil(
-    caches
-      .keys()
-      .then((keys) => {
-        return Promise.all(
-          keys.map((key) => {
-            if (key !== CACHE_NAME) {
-              return caches.delete(key);
-            }
-          })
-        );
-      })
-      .then(() => self.clients.claim())
-      .then(() => cacheActiveDocumentationClients())
+    (async () => {
+      const keys = await caches.keys();
+      const oldKeys = keys.filter((key) => key !== CACHE_NAME);
+      const [preservedDocs, cache] = await Promise.all([
+        collectPreservedDocumentationEntries(oldKeys),
+        caches.open(CACHE_NAME),
+      ]);
+      await seedPreservedDocumentationEntries(cache, preservedDocs);
+      await Promise.all([
+        ...oldKeys.map((key) => caches.delete(key)),
+        self.clients.claim(),
+      ]);
+      const activeDocKeys = await collectActiveDocumentationKeys();
+      const docKeys = new Set([...preservedDocs.keys(), ...activeDocKeys]);
+      await Promise.all([...docKeys].map((docKey) => cacheDocKey(cache, docKey)));
+    })()
   );
 });
 

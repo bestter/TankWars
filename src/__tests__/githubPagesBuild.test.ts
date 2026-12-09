@@ -163,8 +163,9 @@ function resolveBuiltFileFromHref(href: string, base: string): string | null {
   if (href.startsWith('https://') || href.startsWith('http://') || href.startsWith('#')) {
     return null;
   }
-  expect(href.startsWith(base), `Internal link ${href} must start with base ${base}`).toBe(true);
-  const rel = href.slice(base.length).replace(/^\/+/, '');
+  const pathOnly = href.split(/[?#]/, 1)[0] ?? '';
+  expect(pathOnly.startsWith(base), `Internal link ${href} must start with base ${base}`).toBe(true);
+  const rel = pathOnly.slice(base.length).replace(/^\/+/, '');
   if (!rel) return 'index.html';
   if (rel.endsWith('/')) return `${rel}index.html`;
   return `${rel}/index.html`;
@@ -438,8 +439,10 @@ describe('static client documents', () => {
     expect(contact.querySelector('main')?.textContent).toContain('JavaScript is required to use the contact form');
     expect(contact.querySelector('script[type="application/ld+json"]')).toBeNull();
     expect(notFound.querySelector('script[type="application/ld+json"]')).toBeNull();
-    expect(notFound.querySelector('a[href="/"]')).not.toBeNull();
-    expect(notFound.querySelector('a[href="/fr/"]')).not.toBeNull();
+    expect(notFound.querySelector('a.doc-brand[href="/"]')).not.toBeNull();
+    expect(notFound.querySelector('a.doc-cta[href="/?lng=en"][hreflang="en"]')?.textContent).toBe('Play TankWars (English)');
+    expect(notFound.querySelector('a.doc-nav-link[href="/?lng=en"][hreflang="en"]')?.textContent).toBe('Play (EN)');
+    expect(notFound.querySelector('a.doc-cta[href="/fr/"][hreflang="fr"]')?.textContent).toBe('Jouer à TankWars (Français)');
     expect(notFound.querySelector('a[href="/guide/"]')).not.toBeNull();
     expect(notFound.querySelector('a[href="/fr/guide/"]')).not.toBeNull();
   }, 45_000);
@@ -483,8 +486,10 @@ describe('static client documents', () => {
     expect(menuEn.querySelector(`main a[href="${root}"]`)).not.toBeNull();
     expect(contact.querySelector('main')?.textContent).toContain('The contact form is on the official site');
     expect(contact.querySelector('main a')?.getAttribute('href')).toBe(`${root}contact/`);
-    expect(notFound.querySelector('a[href="/TankWars/"]')).not.toBeNull();
-    expect(notFound.querySelector('a[href="/TankWars/fr/"]')).not.toBeNull();
+    expect(notFound.querySelector('a.doc-brand[href="/TankWars/"]')).not.toBeNull();
+    expect(notFound.querySelector('a.doc-cta[href="/TankWars/?lng=en"][hreflang="en"]')?.textContent).toBe('Play TankWars (English)');
+    expect(notFound.querySelector('a.doc-nav-link[href="/TankWars/?lng=en"][hreflang="en"]')?.textContent).toBe('Play (EN)');
+    expect(notFound.querySelector('a.doc-cta[href="/TankWars/fr/"][hreflang="fr"]')?.textContent).toBe('Jouer à TankWars (Français)');
     expect(notFound.querySelector('a[href="/TankWars/guide/"]')).not.toBeNull();
     expect(notFound.querySelector('a[href="/TankWars/fr/guide/"]')).not.toBeNull();
 

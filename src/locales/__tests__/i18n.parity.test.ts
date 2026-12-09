@@ -51,7 +51,7 @@ describe("i18n locale parity", () => {
     }
   });
 
-  it("detects French route paths while leaving root detection to browser/storage order", () => {
+  it("detects French route paths and explicit lng queries while leaving root detection to browser/storage order", () => {
     expect(detectRouteLanguage("/fr")).toBe("fr");
     expect(detectRouteLanguage("/fr/")).toBe("fr");
     expect(detectRouteLanguage("/fr/index.html")).toBe("fr");
@@ -59,11 +59,19 @@ describe("i18n locale parity", () => {
     expect(detectRouteLanguage("/")).toBeUndefined();
     expect(detectRouteLanguage("/guide/")).toBeUndefined();
     expect(detectRouteLanguage("/TankWars/", "/TankWars/")).toBeUndefined();
+    expect(detectRouteLanguage("/", "/", "?lng=en")).toBe("en");
+    expect(detectRouteLanguage("/TankWars/", "/TankWars/", "?lng=en")).toBe("en");
+    expect(detectRouteLanguage("/", "/", "?lng=fr")).toBe("fr");
+    expect(detectRouteLanguage("/fr/", "/", "?lng=en")).toBe("fr");
+    expect(detectRouteLanguage("/", "/", "?lng=de")).toBeUndefined();
+    expect(detectRouteLanguage("/", "/", "?lng=en&lng=fr")).toBeUndefined();
+    expect(detectRouteLanguage("/", "/", "?lang=fr")).toBeUndefined();
   });
 
-  it("prioritizes routeFrPath and persisted localStorage over navigator language", () => {
+  it("prioritizes routeFrPath, explicitLanguageQuery, and persisted localStorage over navigator language", () => {
     expect(i18n.options.detection?.order).toEqual([
       "routeFrPath",
+      "explicitLanguageQuery",
       "localStorage",
       "navigator",
       "htmlTag",

@@ -3,6 +3,7 @@ import fr from '../locales/fr.json' with { type: 'json' };
 import {
   DOC_SLUGS,
   docPathForLanguage,
+  explicitMenuPathForLanguage,
   menuPathForLanguage,
   normalizeBasePath,
   officialDocUrl,
@@ -506,6 +507,7 @@ export function renderNotFoundPage(options: BuildRenderOptions): string {
   });
 
   const homeEn = menuPathForLanguage('en', base);
+  const explicitHomeEn = explicitMenuPathForLanguage('en', base);
   const homeFr = menuPathForLanguage('fr', base);
   const guideEn = docPathForLanguage('guide', 'en', base);
   const guideFr = docPathForLanguage('guide', 'fr', base);
@@ -521,8 +523,8 @@ ${head}
         <a class="doc-brand" href="${htmlText(homeEn)}">${htmlText(GAME_NAME)}</a>
         <nav class="doc-header-nav" aria-label="Quick links">
           <ul class="doc-nav-list">
-            <li><a class="doc-nav-link doc-nav-link--play" href="${htmlText(homeEn)}">Play (EN)</a></li>
-            <li><a class="doc-nav-link doc-nav-link--play" href="${htmlText(homeFr)}" lang="fr">Jouer (FR)</a></li>
+            <li><a class="doc-nav-link doc-nav-link--play" href="${htmlText(explicitHomeEn)}" hreflang="en">Play (EN)</a></li>
+            <li><a class="doc-nav-link doc-nav-link--play" href="${htmlText(homeFr)}" hreflang="fr" lang="fr">Jouer (FR)</a></li>
           </ul>
         </nav>
       </header>
@@ -532,13 +534,13 @@ ${head}
           <section class="doc-bilingual-panel" lang="en">
             <h2>Page not found</h2>
             <p>The page you requested does not exist or has moved.</p>
-            <p><a class="doc-cta" href="${htmlText(homeEn)}">Play TankWars (English)</a></p>
+            <p><a class="doc-cta" href="${htmlText(explicitHomeEn)}" hreflang="en">Play TankWars (English)</a></p>
             <p><a href="${htmlText(guideEn)}">Read the Player Guide</a></p>
           </section>
           <section class="doc-bilingual-panel" lang="fr">
             <h2>Page introuvable</h2>
             <p>La page demandée n’existe pas ou a été déplacée.</p>
-            <p><a class="doc-cta" href="${htmlText(homeFr)}">Jouer à TankWars (Français)</a></p>
+            <p><a class="doc-cta" href="${htmlText(homeFr)}" hreflang="fr">Jouer à TankWars (Français)</a></p>
             <p><a href="${htmlText(guideFr)}">Lire le guide du joueur</a></p>
           </section>
         </div>

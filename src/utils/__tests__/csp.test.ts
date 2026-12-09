@@ -289,6 +289,8 @@ describe('Service worker cache strategy', () => {
     networkShouldFail = true;
     const offlineHomeEn = await navigate('/');
     expect(await offlineHomeEn?.text()).toBe('<html>app</html>');
+    const offlineExplicitEn = await navigate('/?lng=en');
+    expect(await offlineExplicitEn?.text()).toBe('<html>app</html>');
     const offlineHomeFr = await navigate('/fr/?room=r1&slot=1&token=other-token');
     expect(await offlineHomeFr?.text()).toBe('<html>app-fr</html>');
     expect(offlineHomeFr?.url).toBe(`${origin}/fr/`);
@@ -305,6 +307,7 @@ describe('Service worker cache strategy', () => {
     const unvisitedBody = await offlineUnvisitedFrGuide?.text();
     expect(unvisitedBody).toContain('href="/docs.css"');
     expect(unvisitedBody).toContain('<meta name="color-scheme" content="dark" />');
+    expect(unvisitedBody).toContain('<a class="doc-cta" href="/?lng=en" hreflang="en">Jouer (EN)</a>');
     expect(unvisitedBody).toContain('<a class="doc-cta" href="/fr/" hreflang="fr">');
     expect(unvisitedBody).toContain('hors ligne');
     expect(unvisitedBody).not.toBe('<html>app</html>');
@@ -312,6 +315,7 @@ describe('Service worker cache strategy', () => {
     const offlineUnvisitedEnWeapons = await navigate('/weapons/');
     expect(offlineUnvisitedEnWeapons?.status).toBe(503);
     const enUnvisitedBody = await offlineUnvisitedEnWeapons?.text();
+    expect(enUnvisitedBody).toContain('<a class="doc-cta" href="/?lng=en" hreflang="en">Play (EN)</a>');
     expect(enUnvisitedBody).toContain('<a class="doc-cta" href="/fr/" hreflang="fr">Play (FR)</a>');
     expect(enUnvisitedBody).not.toContain(' lang="fr"');
 
@@ -638,5 +642,318 @@ describe('Service worker cache strategy', () => {
     });
     expect(offlineIcon?.body).toBe('asset:/icon-512.png');
     expect(networkCalls).toEqual([]);
+  });
+
+  it('preserves eligible visited guides across SW updates when the guide tab is closed, while keeping language, asset, and exclusion boundaries', async () => {
+    const origin = 'https://tankwars.example';
+    const swSource = fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8');
+    const cacheStorage = new Map<string, Map<string, Response>>();
+
+    const resolveKey = (input: string | Request): string => {
+      const rawUrl = typeof input === 'string' ? input : input.url;
+      return new URL(rawUrl, origin).pathname;
+    };
+
+    const attachResponseMetadata = (
+      response: Response,
+      url: string,
+      redirected = false,
+    ): Response => {
+      Object.defineProperty(response, 'url', { value: url });
+      Object.defineProperty(response, 'redirected', { value: redirected });
+      const origClone = response.clone.bind(response);
+      response.clone = () => attachResponseMetadata(origClone(), url, redirected);
+      return response;
+    };
+
+    const mockCaches = {
+      async open(cacheName: string) {
+        let store = cacheStorage.get(cacheName);
+        if (!store) {
+          store = new Map();
+          cacheStorage.set(cacheName, store);
+        }
+        return {
+          async addAll(requests: Array<string | Request>) {
+            for (const request of requests) {
+              const response = await mockFetch(request);
+              store!.set(resolveKey(request), response);
+            }
+          },
+          async put(request: string | Request, response: Response) {
+            store!.set(resolveKey(request), response);
+          },
+        };
+      },
+      async keys() {
+        return Array.from(cacheStorage.keys());
+      },
+      async delete(cacheName: string) {
+        return cacheStorage.delete(cacheName);
+      },
+      async match(request: string | Request, options?: { cacheName?: string }) {
+        const key = resolveKey(request);
+        if (options?.cacheName) {
+          return cacheStorage.get(options.cacheName)?.get(key)?.clone();
+        }
+        for (const store of cacheStorage.values()) {
+          const hit = store.get(key);
+          if (hit) return hit.clone();
+        }
+        return undefined;
+      },
+    };
+
+    let releaseTag = 'v9';
+    let networkAvailable = true;
+    let failGuideRefresh = false;
+    let openClientUrls = [`${origin}/guide/`];
+
+    const mockFetch = vi.fn(async (input: string | Request): Promise<Response> => {
+      if (!networkAvailable) {
+        throw new Error('Offline');
+      }
+      const rawUrl = typeof input === 'string' ? input : input.url;
+      const url = new URL(rawUrl, origin);
+      if (url.pathname === '/guide/' && failGuideRefresh) {
+        throw new Error('Guide refresh offline');
+      }
+      if (url.pathname === '/manifest.json') {
+        return attachResponseMetadata(
+          new Response(`{"version":"${releaseTag}"}`, {
+            status: 200,
+            headers: { 'Content-Type': 'application/manifest+json' },
+          }),
+          url.href,
+        );
+      }
+      if (url.pathname === '/' || url.pathname === '/index.html') {
+        return attachResponseMetadata(
+          new Response(`<html>app-${releaseTag}</html>`, {
+            status: 200,
+            headers: { 'Content-Type': 'text/html; charset=utf-8' },
+          }),
+          url.href,
+        );
+      }
+      if (url.pathname === '/fr/' || url.pathname === '/fr/index.html') {
+        return attachResponseMetadata(
+          new Response(`<html lang="fr">app-fr-${releaseTag}</html>`, {
+            status: 200,
+            headers: { 'Content-Type': 'text/html; charset=utf-8' },
+          }),
+          url.href,
+        );
+      }
+      if (url.pathname === '/guide/') {
+        return attachResponseMetadata(
+          new Response(`<html>guide-${releaseTag}</html>`, {
+            status: 200,
+            headers: { 'Content-Type': 'text/html; charset=utf-8' },
+          }),
+          url.href,
+        );
+      }
+      if (url.pathname === '/contact/') {
+        return attachResponseMetadata(
+          new Response('<html>contact</html>', {
+            status: 200,
+            headers: { 'Content-Type': 'text/html; charset=utf-8' },
+          }),
+          url.href,
+        );
+      }
+      if (url.pathname === '/missing-page') {
+        return attachResponseMetadata(
+          new Response('<html>404</html>', {
+            status: 404,
+            headers: { 'Content-Type': 'text/html; charset=utf-8' },
+          }),
+          url.href,
+        );
+      }
+      if (url.pathname.startsWith('/assets/')) {
+        return attachResponseMetadata(
+          new Response(`asset:${url.pathname}:${releaseTag}`, {
+            status: 200,
+            headers: { 'Content-Type': 'application/javascript' },
+          }),
+          url.href,
+        );
+      }
+      return attachResponseMetadata(
+        new Response(`static:${url.pathname}:${releaseTag}`, {
+          status: 200,
+          headers: { 'Content-Type': 'text/css' },
+        }),
+        url.href,
+      );
+    });
+
+    interface SwInstance {
+      installAndActivate: () => Promise<void>;
+      navigate: (route: string) => Promise<Response | undefined>;
+      fetchAsset: (route: string, upgrade?: string) => Promise<Response | undefined>;
+    }
+
+    const loadServiceWorker = (cacheName: string): SwInstance => {
+      const code = swSource.replace('const CACHE_NAME = "tankwars-v9"', `const CACHE_NAME = "${cacheName}"`);
+      const listeners = new Map<string, (event: {
+        request?: { url: string; method: string; mode: string; destination: string; headers?: { get: (name: string) => string | null } };
+        waitUntil?: (promise: Promise<unknown>) => void;
+        respondWith?: (promise: Promise<Response>) => void;
+      }) => void>();
+
+      vm.runInNewContext(code, {
+        self: {
+          location: { origin },
+          addEventListener: listeners.set.bind(listeners),
+          async skipWaiting() {},
+          clients: {
+            async claim() {},
+            async matchAll() {
+              return openClientUrls.map((url) => ({ url }));
+            },
+          },
+        },
+        caches: mockCaches,
+        fetch: mockFetch,
+        Request,
+        Response,
+        URL,
+        Promise,
+        Error,
+        console: { warn: vi.fn() },
+      });
+
+      const runLifecycle = async (type: 'install' | 'activate') => {
+        const waits: Promise<unknown>[] = [];
+        listeners.get(type)?.({
+          waitUntil(p) {
+            waits.push(p);
+          },
+        });
+        await Promise.all(waits);
+      };
+
+      const dispatch = async (req: { url: string; mode: string; destination: string; upgrade?: string }) => {
+        let pending: Promise<Response> | undefined;
+        const waits: Promise<unknown>[] = [];
+        listeners.get('fetch')?.({
+          request: {
+            url: `${origin}${req.url}`,
+            method: 'GET',
+            mode: req.mode,
+            destination: req.destination,
+            headers: { get: (name: string) => (name.toLowerCase() === 'upgrade' ? req.upgrade ?? null : null) },
+          },
+          waitUntil(p) {
+            waits.push(p);
+          },
+          respondWith(p) {
+            pending = p;
+          },
+        });
+        const response = pending ? await pending : undefined;
+        await Promise.all(waits);
+        return response;
+      };
+
+      return {
+        async installAndActivate() {
+          await runLifecycle('install');
+          await runLifecycle('activate');
+        },
+        navigate: (route: string) => dispatch({ url: route, mode: 'navigate', destination: 'document' }),
+        fetchAsset: (route: string, upgrade?: string) => dispatch({ url: route, mode: 'cors', destination: 'script', upgrade }),
+      };
+    };
+
+    // 1) Initial v9 installation and visit to /guide/ plus excluded routes and a v9 asset
+    const swV9 = loadServiceWorker('tankwars-v9');
+    openClientUrls = [`${origin}/`];
+    await swV9.installAndActivate();
+
+    expect((await swV9.navigate('/guide/'))?.status).toBe(200);
+    expect((await swV9.navigate('/contact/'))?.status).toBe(200);
+    expect((await swV9.navigate('/missing-page'))?.status).toBe(404);
+    expect((await swV9.navigate('/guide/?room=r1&slot=1&token=secret'))?.status).toBe(200);
+    expect(await (await swV9.fetchAsset('/assets/v9-only.js'))?.text()).toBe('asset:/assets/v9-only.js:v9');
+
+    // Close /guide/ so only the menu tab (/) stays open during the SW update
+    openClientUrls = [`${origin}/`];
+
+    // 2) Upgrade v9 -> v10 online while only / is open
+    releaseTag = 'v10';
+    const swV10 = loadServiceWorker('tankwars-v10');
+    await swV10.installAndActivate();
+
+    expect(cacheStorage.has('tankwars-v9')).toBe(false);
+    expect(cacheStorage.has('tankwars-v10')).toBe(true);
+    expect(cacheStorage.get('tankwars-v10')?.has('/assets/v9-only.js')).toBe(false);
+    expect(cacheStorage.get('tankwars-v10')?.has('/contact/')).toBe(false);
+    expect(cacheStorage.get('tankwars-v10')?.has('/missing-page')).toBe(false);
+
+    // Go offline: previously visited /guide/ must remain readable (HTTP 200, refreshed to v10)
+    networkAvailable = false;
+    const offlineGuideV10 = await swV10.navigate('/guide/');
+    expect(offlineGuideV10?.status).toBe(200);
+    expect(await offlineGuideV10?.text()).toBe('<html>guide-v10</html>');
+
+    // Language separation & unvisited docs still return 503 offline
+    const offlineFrGuideV10 = await swV10.navigate('/fr/guide/');
+    expect(offlineFrGuideV10?.status).toBe(503);
+
+    // Exclusions and versioned asset isolation remain enforced
+    await expect(swV10.navigate('/contact/')).rejects.toThrow('Offline');
+    await expect(swV10.navigate('/missing-page')).rejects.toThrow('Offline');
+    await expect(swV10.fetchAsset('/assets/v9-only.js')).rejects.toThrow('Offline');
+    mockFetch.mockClear();
+    expect(await swV10.navigate('/api/health')).toBeUndefined();
+    expect(await swV10.fetchAsset('/api/rooms/r1/ws', 'websocket')).toBeUndefined();
+    expect(mockFetch).not.toHaveBeenCalled();
+
+    // 3) Upgrade v10 -> v11 when doc refresh fails during activate + verify poisoned old cache entries are rejected
+    cacheStorage.get('tankwars-v10')?.set(
+      '/weapons/',
+      attachResponseMetadata(
+        new Response('<html>redirected-weapons</html>', { status: 200, headers: { 'Content-Type': 'text/html' } }),
+        `${origin}/weapons/`,
+        true,
+      ),
+    );
+    cacheStorage.get('tankwars-v10')?.set(
+      '/faq/',
+      attachResponseMetadata(
+        new Response('plain text', { status: 200, headers: { 'Content-Type': 'text/plain' } }),
+        `${origin}/faq/`,
+      ),
+    );
+    cacheStorage.get('tankwars-v10')?.set(
+      '/fr/faq/',
+      attachResponseMetadata(
+        new Response('<html>token-faq</html>', { status: 200, headers: { 'Content-Type': 'text/html' } }),
+        `${origin}/fr/faq/?token=secret`,
+      ),
+    );
+
+    networkAvailable = true;
+    failGuideRefresh = true;
+    releaseTag = 'v11';
+    const swV11 = loadServiceWorker('tankwars-v11');
+    await swV11.installAndActivate();
+
+    expect(cacheStorage.has('tankwars-v10')).toBe(false);
+    expect(cacheStorage.has('tankwars-v11')).toBe(true);
+
+    networkAvailable = false;
+    const offlineGuideV11 = await swV11.navigate('/guide/');
+    expect(offlineGuideV11?.status).toBe(200);
+    expect(await offlineGuideV11?.text()).toBe('<html>guide-v10</html>');
+
+    // Poisoned / ineligible entries were NOT migrated
+    expect((await swV11.navigate('/weapons/'))?.status).toBe(503);
+    expect((await swV11.navigate('/faq/'))?.status).toBe(503);
+    expect((await swV11.navigate('/fr/faq/'))?.status).toBe(503);
   });
 });

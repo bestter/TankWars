@@ -22,7 +22,12 @@ import {
 import { isHotseatOnlyBuild } from "./utils/deploymentMode";
 import { ContactScreen } from "./contact/ContactScreen";
 import { useContactRoute } from "./contact/useContactRoute";
-import { type AppLanguage, menuPathForLanguage, resolveAppLanguage } from "./utils/siteRoutes";
+import {
+  type AppLanguage,
+  menuPathForLanguage,
+  resolveAppLanguage,
+  stripExplicitLanguageQuery,
+} from "./utils/siteRoutes";
 // Vite replaces MODE at build time: outside endurance, the false branch removes
 // this dynamic import and its dedicated modules. Keep the import inside the gate.
 const EnduranceScreen = import.meta.env.MODE === "endurance"
@@ -167,10 +172,11 @@ function useMenuLanguageUrlSync(menuVisible: boolean, currentLang: AppLanguage):
   useEffect(() => {
     if (!menuVisible) return;
     const targetPath = menuPathForLanguage(currentLang, import.meta.env.BASE_URL);
-    if (window.location.pathname === targetPath) return;
-    const { search, hash } = window.location;
+    const { pathname, search, hash } = window.location;
+    const nextSearch = stripExplicitLanguageQuery(search);
+    if (pathname === targetPath && search === nextSearch) return;
     try {
-      window.history.replaceState(window.history.state, '', `${targetPath}${search}${hash}`);
+      window.history.replaceState(window.history.state, '', `${targetPath}${nextSearch}${hash}`);
     } catch {
       console.error('[TankWars] Menu language history update failed');
     }

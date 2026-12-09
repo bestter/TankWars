@@ -1,0 +1,198 @@
+// @vitest-environment jsdom
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import * as vm from 'node:vm';
+import i18next from 'i18next';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const localStorageData = vi.hoisted(() => {
+  const data = new Map<string, string>();
+  const storage: Storage = {
+    get length() {
+      return data.size;
+    },
+    clear: () => data.clear(),
+    getItem: (key) => data.get(key) ?? null,
+    key: (index) => [...data.keys()][index] ?? null,
+    removeItem: (key) => data.delete(key),
+    setItem: (key, value) => data.set(key, value),
+  };
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+  return data;
+});
+
+import { APP_I18N_DETECTION, createAppLanguageDetector, resources } from '../i18n';
+import { renderNotFoundPage } from '../staticSite/render';
+
+async function initRealDetectorAt(urlPath: string, base = '/') {
+  window.history.replaceState({}, '', urlPath);
+  const instance = i18next.createInstance();
+  await instance
+    .use(createAppLanguageDetector(base))
+    .init({
+      resources,
+      fallbackLng: 'en',
+      interpolation: { escapeValue: false },
+      detection: APP_I18N_DETECTION,
+    });
+  return instance;
+}
+
+async function renderOfflineDocNoticeHtml(pathname: string): Promise<string> {
+  const origin = 'https://tankwars.example';
+  const listeners = new Map<string, (event: {
+    request: { url: string; method: string; mode: string; destination: string };
+    respondWith: (response: Promise<Response>) => void;
+  }) => void>();
+  vm.runInNewContext(fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8'), {
+    self: { location: { origin }, addEventListener: listeners.set.bind(listeners) },
+    fetch: async () => {
+      throw new Error('Offline');
+    },
+    caches: {
+      match: async () => undefined,
+    },
+    console: { warn: () => {} },
+    URL,
+    Response,
+  });
+
+  let pending: Promise<Response> | undefined;
+  listeners.get('fetch')?.({
+    request: {
+      url: `${origin}${pathname}`,
+      method: 'GET',
+      mode: 'navigate',
+      destination: 'document',
+    },
+    respondWith(response) {
+      pending = response;
+    },
+  });
+  const response = await pending;
+  expect(response?.status).toBe(503);
+  return await response!.text();
+}
+
+describe('explicit entry language detection (real i18next + LanguageDetector)', () => {
+  beforeEach(() => {
+    localStorageData.clear();
+    window.history.replaceState({}, '', '/');
+  });
+
+  afterEach(() => {
+    localStorageData.clear();
+    window.history.replaceState({}, '', '/');
+  });
+
+  it('preserves stored French preference on direct visits to / and on invitation URLs', async () => {
+    window.localStorage.setItem('i18nextLng', 'fr');
+
+    const rootVisit = await initRealDetectorAt('/');
+    expect(rootVisit.resolvedLanguage).toBe('fr');
+
+    const invitationVisit = await initRealDetectorAt('/?room=ROOM77&slot=1&token=TOK77');
+    expect(invitationVisit.resolvedLanguage).toBe('fr');
+
+    const unrelatedLangParam = await initRealDetectorAt('/?lang=en');
+    expect(unrelatedLangParam.resolvedLanguage).toBe('fr');
+  });
+
+  it('honors explicit English and French links from 404.html even when i18nextLng is set to the other language', async () => {
+    const doc = new DOMParser().parseFromString(
+      renderNotFoundPage({ base: '/', isMirror: false }),
+      'text/html',
+    );
+    const links = [...doc.querySelectorAll('a[href]')];
+    const playEnCta = links.find((a) => a.textContent === 'Play TankWars (English)')?.getAttribute('href');
+    const playEnNav = links.find((a) => a.textContent === 'Play (EN)')?.getAttribute('href');
+    const playFrCta = links.find((a) => a.textContent === 'Jouer à TankWars (Français)')?.getAttribute('href');
+    const playFrNav = links.find((a) => a.textContent === 'Jouer (FR)')?.getAttribute('href');
+
+    expect(playEnCta).toBe('/?lng=en');
+    expect(playEnNav).toBe('/?lng=en');
+    expect(playFrCta).toBe('/fr/');
+    expect(playFrNav).toBe('/fr/');
+
+    window.localStorage.setItem('i18nextLng', 'fr');
+    const fromEnCta = await initRealDetectorAt(playEnCta!);
+    expect(fromEnCta.resolvedLanguage).toBe('en');
+    expect(window.localStorage.getItem('i18nextLng')).toBe('en');
+
+    window.localStorage.setItem('i18nextLng', 'fr');
+    const fromEnNav = await initRealDetectorAt(playEnNav!);
+    expect(fromEnNav.resolvedLanguage).toBe('en');
+    expect(window.localStorage.getItem('i18nextLng')).toBe('en');
+
+    window.localStorage.setItem('i18nextLng', 'en');
+    const fromFrCta = await initRealDetectorAt(playFrCta!);
+    expect(fromFrCta.resolvedLanguage).toBe('fr');
+    expect(window.localStorage.getItem('i18nextLng')).toBe('fr');
+
+    window.localStorage.setItem('i18nextLng', 'en');
+    const fromFrNav = await initRealDetectorAt(playFrNav!);
+    expect(fromFrNav.resolvedLanguage).toBe('fr');
+    expect(window.localStorage.getItem('i18nextLng')).toBe('fr');
+  });
+
+  it('honors explicit English and French links from 404.html under the /TankWars/ mirror base', async () => {
+    const doc = new DOMParser().parseFromString(
+      renderNotFoundPage({ base: '/TankWars/', isMirror: true }),
+      'text/html',
+    );
+    const links = [...doc.querySelectorAll('a[href]')];
+    const playEnCta = links.find((a) => a.textContent === 'Play TankWars (English)')?.getAttribute('href');
+    const playFrCta = links.find((a) => a.textContent === 'Jouer à TankWars (Français)')?.getAttribute('href');
+
+    expect(playEnCta).toBe('/TankWars/?lng=en');
+    expect(playFrCta).toBe('/TankWars/fr/');
+
+    window.localStorage.setItem('i18nextLng', 'fr');
+    const fromMirrorEn = await initRealDetectorAt(playEnCta!, '/TankWars/');
+    expect(fromMirrorEn.resolvedLanguage).toBe('en');
+    expect(window.localStorage.getItem('i18nextLng')).toBe('en');
+
+    window.localStorage.setItem('i18nextLng', 'en');
+    const fromMirrorFr = await initRealDetectorAt(playFrCta!, '/TankWars/');
+    expect(fromMirrorFr.resolvedLanguage).toBe('fr');
+    expect(window.localStorage.getItem('i18nextLng')).toBe('fr');
+  });
+
+  it('honors explicit English and French links from the service worker offline 503 notice when i18nextLng is fr or en', async () => {
+    for (const unvisitedPath of ['/fr/guide/', '/weapons/']) {
+      const html = await renderOfflineDocNoticeHtml(unvisitedPath);
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const enHref = doc.querySelector('a.doc-cta[hreflang="en"]')?.getAttribute('href');
+      const frHref = doc.querySelector('a.doc-cta[hreflang="fr"]')?.getAttribute('href');
+
+      expect(enHref).toBe('/?lng=en');
+      expect(frHref).toBe('/fr/');
+
+      window.localStorage.setItem('i18nextLng', 'fr');
+      const fromOfflineEn = await initRealDetectorAt(enHref!);
+      expect(fromOfflineEn.resolvedLanguage).toBe('en');
+      expect(window.localStorage.getItem('i18nextLng')).toBe('en');
+
+      window.localStorage.setItem('i18nextLng', 'en');
+      const fromOfflineFr = await initRealDetectorAt(frHref!);
+      expect(fromOfflineFr.resolvedLanguage).toBe('fr');
+      expect(window.localStorage.getItem('i18nextLng')).toBe('fr');
+    }
+  });
+
+  it('keeps /fr/ authoritative over ?lng=en and ignores invalid or duplicate lng parameters', async () => {
+    window.localStorage.setItem('i18nextLng', 'en');
+    const frWithEnQuery = await initRealDetectorAt('/fr/?lng=en');
+    expect(frWithEnQuery.resolvedLanguage).toBe('fr');
+
+    window.localStorage.setItem('i18nextLng', 'fr');
+    const invalidLng = await initRealDetectorAt('/?lng=de');
+    expect(invalidLng.resolvedLanguage).toBe('fr');
+
+    const duplicateLng = await initRealDetectorAt('/?lng=en&lng=fr');
+    expect(duplicateLng.resolvedLanguage).toBe('fr');
+  });
+});

@@ -4,6 +4,7 @@ export type DocSlug = 'guide' | 'weapons' | 'faq';
 const OFFICIAL_ORIGIN = 'https://tankwars-game.com';
 const OFFICIAL_ROOT = `${OFFICIAL_ORIGIN}/`;
 export const DOC_SLUGS: readonly DocSlug[] = ['guide', 'weapons', 'faq'];
+export const EXPLICIT_LANGUAGE_QUERY_PARAM = 'lng';
 
 export function normalizeBasePath(rawBase = '/'): string {
   const trimmed = rawBase.trim();
@@ -37,6 +38,27 @@ export function isFrenchEntryPath(pathname: string, rawBase = '/'): boolean {
 export function menuPathForLanguage(lang: AppLanguage, rawBase = '/'): string {
   const base = normalizeBasePath(rawBase);
   return lang === 'fr' ? `${base}fr/` : base;
+}
+
+export function explicitMenuPathForLanguage(lang: AppLanguage, rawBase = '/'): string {
+  const path = menuPathForLanguage(lang, rawBase);
+  return lang === 'en' ? `${path}?${EXPLICIT_LANGUAGE_QUERY_PARAM}=en` : path;
+}
+
+export function readExplicitLanguageQuery(search: string): AppLanguage | undefined {
+  if (!search) return undefined;
+  const values = new URLSearchParams(search).getAll(EXPLICIT_LANGUAGE_QUERY_PARAM);
+  if (values.length !== 1) return undefined;
+  const raw = values[0]?.trim().toLowerCase();
+  return raw === 'en' || raw === 'fr' ? raw : undefined;
+}
+
+export function stripExplicitLanguageQuery(search: string): string {
+  if (!search || !readExplicitLanguageQuery(search)) return search;
+  const params = new URLSearchParams(search);
+  params.delete(EXPLICIT_LANGUAGE_QUERY_PARAM);
+  const serialized = params.toString();
+  return serialized ? `?${serialized}` : '';
 }
 
 export function docPathForLanguage(slug: DocSlug, lang: AppLanguage, rawBase = '/'): string {
