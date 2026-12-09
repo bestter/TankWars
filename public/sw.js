@@ -201,32 +201,48 @@ function offlineGameUnavailableResponse(isFr) {
   );
 }
 
-function extractStartupAssets(html) {
-  const stripped = html.replace(/<!--[\s\S]*?-->/g, "");
-  const modules = [];
-  for (const match of stripped.matchAll(/<script\b([^>]*)>/gi)) {
-    const attrs = match[1];
-    if (!/(?:^|\s)type\s*=\s*(["'])module\1/i.test(attrs)) continue;
-    const src = attrs.match(/(?:^|\s)src\s*=\s*(["'])(\/assets\/[\w.-]+\.js)\1/i);
-    if (src) modules.push(src[2]);
+function* nonCommentHtmlSlices(html) {
+  let cursor = 0;
+  while (cursor < html.length) {
+    const start = html.indexOf("<!--", cursor);
+    if (start === -1) {
+      yield html.slice(cursor);
+      return;
+    }
+    if (start > cursor) {
+      yield html.slice(cursor, start);
+    }
+    const end = html.indexOf("-->", start + 4);
+    if (end === -1) return;
+    cursor = end + 3;
   }
-  if (modules.length === 0) return [];
+}
 
-  const assets = new Set(modules);
-  for (const match of stripped.matchAll(/<link\b([^>]*)>/gi)) {
-    const attrs = match[1];
-    const rel = attrs
-      .match(/(?:^|\s)rel\s*=\s*(["'])(stylesheet|modulepreload)\1/i)?.[2]
-      ?.toLowerCase();
-    if (!rel) continue;
-    const href = attrs.match(
-      rel === "stylesheet"
-        ? /(?:^|\s)href\s*=\s*(["'])(\/assets\/[\w.-]+\.css)\1/i
-        : /(?:^|\s)href\s*=\s*(["'])(\/assets\/[\w.-]+\.js)\1/i
-    );
-    if (href) assets.add(href[2]);
+function extractStartupAssets(html) {
+  const modules = [];
+  const linkAssets = [];
+  for (const slice of nonCommentHtmlSlices(html)) {
+    for (const match of slice.matchAll(/<script\b([^>]*)>/gi)) {
+      const attrs = match[1];
+      if (!/(?:^|\s)type\s*=\s*(["'])module\1/i.test(attrs)) continue;
+      const src = attrs.match(/(?:^|\s)src\s*=\s*(["'])(\/assets\/[\w.-]+\.js)\1/i);
+      if (src) modules.push(src[2]);
+    }
+    for (const match of slice.matchAll(/<link\b([^>]*)>/gi)) {
+      const attrs = match[1];
+      const rel = attrs
+        .match(/(?:^|\s)rel\s*=\s*(["'])(stylesheet|modulepreload)\1/i)?.[2]
+        ?.toLowerCase();
+      if (!rel) continue;
+      const href = attrs.match(
+        rel === "stylesheet"
+          ? /(?:^|\s)href\s*=\s*(["'])(\/assets\/[\w.-]+\.css)\1/i
+          : /(?:^|\s)href\s*=\s*(["'])(\/assets\/[\w.-]+\.js)\1/i
+      );
+      if (href) linkAssets.push(href[2]);
+    }
   }
-  return [...assets];
+  return modules.length === 0 ? [] : [...new Set([...modules, ...linkAssets])];
 }
 
 async function findCachedPlayableApp(appCacheKey) {

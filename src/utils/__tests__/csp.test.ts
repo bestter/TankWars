@@ -1040,10 +1040,12 @@ describe('Service worker cache strategy', () => {
     const swSource = fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8');
     const gameHtmlAssets =
       '<!-- <script type="module" src="/assets/commented.js"></script> -->' +
+      '<scr<!-- -->ipt type="module" src="/assets/split.js"></script>' +
       '<script crossorigin src="/assets/index-abc.js" type="module"></script>' +
       '<link href="/assets/index-abc.css" crossorigin rel="stylesheet">' +
       "<link crossorigin href='/assets/shared.js' rel='modulepreload'>" +
-      '<link rel="modulepreload" href="/assets/shared.js">';
+      '<link rel="modulepreload" href="/assets/shared.js">' +
+      '<!-- <script type="module" src="/assets/unclosed.js"></script>';
 
     const attachUrl = (response: Response, url: string): Response => {
       Object.defineProperty(response, 'url', { value: url });
@@ -1234,8 +1236,12 @@ describe('Service worker cache strategy', () => {
     expect(currentCache?.has('/assets/index-abc.css')).toBe(true);
     expect(currentCache?.has('/assets/shared.js')).toBe(true);
     expect(currentCache?.has('/assets/commented.js')).toBe(false);
+    expect(currentCache?.has('/assets/split.js')).toBe(false);
+    expect(currentCache?.has('/assets/unclosed.js')).toBe(false);
     expect(activeGame.fetchCalls.filter((call) => call.path === '/assets/shared.js')).toHaveLength(1);
-    expect(activeGame.fetchCalls.some((call) => call.path === '/assets/commented.js')).toBe(false);
+    for (const ignoredAsset of ['/assets/commented.js', '/assets/split.js', '/assets/unclosed.js']) {
+      expect(activeGame.fetchCalls.some((call) => call.path === ignoredAsset)).toBe(false);
+    }
     for (const assetPath of ['/assets/index-abc.js', '/assets/index-abc.css', '/assets/shared.js']) {
       const call = activeGame.fetchCalls.find((entry) => entry.path === assetPath);
       expect(call?.cache).toBeUndefined();
