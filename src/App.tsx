@@ -22,6 +22,7 @@ import {
 import { isHotseatOnlyBuild } from "./utils/deploymentMode";
 import { ContactScreen } from "./contact/ContactScreen";
 import { useContactRoute } from "./contact/useContactRoute";
+import { type AppLanguage, menuPathForLanguage, resolveAppLanguage } from "./utils/siteRoutes";
 // Vite replaces MODE at build time: outside endurance, the false branch removes
 // this dynamic import and its dedicated modules. Keep the import inside the gate.
 const EnduranceScreen = import.meta.env.MODE === "endurance"
@@ -158,6 +159,24 @@ function useScreenScroll(activeScreen: ReturnType<typeof resolveActiveScreen> | 
   }, [activeScreen, mainRef]);
 }
 
+function readActiveLanguage(i18nInstance?: { resolvedLanguage?: string; language?: string }): AppLanguage {
+  return resolveAppLanguage(i18nInstance?.resolvedLanguage ?? i18nInstance?.language);
+}
+
+function useMenuLanguageUrlSync(menuVisible: boolean, currentLang: AppLanguage): void {
+  useEffect(() => {
+    if (!menuVisible) return;
+    const targetPath = menuPathForLanguage(currentLang, import.meta.env.BASE_URL);
+    if (window.location.pathname === targetPath) return;
+    const { search, hash } = window.location;
+    try {
+      window.history.replaceState(window.history.state, '', `${targetPath}${search}${hash}`);
+    } catch {
+      console.error('[TankWars] Menu language history update failed');
+    }
+  }, [menuVisible, currentLang]);
+}
+
 function collectReturnToMenuMessages(): OnlineEntryMessage[] {
   const clearedCombat = clearOnlineSession();
   const clearedLobby = clearParticipation();
@@ -172,21 +191,24 @@ function collectReturnToMenuMessages(): OnlineEntryMessage[] {
   return nextMessages;
 }
 
-function App() {
-  const [showEndurance, setShowEndurance] = useState(false);
-  const [onlineQuitConfirmRequestId, setOnlineQuitConfirmRequestId] = useState<number | null>(null);
-  const nextOnlineQuitConfirmRequestIdRef = useRef(0);
-  const mainRef = useRef<HTMLElement>(null);
-  const { t } = useTranslation();
-  const hotseatOnly = isHotseatOnlyBuild();
-  const onlineMultiplayerEnabled = !hotseatOnly;
-  const [entry] = useState(() => readOnlineEntry(onlineMultiplayerEnabled));
-  const [participation, setParticipation] = useState(entry.participation);
-  const [messages, setMessages] = useReducer(onlineEntryMessagesReducer, []);
-  const handlePersistenceWarning = (message: OnlineEntryMessage) => {
-    setMessages({ type: 'add', messages: [message] });
+function resolveLocalStartOptions(options?: { freeWeapons?: boolean; freeAdvisor?: boolean }): {
+  freeWeapons: boolean;
+  freeAdvisor: boolean;
+} {
+  const freeWeapons = options?.freeWeapons ?? false;
+  return {
+    freeWeapons,
+    freeAdvisor: freeWeapons || (options?.freeAdvisor ?? false),
   };
+}
+
+function useOnlineEntryMessages(
+  entry: ReturnType<typeof readOnlineEntry>,
+  onlineMultiplayerEnabled: boolean,
+) {
+  const [messages, setMessages] = useReducer(onlineEntryMessagesReducer, []);
   const captured = useRef(false);
+
   useEffect(() => {
     const warn = (event: Event) => {
       if (!(event instanceof CustomEvent)) return;
@@ -198,21 +220,95 @@ function App() {
     window.addEventListener('online-persistence-warning', warn);
     return () => window.removeEventListener('online-persistence-warning', warn);
   }, []);
+
   useEffect(() => {
     if (captured.current) return;
     captured.current = true;
     setMessages({ type: 'replace', messages: captureOnlineEntry(entry, onlineMultiplayerEnabled) });
   }, [entry, onlineMultiplayerEnabled]);
-  const [state, dispatch] = useReducer(appReducer, entry.session, createInitialAppState);
-  const isOnlineJoin = participation !== null;
+
+  const handlePersistenceWarning = (message: OnlineEntryMessage) => {
+    setMessages({ type: 'add', messages: [message] });
+  };
+  const resetAfterReturnToMenu = () => {
+    setMessages({ type: 'replace', messages: collectReturnToMenuMessages() });
+  };
+
+  return { messages, handlePersistenceWarning, resetAfterReturnToMenu };
+}
+
+function toOnlineMeta(meta: OnlineMeta & { gameMode: 'online' }): OnlineMeta {
+  return {
+    roomId: meta.roomId,
+    localPlayerId: meta.localPlayerId,
+    initialMap: meta.initialMap,
+    freeAdvisor: meta.freeAdvisor,
+    freeWeapons: meta.freeWeapons,
+    initialCurrentPlayerIndex: meta.initialCurrentPlayerIndex,
+    slot: meta.slot,
+    token: meta.token,
+    ws: meta.ws,
+  };
+}
+
+function deriveAppShellViewState(params: {
+  state: ReturnType<typeof createInitialAppState>;
+  onlineMultiplayerEnabled: boolean;
+  isOnlineJoin: boolean;
+  showEndurance: boolean;
+  onlineQuitConfirmRequestId: number | null;
+}) {
+  const { state, onlineMultiplayerEnabled, isOnlineJoin, showEndurance, onlineQuitConfirmRequestId } = params;
   const showOnlineLobby =
     onlineMultiplayerEnabled &&
     !state.onlineMatchStarted &&
     (isOnlineJoin || state.forceShowOnlineLobby);
+  const showMenu = state.phase === "MENU" && state.players === null;
+  const quitConfirmationOpen =
+    onlineQuitConfirmRequestId !== null && Boolean(state.onlineMeta);
+  const gameScreen = resolveActiveScreen(
+    showEndurance,
+    Boolean(EnduranceScreen),
+    showMenu,
+    showOnlineLobby,
+  );
+  return {
+    showOnlineLobby,
+    showMenu,
+    quitConfirmationOpen,
+    gameScreen,
+    shellClassName: `app-shell${showMenu ? " app-shell--menu" : ""}`,
+  };
+}
+
+function App() {
+  const [showEndurance, setShowEndurance] = useState(false);
+  const [onlineQuitConfirmRequestId, setOnlineQuitConfirmRequestId] = useState<number | null>(null);
+  const nextOnlineQuitConfirmRequestIdRef = useRef(0);
+  const mainRef = useRef<HTMLElement>(null);
+  const { t, i18n } = useTranslation();
+  const currentLang = readActiveLanguage(i18n);
+  const hotseatOnly = isHotseatOnlyBuild();
+  const onlineMultiplayerEnabled = !hotseatOnly;
+  const [entry] = useState(() => readOnlineEntry(onlineMultiplayerEnabled));
+  const [participation, setParticipation] = useState(entry.participation);
+  const { messages, handlePersistenceWarning, resetAfterReturnToMenu } = useOnlineEntryMessages(
+    entry,
+    onlineMultiplayerEnabled,
+  );
+  const [state, dispatch] = useReducer(appReducer, entry.session, createInitialAppState);
+  const isOnlineJoin = participation !== null;
+  const { showOnlineLobby, showMenu, quitConfirmationOpen, gameScreen, shellClassName } =
+    deriveAppShellViewState({
+      state,
+      onlineMultiplayerEnabled,
+      isOnlineJoin,
+      showEndurance,
+      onlineQuitConfirmRequestId,
+    });
 
   const handleStartGame = (initialPlayers: Player[], options?: { freeWeapons?: boolean; freeAdvisor?: boolean }): void => {
-    const freeWeapons = options?.freeWeapons ?? false;
-    const freeAdvisor = freeWeapons || (options?.freeAdvisor ?? false);
+    const { freeWeapons, freeAdvisor } = resolveLocalStartOptions(options);
     dispatch({ type: "START_LOCAL_GAME", players: initialPlayers, freeWeapons, freeAdvisor });
   };
 
@@ -220,25 +316,14 @@ function App() {
     initialPlayers: Player[],
     meta: OnlineMeta & { gameMode: 'online' },
   ): void => {
-    const onlineMeta: OnlineMeta = {
-      roomId: meta.roomId,
-      localPlayerId: meta.localPlayerId,
-      initialMap: meta.initialMap,
-      freeAdvisor: meta.freeAdvisor,
-      freeWeapons: meta.freeWeapons,
-      initialCurrentPlayerIndex: meta.initialCurrentPlayerIndex,
-      slot: meta.slot,
-      token: meta.token,
-      ws: meta.ws,
-    };
-    dispatch({ type: "START_ONLINE_GAME", players: initialPlayers, meta: onlineMeta });
+    dispatch({ type: "START_ONLINE_GAME", players: initialPlayers, meta: toOnlineMeta(meta) });
   };
 
   const handleReturnToMenu = (): void => {
     setOnlineQuitConfirmRequestId(null);
     dispatch({ type: "RETURN_TO_MENU" });
     setParticipation(null);
-    setMessages({ type: 'replace', messages: collectReturnToMenuMessages() });
+    resetAfterReturnToMenu();
   };
 
   const handleReturnToLobbyOrMenu = (): void => {
@@ -250,19 +335,16 @@ function App() {
     handleReturnToMenu();
   };
 
-  const showMenu = state.phase === "MENU" && state.players === null;
   const { players, onlineMeta, resumeCanvas } = state;
-  const quitConfirmationOpen =
-    onlineQuitConfirmRequestId !== null && Boolean(onlineMeta);
-
-  const gameScreen = resolveActiveScreen(
-    showEndurance,
-    Boolean(EnduranceScreen),
-    showMenu,
-    showOnlineLobby,
+  const { contactAvailable, showContact, openContact, closeContact, navigationFailed } = useContactRoute(
+    gameScreen === 'menu',
+    hotseatOnly,
+    currentLang,
   );
-  const { contactAvailable, showContact, openContact, closeContact, navigationFailed } = useContactRoute(gameScreen === 'menu', hotseatOnly);
   useScreenScroll(showContact ? 'contact' : gameScreen, mainRef);
+
+  const menuVisible = gameScreen === 'menu' && !showContact;
+  useMenuLanguageUrlSync(menuVisible, currentLang);
 
   const handleOnlineMenuToggle = (): void => {
     if (showOnlineLobby) {
@@ -274,7 +356,7 @@ function App() {
   };
 
   return (
-    <div className={`app-shell${showMenu ? " app-shell--menu" : ""}`}>
+    <div className={shellClassName}>
       {!showContact && <SEO page="home" />}
       <header className="app-header">
         <a

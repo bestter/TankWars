@@ -10,8 +10,10 @@ import robotsText from '../../../public/robots.txt?raw';
 import sitemapXml from '../../../public/sitemap.xml?raw';
 
 const officialHome = 'https://tankwars-game.com/';
+const officialFrHome = 'https://tankwars-game.com/fr/';
 const descriptionSelector = 'meta[name="description"]';
 const canonicalSelector = 'link[rel="canonical"]';
+const alternateSelector = 'link[rel~="alternate" i][hreflang]';
 const robotsSelector = 'meta[name="robots"]';
 
 describe('static SEO metadata', () => {
@@ -25,6 +27,14 @@ describe('static SEO metadata', () => {
     expect(descriptions[0]?.content).toBe(en.seo_description);
     expect(html.title).toBe(en.seo_title);
     expect(html.head.querySelector(canonicalSelector)?.getAttribute('href')).toBe(officialHome);
+    expect([...html.head.querySelectorAll('link[rel="alternate"][hreflang]')].map(el => [
+      el.getAttribute('hreflang'),
+      el.getAttribute('href'),
+    ])).toEqual([
+      ['en', officialHome],
+      ['fr', officialFrHome],
+      ['x-default', officialHome],
+    ]);
     expect(html.head.querySelector('meta[property="og:url"]')?.getAttribute('content')).toBe(officialHome);
     expect(html.head.querySelector('meta[property="og:title"]')?.getAttribute('content')).toBe(html.title);
     expect(html.head.querySelector('meta[property="og:description"]')?.getAttribute('content')).toBe(en.seo_description);
@@ -52,14 +62,14 @@ describe('SEO component', () => {
   beforeEach(async () => {
     await i18n.changeLanguage('en');
     const html = new DOMParser().parseFromString(indexHtml, 'text/html');
-    document.head.append(...html.head.querySelectorAll(`title, ${descriptionSelector}, ${canonicalSelector}`));
+    document.head.append(...html.head.querySelectorAll(`title, ${descriptionSelector}, ${canonicalSelector}, ${alternateSelector}`));
     document.documentElement.lang = html.documentElement.lang;
   });
 
   afterEach(() => {
     cleanup();
     vi.unstubAllEnvs();
-    document.head.querySelectorAll(`title, ${descriptionSelector}, ${canonicalSelector}, ${robotsSelector}`).forEach(tag => tag.remove());
+    document.head.querySelectorAll(`title, ${descriptionSelector}, ${canonicalSelector}, ${alternateSelector}, ${robotsSelector}`).forEach(tag => tag.remove());
     document.documentElement.removeAttribute('lang');
   });
 
@@ -77,7 +87,7 @@ describe('SEO component', () => {
     await i18n.changeLanguage('fr-CA');
     render(<SEO page="home" />);
 
-    function expectLanguage(locale: typeof en, lang: string) {
+    function expectLanguage(locale: typeof en, lang: string, expectedCanonical: string) {
       expect(document.title).toBe(locale.seo_title);
       expect(document.title).toContain("Bestter's TankWars");
       expect(document.head.querySelectorAll('title')).toHaveLength(1);
@@ -87,15 +97,23 @@ describe('SEO component', () => {
       expect(description?.getAttribute('content')).toBe(locale.seo_description);
       expect(document.documentElement.lang).toBe(lang);
       expect(document.head.querySelectorAll(canonicalSelector)).toHaveLength(1);
-      expect(document.head.querySelector(canonicalSelector)?.getAttribute('href')).toBe(officialHome);
+      expect(document.head.querySelector(canonicalSelector)?.getAttribute('href')).toBe(expectedCanonical);
+      expect([...document.head.querySelectorAll('link[rel="alternate"][hreflang]')].map(el => [
+        el.getAttribute('hreflang'),
+        el.getAttribute('href'),
+      ])).toEqual([
+        ['en', officialHome],
+        ['fr', officialFrHome],
+        ['x-default', officialHome],
+      ]);
       expect(document.head.querySelector(robotsSelector)).toBeNull();
     }
 
-    expectLanguage(fr, 'fr');
+    expectLanguage(fr, 'fr', officialFrHome);
     await act(async () => i18n.changeLanguage('en'));
-    expectLanguage(en, 'en');
+    expectLanguage(en, 'en', officialHome);
     await act(async () => i18n.changeLanguage('fr'));
-    expectLanguage(fr, 'fr');
+    expectLanguage(fr, 'fr', officialFrHome);
   });
 
   it('localizes contact confirmation without dropping its robots directive', async () => {
@@ -103,6 +121,7 @@ describe('SEO component', () => {
     expect(document.title).toBe(en.contact_seo_title);
     expect(document.head.querySelector(descriptionSelector)?.getAttribute('content')).toBe(en.contact_description);
     expect(document.head.querySelector(canonicalSelector)).toBeNull();
+    expect(document.head.querySelectorAll(alternateSelector)).toHaveLength(0);
     const robots = document.head.querySelector(robotsSelector);
     expect(robots?.getAttribute('content')).toBe('noindex, nofollow');
 
@@ -117,9 +136,10 @@ describe('SEO component', () => {
     expect(document.head.querySelector(robotsSelector)).toBe(robots);
     expect(robots?.getAttribute('content')).toBe('noindex, nofollow');
     expect(document.head.querySelector(canonicalSelector)).toBeNull();
+    expect(document.head.querySelectorAll(alternateSelector)).toHaveLength(0);
   });
 
-  it('deduplicates head tags and marks mirror pages as noindex, follow', () => {
+  it('deduplicates head tags, removes alternates, and marks mirror pages as noindex, follow', () => {
     vi.stubEnv('MODE', 'github-pages');
     const duplicateDescription = document.createElement('meta');
     duplicateDescription.name = 'description';
@@ -127,13 +147,18 @@ describe('SEO component', () => {
     const duplicateCanonical = document.createElement('link');
     duplicateCanonical.rel = 'canonical';
     duplicateCanonical.href = 'https://stale.example/';
-    document.head.append(duplicateDescription, duplicateCanonical);
+    const staleAlt = document.createElement('link');
+    staleAlt.rel = 'alternate';
+    staleAlt.hreflang = 'en';
+    staleAlt.href = officialHome;
+    document.head.append(duplicateDescription, duplicateCanonical, staleAlt);
 
     render(<SEO page="home" />);
     expect(document.head.querySelectorAll(descriptionSelector)).toHaveLength(1);
     expect(document.head.querySelector(descriptionSelector)?.getAttribute('content')).toBe(en.seo_mirror_description);
     expect(document.head.querySelectorAll(canonicalSelector)).toHaveLength(1);
     expect(document.head.querySelector(canonicalSelector)?.getAttribute('href')).toBe(officialHome);
+    expect(document.head.querySelectorAll(alternateSelector)).toHaveLength(0);
     expect(document.head.querySelector(robotsSelector)?.getAttribute('content')).toBe('noindex, follow');
   });
 

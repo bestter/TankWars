@@ -12,6 +12,7 @@ import { persistParticipation, readParticipation } from '../utils/onlineParticip
 
 const sessionStorageData = new Map<string, string>();
 const deploymentMode = vi.hoisted(() => ({ hotseatOnly: false }));
+const translationState = vi.hoisted(() => ({ language: 'en' as 'en' | 'fr' }));
 const sessionStorageMock: Storage = {
   get length() {
     return sessionStorageData.size;
@@ -31,13 +32,21 @@ vi.mock('react-i18next', () => ({
       return key;
     },
     i18n: {
-      language: 'fr',
-      changeLanguage: vi.fn(),
+      language: translationState.language,
+      resolvedLanguage: translationState.language,
+      changeLanguage: vi.fn((next: string) => {
+        translationState.language = next.toLowerCase().startsWith('fr') ? 'fr' : 'en';
+      }),
     },
   }),
 }));
 
-function expectMetadata(title: string, description: string, robots?: string) {
+function expectMetadata(
+  title: string,
+  description: string,
+  robots?: string,
+  expectedCanonical = 'https://tankwars-game.com/',
+) {
   expect(document.title).toBe(title);
   const descriptions = document.head.querySelectorAll('meta[name="description"]');
   expect(descriptions).toHaveLength(1);
@@ -48,7 +57,7 @@ function expectMetadata(title: string, description: string, robots?: string) {
   const canonicals = document.head.querySelectorAll('link[rel="canonical"]');
   expect(canonicals).toHaveLength(robots === 'noindex, nofollow' ? 0 : 1);
   if (canonicals.length > 0) {
-    expect(canonicals[0]?.getAttribute('href')).toBe('https://tankwars-game.com/');
+    expect(canonicals[0]?.getAttribute('href')).toBe(expectedCanonical);
   }
 }
 
@@ -78,6 +87,7 @@ describe('App component (State and Lifecycle integration)', () => {
     vi.clearAllMocks();
     vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
     deploymentMode.hotseatOnly = false;
+    translationState.language = 'en';
     cleanup();
     Object.defineProperty(window, 'sessionStorage', {
       configurable: true,
@@ -89,7 +99,7 @@ describe('App component (State and Lifecycle integration)', () => {
 
   afterEach(() => {
     cleanup();
-    document.head.querySelectorAll('title, meta[name="description"], meta[name="robots"], link[rel="canonical"]').forEach(tag => tag.remove());
+    document.head.querySelectorAll('title, meta[name="description"], meta[name="robots"], link[rel="canonical"], link[rel~="alternate" i][hreflang]').forEach(tag => tag.remove());
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
@@ -757,5 +767,73 @@ describe('App component (State and Lifecycle integration)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'online_multiplayer_button' }));
     expect(scrollToSpy).toHaveBeenCalledTimes(3);
     expect(scrollToSpy).toHaveBeenLastCalledWith(0, 0);
+  });
+
+  it('aligns visible menu URL with replaceState, keeps combat/lobby/contact paths steady on language switch, and syncs on return', () => {
+    translationState.language = 'fr';
+    window.history.replaceState({ keep: 42 }, '', '/?utm=1#top');
+    const replaceSpy = vi.spyOn(window.history, 'replaceState');
+    const { rerender } = render(<App />);
+
+    expect(replaceSpy).toHaveBeenCalled();
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe('/fr/?utm=1#top');
+    expect(window.history.state).toEqual({ keep: 42 });
+    expectMetadata('seo_title', 'seo_description', undefined, 'https://tankwars-game.com/fr/');
+    expect(document.head.querySelectorAll('link[rel="alternate"][hreflang]')).toHaveLength(3);
+
+    // Language switch on visible menu updates URL via replaceState without losing config
+    fireEvent.click(screen.getByRole('button', { name: '4' }));
+    translationState.language = 'en';
+    rerender(<App />);
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe('/?utm=1#top');
+    expect(screen.getByRole('button', { name: '4', pressed: true })).toBeDefined();
+
+    // Language switch during combat does not rewrite pathname
+    fireEvent.click(screen.getByRole('button', { name: 'start_battle_button' }));
+    expect(screen.getByTestId('game-canvas-mock')).toBeDefined();
+    replaceSpy.mockClear();
+    translationState.language = 'fr';
+    rerender(<App />);
+    expect(replaceSpy).not.toHaveBeenCalled();
+    expect(window.location.pathname).toBe('/');
+
+    // Returning to menu aligns URL to active FR language
+    fireEvent.click(screen.getByRole('button', { name: 'Mock Return To Menu' }));
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe('/fr/?utm=1#top');
+
+    // Language switch on contact keeps /contact until returning to menu
+    fireEvent.click(screen.getByRole('button', { name: 'contact_title' }));
+    expect(window.location.pathname).toBe('/contact');
+    replaceSpy.mockClear();
+    translationState.language = 'en';
+    rerender(<App />);
+    expect(replaceSpy).not.toHaveBeenCalled();
+    expect(window.location.pathname).toBe('/contact');
+    fireEvent.click(screen.getByRole('button', { name: 'contact_back' }));
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe('/?utm=1#top');
+  });
+
+  it('captures invitations on /fr/ without rewriting path while in online lobby', () => {
+    translationState.language = 'fr';
+    window.history.replaceState({ keep: 99 }, '', '/fr/?other=yes&room=ROOM77&slot=1&token=TOK77#invite');
+    render(<App />);
+
+    expect(screen.getByRole('button', { name: 'join_room_btn' })).toBeDefined();
+    expect(readParticipation()?.token).toBe('TOK77');
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe('/fr/?other=yes#invite');
+    expect(window.history.state).toEqual({ keep: 99 });
+  });
+
+  it('aligns mirror menu URLs under BASE_URL /TankWars/', () => {
+    deploymentMode.hotseatOnly = true;
+    vi.stubEnv('MODE', 'github-pages');
+    vi.stubEnv('BASE_URL', '/TankWars/');
+    translationState.language = 'fr';
+    window.history.replaceState({ keep: true }, '', '/TankWars/?x=1#m');
+    render(<App />);
+
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe('/TankWars/fr/?x=1#m');
+    expect(window.history.state).toEqual({ keep: true });
+    expectMetadata('seo_title', 'seo_mirror_description', 'noindex, follow', 'https://tankwars-game.com/fr/');
   });
 });

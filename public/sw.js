@@ -1,13 +1,24 @@
-const CACHE_NAME = "tankwars-v8";
-const APP_PATH = "/index.html";
+const CACHE_NAME = "tankwars-v9";
+const APP_PATH_EN = "/index.html";
+const APP_PATH_FR = "/fr/index.html";
+const DOCS_CSS_PATH = "/docs.css";
 const MANIFEST_PATH = "/manifest.json";
+const DOC_PATHS = new Set([
+  "/guide/",
+  "/fr/guide/",
+  "/weapons/",
+  "/fr/weapons/",
+  "/faq/",
+  "/fr/faq/",
+]);
 // Un manifeste encore frais dans le cache HTTP peut appartenir à l'ancienne version.
-const MANIFEST_FETCH_OPTIONS = { cache: "reload" };
+const RELOAD_FETCH_OPTIONS = { cache: "reload" };
 const ASSETS = [
   "/favicon.svg",
   "/favicon-32.png",
   "/apple-touch-icon.png",
   "/icon-512.png",
+  DOCS_CSS_PATH,
 ];
 
 async function findCachedManifest(request) {
@@ -19,10 +30,34 @@ async function findCachedManifest(request) {
   return canonical?.ok ? canonical : undefined;
 }
 
-function isStaticFilePath(pathname) {
-  const normalized = pathname.replace(/\/+$/, "");
-  const lastSegment = normalized.split("/").pop() || "";
-  return lastSegment.includes(".");
+function normalizeDocPath(pathname) {
+  let clean = pathname;
+  if (clean.endsWith("/index.html")) {
+    clean = clean.slice(0, -"index.html".length);
+  } else if (!clean.endsWith("/")) {
+    clean = `${clean}/`;
+  }
+  return DOC_PATHS.has(clean) ? clean : null;
+}
+
+function canonicalAppCacheKey(pathname) {
+  if (pathname === "/" || pathname === APP_PATH_EN) {
+    return APP_PATH_EN;
+  }
+  if (pathname === "/fr" || pathname === "/fr/" || pathname === APP_PATH_FR) {
+    return APP_PATH_FR;
+  }
+  return null;
+}
+
+function isStrictAppFetchPath(pathname, appCacheKey) {
+  if (appCacheKey === APP_PATH_EN) {
+    return pathname === "/" || pathname === APP_PATH_EN;
+  }
+  if (appCacheKey === APP_PATH_FR) {
+    return pathname === "/fr" || pathname === "/fr/" || pathname === APP_PATH_FR;
+  }
+  return false;
 }
 
 function hasInvitationToken(urlLike) {
@@ -43,6 +78,126 @@ function isHtmlResponse(response) {
   return /^text\/html(?:\s*;|\s*$)/i.test(response.headers.get("content-type") ?? "");
 }
 
+function isCacheableStaticAsset(pathname) {
+  return pathname.startsWith("/assets/");
+}
+
+function canCacheDocumentResponse(response, requestHasToken, expectedCheck) {
+  if (!response?.ok || response.redirected || requestHasToken) {
+    return false;
+  }
+  if (hasInvitationToken(response.url) || !isHtmlResponse(response)) {
+    return false;
+  }
+  if (!expectedCheck) {
+    return true;
+  }
+  if (!response.url) {
+    return true;
+  }
+  try {
+    const responsePath = new URL(response.url, self.location.origin).pathname;
+    return expectedCheck(responsePath);
+  } catch {
+    return false;
+  }
+}
+
+function offlineDocUnavailableResponse(docPath) {
+  const isFr = docPath.startsWith("/fr/");
+  const lang = isFr ? "fr" : "en";
+  const title = isFr
+    ? "Page hors ligne indisponible | Bestter's TankWars"
+    : "Offline page unavailable | Bestter's TankWars";
+  const heading = isFr
+    ? "Page non disponible hors ligne"
+    : "Page unavailable offline";
+  const body = isFr
+    ? "Vous êtes hors ligne et cette page ou traduction n’a pas encore été visitée avec une connexion active."
+    : "You are offline and this page or translation has not been visited while online yet.";
+  const playEn = isFr ? "Jouer (EN)" : "Play (EN)";
+  const playFr = isFr ? "Jouer (FR)" : "Play (FR)";
+  const html = `<!doctype html>
+<html lang="${lang}">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>${title}</title>
+    <link rel="stylesheet" href="/docs.css" />
+  </head>
+  <body>
+    <div class="doc-shell">
+      <main id="main-content" class="doc-main">
+        <h1>${heading}</h1>
+        <p>${body}</p>
+        <div class="doc-cta-row">
+          <a class="doc-cta" href="/">${playEn}</a>
+          <a class="doc-cta" href="/fr/" lang="fr">${playFr}</a>
+        </div>
+      </main>
+    </div>
+  </body>
+</html>`;
+  return new Response(html, {
+    status: 503,
+    statusText: "Service Unavailable",
+    headers: { "Content-Type": "text/html; charset=utf-8" },
+  });
+}
+
+async function precacheAppEntry(cache, sourcePath, cacheKey) {
+  const request = new Request(new URL(sourcePath, self.location.origin), {
+    cache: "reload",
+    redirect: "error",
+  });
+  const page = await fetch(request);
+  if (!page.ok || !isHtmlResponse(page)) {
+    throw new Error(`[sw] App document precache failed for ${sourcePath}`);
+  }
+  await cache.put(cacheKey, page);
+}
+
+async function cacheActiveDocClient(cache, client) {
+  if (!client?.url || hasInvitationToken(client.url)) return;
+  let clientUrl;
+  try {
+    clientUrl = new URL(client.url, self.location.origin);
+  } catch {
+    return;
+  }
+  if (clientUrl.origin !== self.location.origin) return;
+  const docKey = normalizeDocPath(clientUrl.pathname);
+  if (!docKey) return;
+  try {
+    const response = await fetch(new URL(docKey, self.location.origin).href, {
+      cache: "no-cache",
+    });
+    if (
+      canCacheDocumentResponse(
+        response,
+        false,
+        (responsePath) => normalizeDocPath(responsePath) === docKey
+      )
+    ) {
+      await cache.put(docKey, response);
+    }
+  } catch (err) {
+    if (typeof console !== "undefined") {
+      console.warn("[sw] Active document precache skipped", err);
+    }
+  }
+}
+
+async function cacheActiveDocumentationClients() {
+  if (typeof self.clients?.matchAll !== "function") return;
+  const [windowClients, cache] = await Promise.all([
+    self.clients.matchAll({ type: "window" }),
+    caches.open(CACHE_NAME),
+  ]);
+  await Promise.all(windowClients.map((client) => cacheActiveDocClient(cache, client)));
+}
+
 self.addEventListener("install", (e) => {
   e.waitUntil(
     caches
@@ -50,20 +205,17 @@ self.addEventListener("install", (e) => {
       .then(async (cache) => {
         // Cloudflare Pages redirige /index.html. Une navigation hors ligne
         // exige une réponse non redirigée, même sous la clé /index.html.
-        const app = new Request(new URL("/", self.location.origin), {
-          cache: "reload",
-          redirect: "error",
-        });
-        const page = await fetch(app);
-        if (!page.ok || !isHtmlResponse(page)) {
-          throw new Error("[sw] App document precache failed");
-        }
+        const assetRequests = ASSETS.map(
+          (asset) =>
+            new Request(new URL(asset, self.location.origin), RELOAD_FETCH_OPTIONS)
+        );
         const manifest = new Request(
           new URL(MANIFEST_PATH, self.location.origin),
-          MANIFEST_FETCH_OPTIONS
+          RELOAD_FETCH_OPTIONS
         );
-        await cache.addAll([...ASSETS, manifest]);
-        await cache.put(APP_PATH, page);
+        await cache.addAll([...assetRequests, manifest]);
+        await precacheAppEntry(cache, "/", APP_PATH_EN);
+        await precacheAppEntry(cache, "/fr/", APP_PATH_FR);
       })
       .then(() => self.skipWaiting())
   );
@@ -83,6 +235,7 @@ self.addEventListener("activate", (e) => {
         );
       })
       .then(() => self.clients.claim())
+      .then(() => cacheActiveDocumentationClients())
   );
 });
 
@@ -120,28 +273,23 @@ self.addEventListener("fetch", (e) => {
     requestUrl.pathname === MANIFEST_PATH ||
     e.request.destination === "manifest";
   const isNavigate = e.request.mode === "navigate";
-  const isCanonicalAppDocument =
-    requestUrl.pathname === "/" || requestUrl.pathname === APP_PATH;
-  const isAppNavigation =
-    isNavigate &&
-    !isManifestRequest &&
-    (isCanonicalAppDocument || !isStaticFilePath(requestUrl.pathname));
+  const appCacheKey = isNavigate && !isManifestRequest
+    ? canonicalAppCacheKey(requestUrl.pathname)
+    : null;
+  const docCacheKey = isNavigate && !isManifestRequest && !appCacheKey
+    ? normalizeDocPath(requestUrl.pathname)
+    : null;
 
-  // Stratégie Network-First pour les navigations applicatives (repli vers index.html) et le manifeste PWA
-  // afin de toujours charger la version la plus récente tout en préservant le mode hors ligne
-  if (isAppNavigation || isManifestRequest) {
-    const fetchRequest =
-      isManifestRequest && !isNavigate
-        ? fetch(e.request, MANIFEST_FETCH_OPTIONS)
-        : fetch(e.request);
-    // La clé et l’URL mémorisée dans la réponse sont deux valeurs distinctes.
-    const cacheKey = isManifestRequest ? MANIFEST_PATH : APP_PATH;
+  if (isManifestRequest) {
+    const fetchRequest = !isNavigate
+      ? fetch(e.request, RELOAD_FETCH_OPTIONS)
+      : fetch(e.request);
     const requestHasToken = hasInvitationToken(requestUrl);
 
     e.respondWith(
       fetchRequest
         .then(async (response) => {
-          if (isManifestRequest && response.status >= 500 && response.status < 600) {
+          if (response.status >= 500 && response.status < 600) {
             try {
               return (await findCachedManifest(e.request)) ?? response;
             } catch (err) {
@@ -149,17 +297,16 @@ self.addEventListener("fetch", (e) => {
               return response;
             }
           }
-          const canCacheResponse =
+          if (
             response.ok &&
             !requestHasToken &&
             !hasInvitationToken(response.url) &&
-            !response.redirected &&
-            (isManifestRequest || (isCanonicalAppDocument && isHtmlResponse(response)));
-          if (canCacheResponse) {
+            !response.redirected
+          ) {
             const copy = response.clone();
             const cacheWrite = caches
               .open(CACHE_NAME)
-              .then((cache) => cache.put(cacheKey, copy))
+              .then((cache) => cache.put(MANIFEST_PATH, copy))
               .catch((err) => {
                 if (typeof console !== "undefined") {
                   console.warn("[sw] Cache update failed", err);
@@ -172,14 +319,88 @@ self.addEventListener("fetch", (e) => {
           return response;
         })
         .catch(async (err) => {
-          const options = { cacheName: CACHE_NAME };
-          const fallback = isManifestRequest
-            ? await findCachedManifest(e.request)
-            : await caches.match(APP_PATH, options);
+          const fallback = await findCachedManifest(e.request);
           if (fallback) return fallback;
           throw err;
         })
     );
+    return;
+  }
+
+  // Stratégie Network-First isolée par entrée EN/FR et par route documentaire
+  if (appCacheKey) {
+    const requestHasToken = hasInvitationToken(requestUrl);
+    e.respondWith(
+      fetch(e.request)
+        .then(async (response) => {
+          const canCache = canCacheDocumentResponse(
+            response,
+            requestHasToken,
+            (responsePath) => isStrictAppFetchPath(responsePath, appCacheKey)
+          );
+          if (canCache) {
+            const copy = response.clone();
+            const cacheWrite = caches
+              .open(CACHE_NAME)
+              .then((cache) => cache.put(appCacheKey, copy))
+              .catch((err) => {
+                if (typeof console !== "undefined") {
+                  console.warn("[sw] Cache update failed", err);
+                }
+              });
+            if (typeof e.waitUntil === "function") {
+              e.waitUntil(cacheWrite);
+            }
+          }
+          return response;
+        })
+        .catch(async (err) => {
+          const fallback = await caches.match(appCacheKey, { cacheName: CACHE_NAME });
+          if (fallback) return fallback;
+          throw err;
+        })
+    );
+    return;
+  }
+
+  if (docCacheKey) {
+    const requestHasToken = hasInvitationToken(requestUrl);
+    e.respondWith(
+      fetch(e.request)
+        .then(async (response) => {
+          const canCache = canCacheDocumentResponse(
+            response,
+            requestHasToken,
+            (responsePath) => normalizeDocPath(responsePath) === docCacheKey
+          );
+          if (canCache) {
+            const copy = response.clone();
+            const cacheWrite = caches
+              .open(CACHE_NAME)
+              .then((cache) => cache.put(docCacheKey, copy))
+              .catch((err) => {
+                if (typeof console !== "undefined") {
+                  console.warn("[sw] Document cache update failed", err);
+                }
+              });
+            if (typeof e.waitUntil === "function") {
+              e.waitUntil(cacheWrite);
+            }
+          }
+          return response;
+        })
+        .catch(async () => {
+          const fallback = await caches.match(docCacheKey, { cacheName: CACHE_NAME });
+          if (fallback) return fallback;
+          return offlineDocUnavailableResponse(docCacheKey);
+        })
+    );
+    return;
+  }
+
+  if (isNavigate) {
+    // Contact, routes inconnues (404) et fichiers navigables : jamais mis en cache ni repliés vers le jeu.
+    e.respondWith(fetch(e.request));
     return;
   }
 
@@ -191,11 +412,29 @@ self.addEventListener("fetch", (e) => {
         if (cachedResponse) {
           return cachedResponse;
         }
-        return fetch(e.request).catch((err) => {
-          // Propager l'erreur réseau au lieu de renvoyer undefined
-          throw err;
+        return fetch(e.request).then((response) => {
+          if (
+            isCacheableStaticAsset(requestUrl.pathname) &&
+            response?.ok &&
+            !response.redirected &&
+            !hasInvitationToken(requestUrl) &&
+            !hasInvitationToken(response.url)
+          ) {
+            const copy = response.clone();
+            const cacheWrite = caches
+              .open(CACHE_NAME)
+              .then((cache) => cache.put(requestUrl.pathname, copy))
+              .catch((err) => {
+                if (typeof console !== "undefined") {
+                  console.warn("[sw] Asset cache update failed", err);
+                }
+              });
+            if (typeof e.waitUntil === "function") {
+              e.waitUntil(cacheWrite);
+            }
+          }
+          return response;
         });
       })
   );
 });
-

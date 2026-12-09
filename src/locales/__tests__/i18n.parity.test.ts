@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import en from "../en.json";
 import fr from "../fr.json";
+import { detectRouteLanguage } from "../../i18n";
 
 function flattenKeys(value: unknown, prefix = ""): string[] {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
@@ -48,5 +49,15 @@ describe("i18n locale parity", () => {
         }
       }
     }
+  });
+
+  it("detects French route paths while leaving root detection to browser/storage order", () => {
+    expect(detectRouteLanguage("/fr")).toBe("fr");
+    expect(detectRouteLanguage("/fr/")).toBe("fr");
+    expect(detectRouteLanguage("/fr/index.html")).toBe("fr");
+    expect(detectRouteLanguage("/TankWars/fr/", "/TankWars/")).toBe("fr");
+    expect(detectRouteLanguage("/")).toBeUndefined();
+    expect(detectRouteLanguage("/guide/")).toBeUndefined();
+    expect(detectRouteLanguage("/TankWars/", "/TankWars/")).toBeUndefined();
   });
 });

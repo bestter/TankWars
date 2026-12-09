@@ -1,9 +1,10 @@
-#Requires -Version 7.4
+﻿#Requires -Version 7.4
 [CmdletBinding(DefaultParameterSetName = "Submit")]
 param(
   [Parameter(Mandatory, ParameterSetName = "Snapshot")]
   [switch]$Snapshot,
 
+  [Parameter(ParameterSetName = "Snapshot")]
   [Parameter(Mandatory, ParameterSetName = "Submit")]
   [string]$DistPath,
 
@@ -13,9 +14,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 $siteUrl = "https://tankwars-game.com/"
-$publicPageUrl = $siteUrl
+$publicBaseUrl = $siteUrl
 $indexNowApiUrl = "https://api.indexnow.org/indexnow"
 $maxPublicHtmlBytes = 262144
+$maxSitemapBytes = 262144
 $requestTimeout = [TimeSpan]::FromSeconds(5)
 $regexTimeout = [TimeSpan]::FromSeconds(1)
 $nbIgnoreCaseSingle = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor
@@ -24,9 +26,14 @@ $nbIgnoreCaseSingle = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase 
 $nbIgnoreCase = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor
                 [System.Text.RegularExpressions.RegexOptions]::NonBacktracking
 
-$canonicalRegex = [regex]::new(
-  '<link\b[^>]*\s(?:rel="canonical"[^>]*\shref="https://tankwars-game\.com/"|href="https://tankwars-game\.com/"[^>]*\srel="canonical")[^>]*>',
-  [System.Text.RegularExpressions.RegexOptions]::NonBacktracking,
+$linkTagRegex = [regex]::new(
+  '<link\b(?<attributes>(?:\s(?:[^>"'']|"[^"]*"|''[^'']*'')*)?)>',
+  $nbIgnoreCase,
+  $regexTimeout
+)
+$attrRegex = [regex]::new(
+  '(?<name>[a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"(?<dq>[^"]*)"|''(?<sq>[^'']*)''|(?<uq>[^\s"''=<>`]+))',
+  $nbIgnoreCase,
   $regexTimeout
 )
 $moduleScriptRegex = [regex]::new(
@@ -34,7 +41,6 @@ $moduleScriptRegex = [regex]::new(
   $nbIgnoreCase,
   $regexTimeout
 )
-
 $scriptRegex = [regex]::new(
   '<script(?<attributes>\s(?:[^>"'']|"[^"]*"|''[^'']*'')*)?>(?<data>.*?)</script\s*>',
   $nbIgnoreCaseSingle,
@@ -51,7 +57,7 @@ $jsonCompactRegex = [regex]::new(
   $regexTimeout
 )
 $fieldsRegex = [regex]::new(
-  '<title\b[^>]*>.*?</title>|<main\b[^>]*>.*?</main>|<meta\b[^>]*(?:\sname="(?:description|twitter:[^"]+)"|\sproperty="og:[^"]+")[^>]*>|<link\b[^>]*\srel="canonical"[^>]*>',
+  '<title\b[^>]*>.*?</title>|<main\b[^>]*>.*?</main>|<meta\b[^>]*(?:\sname="(?:description|twitter:[^"]+)"|\sproperty="og:[^"]+")[^>]*>|<link\b[^>]*\srel="(?:canonical|alternate)"[^>]*>',
   $nbIgnoreCaseSingle,
   $regexTimeout
 )
@@ -81,6 +87,125 @@ function Get-IndexableContent {
   return (($htmlContent, ($structuredData -join ' ')) -join ' ').Trim()
 }
 
+function Test-HtmlCanonical {
+  param(
+    [string]$Html,
+    [string]$ExpectedCanonical
+  )
+
+  $foundMatch = $false
+  foreach ($linkMatch in $linkTagRegex.Matches($Html)) {
+    $relValue = $null
+    $hrefValue = $null
+    foreach ($attr in $attrRegex.Matches($linkMatch.Groups['attributes'].Value)) {
+      $attrName = $attr.Groups['name'].Value.ToLowerInvariant()
+      $attrVal = if ($attr.Groups['dq'].Success) {
+        $attr.Groups['dq'].Value
+      } elseif ($attr.Groups['sq'].Success) {
+        $attr.Groups['sq'].Value
+      } else {
+        $attr.Groups['uq'].Value
+      }
+      if ($attrName -eq 'rel') { $relValue = $attrVal }
+      elseif ($attrName -eq 'href') { $hrefValue = $attrVal }
+    }
+    if ($null -ne $relValue) {
+      $relTokens = @($relValue.ToLowerInvariant() -split '\s+' | Where-Object { $_ })
+      if ($relTokens -contains 'canonical') {
+        if ($hrefValue -cne $ExpectedCanonical) {
+          return $false
+        }
+        $foundMatch = $true
+      }
+    }
+  }
+  return $foundMatch
+}
+
+function Resolve-SitemapPath {
+  param([string]$ExplicitDistPath)
+
+  $candidates = [System.Collections.Generic.List[string]]::new()
+  if (-not [string]::IsNullOrWhiteSpace($ExplicitDistPath)) {
+    $candidates.Add((Join-Path $ExplicitDistPath "sitemap.xml"))
+  } else {
+    $candidates.Add((Join-Path $PSScriptRoot "../dist/sitemap.xml"))
+    $candidates.Add((Join-Path $PSScriptRoot "../public/sitemap.xml"))
+    $candidates.Add((Join-Path $PSScriptRoot "dist/sitemap.xml"))
+  }
+
+  foreach ($candidate in $candidates) {
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+      return $candidate
+    }
+  }
+  throw "Le fichier sitemap.xml est introuvable."
+}
+
+function Get-SitemapEntries {
+  param([string]$SitemapPath)
+
+  $info = Get-Item -LiteralPath $SitemapPath
+  if ($info.Length -le 0 -or $info.Length -gt $maxSitemapBytes) {
+    throw "Le fichier sitemap.xml est vide ou anormalement volumineux."
+  }
+
+  $xmlSettings = [System.Xml.XmlReaderSettings]::new()
+  $xmlSettings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
+  $xmlSettings.XmlResolver = $null
+
+  $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+  $entries = [System.Collections.Generic.List[object]]::new()
+
+  $reader = $null
+  try {
+    $reader = [System.Xml.XmlReader]::Create($SitemapPath, $xmlSettings)
+    $inUrl = $false
+    while ($reader.Read()) {
+      if ($reader.NodeType -eq [System.Xml.XmlNodeType]::Element) {
+        if ($reader.LocalName -eq 'url' -and $reader.NamespaceURI -eq 'http://www.sitemaps.org/schemas/sitemap/0.9') {
+          $inUrl = $true
+        } elseif ($inUrl -and $reader.LocalName -eq 'loc' -and $reader.NamespaceURI -eq 'http://www.sitemaps.org/schemas/sitemap/0.9') {
+          $loc = $reader.ReadElementContentAsString().Trim()
+          if (-not $loc.StartsWith($siteUrl, [System.StringComparison]::Ordinal) -or $loc.Contains('?') -or $loc.Contains('#')) {
+            throw "URL du sitemap invalide : $loc"
+          }
+          $relative = $loc.Substring($siteUrl.Length).TrimStart('/')
+          if ($relative -match '^contact(?:/|$)|^404\.html$') {
+            throw "URL exclue trouvée dans sitemap.xml : $loc"
+          }
+          if (-not $seen.Add($loc)) {
+            continue
+          }
+          $localRelative = if ([string]::IsNullOrEmpty($relative)) {
+            "index.html"
+          } elseif ($relative.EndsWith('/')) {
+            "${relative}index.html"
+          } else {
+            "${relative}/index.html"
+          }
+          $entries.Add([pscustomobject]@{
+            CanonicalUrl = $loc
+            PublicUrl = "${publicBaseUrl}${relative}"
+            LocalRelativePath = $localRelative
+            IsPlayable = ($relative -eq "" -or $relative -eq "fr/")
+          })
+        }
+      } elseif ($reader.NodeType -eq [System.Xml.XmlNodeType]::EndElement -and $reader.LocalName -eq 'url') {
+        $inUrl = $false
+      }
+    }
+  }
+  finally {
+    if ($null -ne $reader) { $reader.Dispose() }
+  }
+
+  if ($entries.Count -eq 0) {
+    throw "Le fichier sitemap.xml ne contient aucune URL valide."
+  }
+  return @($entries.ToArray())
+}
+
 function Read-BoundedResponseText {
   param(
     [System.Net.Http.HttpResponseMessage]$Response,
@@ -90,7 +215,7 @@ function Read-BoundedResponseText {
 
   $contentLength = $Response.Content.Headers.ContentLength
   if ($null -ne $contentLength -and ($contentLength -gt $MaxBytes -or $contentLength -eq 0)) {
-    throw [System.IO.InvalidDataException]::new("La réponse de l’accueil public est vide ou anormalement volumineuse.")
+    throw [System.IO.InvalidDataException]::new("La réponse de la page publique est vide ou anormalement volumineuse.")
   }
 
   $encoding = [System.Text.UTF8Encoding]::new($false)
@@ -117,12 +242,12 @@ function Read-BoundedResponseText {
       if ($bytesRead -le 0) { break }
       $totalBytes += $bytesRead
       if ($totalBytes -gt $MaxBytes) {
-        throw [System.IO.InvalidDataException]::new("La réponse de l’accueil public est vide ou anormalement volumineuse.")
+        throw [System.IO.InvalidDataException]::new("La réponse de la page publique est vide ou anormalement volumineuse.")
       }
       $bufferStream.Write($chunk, 0, $bytesRead)
     }
     if ($totalBytes -eq 0) {
-      throw [System.IO.InvalidDataException]::new("La réponse de l’accueil public est vide ou anormalement volumineuse.")
+      throw [System.IO.InvalidDataException]::new("La réponse de la page publique est vide ou anormalement volumineuse.")
     }
     return $encoding.GetString($bufferStream.GetBuffer(), 0, [int]$bufferStream.Length)
   }
@@ -132,36 +257,43 @@ function Read-BoundedResponseText {
   }
 }
 
-function Get-PublicPage {
+function Invoke-PublicPageGet {
+  param([string]$Url)
+
   $requestCancellation = [System.Threading.CancellationTokenSource]::new($requestTimeout)
   $request = $null
   $response = $null
   try {
-    $request = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $publicPageUrl)
+    $request = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $Url)
     $request.Headers.TryAddWithoutValidation("Cache-Control", "no-cache") | Out-Null
     try {
       $response = $httpClient.SendAsync($request, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead, $requestCancellation.Token).GetAwaiter().GetResult()
     }
     catch {
       if ($requestCancellation.IsCancellationRequested -or $_.Exception -is [System.OperationCanceledException]) {
-        throw "Délai dépassé lors de l’accès à l’accueil public."
+        return [pscustomobject]@{ Kind = "error"; StatusCode = 0; Error = "Délai dépassé lors de l’accès à $Url." }
       }
-      throw "L’accueil public est inaccessible."
+      return [pscustomobject]@{ Kind = "error"; StatusCode = 0; Error = "La page publique est inaccessible ($Url)." }
     }
-    if ([int]$response.StatusCode -ne 200) {
-      throw "L’accueil public a répondu HTTP $([int]$response.StatusCode)."
+    $statusCode = [int]$response.StatusCode
+    if ($statusCode -eq 404) {
+      return [pscustomobject]@{ Kind = "missing"; StatusCode = 404; Html = "" }
+    }
+    if ($statusCode -ne 200) {
+      return [pscustomobject]@{ Kind = "error"; StatusCode = $statusCode; Error = "La page publique $Url a répondu HTTP $statusCode." }
     }
     try {
-      return Read-BoundedResponseText -Response $response -MaxBytes $maxPublicHtmlBytes -CancellationToken $requestCancellation.Token
+      $html = Read-BoundedResponseText -Response $response -MaxBytes $maxPublicHtmlBytes -CancellationToken $requestCancellation.Token
+      return [pscustomobject]@{ Kind = "ok"; StatusCode = 200; Html = $html }
     }
     catch {
       if ($_.Exception -is [System.IO.InvalidDataException]) {
-        throw $_.Exception.Message
+        return [pscustomobject]@{ Kind = "error"; StatusCode = 200; Error = $_.Exception.Message }
       }
       if ($requestCancellation.IsCancellationRequested -or $_.Exception -is [System.OperationCanceledException]) {
-        throw "Délai dépassé lors de l’accès à l’accueil public."
+        return [pscustomobject]@{ Kind = "error"; StatusCode = 200; Error = "Délai dépassé lors de l’accès à $Url." }
       }
-      throw "L’accueil public est inaccessible."
+      return [pscustomobject]@{ Kind = "error"; StatusCode = 200; Error = "La page publique est inaccessible ($Url)." }
     }
   }
   finally {
@@ -169,6 +301,24 @@ function Get-PublicPage {
     if ($null -ne $request) { $request.Dispose() }
     $requestCancellation.Dispose()
   }
+}
+
+function Parse-PreviousSnapshot {
+  param([string]$RawSnapshot)
+
+  if ([string]::IsNullOrWhiteSpace($RawSnapshot)) {
+    return $null
+  }
+  try {
+    $parsed = ConvertFrom-Json -InputObject $RawSnapshot -AsHashtable -Depth 6
+    if ($parsed -is [hashtable] -and $parsed['version'] -eq 1 -and $parsed['pages'] -is [hashtable]) {
+      return $parsed['pages']
+    }
+  }
+  catch {
+    return $null
+  }
+  return $null
 }
 
 try {
@@ -179,45 +329,148 @@ try {
   $httpClient.Timeout = [System.Threading.Timeout]::InfiniteTimeSpan
   $httpClient.MaxResponseContentBufferSize = $maxPublicHtmlBytes
 
+  $sitemapPath = Resolve-SitemapPath -ExplicitDistPath $DistPath
+  $sitemapEntries = Get-SitemapEntries -SitemapPath $sitemapPath
+
   if ($Snapshot) {
-    return Get-IndexableContent (Get-PublicPage)
+    $pages = [ordered]@{}
+    $usableCount = 0
+    $firstError = $null
+    foreach ($entry in $sitemapEntries) {
+      $result = Invoke-PublicPageGet -Url $entry.PublicUrl
+      if ($result.Kind -eq "missing") {
+        $usableCount++
+        $pages[$entry.CanonicalUrl] = [ordered]@{ status = "missing" }
+      } elseif ($result.Kind -eq "ok") {
+        $usableCount++
+        if (Test-HtmlCanonical -Html $result.Html -ExpectedCanonical $entry.CanonicalUrl) {
+          $pages[$entry.CanonicalUrl] = [ordered]@{
+            status = "present"
+            content = Get-IndexableContent $result.Html
+          }
+        } else {
+          $pages[$entry.CanonicalUrl] = [ordered]@{ status = "missing" }
+        }
+      } else {
+        if ($null -eq $firstError) { $firstError = $result.Error }
+        $pages[$entry.CanonicalUrl] = [ordered]@{
+          status = "error"
+          error = $result.Error
+        }
+      }
+    }
+    if ($usableCount -eq 0 -and $null -ne $firstError) {
+      throw $firstError
+    }
+    return (ConvertTo-Json -InputObject ([ordered]@{ version = 1; pages = $pages }) -Depth 5 -Compress)
   }
 
-  $indexHtmlPath = Join-Path $DistPath "index.html"
-  if (-not (Test-Path -LiteralPath $indexHtmlPath -PathType Leaf)) {
-    throw "Le build Pages ne contient pas index.html."
+  $previousPages = Parse-PreviousSnapshot -RawSnapshot $PreviousContent
+  $candidates = [System.Collections.Generic.List[object]]::new()
+
+  foreach ($entry in $sitemapEntries) {
+    $localFilePath = Join-Path $DistPath $entry.LocalRelativePath
+    if (-not (Test-Path -LiteralPath $localFilePath -PathType Leaf)) {
+      throw "Le build Pages ne contient pas $($entry.LocalRelativePath)."
+    }
+    $localHtml = Get-Content -LiteralPath $localFilePath -Raw
+    if ([string]::IsNullOrEmpty($localHtml)) {
+      throw "Le fichier $($entry.LocalRelativePath) du build Pages est vide."
+    }
+    if (-not (Test-HtmlCanonical -Html $localHtml -ExpectedCanonical $entry.CanonicalUrl)) {
+      throw "Le fichier $($entry.LocalRelativePath) ne contient pas l’URL canonique attendue ($($entry.CanonicalUrl))."
+    }
+    $builtModuleSrc = $null
+    if ($entry.IsPlayable) {
+      $builtModule = $moduleScriptRegex.Match($localHtml)
+      if (-not $builtModule.Success) {
+        throw "Le fichier $($entry.LocalRelativePath) ne contient pas le module Vite attendu."
+      }
+      $builtModuleSrc = $builtModule.Groups['src'].Value
+    }
+    $builtContent = Get-IndexableContent $localHtml
+
+    $isChangedOrNew = $true
+    if ($null -ne $previousPages -and $previousPages.ContainsKey($entry.CanonicalUrl)) {
+      $prevEntry = $previousPages[$entry.CanonicalUrl]
+      if ($prevEntry -is [hashtable] -and $prevEntry['status'] -eq 'present' -and ($prevEntry['content'] -ceq $builtContent)) {
+        $isChangedOrNew = $false
+      } elseif ($prevEntry -is [hashtable] -and $prevEntry['status'] -eq 'error') {
+        Write-Warning "IndexNow : lecture préalable en erreur pour $($entry.CanonicalUrl) ($($prevEntry['error'])); vérification forcée."
+      }
+    }
+
+    if ($isChangedOrNew) {
+      $candidates.Add([pscustomobject]@{
+        CanonicalUrl = $entry.CanonicalUrl
+        PublicUrl = $entry.PublicUrl
+        IsPlayable = $entry.IsPlayable
+        BuiltModuleSrc = $builtModuleSrc
+        BuiltContent = $builtContent
+      })
+    }
   }
-  $localHtml = Get-Content -LiteralPath $indexHtmlPath -Raw
-  if ([string]::IsNullOrEmpty($localHtml)) {
-    throw "Le build Pages ne contient pas l’URL canonique attendue ou le module Vite."
-  }
-  $builtModule = $moduleScriptRegex.Match($localHtml)
-  if (-not $builtModule.Success -or -not $canonicalRegex.IsMatch($localHtml)) {
-    throw "Le build Pages ne contient pas l’URL canonique attendue ou le module Vite."
-  }
-  $builtContent = Get-IndexableContent $localHtml
-  if ($PreviousContent -ceq $builtContent) {
-    Write-Host "IndexNow : contenu d’accueil inchangé."
+
+  if ($candidates.Count -eq 0) {
+    Write-Host "IndexNow : contenu inchangé."
     return
   }
 
+  $confirmedSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+  $unconfirmedReasons = @{}
+
   for ($attempt = 1; $attempt -le 3; $attempt++) {
-    $pageConfirmed = $false
-    try {
-      $pageHtml = Get-PublicPage
-      $liveModule = $moduleScriptRegex.Match($pageHtml)
-      $pageConfirmed = $liveModule.Success -and
-        $liveModule.Groups['src'].Value -ceq $builtModule.Groups['src'].Value -and
-        (Get-IndexableContent $pageHtml) -ceq $builtContent
+    $pendingCount = 0
+    foreach ($candidate in $candidates) {
+      if ($confirmedSet.Contains($candidate.CanonicalUrl)) {
+        continue
+      }
+      $pendingCount++
+      $result = Invoke-PublicPageGet -Url $candidate.PublicUrl
+      if ($result.Kind -eq "ok") {
+        $canonicalOk = Test-HtmlCanonical -Html $result.Html -ExpectedCanonical $candidate.CanonicalUrl
+        $contentOk = (Get-IndexableContent $result.Html) -ceq $candidate.BuiltContent
+        $moduleOk = $true
+        if ($candidate.IsPlayable) {
+          $liveModule = $moduleScriptRegex.Match($result.Html)
+          $moduleOk = $liveModule.Success -and ($liveModule.Groups['src'].Value -ceq $candidate.BuiltModuleSrc)
+        }
+        if ($canonicalOk -and $contentOk -and $moduleOk) {
+          [void]$confirmedSet.Add($candidate.CanonicalUrl)
+          $unconfirmedReasons.Remove($candidate.CanonicalUrl)
+        } else {
+          $unconfirmedReasons[$candidate.CanonicalUrl] = "contenu ou ressource publique encore périmée"
+        }
+      } elseif ($result.Kind -eq "missing") {
+        $unconfirmedReasons[$candidate.CanonicalUrl] = "HTTP 404"
+      } else {
+        $unconfirmedReasons[$candidate.CanonicalUrl] = $result.Error
+      }
     }
-    catch {
-      if ($attempt -eq 3) { throw }
+    if ($confirmedSet.Count -eq $candidates.Count) {
+      break
     }
-    if ($pageConfirmed) { break }
-    if ($attempt -lt 3) { Start-Sleep -Seconds 2 }
+    if ($attempt -lt 3 -and $pendingCount -gt 0) {
+      Start-Sleep -Seconds 2
+    }
   }
-  if (-not $pageConfirmed) {
-    throw "Le nouveau build n’est pas encore confirmé sur le domaine public."
+
+  $confirmedUrls = [System.Collections.Generic.List[string]]::new()
+  foreach ($candidate in $candidates) {
+    if ($confirmedSet.Contains($candidate.CanonicalUrl)) {
+      $confirmedUrls.Add($candidate.CanonicalUrl)
+    } else {
+      $reason = $unconfirmedReasons[$candidate.CanonicalUrl]
+      Write-Warning "IndexNow : page non confirmée sur le domaine public ($($candidate.CanonicalUrl)) : $reason"
+    }
+  }
+
+  if ($confirmedUrls.Count -eq 0) {
+    $distinctReasons = @($unconfirmedReasons.Values | Select-Object -Unique)
+    if ($distinctReasons.Count -eq 1 -and $distinctReasons[0] -ne "contenu ou ressource publique encore périmée") {
+      throw $distinctReasons[0]
+    }
+    throw "Aucune page candidate du nouveau build n’est encore confirmée sur le domaine public."
   }
 
   $keyFiles = @(Get-ChildItem -LiteralPath $DistPath -File -Filter "*.txt" |
@@ -231,12 +484,21 @@ try {
     throw "Le contenu du fichier de clé IndexNow ne correspond pas à son nom."
   }
 
-  $encodedUrl = [uri]::EscapeDataString($siteUrl)
+  $siteHost = ([uri]$siteUrl).Host
+  $payloadObject = [ordered]@{
+    host = $siteHost
+    key = $key
+    keyLocation = "${siteUrl}${key}.txt"
+    urlList = @($confirmedUrls.ToArray())
+  }
+  $payloadJson = ConvertTo-Json -InputObject $payloadObject -Depth 3 -Compress
+
   $indexNowCancellation = [System.Threading.CancellationTokenSource]::new($requestTimeout)
   $indexNowRequest = $null
   $submission = $null
   try {
-    $indexNowRequest = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, "${indexNowApiUrl}?url=$encodedUrl&key=$key")
+    $indexNowRequest = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Post, $indexNowApiUrl)
+    $indexNowRequest.Content = [System.Net.Http.StringContent]::new($payloadJson, [System.Text.UTF8Encoding]::new($false), "application/json")
     try {
       $submission = $httpClient.SendAsync($indexNowRequest, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead, $indexNowCancellation.Token).GetAwaiter().GetResult()
     }
@@ -246,9 +508,10 @@ try {
       }
       throw "Impossible de joindre IndexNow."
     }
+    $urlSummary = $confirmedUrls -join ", "
     switch ([int]$submission.StatusCode) {
-      200 { Write-Host "IndexNow : URL soumise ($siteUrl)." }
-      202 { Write-Host "IndexNow : URL reçue, validation de la clé en attente ($siteUrl)." }
+      200 { Write-Host "IndexNow : $($confirmedUrls.Count) URL(s) soumise(s) ($urlSummary)." }
+      202 { Write-Host "IndexNow : $($confirmedUrls.Count) URL(s) reçue(s), validation de la clé en attente ($urlSummary)." }
       default { throw "IndexNow a répondu HTTP $([int]$submission.StatusCode)." }
     }
   }

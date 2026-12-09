@@ -1124,6 +1124,35 @@ progress.retro-spinner:indeterminate::-moz-progress-bar {
   }
 }
 
+.retro-docs-nav {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 14px;
+  font-size: 12px;
+}
+
+.retro-docs-link {
+  color: #55ffff;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  padding: 2px 4px;
+  min-block-size: 24px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.retro-docs-link:hover {
+  color: #ffff55;
+}
+
+.retro-docs-sep {
+  color: #aaaaaa;
+  user-select: none;
+}
+
 .retro-legal {
   font-size: 11px;
   color: #999999;
@@ -2222,6 +2251,11 @@ canvas {
   .weapon-shop-actions {
     flex-direction: row;
     gap: 6px;
+  }
+
+  .retro-docs-link {
+    min-block-size: 44px;
+    padding: 4px 8px;
   }
 }
 

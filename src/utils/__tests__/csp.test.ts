@@ -94,9 +94,10 @@ describe('Service worker cache strategy', () => {
   it('uses network-first for navigations and manifest.json while ignoring cross-origin fetches', () => {
     const swPath = path.resolve(process.cwd(), 'public/sw.js');
     const content = fs.readFileSync(swPath, 'utf-8');
-    expect(content).toContain('const CACHE_NAME = "tankwars-v8"');
+    expect(content).toContain('const CACHE_NAME = "tankwars-v9"');
     expect(content).toContain('e.request.mode === "navigate"');
     expect(content).toContain('const MANIFEST_PATH = "/manifest.json"');
+    expect(content).toContain('const DOCS_CSS_PATH = "/docs.css"');
     expect(content).toContain('requestUrl.pathname === MANIFEST_PATH');
     expect(content).toContain('e.request.destination === "manifest"');
     expect(content).toContain('requestUrl.origin !== self.location.origin');
@@ -157,14 +158,14 @@ describe('Service worker cache strategy', () => {
     const responses = { exact, canonical, network: networkResponse };
     expect(await pending).toBe(responses[expectedSource]);
     expect(match.mock.calls.map(([input, options]) => {
-      expect(options).toEqual({ cacheName: 'tankwars-v8' });
+      expect(options).toEqual({ cacheName: 'tankwars-v9' });
       const url = new URL(typeof input === 'string' ? input : input.url, origin);
       return `${url.pathname}${url.search}`;
     })).toEqual(lookups);
     expect(open).not.toHaveBeenCalled();
   });
 
-  it('caches only canonical app documents without query tokens, falls back offline for app routes, and skips static files and /api/ routes', async () => {
+  it('isolates EN/FR and doc routes without token leaks, distinguishes 404/unvisited docs/game, and skips /api/ routes', async () => {
     const origin = 'https://tankwars.example';
     const stored = new Map<string, Response>();
     const open = vi.fn(async () => ({
@@ -188,8 +189,12 @@ describe('Service worker cache strategy', () => {
       if (url.pathname === '/robots.txt' || url.searchParams.has('plain')) {
         return new Response('User-agent: *', { headers: { 'Content-Type': 'text/plain' } });
       }
+      if (url.pathname === '/missing-page') {
+        return new Response('<html>404</html>', { status: 404, headers: { 'Content-Type': 'text/html; charset=UTF-8' } });
+      }
       let html = '<html>app</html>';
-      if (url.pathname === '/other.html') html = '<html>other</html>';
+      if (url.pathname === '/fr' || url.pathname === '/fr/') html = '<html>app-fr</html>';
+      else if (url.pathname === '/other.html') html = '<html>other</html>';
       else if (url.pathname === '/guide' || url.pathname === '/guide/') html = '<html>guide</html>';
       else if (url.pathname === '/contact' || url.pathname === '/contact/') html = '<html>contact</html>';
       const responseUrl = url.searchParams.has('leakTokenInRes')
@@ -211,6 +216,7 @@ describe('Service worker cache strategy', () => {
       caches: { match, open },
       console: { warn: vi.fn() },
       URL,
+      Response,
     });
 
     const dispatch = async (req: { url: string; method: string; mode: string; destination: string; upgrade?: string }) => {
@@ -234,23 +240,30 @@ describe('Service worker cache strategy', () => {
 
     const navigate = (url: string) => dispatch({ url: `${origin}${url}`, method: 'GET', mode: 'navigate', destination: 'document' });
     expect((await navigate('/'))?.status).toBe(200);
+    expect((await navigate('/fr/'))?.status).toBe(200);
     expect(await (await navigate('/guide'))?.text()).toBe('<html>guide</html>');
     expect(await (await navigate('/guide/'))?.text()).toBe('<html>guide</html>');
     expect(await (await navigate('/contact'))?.text()).toBe('<html>contact</html>');
     expect(await (await navigate('/contact/'))?.text()).toBe('<html>contact</html>');
+    expect((await navigate('/missing-page'))?.status).toBe(404);
     expect(await stored.get('/index.html')?.clone().text()).toBe('<html>app</html>');
+    expect(await stored.get('/fr/index.html')?.clone().text()).toBe('<html>app-fr</html>');
+    expect(await stored.get('/guide/')?.clone().text()).toBe('<html>guide</html>');
 
     const invitation = '/?room=r1&slot=1&token=secret-token';
+    const frInvitation = '/fr/?room=r1&slot=1&token=secret-fr-token';
     const guideInvitation = '/guide?room=r1&slot=1&token=secret-guide-token';
     const upperToken = '/?TOKEN=upper-secret';
     const leakedInResponse = '/?leakTokenInRes=1';
     expect((await navigate(invitation))?.url).toBe(`${origin}${invitation}`);
+    expect((await navigate(frInvitation))?.url).toBe(`${origin}${frInvitation}`);
     expect((await navigate(guideInvitation))?.url).toBe(`${origin}${guideInvitation}`);
     expect((await navigate(upperToken))?.url).toBe(`${origin}${upperToken}`);
     expect((await navigate(leakedInResponse))?.url).toBe(`${origin}/?token=leaked-in-response`);
 
-    expect([...stored.keys()]).toEqual(['/index.html']);
+    expect([...stored.keys()]).toEqual(['/index.html', '/fr/index.html', '/guide/']);
     expect(stored.get('/index.html')?.url).toBe(`${origin}/`);
+    expect(stored.get('/fr/index.html')?.url).toBe(`${origin}/fr/`);
     for (const [key, cachedRes] of stored.entries()) {
       expect(key.toLowerCase()).not.toContain('token');
       expect(cachedRes.url.toLowerCase()).not.toContain('token');
@@ -259,18 +272,34 @@ describe('Service worker cache strategy', () => {
     expect(await (await navigate('/robots.txt'))?.text()).toBe('User-agent: *');
     expect(await (await navigate('/other.html'))?.text()).toBe('<html>other</html>');
     expect(await (await navigate('/index.html?plain'))?.text()).toBe('User-agent: *');
-    expect([...stored.keys()]).toEqual(['/index.html']);
+    expect([...stored.keys()]).toEqual(['/index.html', '/fr/index.html', '/guide/']);
 
     networkShouldFail = true;
+    const offlineHomeEn = await navigate('/');
+    expect(await offlineHomeEn?.text()).toBe('<html>app</html>');
+    const offlineHomeFr = await navigate('/fr/?room=r1&slot=1&token=other-token');
+    expect(await offlineHomeFr?.text()).toBe('<html>app-fr</html>');
+    expect(offlineHomeFr?.url).toBe(`${origin}/fr/`);
+
     const offlineGuideRes = await navigate('/guide');
-    expect(await offlineGuideRes?.text()).toBe('<html>app</html>');
-    expect(offlineGuideRes?.url).toBe(`${origin}/`);
+    expect(offlineGuideRes?.status).toBe(200);
+    expect(await offlineGuideRes?.text()).toBe('<html>guide</html>');
 
-    const offlineNavRes = await navigate('/guide?room=r1&slot=1&token=other-token');
-    expect(await offlineNavRes?.text()).toBe('<html>app</html>');
-    expect(offlineNavRes?.url).toBe(`${origin}/`);
-    expect(match).toHaveBeenCalledWith('/index.html', { cacheName: 'tankwars-v8' });
+    // Une traduction jamais visitée signale son indisponibilité hors ligne (HTTP 503) sans renvoyer le jeu
+    const offlineUnvisitedFrGuide = await navigate('/fr/guide/');
+    expect(offlineUnvisitedFrGuide?.status).toBe(503);
+    const unvisitedBody = await offlineUnvisitedFrGuide?.text();
+    expect(unvisitedBody).toContain('href="/docs.css"');
+    expect(unvisitedBody).toContain('hors ligne');
+    expect(unvisitedBody).not.toBe('<html>app</html>');
 
+    const offlineInviteRes = await navigate('/?room=r1&slot=1&token=other-token');
+    expect(await offlineInviteRes?.text()).toBe('<html>app</html>');
+    expect(offlineInviteRes?.url).toBe(`${origin}/`);
+    expect(match).toHaveBeenCalledWith('/index.html', { cacheName: 'tankwars-v9' });
+
+    await expect(navigate('/contact')).rejects.toThrow('Offline');
+    await expect(navigate('/missing-page')).rejects.toThrow('Offline');
     await expect(navigate('/robots.txt')).rejects.toThrow('Offline');
     await expect(navigate('/other.html')).rejects.toThrow('Offline');
 
@@ -282,7 +311,7 @@ describe('Service worker cache strategy', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('precaches the app before its first offline navigation and refreshes a stale HTTP manifest', async () => {
+  it('precaches EN/FR apps and docs.css, caches active direct-entry doc on activate, and refreshes stale HTTP manifest', async () => {
     interface MockResponse {
       ok: boolean;
       body: string;
@@ -361,6 +390,16 @@ describe('Service worker cache strategy', () => {
         }
         return makeResponse('<html>TankWars</html>', redirected, 'text/html; charset=UTF-8');
       }
+      if (key === '/fr/' || key === '/fr/index.html') {
+        const redirected = key === '/fr/index.html';
+        if (redirected && (typeof input !== 'string' && input.redirect === 'error')) {
+          throw new TypeError('Unexpected redirect');
+        }
+        return makeResponse('<html lang="fr">TankWars FR</html>', redirected, 'text/html; charset=UTF-8');
+      }
+      if (key === '/guide/') {
+        return makeResponse('<html>TankWars Guide</html>', false, 'text/html; charset=UTF-8');
+      }
       return makeResponse(`asset:${key}`);
     };
 
@@ -417,6 +456,9 @@ describe('Service worker cache strategy', () => {
         async claim() {
           clientsClaimCalled = true;
         },
+        async matchAll() {
+          return [{ url: `${origin}/guide/` }];
+        },
       },
     };
 
@@ -426,6 +468,7 @@ describe('Service worker cache strategy', () => {
       fetch: mockFetch,
       Request,
       URL,
+      Response,
       Promise,
       Error,
     });
@@ -449,12 +492,17 @@ describe('Service worker cache strategy', () => {
     expect(skipWaitingCalled).toBe(true);
     expect(clientsClaimCalled).toBe(true);
     expect(cacheStorage.has('tankwars-v3')).toBe(false);
-    expect(cacheStorage.get('tankwars-v8')?.get('/manifest.json')?.body)
+    expect(cacheStorage.get('tankwars-v9')?.get('/manifest.json')?.body)
       .toBe('{"orientation":"any"}');
+    expect(cacheStorage.get('tankwars-v9')?.get('/docs.css')?.body)
+      .toBe('asset:/docs.css');
+    expect(cacheStorage.get('tankwars-v9')?.get('/guide/')?.body)
+      .toBe('<html>TankWars Guide</html>');
     expect(networkCalls).toContain('/manifest.json');
     expect(networkCalls).toContain('/');
+    expect(networkCalls).toContain('/fr/');
     expect(networkCalls).not.toContain('/index.html');
-    expect(cacheStorage.get('tankwars-v8')?.has('/')).toBe(false);
+    expect(cacheStorage.get('tankwars-v9')?.has('/')).toBe(false);
 
     const respondWithFetch = async (request: MockRequest): Promise<MockResponse | undefined> => {
       let pending: Promise<MockResponse | undefined> | undefined;
@@ -474,10 +522,14 @@ describe('Service worker cache strategy', () => {
     };
 
     networkAvailable = false;
-    for (const route of ['/', '/guide']) {
-      const response = await respondWithFetch({ url: `${origin}${route}`, mode: 'navigate', destination: 'document' });
-      expect(response).toMatchObject({ body: '<html>TankWars</html>', redirected: false });
-    }
+    const enOffline = await respondWithFetch({ url: `${origin}/`, mode: 'navigate', destination: 'document' });
+    expect(enOffline).toMatchObject({ body: '<html>TankWars</html>', redirected: false });
+    const frOffline = await respondWithFetch({ url: `${origin}/fr/`, mode: 'navigate', destination: 'document' });
+    expect(frOffline).toMatchObject({ body: '<html lang="fr">TankWars FR</html>', redirected: false });
+    const directGuideOffline = await respondWithFetch({ url: `${origin}/guide/`, mode: 'navigate', destination: 'document' });
+    expect(directGuideOffline).toMatchObject({ body: '<html>TankWars Guide</html>', redirected: false });
+    const docsCssOffline = await respondWithFetch({ url: `${origin}/docs.css`, mode: 'no-cors', destination: 'style' });
+    expect(docsCssOffline?.body).toBe('asset:/docs.css');
     networkAvailable = true;
 
     networkCalls.length = 0;

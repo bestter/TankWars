@@ -1,0 +1,62 @@
+export type AppLanguage = 'en' | 'fr';
+export type DocSlug = 'guide' | 'weapons' | 'faq';
+
+const OFFICIAL_ORIGIN = 'https://tankwars-game.com';
+const OFFICIAL_ROOT = `${OFFICIAL_ORIGIN}/`;
+export const DOC_SLUGS: readonly DocSlug[] = ['guide', 'weapons', 'faq'];
+
+export function normalizeBasePath(rawBase = '/'): string {
+  const trimmed = rawBase.trim();
+  if (!trimmed || trimmed === '/') return '/';
+  const withLeading = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  return withLeading.endsWith('/') ? withLeading : `${withLeading}/`;
+}
+
+export function resolveAppLanguage(lang: string | undefined): AppLanguage {
+  return lang?.toLowerCase().startsWith('fr') ? 'fr' : 'en';
+}
+
+function getRelativePathname(pathname: string, rawBase = '/'): string | null {
+  const base = normalizeBasePath(rawBase);
+  if (base === '/') {
+    return pathname.replace(/^\/+/, '');
+  }
+  const baseNoSlash = base.slice(0, -1);
+  if (pathname === baseNoSlash) return '';
+  if (pathname.startsWith(base)) {
+    return pathname.slice(base.length);
+  }
+  return null;
+}
+
+export function isFrenchEntryPath(pathname: string, rawBase = '/'): boolean {
+  const relative = getRelativePathname(pathname, rawBase);
+  return relative === 'fr' || relative === 'fr/' || relative === 'fr/index.html';
+}
+
+export function menuPathForLanguage(lang: AppLanguage, rawBase = '/'): string {
+  const base = normalizeBasePath(rawBase);
+  return lang === 'fr' ? `${base}fr/` : base;
+}
+
+export function docPathForLanguage(slug: DocSlug, lang: AppLanguage, rawBase = '/'): string {
+  const base = normalizeBasePath(rawBase);
+  return lang === 'fr' ? `${base}fr/${slug}/` : `${base}${slug}/`;
+}
+
+export function contactPath(rawBase = '/'): string {
+  return `${normalizeBasePath(rawBase)}contact`;
+}
+
+export function isContactPathname(pathname: string, rawBase = '/'): boolean {
+  const relative = getRelativePathname(pathname, rawBase);
+  return relative === 'contact' || relative === 'contact/';
+}
+
+export function officialHomeUrl(lang: AppLanguage): string {
+  return lang === 'fr' ? `${OFFICIAL_ROOT}fr/` : OFFICIAL_ROOT;
+}
+
+export function officialDocUrl(slug: DocSlug, lang: AppLanguage): string {
+  return lang === 'fr' ? `${OFFICIAL_ROOT}fr/${slug}/` : `${OFFICIAL_ROOT}${slug}/`;
+}

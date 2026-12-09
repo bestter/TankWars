@@ -87,4 +87,40 @@ describe('useContactRoute', () => {
     expect(window.location.pathname).toBe(expectedBase);
     expect(result.current.showContact).toBe(false);
   });
+
+  it('preserves the EN/FR menu origin when returning from contact even if activeLang changes', () => {
+    window.history.replaceState(null, '', '/fr/');
+    const { result, rerender } = renderHook(
+      ({ lang }: { lang: 'en' | 'fr' }) => useContactRoute(true, false, lang),
+      { initialProps: { lang: 'fr' } },
+    );
+
+    act(() => {
+      result.current.openContact?.();
+    });
+    expect(window.location.pathname).toBe('/contact');
+
+    rerender({ lang: 'en' });
+    act(() => {
+      result.current.closeContact();
+    });
+    expect(window.location.pathname).toBe('/fr/');
+    expect(result.current.showContact).toBe(false);
+  });
+
+  it('uses activeLang on closeContact after a direct /contact entry', () => {
+    window.history.replaceState(null, '', '/contact/');
+    const { result, rerender } = renderHook(
+      ({ lang }: { lang: 'en' | 'fr' }) => useContactRoute(true, false, lang),
+      { initialProps: { lang: 'en' } },
+    );
+    expect(result.current.showContact).toBe(true);
+
+    rerender({ lang: 'fr' });
+    act(() => {
+      result.current.closeContact();
+    });
+    expect(window.location.pathname).toBe('/fr/');
+    expect(result.current.showContact).toBe(false);
+  });
 });
