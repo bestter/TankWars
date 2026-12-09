@@ -232,9 +232,9 @@ export function getGuideContent(lang: AppLanguage): GuidePageContent {
             'Chaque manche se joue au tour par tour jusqu’au dernier survivant. Aucun compte n’est nécessaire et les commandes fonctionnent autant au clavier qu’à la souris ou sur écran tactile.',
           ],
           bullets: [
-            'Clavier : flèches ← et → pour l’angle (0° à 180°), ↑ et ↓ pour la puissance (0 à 100), A et E pour changer d’arme, Espace ou Entrée pour tirer.',
+            'Clavier : flèches ← et → pour l’angle (0° à 180°), ↑ et ↓ pour la puissance (0 à 100), A et E pour changer d’arme, Espace pour tirer.',
             'Souris : cliquez sur un bouton d’arme dans le bandeau du haut pour l’équiper, verrouillez une cible sous le terrain pour le conseiller, et cliquez sur le champ de bataille pour tirer.',
-            'Tactile : des pavés dédiés apparaissent sous le champ de bataille pour ajuster l’angle, la puissance, changer d’arme et tirer avec maintien continu.',
+            'Tactile : maintenez les boutons de visée ou de puissance sous le champ de bataille pour continuer le réglage. Appuyez une fois pour changer d’arme ou tirer.',
           ],
         },
         {
@@ -306,9 +306,9 @@ export function getGuideContent(lang: AppLanguage): GuidePageContent {
           'Every round is last-man-standing turn-based artillery combat. No account is needed, and every action works with keyboard, mouse, or touch controls.',
         ],
         bullets: [
-          'Keyboard: ← / → adjust turret angle (0°–180°), ↑ / ↓ adjust firing power (0–100), A / E switch weapons, and Space or Enter fires.',
+          'Keyboard: ← / → adjust turret angle (0°–180°), ↑ / ↓ adjust firing power (0–100), A / E switch weapons, and Space fires.',
           'Mouse: click weapon buttons in the top HUD to equip a weapon, lock a target below the canvas for the Shot Advisor, and click the battlefield to fire.',
-          'Touch screen: dedicated D-pad buttons appear below the battlefield for continuous press-and-hold adjustments to angle, power, weapon cycling, and firing.',
+          'Touch screen: press and hold the aim or power buttons below the battlefield to keep adjusting. Tap once to switch weapons or fire.',
         ],
       },
       {
@@ -456,7 +456,7 @@ export function getFaqContent(lang: AppLanguage): FaqPageContent {
         },
         {
           question: 'Le jeu fonctionne-t-il hors ligne?',
-          answer: 'Sur tankwars-game.com, ouvrez d’abord le jeu avec une connexion pour mettre ses ressources en cache. Vous pourrez ensuite revenir au jeu solo ou local et aux pages documentaires déjà visitées. Les salles en ligne, le formulaire de contact et les pages ou les traductions jamais visitées nécessitent une connexion.',
+          answer: 'Oui, lorsque les ressources nécessaires sont en cache. Sur tankwars-game.com, ouvrez le jeu avec une connexion. Pour jouer en solo hors ligne, laissez chaque profil d’IA voulu jouer au moins un tour dans une partie locale avec une connexion, afin de charger son module. Les pages documentaires déjà visitées restent lisibles hors ligne. Les salles en ligne, le formulaire de contact et les pages ou traductions jamais visitées nécessitent une connexion.',
         },
         {
           question: 'Les profils IA et le conseiller de tir fonctionnent-ils aussi en ligne?',
@@ -506,7 +506,7 @@ export function getFaqContent(lang: AppLanguage): FaqPageContent {
       },
       {
         question: 'Does TankWars work offline?',
-        answer: 'On tankwars-game.com, open the game while connected first so its resources can be cached. You can then return to solo or local hotseat play and previously visited documentation pages. Online rooms, contact submissions, and unvisited pages or translations require a connection.',
+        answer: 'Yes, once the required resources are cached. On tankwars-game.com, open the game while connected. To play solo offline, let each AI profile you plan to use take at least one turn in a local match while connected so its module loads. Previously visited documentation stays readable offline. Online rooms, contact submissions, and unvisited pages or translations require a connection.',
       },
       {
         question: 'Are AI profiles and the Shot Advisor available online too?',

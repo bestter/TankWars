@@ -4,6 +4,7 @@ const APP_PATH_EN = "/index.html";
 const APP_PATH_FR = "/fr/index.html";
 const DOCS_CSS_PATH = "/docs.css";
 const MANIFEST_PATH = "/manifest.json";
+const OFFICIAL_ORIGIN = "https://tankwars-game.com";
 const DOC_PATHS = new Set([
   "/guide/",
   "/fr/guide/",
@@ -218,6 +219,38 @@ function* nonCommentHtmlSlices(html) {
   }
 }
 
+function hasDocumentCanonical(html, docKey) {
+  const expected = `${OFFICIAL_ORIGIN}${docKey}`;
+  let found = false;
+  for (const slice of nonCommentHtmlSlices(html)) {
+    const tags = /<(script|style|title|link|body)\b([^<>]*)>|<\/head\s*>/gi;
+    for (let match = tags.exec(slice); match; match = tags.exec(slice)) {
+      const [, name, attrs] = match;
+      const tag = name?.toLowerCase();
+      if (!tag || tag === "body") return found;
+      if (tag !== "link") {
+        const endTag = new RegExp(`</${tag}\\s*>`, "gi");
+        endTag.lastIndex = tags.lastIndex;
+        if (!endTag.exec(slice)) return false;
+        tags.lastIndex = endTag.lastIndex;
+        continue;
+      }
+      if (!/(?:^|\s)rel\s*=\s*(["'])canonical\1/i.test(attrs)) continue;
+      const href = attrs.match(/(?:^|\s)href\s*=\s*(["'])([^"']*)\1/i)?.[2];
+      if (found || href !== expected) return false;
+      found = true;
+    }
+  }
+  return false;
+}
+
+async function canCacheDocumentationResponse(response, requestHasToken, docKey) {
+  if (!canCacheDocumentResponse(response, requestHasToken, (pathname) => normalizeDocPath(pathname) === docKey)) {
+    return false;
+  }
+  return hasDocumentCanonical(await response.clone().text(), docKey);
+}
+
 function extractStartupAssets(html) {
   const modules = [];
   const linkAssets = [];
@@ -292,13 +325,7 @@ async function cacheDocKey(cache, docKey) {
       new URL(docKey, self.location.origin).href,
       fetchOptions
     );
-    if (
-      canCacheDocumentResponse(
-        response,
-        false,
-        (responsePath) => normalizeDocPath(responsePath) === docKey
-      )
-    ) {
+    if (await canCacheDocumentationResponse(response, false, docKey)) {
       await cache.put(docKey, response);
     }
   } catch (err) {
@@ -356,13 +383,6 @@ function parseCacheVersion(cacheName) {
   return match ? Number(match[1]) : -1;
 }
 
-function olderCacheNames(keys) {
-  const currentVersion = parseCacheVersion(CACHE_NAME);
-  return keys
-    .filter((key) => parseCacheVersion(key) >= 0 && parseCacheVersion(key) < currentVersion)
-    .sort((a, b) => parseCacheVersion(b) - parseCacheVersion(a));
-}
-
 function otherVersionedCacheNames(keys) {
   return keys
     .filter((key) => parseCacheVersion(key) >= 0 && key !== CACHE_NAME)
@@ -407,13 +427,7 @@ async function pruneRetainedCache(cacheName) {
 async function matchPreservedDoc(docKey, cacheName, retainedCaches) {
   try {
     const cached = await caches.match(docKey, { cacheName });
-    if (
-      canCacheDocumentResponse(
-        cached,
-        false,
-        (responsePath) => normalizeDocPath(responsePath) === docKey
-      )
-    ) {
+    if (await canCacheDocumentationResponse(cached, false, docKey)) {
       return { cacheName, response: cached };
     }
   } catch (err) {
@@ -430,11 +444,11 @@ async function findPreservedDoc(docKey, cacheNames, retainedCaches) {
   return candidates.find((entry) => entry !== null);
 }
 
-async function collectPreservedDocumentationEntries(oldKeys, retainedCaches) {
-  if (oldKeys.length === 0) return new Map();
+async function collectPreservedDocumentationEntries(cacheNames, retainedCaches) {
+  if (cacheNames.length === 0) return new Map();
   const entries = await Promise.all(
     [...DOC_PATHS].map(async (docKey) => {
-      const newestValid = await findPreservedDoc(docKey, oldKeys, retainedCaches);
+      const newestValid = await findPreservedDoc(docKey, cacheNames, retainedCaches);
       return newestValid ? [docKey, newestValid] : null;
     })
   );
@@ -445,10 +459,10 @@ async function findCachedDocumentation(docKey) {
   const current = await matchPreservedDoc(docKey, CACHE_NAME);
   if (current) return current.response;
   try {
-    const olderNames = olderCacheNames(await caches.keys());
-    return (await findPreservedDoc(docKey, olderNames))?.response;
+    const cacheNames = otherVersionedCacheNames(await caches.keys());
+    return (await findPreservedDoc(docKey, cacheNames))?.response;
   } catch (err) {
-    logWarn("[sw] Older document caches lookup failed", err);
+    logWarn("[sw] Other document caches lookup failed", err);
     return null;
   }
 }
@@ -523,10 +537,9 @@ self.addEventListener("activate", (e) => {
   e.waitUntil(
     (async () => {
       const allOtherKeys = otherVersionedCacheNames(await caches.keys());
-      const oldKeys = olderCacheNames(allOtherKeys);
       const retainedCaches = new Set();
       const [preservedDocs, cache] = await Promise.all([
-        collectPreservedDocumentationEntries(oldKeys, retainedCaches),
+        collectPreservedDocumentationEntries(allOtherKeys, retainedCaches),
         caches.open(CACHE_NAME),
       ]);
       await seedPreservedDocumentationEntries(cache, preservedDocs, retainedCaches);
@@ -674,12 +687,7 @@ self.addEventListener("fetch", (e) => {
     e.respondWith(
       fetch(e.request)
         .then(async (response) => {
-          const canCache = canCacheDocumentResponse(
-            response,
-            requestHasToken,
-            (responsePath) => normalizeDocPath(responsePath) === docCacheKey
-          );
-          if (canCache) {
+          if (await canCacheDocumentationResponse(response, requestHasToken, docCacheKey)) {
             const copy = response.clone();
             const cacheWrite = caches
               .open(CACHE_NAME)

@@ -87,14 +87,18 @@ describe('explicit entry language detection (real i18next + LanguageDetector)', 
   afterEach(() => {
     localStorageData.clear();
     window.history.replaceState({}, '', '/');
+    vi.restoreAllMocks();
   });
 
-  it('preserves stored French preference on direct visits to / and on invitation URLs', async () => {
-    window.localStorage.setItem('i18nextLng', 'fr');
+  it('uses the browser language before a conflicting stored preference at the root', async () => {
+    vi.spyOn(window.navigator, 'languages', 'get').mockReturnValue(['fr-CA']);
+    vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('fr-CA');
 
+    window.localStorage.setItem('i18nextLng', 'en');
     const rootVisit = await initRealDetectorAt('/');
     expect(rootVisit.resolvedLanguage).toBe('fr');
 
+    window.localStorage.setItem('i18nextLng', 'en');
     const invitationVisit = await initRealDetectorAt('/?room=ROOM77&slot=1&token=TOK77');
     expect(invitationVisit.resolvedLanguage).toBe('fr');
 
@@ -103,6 +107,8 @@ describe('explicit entry language detection (real i18next + LanguageDetector)', 
   });
 
   it.each(['/', '/TankWars/'])('keeps the chosen guide language when opening the game under %s', async (base) => {
+    vi.spyOn(window.navigator, 'languages', 'get').mockReturnValue(['fr-CA']);
+    vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('fr-CA');
     const options = { base, isMirror: base !== '/' };
     const parser = new DOMParser();
     const frenchGuide = parser.parseFromString(renderDocPage('guide', 'fr', options), 'text/html');
@@ -203,15 +209,18 @@ describe('explicit entry language detection (real i18next + LanguageDetector)', 
   });
 
   it('keeps /fr/ authoritative over ?lng=en and ignores invalid or duplicate lng parameters', async () => {
+    vi.spyOn(window.navigator, 'languages', 'get').mockReturnValue(['en-US']);
+    vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('en-US');
     window.localStorage.setItem('i18nextLng', 'en');
     const frWithEnQuery = await initRealDetectorAt('/fr/?lng=en');
     expect(frWithEnQuery.resolvedLanguage).toBe('fr');
 
     window.localStorage.setItem('i18nextLng', 'fr');
     const invalidLng = await initRealDetectorAt('/?lng=de');
-    expect(invalidLng.resolvedLanguage).toBe('fr');
+    expect(invalidLng.resolvedLanguage).toBe('en');
 
+    window.localStorage.setItem('i18nextLng', 'fr');
     const duplicateLng = await initRealDetectorAt('/?lng=en&lng=fr');
-    expect(duplicateLng.resolvedLanguage).toBe('fr');
+    expect(duplicateLng.resolvedLanguage).toBe('en');
   });
 });

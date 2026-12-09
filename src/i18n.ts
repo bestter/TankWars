@@ -17,7 +17,7 @@ export const resources = {
 } as const;
 
 export const APP_I18N_DETECTION = {
-  order: ['routeFrPath', 'explicitLanguageQuery', 'localStorage', 'navigator', 'htmlTag'],
+  order: ['routeFrPath', 'explicitLanguageQuery', 'navigator', 'localStorage', 'htmlTag'],
   caches: ['localStorage'],
 };
 

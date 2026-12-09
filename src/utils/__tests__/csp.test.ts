@@ -4,6 +4,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'node:vm';
 
+function documentationHtml(route: string, body: string) {
+  return `<html><head><link rel="canonical" href="https://tankwars-game.com${route}"></head><body>${body}</body></html>`;
+}
+
 function readCspDirectives(policy: string | null | undefined) {
   if (!policy) throw new Error('Content Security Policy is missing');
 
@@ -218,7 +222,13 @@ describe('Service worker cache strategy', () => {
       let html = englishApp;
       if (url.pathname === '/fr' || url.pathname === '/fr/') html = frenchApp;
       else if (url.pathname === '/other.html') html = '<html>other</html>';
-      else if (url.pathname === '/guide' || url.pathname === '/guide/') html = '<html>guide</html>';
+      else if (url.pathname === '/guide' || url.pathname === '/guide/') {
+        html = url.searchParams.has('spa')
+          ? '<html><head><!-- <link rel="canonical" href="https://tankwars-game.com/guide/"> -->' +
+            '<script>const sample = \'<link rel="canonical" href="https://tankwars-game.com/guide/">\';</script>' +
+            '<link rel="canonical" href="https://tankwars-game.com/"></head><body>SPA fallback</body></html>'
+          : documentationHtml('/guide/', 'guide');
+      }
       else if (url.pathname === '/contact' || url.pathname === '/contact/') html = '<html>contact</html>';
       const responseUrl = url.searchParams.has('leakTokenInRes')
         ? `${origin}/?token=leaked-in-response`
@@ -264,14 +274,17 @@ describe('Service worker cache strategy', () => {
     const navigate = (url: string) => dispatch({ url: `${origin}${url}`, method: 'GET', mode: 'navigate', destination: 'document' });
     expect((await navigate('/'))?.status).toBe(200);
     expect((await navigate('/fr/'))?.status).toBe(200);
-    expect(await (await navigate('/guide'))?.text()).toBe('<html>guide</html>');
-    expect(await (await navigate('/guide/'))?.text()).toBe('<html>guide</html>');
+    expect(await (await navigate('/guide'))?.text()).toBe(documentationHtml('/guide/', 'guide'));
+    expect(await (await navigate('/guide/'))?.text()).toBe(documentationHtml('/guide/', 'guide'));
+    const spaFallback = await navigate('/guide/?spa=1');
+    expect(spaFallback?.status).toBe(200);
+    expect(await spaFallback?.text()).toContain('SPA fallback');
     expect(await (await navigate('/contact'))?.text()).toBe('<html>contact</html>');
     expect(await (await navigate('/contact/'))?.text()).toBe('<html>contact</html>');
     expect((await navigate('/missing-page'))?.status).toBe(404);
     expect(await stored.get('/index.html')?.clone().text()).toBe(englishApp);
     expect(await stored.get('/fr/index.html')?.clone().text()).toBe(frenchApp);
-    expect(await stored.get('/guide/')?.clone().text()).toBe('<html>guide</html>');
+    expect(await stored.get('/guide/')?.clone().text()).toBe(documentationHtml('/guide/', 'guide'));
 
     const invitation = '/?room=r1&slot=1&token=secret-token';
     const frInvitation = '/fr/?room=r1&slot=1&token=secret-fr-token';
@@ -308,7 +321,7 @@ describe('Service worker cache strategy', () => {
 
     const offlineGuideRes = await navigate('/guide');
     expect(offlineGuideRes?.status).toBe(200);
-    expect(await offlineGuideRes?.text()).toBe('<html>guide</html>');
+    expect(await offlineGuideRes?.text()).toBe(documentationHtml('/guide/', 'guide'));
 
     // Une traduction jamais visitée signale son indisponibilité hors ligne (HTTP 503) sans renvoyer le jeu
     const offlineUnvisitedFrGuide = await navigate('/fr/guide/');
@@ -386,6 +399,7 @@ describe('Service worker cache strategy', () => {
       headers: Headers;
       redirected: boolean;
       clone: () => MockResponse;
+      text: () => Promise<string>;
     }
 
     interface MockRequest {
@@ -411,6 +425,9 @@ describe('Service worker cache strategy', () => {
       redirected,
       clone() {
         return makeResponse(body, redirected, contentType, status);
+      },
+      async text() {
+        return body;
       },
     });
 
@@ -467,7 +484,7 @@ describe('Service worker cache strategy', () => {
         return makeResponse('<html lang="fr">TankWars FR</html>', redirected, 'text/html; charset=UTF-8');
       }
       if (key === '/guide/') {
-        return makeResponse('<html>TankWars Guide</html>', false, 'text/html; charset=UTF-8');
+        return makeResponse(documentationHtml('/guide/', 'TankWars Guide'), false, 'text/html; charset=UTF-8');
       }
       return makeResponse(`asset:${key}`);
     };
@@ -570,7 +587,7 @@ describe('Service worker cache strategy', () => {
     expect(cacheStorage.get('tankwars-v9')?.get('/fr/index.html')?.body)
       .toBe('<html lang="fr">TankWars FR</html>');
     expect(cacheStorage.get('tankwars-v9')?.get('/guide/')?.body)
-      .toBe('<html>TankWars Guide</html>');
+      .toBe(documentationHtml('/guide/', 'TankWars Guide'));
     expect(networkCalls.filter((call) => call === '/guide/')).toHaveLength(1);
     expect(networkCalls).toContain('/manifest.json');
     expect(networkCalls).toContain('/');
@@ -601,7 +618,7 @@ describe('Service worker cache strategy', () => {
     const frOffline = await respondWithFetch({ url: `${origin}/fr/`, mode: 'navigate', destination: 'document' });
     expect(frOffline?.status).toBe(503);
     const directGuideOffline = await respondWithFetch({ url: `${origin}/guide/`, mode: 'navigate', destination: 'document' });
-    expect(directGuideOffline).toMatchObject({ body: '<html>TankWars Guide</html>', redirected: false });
+    expect(directGuideOffline).toMatchObject({ body: documentationHtml('/guide/', 'TankWars Guide'), redirected: false });
     const docsCssOffline = await respondWithFetch({ url: `${origin}/docs.css`, mode: 'no-cors', destination: 'style' });
     expect(docsCssOffline?.body).toBe('asset:/docs.css');
     networkAvailable = true;
@@ -739,6 +756,7 @@ describe('Service worker cache strategy', () => {
     let releaseTag = 'v9';
     let networkAvailable = true;
     let failGuideRefresh = false;
+    let serveSpaOnGuideRefresh = false;
     let openClientUrls = [`${origin}/guide/`];
 
     const abortTimeoutSpy = vi.fn((ms: number) => ({ aborted: false, timeoutMs: ms }));
@@ -783,7 +801,7 @@ describe('Service worker cache strategy', () => {
       }
       if (url.pathname === '/guide/') {
         return attachResponseMetadata(
-          new Response(`<html>guide-${releaseTag}</html>`, {
+          new Response(serveSpaOnGuideRefresh ? documentationHtml('/', 'SPA fallback') : documentationHtml('/guide/', `guide-${releaseTag}`), {
             status: 200,
             headers: { 'Content-Type': 'text/html; charset=utf-8' },
           }),
@@ -950,7 +968,7 @@ describe('Service worker cache strategy', () => {
     networkAvailable = false;
     const offlineGuideV10 = await swV10.navigate('/guide/');
     expect(offlineGuideV10?.status).toBe(200);
-    expect(await offlineGuideV10?.text()).toBe('<html>guide-v10</html>');
+    expect(await offlineGuideV10?.text()).toBe(documentationHtml('/guide/', 'guide-v10'));
 
     // Language separation & unvisited docs still return 503 offline
     const offlineFrGuideV10 = await swV10.navigate('/fr/guide/');
@@ -965,11 +983,11 @@ describe('Service worker cache strategy', () => {
     expect(await swV10.fetchAsset('/api/rooms/r1/ws', 'websocket')).toBeUndefined();
     expect(mockFetch).not.toHaveBeenCalled();
 
-    // 3) Upgrade v10 -> v11 when doc refresh fails during activate + verify poisoned old cache entries are rejected
+    // 3) Upgrade v10 -> v11 while Pages serves the game for a guide request.
     cacheStorage.get('tankwars-v10')?.set(
       '/weapons/',
       attachResponseMetadata(
-        new Response('<html>redirected-weapons</html>', { status: 200, headers: { 'Content-Type': 'text/html' } }),
+        new Response(documentationHtml('/weapons/', 'redirected-weapons'), { status: 200, headers: { 'Content-Type': 'text/html' } }),
         `${origin}/weapons/`,
         true,
       ),
@@ -984,13 +1002,20 @@ describe('Service worker cache strategy', () => {
     cacheStorage.get('tankwars-v10')?.set(
       '/fr/faq/',
       attachResponseMetadata(
-        new Response('<html>token-faq</html>', { status: 200, headers: { 'Content-Type': 'text/html' } }),
+        new Response(documentationHtml('/fr/faq/', 'token-faq'), { status: 200, headers: { 'Content-Type': 'text/html' } }),
         `${origin}/fr/faq/?token=secret`,
+      ),
+    );
+    cacheStorage.get('tankwars-v10')?.set(
+      '/fr/weapons/',
+      attachResponseMetadata(
+        new Response(documentationHtml('/fr/', 'SPA fallback'), { status: 200, headers: { 'Content-Type': 'text/html' } }),
+        `${origin}/fr/weapons/`,
       ),
     );
 
     networkAvailable = true;
-    failGuideRefresh = true;
+    serveSpaOnGuideRefresh = true;
     releaseTag = 'v11';
     const swV11 = loadServiceWorker('tankwars-v11');
     await swV11.installAndActivate();
@@ -1001,15 +1026,18 @@ describe('Service worker cache strategy', () => {
     networkAvailable = false;
     const offlineGuideV11 = await swV11.navigate('/guide/');
     expect(offlineGuideV11?.status).toBe(200);
-    expect(await offlineGuideV11?.text()).toBe('<html>guide-v10</html>');
+    expect(await offlineGuideV11?.text()).toBe(documentationHtml('/guide/', 'guide-v10'));
 
     // Poisoned / ineligible entries were NOT migrated
     expect((await swV11.navigate('/weapons/'))?.status).toBe(503);
     expect((await swV11.navigate('/faq/'))?.status).toBe(503);
     expect((await swV11.navigate('/fr/faq/'))?.status).toBe(503);
+    expect((await swV11.navigate('/fr/weapons/'))?.status).toBe(503);
 
     // Une écriture refusée ne doit pas rendre inaccessible la dernière copie.
     networkAvailable = true;
+    serveSpaOnGuideRefresh = false;
+    failGuideRefresh = true;
     failGuideWrite = true;
     releaseTag = 'v12';
     const swV12 = loadServiceWorker('tankwars-v12');
@@ -1019,7 +1047,7 @@ describe('Service worker cache strategy', () => {
     // Le repli documentaire ne sert pas les ressources de jeu d’un ancien cache.
     cacheStorage.get('tankwars-v11')?.set('/assets/old.js', new Response('Old JS'));
     networkAvailable = false;
-    expect(await (await swV12.navigate('/guide/'))?.text()).toBe('<html>guide-v10</html>');
+    expect(await (await swV12.navigate('/guide/'))?.text()).toBe(documentationHtml('/guide/', 'guide-v10'));
     expect((await swV12.navigate('/fr/guide/'))?.status).toBe(503);
     await expect(swV12.fetchAsset('/assets/old.js')).rejects.toThrow('Offline');
 
@@ -1032,7 +1060,7 @@ describe('Service worker cache strategy', () => {
     expect(cacheStorage.has('tankwars-v11')).toBe(false);
     expect(cacheStorage.has('tankwars-v12')).toBe(false);
     networkAvailable = false;
-    expect(await (await swV13.navigate('/guide/'))?.text()).toBe('<html>guide-v10</html>');
+    expect(await (await swV13.navigate('/guide/'))?.text()).toBe(documentationHtml('/guide/', 'guide-v10'));
   });
 
   it('caches startup assets on first active game visit regardless of attribute order and skips them when only docs are open', async () => {
@@ -1099,7 +1127,7 @@ describe('Service worker cache strategy', () => {
         }
         if (url.pathname === '/guide/') {
           return attachUrl(
-            new Response('<html>guide-en</html>', {
+            new Response(documentationHtml('/guide/', 'guide-en'), {
               status: 200,
               headers: { 'Content-Type': 'text/html; charset=utf-8' },
             }),
@@ -1270,7 +1298,7 @@ describe('Service worker cache strategy', () => {
     expect((await docsOnly.navigateOffline('/guide/'))?.status).toBe(200);
   });
 
-  it('deletes higher-version rollback caches, prunes non-doc entries from quota-retained caches, normalizes ?lng= on offline 503, and tolerates missing console', async () => {
+  it('preserves guides across rollback, prunes non-doc entries from retained caches, and localizes the offline notice', async () => {
     const origin = 'https://tankwars.example';
     const swSource = fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8');
     const attachUrl = (response: Response, url: string): Response => {
@@ -1281,11 +1309,18 @@ describe('Service worker cache strategy', () => {
     };
 
     const cacheStorage = new Map<string, Map<string, Response>>([
-      ['tankwars-v10', new Map([['/index.html', attachUrl(new Response('<html>v10</html>', { status: 200, headers: { 'Content-Type': 'text/html' } }), `${origin}/`)]])],
+      ['tankwars-v11', new Map([
+        ['/faq/', attachUrl(new Response(documentationHtml('/faq/', 'faq-v11'), { headers: { 'Content-Type': 'text/html' } }), `${origin}/faq/`)],
+        ['/assets/v11.js', new Response('newer JS')],
+      ])],
+      ['tankwars-v10', new Map([
+        ['/index.html', attachUrl(new Response('<html>v10</html>', { headers: { 'Content-Type': 'text/html' } }), `${origin}/`)],
+        ['/fr/guide/', attachUrl(new Response(documentationHtml('/fr/guide/', 'guide-fr-v10'), { headers: { 'Content-Type': 'text/html' } }), `${origin}/fr/guide/`)],
+      ])],
       [
         'tankwars-v8',
         new Map([
-          ['/guide/', attachUrl(new Response('<html>guide-v8</html>', { status: 200, headers: { 'Content-Type': 'text/html' } }), `${origin}/guide/`)],
+          ['/guide/', attachUrl(new Response(documentationHtml('/guide/', 'guide-v8'), { status: 200, headers: { 'Content-Type': 'text/html' } }), `${origin}/guide/`)],
           ['/assets/old-bundle.js', attachUrl(new Response('old js', { status: 200, headers: { 'Content-Type': 'application/javascript' } }), `${origin}/assets/old-bundle.js`)],
           ['/index.html', attachUrl(new Response('<html>app-v8</html>', { status: 200, headers: { 'Content-Type': 'text/html' } }), `${origin}/`)],
           ['/guide/?extra=1', attachUrl(new Response('<html>guide-query</html>', { status: 200, headers: { 'Content-Type': 'text/html' } }), `${origin}/guide/?extra=1`)],
@@ -1301,13 +1336,12 @@ describe('Service worker cache strategy', () => {
     };
 
     let networkAvailable = true;
-    const failGuideWrite = true;
 
     const mockFetch = vi.fn<(input: string | Request) => Promise<Response>>(async (input) => {
       if (!networkAvailable) throw new Error('Offline');
       const rawUrl = typeof input === 'string' ? input : input.url;
       const url = new URL(rawUrl, origin);
-      if (url.pathname === '/guide/') {
+      if (['/guide/', '/fr/guide/', '/faq/'].includes(url.pathname)) {
         throw new Error('Refresh skipped');
       }
       if (url.pathname === '/manifest.json') {
@@ -1334,7 +1368,7 @@ describe('Service worker cache strategy', () => {
           },
           async put(request: string | Request, response: Response) {
             const key = resolveKey(request);
-            if (failGuideWrite && cacheName === 'tankwars-v9' && key === '/guide/') {
+            if (cacheName === 'tankwars-v9' && ['/guide/', '/faq/'].includes(key)) {
               throw new DOMException('Quota exceeded', 'QuotaExceededError');
             }
             store!.set(key, response);
@@ -1407,6 +1441,8 @@ describe('Service worker cache strategy', () => {
     expect(cacheStorage.has('other-app-v1')).toBe(true);
     expect(cacheStorage.has('tankwars-v8')).toBe(true);
     expect([...(cacheStorage.get('tankwars-v8')?.keys() ?? [])]).toEqual(['/guide/']);
+    expect([...(cacheStorage.get('tankwars-v11')?.keys() ?? [])]).toEqual(['/faq/']);
+    expect(cacheStorage.get('tankwars-v9')?.has('/fr/guide/')).toBe(true);
 
     const dispatch = async (req: { url: string; mode: string; destination: string }) => {
       let pending: Promise<Response> | undefined;
@@ -1430,7 +1466,14 @@ describe('Service worker cache strategy', () => {
     networkAvailable = false;
     const guideFallback = await dispatch({ url: '/guide/', mode: 'navigate', destination: 'document' });
     expect(guideFallback?.status).toBe(200);
-    expect(await guideFallback?.text()).toBe('<html>guide-v8</html>');
+    expect(await guideFallback?.text()).toBe(documentationHtml('/guide/', 'guide-v8'));
+    const migratedFrenchGuide = await dispatch({ url: '/fr/guide/', mode: 'navigate', destination: 'document' });
+    expect(migratedFrenchGuide?.status).toBe(200);
+    expect(await migratedFrenchGuide?.text()).toBe(documentationHtml('/fr/guide/', 'guide-fr-v10'));
+    const retainedHigherFaq = await dispatch({ url: '/faq/', mode: 'navigate', destination: 'document' });
+    expect(retainedHigherFaq?.status).toBe(200);
+    expect(await retainedHigherFaq?.text()).toBe(documentationHtml('/faq/', 'faq-v11'));
+    await expect(dispatch({ url: '/assets/v11.js', mode: 'cors', destination: 'script' })).rejects.toThrow('Offline');
 
     const normalizedFr503 = await dispatch({ url: '/?lng=%20FR%20', mode: 'navigate', destination: 'document' });
     expect(normalizedFr503?.status).toBe(503);

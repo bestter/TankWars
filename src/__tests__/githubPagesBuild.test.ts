@@ -370,6 +370,11 @@ describe('static client documents', () => {
       [guideFr, 'fr', [fr.advisor_profit, fr.advisor_survival]],
     ] as const) {
       const text = doc.querySelector('main')?.textContent ?? '';
+      expect(text).toContain(lang === 'fr' ? 'Espace pour tirer' : 'Space fires');
+      expect(text).not.toMatch(/Espace ou Entrée|Space or Enter/);
+      expect(text).toContain(lang === 'fr'
+        ? 'Appuyez une fois pour changer d’arme ou tirer.'
+        : 'Tap once to switch weapons or fire.');
       for (const material of Object.values(TERRAIN_MATERIAL)) {
         expect(text).toContain(material);
       }
@@ -441,6 +446,10 @@ describe('static client documents', () => {
       [faqFr, 'fr'],
     ] as const) {
       const items = [...doc.querySelectorAll('article.doc-faq-item')];
+      const offlineItem = items.find((item) => /hors ligne|offline/i.test(item.querySelector('h2')?.textContent ?? ''));
+      expect(offlineItem?.querySelector('p')?.textContent).toContain(lang === 'fr'
+        ? 'laissez chaque profil d’IA voulu jouer au moins un tour dans une partie locale avec une connexion'
+        : 'let each AI profile you plan to use take at least one turn in a local match while connected');
       expect(items.length).toBeGreaterThanOrEqual(8);
       expect(items.length).toBeLessThanOrEqual(12);
       expect(doc.querySelector('main')?.textContent).toContain('Kenneth Morse');

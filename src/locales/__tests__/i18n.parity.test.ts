@@ -68,12 +68,12 @@ describe("i18n locale parity", () => {
     expect(detectRouteLanguage("/", "/", "?lang=fr")).toBeUndefined();
   });
 
-  it("prioritizes routeFrPath, explicitLanguageQuery, and persisted localStorage over navigator language", () => {
+  it("prioritizes the explicit route and query, then the browser language and stored preference", () => {
     expect(i18n.options.detection?.order).toEqual([
       "routeFrPath",
       "explicitLanguageQuery",
-      "localStorage",
       "navigator",
+      "localStorage",
       "htmlTag",
     ]);
   });
