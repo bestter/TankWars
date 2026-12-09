@@ -1,11 +1,11 @@
-import { CombatCatchUpAssembler, isCombatEvent, type CombatEvent, type CombatSnapshot } from "../../game/online/combatCatchUp";
+import { CombatCatchUpAssembler, type CombatEvent, type CombatSnapshot } from "../../game/online/combatCatchUp";
 import { earningsPlayers } from "../../game/online/earningsValidation";
 import { randomUUID } from "../../utils/randomUUID";
+import { createSeededRNG, seedFromRoomRound, setRNG } from "../../utils/random";
 import type { RoundMap } from "../../game/round/prepareRound";
 import type { Dispatch, MutableRefObject } from "react";
 import type { GameEngine, ResolvedShotPreview } from "../../game/engine/GameEngine";
-import type { FireCommand } from "../../types/game";
-import type { GamePhase } from "../../types/game";
+import type { FireCommand, GamePhase, RoundResult } from "../../types/game";
 import type { Player } from "../../types/player";
 import { ALL_WEAPON_IDS, type WeaponId } from "../../types/weapon";
 import { AuthoritativeShotQueue } from "../../game/online/authoritativeShotQueue";
@@ -23,14 +23,17 @@ import {
   PROTOCOL_MISMATCH_CLOSE_CODE,
   type ClientFireMessage,
   type FireRejectedMessage,
+  type FreeRoundStartMessage,
   type RequestGameStartMessage,
   type RoundEndMessage,
+  type RoundReadyStateMessage,
   type ShopBuySellMessage,
   type ShopEnterMessage,
   type ShopReadyMessage,
   type ShopStateMessage,
   type ShotEarningsMessage,
   type ShotMessage,
+  type StrictOnlineMessage,
 } from "../../game/online/protocol";
 import { getOnlineWsBase } from "../../utils/onlineApi";
 import type {
@@ -44,6 +47,7 @@ import type { OnlineAdvisorClient } from "../advisor/OnlineAdvisorClient";
 
 let combatWsEffectGen = 0;
 export const SHOP_ACTION_ACK_RETRY_MS = 5_000;
+export const FREE_ROUND_READY_TIMEOUT_MS = 5_000;
 
 interface AuthoritativeEconomyPlayer {
   readonly id: string;
@@ -58,6 +62,7 @@ export interface AttachOnlineCombatOptions {
   readonly engine: GameEngine;
   readonly dispatch: Dispatch<GameCanvasAction>;
   readonly roomId: string;
+  readonly freeWeapons?: boolean;
   readonly slot: number;
   readonly token: string;
   readonly incomingWs: WebSocket | null | undefined;
@@ -79,6 +84,7 @@ export interface AttachOnlineCombatOptions {
   readonly pendingShotPreviewsRef: MutableRefObject<Map<number, ResolvedShotPreview>>;
   readonly submitShotEarningsRef: MutableRefObject<(preview: ResolvedShotPreview) => void>;
   readonly roundEndFromNetworkRef: MutableRefObject<boolean>;
+  readonly getDisplayedRoundResult?: () => RoundResult | null;
   readonly applyShopFinish: (
     players: Player[],
     shopEpoch: number,
@@ -95,6 +101,7 @@ export interface AttachOnlineCombatOptions {
 
 export interface OnlineCombatHandle {
   readonly send: (message: object) => void;
+  readonly confirmFreeRound: (roundNumber: number) => void;
   readonly detach: () => void;
   readonly activeServerShotId: () => number | null;
   readonly isReceivingCatchUp: () => boolean;
@@ -123,6 +130,7 @@ export function attachOnlineCombat(
   let reconstructionGeneration = 0;
   let deferredControl: unknown[] = [];
   let liveBuffered: CombatEvent[] = [];
+  let nextFreeRound: { roundNumber: number; messages: StrictOnlineMessage[] } | null = null;
   let receivingBatchId: string | null = null;
   let abandonedRoundNumber = 0;
   const seenBatchIds = new Set<string>();
@@ -132,6 +140,9 @@ export function attachOnlineCombat(
   const effectGeneration = ++combatWsEffectGen;
   let isMounted = true;
   let synchronized = false;
+  let freeRoundReady: RoundReadyStateMessage | null = null;
+  let pendingFreeRound: number | null = null;
+  let freeRoundPendingTimer: ReturnType<typeof setTimeout> | null = null;
   let combatReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let combatStartTimer: ReturnType<typeof setTimeout> | null = null;
   let shopActionRetryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -162,6 +173,8 @@ export function attachOnlineCombat(
 
   const send = (obj: object): void => {
     if (protocolMismatchRef.current) return;
+    if (opts.freeWeapons && "type" in obj &&
+        (obj.type === "SHOP_ENTER" || obj.type === "SHOP_BUY_SELL" || obj.type === "SHOP_READY")) return;
     if (
       "type" in obj &&
       (obj.type === "SHOP_BUY_SELL" || obj.type === "SHOP_READY")
@@ -191,6 +204,78 @@ export function attachOnlineCombat(
     lastSeenShotId: opts.lastSeenShotIdRef.current,
     lastAppliedShopEpoch: opts.lastAppliedShopEpochRef.current,
   });
+
+  function publishFreeRoundReady(): void {
+    const ready = freeRoundReady;
+    dispatch({
+      type: "SET_FREE_ROUND_READY",
+      readiness: ready && {
+        roundNumber: ready.roundNumber,
+        readyCount: ready.readySlots.length,
+        humanCount: ready.humanSlots.length,
+        preparationFailed: ready.preparationFailed,
+        ...(ready.writeFailure && { writeFailure: ready.writeFailure }),
+        status: !synchronized ? "syncing"
+          : pendingFreeRound === ready.roundNumber ? "pending"
+          : ready.readySlots.includes(localSlotNum) ? "confirmed" : "ready",
+      },
+    });
+  }
+
+  const clearFreeRoundPendingTimer = (): void => {
+    if (freeRoundPendingTimer !== null) {
+      clearTimeout(freeRoundPendingTimer);
+      freeRoundPendingTimer = null;
+    }
+  };
+
+  function receiveFreeRoundReady(message: RoundReadyStateMessage): void {
+    if (message.roundNumber !== engine.getInitialRoundMap()?.roundNumber) return;
+    const roster = engine.getTankManager().getPlayers();
+    const humanCount = roster.filter(player => player.isHuman).length;
+    if (message.humanSlots.length !== humanCount ||
+        message.humanSlots.some(slot => !roster[slot]?.isHuman)) {
+      throw new Error("Invalid free round confirmation roster");
+    }
+    const confirmed = message.readySlots.includes(localSlotNum);
+    // A peer's confirmation must not clear the local write error before a retry succeeds.
+    freeRoundReady = !confirmed && !message.writeFailure && freeRoundReady?.roundNumber === message.roundNumber &&
+      freeRoundReady.writeFailure === "CONFIRMATION" ? { ...message, writeFailure: "CONFIRMATION" } : message;
+    if (confirmed || message.writeFailure === "CONFIRMATION") {
+      pendingFreeRound = null;
+      clearFreeRoundPendingTimer();
+    }
+    publishFreeRoundReady();
+  }
+
+  const confirmFreeRound = (roundNumber: number): void => {
+    const ws = gameWsRef.current;
+    if (!opts.freeWeapons || !isMounted || !synchronized || protocolMismatchRef.current ||
+        opts.gamePhaseRef.current !== "SUMMARY" || ws?.readyState !== WebSocket.OPEN ||
+        freeRoundReady?.roundNumber !== roundNumber || pendingFreeRound !== null ||
+        (freeRoundReady.readySlots.includes(localSlotNum) && !freeRoundReady.preparationFailed &&
+          freeRoundReady.writeFailure !== "TRANSITION")) return;
+    pendingFreeRound = roundNumber;
+    publishFreeRoundReady();
+    try {
+      // Confirmation belongs to this connection only. The generic sender retries queued messages.
+      ws.send(JSON.stringify({ type: "ROUND_READY", roundNumber }));
+      clearFreeRoundPendingTimer();
+      freeRoundPendingTimer = setTimeout(() => {
+        freeRoundPendingTimer = null;
+        if (!isMounted || pendingFreeRound !== roundNumber) return;
+        pendingFreeRound = null;
+        publishFreeRoundReady();
+      }, FREE_ROUND_READY_TIMEOUT_MS);
+    } catch (error) {
+      console.error("[Game] Failed to send round confirmation", { roundNumber, error });
+      synchronized = false;
+      pendingFreeRound = null;
+      clearFreeRoundPendingTimer();
+      publishFreeRoundReady();
+      ws.close();
+    }
+  };
 
   const transitionBuffer = new DeferredTransitionBuffer();
   transitionBufferRef.current = transitionBuffer;
@@ -398,6 +483,71 @@ export function attachOnlineCombat(
     );
   };
 
+  const restoreFreeRoundSummary = (snapshot: CombatSnapshot, displayedResult?: RoundResult): void => {
+    const ended = snapshot.freeRoundEnd;
+    if (!ended) return;
+    clearCompletedShot();
+    opts.clearCelebrationTimer();
+    engine.clearRoundCelebration();
+    engine.enterInterRoundPhase();
+    engine.getTankManager().setPlayers(snapshot.players);
+    engine.restoreRoundEarningsByPlayer(snapshot.roundEarningsByPlayer);
+    opts.advisor?.reconcile(snapshot.roundNumber, snapshot.players, true);
+    opts.lastCompletedRoundNumberRef.current = snapshot.roundNumber;
+    opts.currentMancheRef.current = snapshot.roundNumber + 1;
+    opts.gamePhaseRef.current = "SUMMARY";
+    const roundWinner = snapshot.players.find(player => player.id === ended.roundWinnerId) ?? null;
+    const roundResult = engine.buildRoundResult();
+    if (displayedResult) {
+      roundResult.damageDealt = displayedResult.damageDealt;
+      roundResult.terrainDestroyed = displayedResult.terrainDestroyed;
+    }
+    dispatch({
+      type: "RESTORE_FREE_ROUND_SUMMARY",
+      roundNumber: snapshot.roundNumber,
+      players: snapshot.players,
+      roundResult,
+      roundWinner,
+      isDraw: ended.isDraw,
+    });
+  };
+
+  const applyFreeRoundStart = (message: FreeRoundStartMessage): void => {
+    const buffered = nextFreeRound?.roundNumber === message.nextRoundNumber
+      ? nextFreeRound.messages
+      : [];
+    if (nextFreeRound?.roundNumber === message.nextRoundNumber) {
+      nextFreeRound = null;
+    }
+    if (message.completedRoundNumber !== opts.lastCompletedRoundNumberRef.current ||
+        message.completedRoundNumber !== engine.getInitialRoundMap()?.roundNumber) return;
+    clearCompletedShot();
+    opts.clearCelebrationTimer();
+    opts.gamePhaseRef.current = "COMBAT";
+    opts.currentMancheRef.current = message.nextRoundNumber;
+    if (!engine.startNextRound(message.map, message.players, message.nextRoundNumber)) {
+      throw new Error("Invalid authoritative free round");
+    }
+    opts.advisor?.reconcile(message.nextRoundNumber, message.players);
+    rememberAuthoritativeEconomy(message.players);
+    setRNG(createSeededRNG(seedFromRoomRound(roomId, message.nextRoundNumber)));
+    tm.resumeForCombat();
+    tm.syncTurn(0);
+    tm.publishHud();
+    freeRoundReady = null;
+    pendingFreeRound = null;
+    clearFreeRoundPendingTimer();
+    synchronized = true;
+    dispatch({
+      type: "ADVANCE_ROUND_FREE_WEAPONS",
+      uiPlayers: [...engine.getTankManager().getPlayers()],
+      nextRoundNumber: message.nextRoundNumber,
+    });
+    seenBatchIds.clear();
+    shotQueue.resetForNextRound();
+    for (const bufferedMessage of buffered) dispatchMessage(bufferedMessage);
+  };
+
   const applyShopStateMessage = (message: ShopStateMessage): void => {
     if (message.shopEpoch <= opts.lastAppliedShopEpochRef.current) return;
     clearCompletedShot();
@@ -473,6 +623,10 @@ export function attachOnlineCombat(
   function applyDeferredItem(item: DeferredAuthoritativeTransition): void {
     if (item.kind === "ROUND_END") {
       applyRoundEndMessage(item.message);
+      return;
+    }
+    if (item.kind === "FREE_ROUND_START") {
+      applyFreeRoundStart(item.message);
       return;
     }
     if (item.kind === "SHOP_STATE") {
@@ -567,6 +721,7 @@ export function attachOnlineCombat(
           isFirstShotOfRound: message.isFirstShotOfRound,
           physicsSeed: message.physicsSeed,
           eventSequence: message.eventSequence,
+          ...(opts.freeWeapons && mode === "CATCH_UP" && { countReplayDamage: true }),
         },
         mode,
       });
@@ -581,7 +736,9 @@ export function attachOnlineCombat(
       if (snapshotPending) {
         const snapshot = snapshotPending;
         snapshotPending = null;
-        if (shotQueue.processedEventSequence === snapshot.events.length) {
+        if (snapshot.freeRoundEnd) {
+          restoreFreeRoundSummary(snapshot);
+        } else if (shotQueue.processedEventSequence === snapshot.events.length) {
           if (snapshot.activeShotId === null) shotQueue.clearActiveServerShotId();
           engine.syncRemoteZeusState(snapshot.zeus.activeZeusId);
           tm.releaseSpecialTurn();
@@ -626,6 +783,9 @@ export function attachOnlineCombat(
   const scheduleTransition = (
     item: DeferredAuthoritativeTransition,
   ): void => {
+    if (item.kind === "ROUND_END" && opts.freeWeapons &&
+        (item.message.roundNumber !== engine.getInitialRoundMap()?.roundNumber ||
+          item.message.roundNumber === snapshotPending?.freeRoundEnd?.ready.roundNumber)) return;
     if (item.kind === "ROUND_END" && item.message.abandonedShotId !== undefined) {
       const { roundNumber } = item.message;
       if (roundNumber !== opts.currentMancheRef.current ||
@@ -639,6 +799,7 @@ export function attachOnlineCombat(
       snapshotPending = null;
       deferredControl = [];
       liveBuffered = [];
+      nextFreeRound = null;
       engine.invalidateCombatSimulation();
       shotQueue.abandonRound(roundNumber);
       applyRoundEndMessage(item.message);
@@ -721,6 +882,49 @@ export function attachOnlineCombat(
   };
 
   function dispatchMessage(parsed: unknown): void {
+    const strict = isStrictOnlineMessage(parsed) ? parsed : null;
+    if (opts.freeWeapons && strict) {
+      // FREE_ROUND_START precedes the new round's live messages. Keep their wire
+      // order while the previous round is still replaying, including settlements
+      // and authority changes that do not carry a round number.
+      if (nextFreeRound && (
+        ("roundNumber" in strict && strict.roundNumber === nextFreeRound.roundNumber) ||
+        strict.type === "SHOT_EARNINGS_APPLIED" || strict.type === "AUTHORITY_CHANGED"
+      )) {
+        nextFreeRound.messages.push(strict);
+        return;
+      }
+      switch (strict.type) {
+        case "ROUND_READY_STATE":
+          receiveFreeRoundReady(strict);
+          return;
+        case "FREE_ROUND_START":
+          if (strict.completedRoundNumber === engine.getInitialRoundMap()?.roundNumber) {
+            if (shotQueue.replayActiveNow || shotQueue.pendingCount > 0) {
+              nextFreeRound ??= { roundNumber: strict.nextRoundNumber, messages: [] };
+            }
+            scheduleTransition({ kind: "FREE_ROUND_START", message: strict });
+          }
+          return;
+        case "ROUND_PREPARATION_FAILED":
+          if (strict.reason === "EXHAUSTED" &&
+              strict.roundNumber === (engine.getInitialRoundMap()?.roundNumber ?? 0) + 1) return;
+          break;
+        case "SHOP_STATE":
+        case "SHOP_FINISH":
+        case "SHOP_REJECTED":
+          return;
+      }
+    }
+    if (strict && (strict.type === "SHOT" || strict.type === "ZEUS_APPOINTED" ||
+        strict.type === "ZEUS_STRIKE" || strict.type === "ZEUS_STRIKE_APPLIED")) {
+      if (strict.roundNumber <= opts.lastCompletedRoundNumberRef.current) return;
+      if (receivingBatchId) {
+        liveBuffered.push(strict);
+        return;
+      }
+      if (opts.freeWeapons && strict.roundNumber !== (engine.getInitialRoundMap()?.roundNumber ?? 0)) return;
+    }
     dispatchCombatMessage({
       advisor: opts.advisor,
       engine, shotQueue, localSlotNum, dispatch, protocolMismatchRef,
@@ -762,10 +966,11 @@ export function attachOnlineCombat(
             throw new Error("Invalid combat envelope");
           }
           const part = parsed;
-          if (
-            part.roundNumber <= abandonedRoundNumber ||
-            part.roundNumber <= opts.lastCompletedRoundNumberRef.current
-          ) {
+          const lastCompleted = opts.lastCompletedRoundNumberRef.current;
+          const oldBatch = opts.freeWeapons
+            ? part.roundNumber < lastCompleted || part.roundNumber < (engine.getInitialRoundMap()?.roundNumber ?? 0)
+            : part.roundNumber <= abandonedRoundNumber || part.roundNumber <= lastCompleted;
+          if (oldBatch) {
             if (part.type === "COMBAT_CATCH_UP_FRAGMENT" && part.kind === "EVENTS") {
               for (const event of part.events) {
                 if (event.type === "SHOT") {
@@ -782,21 +987,49 @@ export function attachOnlineCombat(
           if (part.type === "COMBAT_CATCH_UP_BEGIN" && !seenBatchIds.has(part.catchUpId)) {
             seenBatchIds.add(part.catchUpId); receivingBatchId = part.catchUpId;
             shotQueue.startReceiving();
+            if (opts.freeWeapons && freeRoundReady) {
+              synchronized = false;
+              publishFreeRoundReady();
+            }
             opts.refreshAdvisor?.();
             liveBuffered = [];
           }
           const snapshot = assembler.accept(part);
           if (snapshot && receivingBatchId === part.catchUpId) {
             receivingBatchId = null;
+            if (snapshot.freeWeapons !== Boolean(opts.freeWeapons)) {
+              throw new Error("Unexpected room settings in combat snapshot");
+            }
             opts.advisor?.setFreeAdvisor(snapshot.freeAdvisor);
             opts.advisor?.reconcile(snapshot.roundNumber, snapshot.players);
             synchronized = true;
+            const displayedResult = opts.getDisplayedRoundResult?.();
+            if (snapshot.freeRoundEnd && displayedResult &&
+                (opts.gamePhaseRef.current === "SUMMARY" || opts.gamePhaseRef.current === "CELEBRATION") &&
+                snapshot.roundNumber === opts.lastCompletedRoundNumberRef.current) {
+              // Confirmation can change without invalidating a locally restored summary.
+              pendingFreeRound = null;
+              clearFreeRoundPendingTimer();
+              nextFreeRound = null;
+              transitionBuffer.drain();
+              if (snapshot.authorityEpoch >= opts.authorityEpochRef.current) {
+                opts.authoritySlotRef.current = snapshot.authoritySlot;
+                opts.authorityEpochRef.current = snapshot.authorityEpoch;
+              }
+              dispatch({ type: "SET_NETWORK_ERROR", key: null });
+              applySnapshotEconomy(snapshot);
+              if (snapshot.lastFireResult) applyFireRejection(snapshot.lastFireResult);
+              receiveFreeRoundReady(snapshot.freeRoundEnd.ready);
+              restoreFreeRoundSummary(snapshot, displayedResult);
+              finishCatchUpReception(snapshot.roundNumber, part.boundary);
+              return;
+            }
             const abandoned = snapshot.abandonedShotId !== undefined;
             if (abandoned) {
               for (const event of snapshot.events) {
                 if (event.type === "SHOT") acknowledgePendingFire(event);
               }
-              if (snapshot.roundNumber <= opts.lastCompletedRoundNumberRef.current) {
+              if (!snapshot.freeRoundEnd && snapshot.roundNumber <= opts.lastCompletedRoundNumberRef.current) {
                 abandonedRoundNumber = snapshot.roundNumber;
                 liveBuffered = [];
                 shotQueue.finishReceiving();
@@ -826,11 +1059,22 @@ export function attachOnlineCombat(
             reconstructionGeneration++;
             shotQueue.beginReconstruction();
             deferredControl = [];
+            transitionBuffer.drain();
+            if (opts.freeWeapons) {
+              opts.clearCelebrationTimer();
+              pendingFreeRound = null;
+              clearFreeRoundPendingTimer();
+              nextFreeRound = null;
+              if (!snapshot.freeRoundEnd && freeRoundReady) {
+                freeRoundReady = null;
+                publishFreeRoundReady();
+              }
+            }
             if (snapshot.completedShop && snapshot.completedShop.nextRoundNumber === snapshot.roundNumber) {
               const finish = snapshot.completedShop;
               opts.applyShopFinish(finish.players, finish.shopEpoch, finish.nextRoundNumber, finish.map);
             }
-            engine.reconstructCombat(snapshot.map, snapshot.initialPlayers);
+            engine.reconstructCombat(snapshot.map, snapshot.initialPlayers, opts.freeWeapons);
             opts.lastSeenShotIdRef.current = 0;
             opts.pendingShotPreviewsRef.current.clear();
             opts.authoritySlotRef.current = snapshot.authoritySlot;
@@ -839,26 +1083,41 @@ export function attachOnlineCombat(
             opts.gamePhaseRef.current = "COMBAT";
             dispatch({ type: "SET_NETWORK_ERROR", key: null });
             dispatch({ type: "RESET_COMBAT_PROGRESS", roundNumber: snapshot.roundNumber });
+            if (opts.freeWeapons) {
+              setRNG(createSeededRNG(seedFromRoomRound(roomId, snapshot.roundNumber)));
+              dispatch({
+                type: "ADVANCE_ROUND_FREE_WEAPONS",
+                uiPlayers: [...engine.getTankManager().getPlayers()],
+                nextRoundNumber: snapshot.roundNumber,
+              });
+            }
             applySnapshotEconomy(snapshot);
+            if (snapshot.freeWeapons) {
+              engine.restoreRoundEarningsByPlayer(snapshot.roundEarningsByPlayer);
+              if (lastConfirmedShot?.type === "SHOT") engine.confirmOnlineShotDamage(lastConfirmedShot.shotId);
+            }
             if (snapshot.lastFireResult) applyFireRejection(snapshot.lastFireResult);
-            if (abandoned) {
+            if (abandoned && !snapshot.freeRoundEnd) {
               // ROUND_END follows this snapshot. Keep input locked until it is applied.
               snapshotPending = null;
               liveBuffered = [];
               return;
             }
             snapshotPending = snapshot;
+            if (snapshot.freeRoundEnd) receiveFreeRoundReady(snapshot.freeRoundEnd.ready);
             shotQueue.setCatchUpActiveShotId(snapshot.activeShotId);
-            shotQueue.enqueueCombat(snapshot.events, (event) => event.type === "SHOT" && event.shotId === snapshot.activeShotId ? "ACTIVE_RECOVERY" : "CATCH_UP");
+            const replay = snapshot.freeRoundEnd && abandoned ? snapshot.events.slice(0, -1) : snapshot.events;
+            shotQueue.enqueueCombat(replay, (event) => event.type === "SHOT" && event.shotId === snapshot.activeShotId ? "ACTIVE_RECOVERY" : "CATCH_UP");
             finishCatchUpReception(snapshot.roundNumber, part.boundary);
           }
-        } else if (isCombatEvent(parsed)) {
-          if (parsed.roundNumber <= opts.lastCompletedRoundNumberRef.current) return;
-          if (receivingBatchId) liveBuffered.push(parsed);
-          else dispatchMessage(parsed);
         } else dispatchMessage(parsed);
       } catch (e) {
         synchronized = false;
+        nextFreeRound = null;
+        pendingFreeRound = null;
+        clearFreeRoundPendingTimer();
+        transitionBuffer.drain();
+        if (opts.freeWeapons && freeRoundReady) publishFreeRoundReady();
         console.error("[Game] invalid WS message", e);
         tm.lockForCatchUp();
         dispatch({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
@@ -871,6 +1130,13 @@ export function attachOnlineCombat(
       if (gameWsRef.current === ws) {
         gameWsRef.current = null;
         synchronized = false;
+        nextFreeRound = null;
+        if (opts.freeWeapons) {
+          transitionBuffer.drain();
+          pendingFreeRound = null;
+          clearFreeRoundPendingTimer();
+          if (freeRoundReady) publishFreeRoundReady();
+        }
         opts.advisor?.disconnect();
         opts.refreshAdvisor?.();
         if (
@@ -932,10 +1198,14 @@ export function attachOnlineCombat(
 
   return {
     send,
+    confirmFreeRound,
     activeServerShotId: () => shotQueue.activeServerShotId,
     isReceivingCatchUp: () => shotQueue.isReceivingCatchUp,
     detach: () => {
       isMounted = false;
+      nextFreeRound = null;
+      pendingFreeRound = null;
+      clearFreeRoundPendingTimer();
       opts.advisor?.disconnect();
       if (combatStartTimer !== null) {
         clearTimeout(combatStartTimer);

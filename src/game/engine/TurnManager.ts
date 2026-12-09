@@ -28,6 +28,7 @@ export interface AuthoritativeShotIdentity {
   shotId: number;
   isFirstShotOfRound: boolean;
   suppressEconomyReport?: boolean;
+  countReplayDamage?: boolean;
   physicsSeed?: number;
   eventSequence?: number;
 }

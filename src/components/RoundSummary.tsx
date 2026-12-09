@@ -5,6 +5,7 @@ import type { RoundResult } from "../types/game";
 import { VGA_PALETTE } from "../types/game";
 import { getAccessibleTankTextColor } from "./accessibleColor";
 import { useModalDialog } from "./modalDialog";
+import type { FreeRoundReadyState } from "./gameCanvasReducer";
 
 export interface RoundEndOutcome {
   isDraw: boolean;
@@ -20,6 +21,49 @@ export interface RoundSummaryProps {
   onNextRound: () => void;
   onNewGame: () => void;
   freeWeapons?: boolean;
+  onlineReadiness?: FreeRoundReadyState | null;
+}
+
+const READY_STATUS_KEYS = {
+  syncing: "free_round_ready_sync",
+  ready: null,
+  pending: "free_round_ready_pending",
+  confirmed: "free_round_ready_confirmed",
+} as const;
+
+const WRITE_FAILURE_KEYS = {
+  CONFIRMATION: "free_round_confirmation_write_failed",
+  TRANSITION: "free_round_transition_write_failed",
+} as const;
+
+function FreeRoundReadiness({ readiness }: { readiness?: FreeRoundReadyState | null }) {
+  const { t } = useTranslation();
+  if (readiness === undefined) return null;
+  const errorKey = readiness?.writeFailure ? WRITE_FAILURE_KEYS[readiness.writeFailure]
+    : readiness?.preparationFailed ? "round_preparation_failed" : null;
+  const statusKey = readiness?.status === "pending" && errorKey
+    ? "free_round_retry_pending" : READY_STATUS_KEYS[readiness?.status ?? "syncing"];
+  return (
+    <>
+      <div role="status">
+        {readiness && (
+          <div>{t("free_round_ready_count", { ready: readiness.readyCount, total: readiness.humanCount })}</div>
+        )}
+        {statusKey && t(statusKey)}
+      </div>
+      {errorKey && <p role="alert">{t(errorKey)}</p>}
+    </>
+  );
+}
+
+function getRoundSummaryActions(canContinue: boolean, readiness: RoundSummaryProps["onlineReadiness"]) {
+  const showRetry = Boolean(readiness?.preparationFailed || readiness?.writeFailure);
+  const ready = readiness?.status === "ready";
+  return {
+    showRetry,
+    confirmEnabled: canContinue && (readiness === undefined || (ready && !showRetry)),
+    retryEnabled: canContinue && showRetry && (ready || readiness?.status === "confirmed"),
+  };
 }
 
 export function RoundSummary({
@@ -30,11 +74,13 @@ export function RoundSummary({
   onNextRound,
   onNewGame,
   freeWeapons = false,
+  onlineReadiness,
 }: RoundSummaryProps) {
   const { t } = useTranslation();
   const titleId = useId();
   const { dialogRef, handleClose } = useModalDialog();
   const nextRoundBtnRef = useRef<HTMLButtonElement | null>(null);
+  const retryBtnRef = useRef<HTMLButtonElement | null>(null);
   const newGameBtnRef = useRef<HTMLButtonElement | null>(null);
   const alivePlayers = players.filter((p) => !p.tank.isDead);
   const sorted = players
@@ -45,19 +91,24 @@ export function RoundSummary({
         (result?.earningsByPlayer[left.player.id] ?? 0);
       return earningsDifference || left.index - right.index;
     });
-  const canContinue = players.length >= 2;
+  const { showRetry, confirmEnabled, retryEnabled } = getRoundSummaryActions(players.length >= 2, onlineReadiness);
+  const isPending = onlineReadiness?.status === "pending";
 
   useEffect(() => {
-    if (canContinue) {
+    if (confirmEnabled) {
       nextRoundBtnRef.current?.focus();
+    } else if (retryEnabled) {
+      retryBtnRef.current?.focus();
+    } else if (isPending) {
+      dialogRef.current?.focus();
     } else {
       newGameBtnRef.current?.focus();
     }
-  }, [canContinue]);
+  }, [confirmEnabled, retryEnabled, isPending, dialogRef]);
 
   const handleCancel = (event: SyntheticEvent<HTMLDialogElement, Event>) => {
     event.preventDefault();
-    if (canContinue) {
+    if (confirmEnabled) {
       onNextRound();
     }
   };
@@ -72,6 +123,7 @@ export function RoundSummary({
   return (
     <dialog
       ref={dialogRef}
+      tabIndex={-1}
       className="retro-modal retro-modal-summary"
       aria-labelledby={titleId}
       onCancel={handleCancel}
@@ -177,19 +229,22 @@ export function RoundSummary({
         {t("terrain_destroyed", { destroyed: result?.terrainDestroyed ?? 0 })}
       </div>
 
+      <FreeRoundReadiness readiness={onlineReadiness} />
       <button
         ref={nextRoundBtnRef}
         type="button"
         onClick={onNextRound}
-        disabled={!canContinue}
+        disabled={!confirmEnabled}
         className="retro-btn round-summary-next-btn"
-        style={{
-          opacity: canContinue ? 1 : 0.45,
-          cursor: canContinue ? "pointer" : "not-allowed",
-        }}
+        style={confirmEnabled ? { opacity: 1, cursor: "pointer" } : { opacity: 0.45, cursor: "not-allowed" }}
       >
         {freeWeapons ? t("btn_next_round") : t("btn_go_to_shop")}
       </button>
+      {showRetry && (
+        <button ref={retryBtnRef} type="button" className="round-summary-menu-btn" onClick={onNextRound} disabled={!retryEnabled}>
+          {t("btn_retry")}
+        </button>
+      )}
 
       <button
         ref={newGameBtnRef}

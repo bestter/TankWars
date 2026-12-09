@@ -4,6 +4,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makePlayer, makeRoundMap, makeTank } from "../../game/__tests__/helpers";
 import { GameEngine } from "../../game/engine/GameEngine";
+import { ONLINE_PROTOCOL_VERSION } from "../../game/online/protocol";
 import type { GamePhase } from "../../types/game";
 import type { Player } from "../../types/player";
 import type { OnlineCanvasSnapshot } from "../../utils/onlineSession";
@@ -951,13 +952,13 @@ describe("useGameSession canvasLoop integration", () => {
     await act(async () => {
       ws.receive({
         type: "PROTOCOL_MISMATCH",
-        requiredVersion: 7,
+        requiredVersion: ONLINE_PROTOCOL_VERSION,
         receivedVersion: 6,
       });
     });
 
     expect(sessionRef.current?.state.protocolMismatch).toEqual({
-      requiredVersion: 7,
+      requiredVersion: ONLINE_PROTOCOL_VERSION,
       receivedVersion: 6,
     });
     expect(renderSpy).toHaveBeenCalledTimes(2);

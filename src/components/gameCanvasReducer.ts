@@ -7,7 +7,7 @@ import type {
   ShopDenial,
   ShopVisitCounters,
 } from "../game/shop/shopTransaction";
-import type { FireRejectedReason } from "../game/online/protocol";
+import type { FireRejectedReason, RoundReadyStateMessage } from "../game/online/protocol";
 
 export const ZEUS_ANNOUNCEMENT_DURATION_MS = 3_000;
 export const GUST_ANNOUNCEMENT_DURATION_MS = 3_500;
@@ -83,6 +83,7 @@ export function createEmptyShopSession(): ShopClientSessionState {
 
 export interface GameCanvasState {
   networkError?: string | null;
+  freeRoundReady: FreeRoundReadyState | null;
   roundPreparationError?: "EXHAUSTED" | "NEW_GAME_REQUIRED" | null;
   gamePhase: GamePhase;
   wind: number;
@@ -113,8 +114,18 @@ export interface GameCanvasState {
   } | null;
 }
 
+export interface FreeRoundReadyState {
+  roundNumber: number;
+  readyCount: number;
+  humanCount: number;
+  status: "syncing" | "ready" | "pending" | "confirmed";
+  preparationFailed: boolean;
+  writeFailure?: RoundReadyStateMessage["writeFailure"];
+}
+
 export type GameCanvasAction =
   | { type: "RESET_COMBAT_PROGRESS"; roundNumber: number }
+  | { type: "SET_FREE_ROUND_READY"; readiness: FreeRoundReadyState | null }
   | { type: "SET_NETWORK_ERROR"; key: string | null }
   | { type: "CLEAR_EARNINGS_ERROR" }
   | { type: "SET_ROUND_PREPARATION_ERROR"; reason: "EXHAUSTED" | "NEW_GAME_REQUIRED" | null }
@@ -131,6 +142,7 @@ export type GameCanvasAction =
   | { type: "UNLOCK_GUST_CONTROLS"; announcementId: number }
   | { type: "HIDE_GUST_ANNOUNCEMENT" }
   | { type: "START_CELEBRATION"; payload: { roundWinner: Player | null; roundResult: RoundResult; uiPlayers: Player[] } }
+  | { type: "RESTORE_FREE_ROUND_SUMMARY"; roundNumber: number; players: Player[]; roundResult: RoundResult; roundWinner: Player | null; isDraw: boolean }
   | { type: "GO_TO_SUMMARY" }
   | {
       type: "START_SHOP";
@@ -211,6 +223,7 @@ export type GameCanvasAction =
 
 export const INITIAL_STATE: GameCanvasState = {
   gamePhase: "COMBAT",
+  freeRoundReady: null,
   wind: 0,
   turnInfo: null,
   playerStatus: null,
@@ -240,6 +253,21 @@ export function gameCanvasReducer(
   action: GameCanvasAction
 ): GameCanvasState {
   switch (action.type) {
+    case "SET_FREE_ROUND_READY":
+      return { ...state, freeRoundReady: action.readiness };
+    case "RESTORE_FREE_ROUND_SUMMARY":
+      return {
+        ...state,
+        gamePhase: "SUMMARY",
+        currentManche: action.roundNumber + 1,
+        lastCompletedRoundNumber: action.roundNumber,
+        uiPlayers: action.players,
+        roundResult: action.roundResult,
+        lastRoundOutcome: { winner: action.roundWinner, isDraw: action.isDraw },
+        playerStatus: null,
+        earningsOverlay: null,
+        zeusAnnouncement: null,
+      };
     case "SET_ROUND_PREPARATION_ERROR":
       return { ...state, roundPreparationError: action.reason };
     case "SET_CURRENT_MANCHE":
@@ -419,6 +447,8 @@ export function gameCanvasReducer(
     case "ADVANCE_ROUND_FREE_WEAPONS":
       return {
         ...state,
+        freeRoundReady: null,
+        roundPreparationError: null,
         gamePhase: "COMBAT",
         lastRoundOutcome: null,
         roundResult: null,
@@ -493,6 +523,7 @@ export function gameCanvasReducer(
     case "RESET_GAME":
       return {
         ...state,
+        freeRoundReady: null,
         gamePhase: "COMBAT",
         winner: null,
         showNewGameButton: false,

@@ -8,6 +8,8 @@ export interface OnlineLobbyCreateProps {
   slotConfigs: RoomSlotConfig[];
   canCreate: boolean;
   freeAdvisor: boolean;
+  freeWeapons: boolean;
+  onFreeWeaponsChange: (enabled: boolean) => void;
   onFreeAdvisorChange: (enabled: boolean) => void;
   isCreating: boolean;
   onChangeNumPlayers: (n: 2 | 3 | 4) => void;
@@ -21,7 +23,9 @@ export function OnlineLobbyCreate({
   slotConfigs,
   canCreate,
   freeAdvisor,
+  freeWeapons,
   onFreeAdvisorChange,
+  onFreeWeaponsChange,
   isCreating,
   onChangeNumPlayers,
   onUpdateSlot,
@@ -31,6 +35,8 @@ export function OnlineLobbyCreate({
   const { t } = useTranslation();
   const numPlayersLabelId = useId();
   const advisorDescriptionId = useId();
+  const advisorDisabled = isCreating || freeWeapons;
+  const freeWeaponsDescriptionId = useId();
 
   return (
     <>
@@ -59,13 +65,34 @@ export function OnlineLobbyCreate({
         </div>
       )}
 
-      <label className="retro-checkbox-label">
-        <input type="checkbox" checked={freeAdvisor} disabled={isCreating} aria-describedby={advisorDescriptionId}
-          onChange={(event) => onFreeAdvisorChange(event.currentTarget.checked)} />
+      <label className={advisorDisabled ? 'retro-checkbox-label retro-checkbox-label--disabled' : 'retro-checkbox-label'}>
+        <input
+          name="freeAdvisor"
+          type="checkbox"
+          checked={freeAdvisor}
+          disabled={advisorDisabled}
+          aria-describedby={advisorDescriptionId}
+          onChange={(event) => onFreeAdvisorChange(event.currentTarget.checked)}
+        />
         {t('menu_free_advisor')}
       </label>
 
       <p id={advisorDescriptionId} style={{ color: "#AAAAAA", fontSize: 11, marginLeft: 22, marginTop: 2 }}>{t('lobby_free_advisor_desc')}</p>
+
+      <label className="retro-checkbox-label">
+        <input
+          name="freeWeapons"
+          type="checkbox"
+          checked={freeWeapons}
+          disabled={isCreating}
+          aria-describedby={freeWeaponsDescriptionId}
+          onChange={(event) => onFreeWeaponsChange(event.currentTarget.checked)}
+        />
+        {t('menu_free_weapons')}
+      </label>
+      <p id={freeWeaponsDescriptionId} style={{ color: '#AAAAAA', fontSize: 11, marginLeft: 22, marginTop: 2 }}>
+        {t('menu_free_weapons_desc')}
+      </p>
 
       {slotConfigs.map((cfg, idx) => (
         <div key={cfg.id} className="lobby-slot-row">

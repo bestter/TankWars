@@ -9,8 +9,6 @@
  *
  * Uses native WebSocket (no extra deps). Fully retro VGA styling.
  * All user-facing strings come from i18n (t()).
- *
- * MVP scope: 1-round deathmatch only. Full multi-round + shop in later iteration.
  */
 
 import { useTranslation } from 'react-i18next';
@@ -57,7 +55,9 @@ export function OnlineLobby(props: OnlineLobbyProps) {
               numPlayers={lobby.numPlayers}
               slotConfigs={lobby.slotConfigs}
               freeAdvisor={lobby.freeAdvisor}
-              onFreeAdvisorChange={lobby.setFreeAdvisor}
+              freeWeapons={lobby.freeWeapons}
+              onFreeAdvisorChange={lobby.setFreeAdvisorPreference}
+              onFreeWeaponsChange={lobby.setFreeWeapons}
               canCreate={lobby.canCreate}
               isCreating={lobby.isCreating}
               onChangeNumPlayers={lobby.changeNumPlayers}
@@ -71,7 +71,8 @@ export function OnlineLobby(props: OnlineLobbyProps) {
             <OnlineLobbyWaiting
               view={view}
               roomId={lobby.roomId}
-              numPlayers={lobby.numPlayers}
+              numPlayers={lobby.roomSettings?.numPlayers ?? lobby.numPlayers}
+              roomSettings={lobby.roomSettings}
               myName={lobby.myName}
               setMyName={lobby.setMyName}
               slotsInfo={lobby.slotsInfo}

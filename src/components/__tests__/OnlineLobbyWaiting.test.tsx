@@ -317,7 +317,7 @@ describe('OnlineLobbyWaiting component', () => {
     } satisfies OnlineLobbyWaitingProps;
     translateCopyStatus.mockReturnValue('Copie impossible');
     const { rerender } = render(<OnlineLobbyWaiting {...props} />);
-    const [, status] = screen.getAllByRole('status');
+    const [, status] = screen.getAllByRole('status', { name: '' });
     const field = screen.getByRole('textbox', { name: 'invite_url_label_2' });
     field.focus();
     expect(status.textContent).toBe('Copie impossible\u00A0');
@@ -325,7 +325,7 @@ describe('OnlineLobbyWaiting component', () => {
     translateCopyStatus.mockReturnValue('Could not copy');
     rerender(<OnlineLobbyWaiting {...props} />);
 
-    expect(screen.getAllByRole('status')[1]).toBe(status);
+    expect(screen.getAllByRole('status', { name: '' })[1]).toBe(status);
     expect(status.textContent).toBe('Could not copy\u00A0');
     expect(document.activeElement).toBe(field);
   });

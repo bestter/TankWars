@@ -6,7 +6,7 @@ import { isStrictOnlineMessage, parseStrictOnlineMessage } from "../protocol";
 
 function snapshot(count = 0): CombatSnapshot {
   const players = [makePlayer({ id: "a", tank: makeTank("a", 120, 300) }), makePlayer({ id: "b", tank: makeTank("b", 650, 300) })];
-  return { freeAdvisor: true, roundNumber: 1, map: makeRoundMap(), initialPlayers: players, players,
+  return { freeWeapons: false, freeAdvisor: true, roundNumber: 1, map: makeRoundMap(), initialPlayers: players, players,
     currentPlayerIndex: 0, economicRevision: 12, roundEarningsByPlayer: { a: 20, b: 0 },
     activeShotId: null, activeShot: null, authoritySlot: 0, authorityEpoch: 2,
     zeus: { type: "ZEUS_STATE", activeZeusId: null, currentPlayerIndex: 0, rotationSlots: [], deadSlots: [false, false], activeStrike: null, lastAppliedStrikeId: 0 },
@@ -32,6 +32,46 @@ describe("coherent bounded combat transport", () => {
     expect(rebuilt?.players[0].money).toBe(1000);
     expect(rebuilt?.roundEarningsByPlayer).toEqual({ a: 20, b: 0 });
     expect(assembler.accept(messages[0])).toBeNull();
+  });
+
+  it("validates the recovered free-round result and readiness against the room roster", () => {
+    const source = snapshot();
+    source.freeWeapons = true;
+    source.initialPlayers[1].isHuman = false;
+    source.freeRoundEnd = { isDraw: true, roundWinnerId: null, ready: {
+      type: "ROUND_READY_STATE", roundNumber: 1, humanSlots: [0], readySlots: [], preparationFailed: false,
+    } };
+    const restore = (value: CombatSnapshot) => {
+      const assembler = new CombatCatchUpAssembler();
+      return fragmentCombat(value, "free-round").map((message) => assembler.accept(message)).at(-1);
+    };
+    expect(restore(source)?.freeRoundEnd).toEqual(source.freeRoundEnd);
+    expect(() => restore({ ...source, freeAdvisor: false })).toThrow("Invalid combat snapshot");
+    expect(() => restore({ ...source, freeWeapons: false })).toThrow("Invalid free round summary");
+    for (const ready of [
+      { ...source.freeRoundEnd.ready, humanSlots: [1] },
+      { ...source.freeRoundEnd.ready, roundNumber: 2 },
+      { ...source.freeRoundEnd.ready, readySlots: [0, 0] },
+    ]) {
+      expect(() => restore({ ...source, freeRoundEnd: { isDraw: true, roundWinnerId: null, ready } }))
+        .toThrow("Invalid free round summary");
+    }
+    expect(() => restore({
+      ...source,
+      zeus: {
+        ...source.zeus,
+        activeStrike: {
+          roundNumber: 1,
+          eventSequence: 1,
+          afterShotId: 0,
+          type: "ZEUS_STRIKE",
+          strikeId: 1,
+          zeusId: "a",
+          targetId: "b",
+          resolveAt: 800,
+        },
+      },
+    })).toThrow("Invalid free round summary");
   });
 
   it("requires END and every fragment, tolerates identical duplicates and late delivery", () => {

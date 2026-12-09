@@ -1,6 +1,6 @@
 import type { Player } from "../../types/player";
 import type { RoundMap } from "../round/prepareRound";
-import { isStrictOnlineMessage, ONLINE_PROTOCOL_VERSION, type ShotMessage, type ZeusAppointedMessage, type ZeusStrikeMessage, type ZeusStrikeAppliedMessage, type ZeusStateMessage, type ShopFinishMessage, type FireRejectedMessage } from "./protocol";
+import { isStrictOnlineMessage, ONLINE_PROTOCOL_VERSION, type ShotMessage, type ZeusAppointedMessage, type ZeusStrikeMessage, type ZeusStrikeAppliedMessage, type ZeusStateMessage, type ShopFinishMessage, type FireRejectedMessage, type RoomSettings, type RoundReadyStateMessage } from "./protocol";
 import { encodedCombatBytes, MAX_COMBAT_MESSAGE_BYTES } from "./combatTransport";
 
 export type CombatEvent = ShotMessage | ZeusAppointedMessage | ZeusStrikeMessage | ZeusStrikeAppliedMessage;
@@ -11,8 +11,14 @@ export interface ActiveCombatShot extends Omit<ShotMessage, "type"> {
   zeusEvaluated: boolean;
   appointment: import("../zeus/zeusDomain").ZeusAppointment | null;
 }
-export interface CombatSnapshot {
-  freeAdvisor: boolean;
+export interface FreeRoundEnd {
+  roundWinnerId: string | null;
+  isDraw: boolean;
+  ready: RoundReadyStateMessage;
+}
+
+export interface CombatSnapshot extends RoomSettings {
+  freeRoundEnd?: FreeRoundEnd;
   roundNumber: number;
   map: RoundMap;
   initialPlayers: Player[];
@@ -66,7 +72,7 @@ export function isCombatEvent(value: unknown): value is CombatEvent {
 function validateSnapshot(snapshot: CombatSnapshot, roundNumber: number, boundary: number): void {
   const integer = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
   if (snapshot.roundNumber !== roundNumber || snapshot.events.length !== boundary ||
-      !isStrictOnlineMessage({ type: "GAME_START", protocolVersion: ONLINE_PROTOCOL_VERSION, freeAdvisor: snapshot.freeAdvisor, currentPlayerIndex: snapshot.currentPlayerIndex, players: snapshot.initialPlayers, map: snapshot.map }) ||
+      !isStrictOnlineMessage({ type: "GAME_START", protocolVersion: ONLINE_PROTOCOL_VERSION, freeWeapons: snapshot.freeWeapons, freeAdvisor: snapshot.freeAdvisor, currentPlayerIndex: snapshot.currentPlayerIndex, players: snapshot.initialPlayers, map: snapshot.map }) ||
       !isStrictOnlineMessage(snapshot.zeus) ||
       !isStrictOnlineMessage({ type: "STATE_UPDATE", currentPlayerIndex: snapshot.currentPlayerIndex, roundEnded: false, players: snapshot.players }) ||
       !integer(snapshot.economicRevision) || !integer(snapshot.authorityEpoch) ||
@@ -77,7 +83,9 @@ function validateSnapshot(snapshot: CombatSnapshot, roundNumber: number, boundar
       new Set(snapshot.players.map((p) => p.id)).size !== ids.size || snapshot.players.some((p) => !ids.has(p.id)) ||
       Object.keys(snapshot.roundEarningsByPlayer).length !== ids.size || [...ids].some((id) => !integer(snapshot.roundEarningsByPlayer[id]))) throw new Error("Invalid combat roster");
   if (snapshot.lastFireResult && !isStrictOnlineMessage(snapshot.lastFireResult)) throw new Error("Invalid fire recovery");
-  if (snapshot.completedShop && !isStrictOnlineMessage(snapshot.completedShop)) throw new Error("Invalid shop recovery");
+  if (snapshot.completedShop && (snapshot.freeWeapons || !isStrictOnlineMessage(snapshot.completedShop) ||
+      snapshot.completedShop.type !== "SHOP_FINISH")) throw new Error("Invalid shop recovery");
+  if (snapshot.freeRoundEnd !== undefined) validateFreeRoundEnd(snapshot);
   const active = snapshot.activeShot;
   if (active === null) {
     if (snapshot.activeShotId !== null) throw new Error("Missing active shot");
@@ -87,7 +95,8 @@ function validateSnapshot(snapshot: CombatSnapshot, roundNumber: number, boundar
       !snapshot.events.some((e) => e.type === "SHOT" && e.shotId === active.shotId)) throw new Error("Invalid active shot");
   if (snapshot.abandonedShotId !== undefined) {
     const finalEvent = snapshot.events.at(-1);
-    if (active !== null || finalEvent?.type !== "SHOT" || finalEvent.shotId !== snapshot.abandonedShotId) {
+    if (active !== null || finalEvent?.type !== "SHOT" || finalEvent.shotId !== snapshot.abandonedShotId ||
+        (snapshot.freeWeapons && !snapshot.freeRoundEnd?.isDraw)) {
       throw new Error("Invalid abandoned shot");
     }
   }
@@ -107,6 +116,20 @@ function validateSnapshot(snapshot: CombatSnapshot, roundNumber: number, boundar
         strike = null;
       } else if (strike || !ids.has(event.zeusId)) throw new Error("Invalid Zeus appointment");
     }
+  }
+}
+
+function validateFreeRoundEnd(snapshot: CombatSnapshot): void {
+  const end = snapshot.freeRoundEnd;
+  const ready: unknown = end?.ready;
+  const humanSlots = new Set(snapshot.initialPlayers.flatMap((player, slot) => player.isHuman ? [slot] : []));
+  if (!snapshot.freeWeapons || !end || snapshot.activeShot !== null ||
+      snapshot.zeus.activeStrike !== null ||
+      !isStrictOnlineMessage(ready) || ready.type !== "ROUND_READY_STATE" || ready.roundNumber !== snapshot.roundNumber ||
+      ready.humanSlots.length !== humanSlots.size || ready.humanSlots.some((slot) => !humanSlots.has(slot)) ||
+      typeof end.isDraw !== "boolean" ||
+      (end.isDraw ? end.roundWinnerId !== null : !snapshot.players.some((player) => player.id === end.roundWinnerId))) {
+    throw new Error("Invalid free round summary");
   }
 }
 

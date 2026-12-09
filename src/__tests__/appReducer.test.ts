@@ -21,7 +21,11 @@ describe("appReducer", () => {
       });
     });
 
-    it.each([undefined, true, false])("restores the saved room and its advisor option (%s)", freeAdvisor => {
+    it.each([
+      { freeAdvisor: undefined, freeWeapons: undefined },
+      { freeAdvisor: false, freeWeapons: false },
+      { freeAdvisor: true, freeWeapons: true },
+    ])("restores the saved room and its options (%o)", ({ freeAdvisor, freeWeapons }) => {
       const mockPlayer: Player = {
         id: "p1",
         name: "Test Player",
@@ -56,6 +60,7 @@ describe("appReducer", () => {
       };
 
       if (freeAdvisor !== undefined) mockSession.meta.freeAdvisor = freeAdvisor;
+      if (freeWeapons !== undefined) mockSession.meta.freeWeapons = freeWeapons;
       const state = createInitialAppState(mockSession);
 
       expect(state).toEqual({
@@ -65,7 +70,7 @@ describe("appReducer", () => {
         forceShowOnlineLobby: false,
         onlineMatchStarted: true,
         resumeCanvas: mockSession.canvas,
-        freeWeapons: false,
+        freeWeapons: freeWeapons ?? false,
         freeAdvisor: freeAdvisor ?? true,
       });
     });
@@ -144,10 +149,12 @@ describe("appReducer", () => {
       expect(newState.freeAdvisor).toBe(false);
     });
 
-    it("should handle START_ONLINE_GAME", () => {
+    it("should handle START_ONLINE_GAME with the room's options", () => {
       const mockMeta: OnlineMeta = {
         roomId: "room-123",
         localPlayerId: "p1",
+        freeWeapons: true,
+        freeAdvisor: true,
       };
       const action: AppAction = {
         type: "START_ONLINE_GAME",
@@ -160,9 +167,29 @@ describe("appReducer", () => {
       expect(newState.phase).toBe("COMBAT");
       expect(newState.players).toEqual([mockPlayer]);
       expect(newState.onlineMeta).toEqual(mockMeta);
+      expect(newState.freeWeapons).toBe(true);
+      expect(newState.freeAdvisor).toBe(true);
       expect(newState.onlineMatchStarted).toBe(true);
       expect(newState.forceShowOnlineLobby).toBe(false);
       expect(newState.resumeCanvas).toBeNull();
+    });
+
+    it("forces freeAdvisor when START_ONLINE_GAME enables freeWeapons", () => {
+      const action: AppAction = {
+        type: "START_ONLINE_GAME",
+        players: [mockPlayer],
+        meta: {
+          roomId: "room-123",
+          localPlayerId: "p1",
+          freeWeapons: true,
+          freeAdvisor: false,
+        },
+      };
+
+      const newState = appReducer(initialState, action);
+
+      expect(newState.freeWeapons).toBe(true);
+      expect(newState.freeAdvisor).toBe(true);
     });
 
     it("should handle RETURN_TO_MENU", () => {

@@ -23,8 +23,8 @@ import {
 import { reinforcedShieldCapacity } from "../round/shield";
 import { isValidActionId } from "./actionId";
 
-export const ONLINE_PROTOCOL_VERSION = 7 as const;
-export const MINIMUM_CLIENT_PROTOCOL_VERSION = 7 as const;
+export const ONLINE_PROTOCOL_VERSION = 8 as const;
+export const MINIMUM_CLIENT_PROTOCOL_VERSION = 8 as const;
 export const PROTOCOL_MISMATCH_CLOSE_CODE = 4402 as const;
 
 export interface RequestGameStartMessage {
@@ -41,9 +41,13 @@ export interface ProtocolMismatchMessage {
   receivedVersion: number | null;
 }
 
-export interface GameStartMessage {
-  type: "GAME_START";
+export interface RoomSettings {
+  freeWeapons: boolean;
   freeAdvisor: boolean;
+}
+
+export interface GameStartMessage extends RoomSettings {
+  type: "GAME_START";
   protocolVersion: typeof ONLINE_PROTOCOL_VERSION;
   currentPlayerIndex: number;
   players: Player[];
@@ -252,6 +256,28 @@ export interface RoundEndMessage {
   abandonedShotId?: number;
 }
 
+export interface RoundReadyMessage {
+  type: "ROUND_READY";
+  roundNumber: number;
+}
+
+export interface RoundReadyStateMessage {
+  type: "ROUND_READY_STATE";
+  roundNumber: number;
+  readySlots: number[];
+  humanSlots: number[];
+  preparationFailed: boolean;
+  writeFailure?: "CONFIRMATION" | "TRANSITION";
+}
+
+export interface FreeRoundStartMessage {
+  type: "FREE_ROUND_START";
+  completedRoundNumber: number;
+  nextRoundNumber: number;
+  map: RoundMap;
+  players: Player[];
+}
+
 export interface ZeusAppointedMessage {
   roundNumber: number;
   eventSequence: number;
@@ -331,6 +357,9 @@ export type StrictOnlineMessage =
   | ShotEarningsAppliedMessage
   | StateUpdateMessage
   | RoundEndMessage
+  | RoundReadyMessage
+  | RoundReadyStateMessage
+  | FreeRoundStartMessage
   | ShopStateMessage
   | ShopRejectedMessage
   | ShopFinishMessage
@@ -342,6 +371,20 @@ export type StrictOnlineMessage =
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function isRoomSettings(value: unknown): value is RoomSettings {
+  return isRecord(value) && typeof value.freeWeapons === "boolean" &&
+    typeof value.freeAdvisor === "boolean" && (!value.freeWeapons || value.freeAdvisor);
+}
+
+/** Creation accepts omitted options; messages and saved sessions require both effective values. */
+export function parseRoomSettings(value: Record<string, unknown>): RoomSettings | null {
+  const settings = {
+    freeWeapons: value.freeWeapons === undefined ? false : value.freeWeapons,
+    freeAdvisor: value.freeAdvisor === undefined ? true : value.freeAdvisor,
+  };
+  return isRoomSettings(settings) ? settings : null;
 }
 
 function isSafeNonNegativeInteger(value: unknown): value is number {
@@ -511,6 +554,11 @@ function isSlotArray(value: unknown): value is number[] {
   return Array.isArray(value) && value.every(isSafeNonNegativeInteger);
 }
 
+function isDistinctRoomSlotArray(value: unknown): value is number[] {
+  return isSlotArray(value) && value.length <= 4 && value.every((slot) => slot < 4) &&
+    new Set(value).size === value.length;
+}
+
 function isShopActionAcknowledgement(
   value: unknown,
 ): value is ShopActionAcknowledgement {
@@ -653,7 +701,7 @@ export function isStrictOnlineMessage(value: unknown): value is StrictOnlineMess
     case "GAME_START":
       return (
         value.protocolVersion === ONLINE_PROTOCOL_VERSION &&
-        typeof value.freeAdvisor === "boolean" &&
+        isRoomSettings(value) &&
         isSafeNonNegativeInteger(value.currentPlayerIndex) &&
         isPlayers(value.players, false, false) && value.currentPlayerIndex < value.players.length &&
         isRoundMap(value.map) && hasValidSpawnRoster(value.map, value.players)
@@ -737,6 +785,24 @@ export function isStrictOnlineMessage(value: unknown): value is StrictOnlineMess
           (isSafeNonNegativeInteger(value.abandonedShotId) && value.abandonedShotId > 0 &&
             value.isDraw && value.roundWinnerId === null))
       );
+    case "ROUND_READY":
+      return isSafeNonNegativeInteger(value.roundNumber) && value.roundNumber > 0;
+    case "ROUND_READY_STATE": {
+      const { roundNumber, humanSlots, readySlots, preparationFailed, writeFailure } = value;
+      if (!isDistinctRoomSlotArray(humanSlots) || humanSlots.length === 0) return false;
+      const eligibleSlots = new Set(humanSlots);
+      if (!isDistinctRoomSlotArray(readySlots) || !readySlots.every((slot) => eligibleSlots.has(slot))) return false;
+      const allReady = readySlots.length === eligibleSlots.size;
+      return isSafeNonNegativeInteger(roundNumber) && roundNumber > 0 &&
+        typeof preparationFailed === "boolean" && (!preparationFailed || allReady) &&
+        !(preparationFailed && writeFailure !== undefined) &&
+        (writeFailure === undefined || writeFailure === (allReady ? "TRANSITION" : "CONFIRMATION"));
+    }
+    case "FREE_ROUND_START":
+      return isSafeNonNegativeInteger(value.completedRoundNumber) && value.completedRoundNumber > 0 &&
+        isSafeNonNegativeInteger(value.nextRoundNumber) && value.nextRoundNumber === value.completedRoundNumber + 1 &&
+        isRoundMap(value.map) && value.map.roundNumber === value.nextRoundNumber &&
+        isPlayers(value.players, false, false) && hasValidSpawnRoster(value.map, value.players);
     case "SHOP_STATE":
       return (
         isSafeNonNegativeInteger(value.shopEpoch) &&

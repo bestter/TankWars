@@ -46,6 +46,8 @@ describe('OnlineLobbyCreate component', () => {
       <OnlineLobbyCreate
         numPlayers={2}
         freeAdvisor={true}
+        freeWeapons={false}
+        onFreeWeaponsChange={vi.fn()}
         onFreeAdvisorChange={vi.fn()}
         slotConfigs={defaultSlotConfigs}
         canCreate={true}
@@ -86,6 +88,8 @@ describe('OnlineLobbyCreate component', () => {
       <OnlineLobbyCreate
         numPlayers={2}
         freeAdvisor={true}
+        freeWeapons={false}
+        onFreeWeaponsChange={vi.fn()}
         onFreeAdvisorChange={vi.fn()}
         slotConfigs={defaultSlotConfigs}
         canCreate={true}
@@ -122,6 +126,8 @@ describe('OnlineLobbyCreate component', () => {
       <OnlineLobbyCreate
         numPlayers={2}
         freeAdvisor={true}
+        freeWeapons={false}
+        onFreeWeaponsChange={vi.fn()}
         onFreeAdvisorChange={vi.fn()}
         slotConfigs={slotsWithTwoHumans}
         canCreate={true}
@@ -141,6 +147,8 @@ describe('OnlineLobbyCreate component', () => {
       <OnlineLobbyCreate
         numPlayers={2}
         freeAdvisor={true}
+        freeWeapons={false}
+        onFreeWeaponsChange={vi.fn()}
         onFreeAdvisorChange={vi.fn()}
         slotConfigs={defaultSlotConfigs}
         canCreate={true}
@@ -163,6 +171,8 @@ describe('OnlineLobbyCreate component', () => {
       <OnlineLobbyCreate
         numPlayers={2}
         freeAdvisor={true}
+        freeWeapons={false}
+        onFreeWeaponsChange={vi.fn()}
         onFreeAdvisorChange={vi.fn()}
         slotConfigs={defaultSlotConfigs}
         canCreate={true}
@@ -182,6 +192,8 @@ describe('OnlineLobbyCreate component', () => {
       <OnlineLobbyCreate
         numPlayers={2}
         freeAdvisor={true}
+        freeWeapons={false}
+        onFreeWeaponsChange={vi.fn()}
         onFreeAdvisorChange={vi.fn()}
         slotConfigs={defaultSlotConfigs}
         canCreate={false}
@@ -202,6 +214,8 @@ describe('OnlineLobbyCreate component', () => {
       <OnlineLobbyCreate
         numPlayers={2}
         freeAdvisor={true}
+        freeWeapons={false}
+        onFreeWeaponsChange={vi.fn()}
         onFreeAdvisorChange={vi.fn()}
         slotConfigs={defaultSlotConfigs}
         canCreate={true}

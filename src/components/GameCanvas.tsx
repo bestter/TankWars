@@ -259,6 +259,18 @@ function TransientOverlays({
   );
 }
 
+function roundSummaryPosition(
+  state: GameCanvasState,
+  online: boolean,
+  freeWeapons?: boolean,
+) {
+  if (!online || !freeWeapons) return { round: state.currentManche };
+  return {
+    round: state.lastCompletedRoundNumber || state.currentManche,
+    onlineReadiness: state.freeRoundReady,
+  };
+}
+
 function RoundPhaseOverlay({
   state,
   gameMode,
@@ -294,10 +306,7 @@ function RoundPhaseOverlay({
 }) {
   const { t } = useTranslation();
   if (state.protocolMismatch) return null;
-  if (
-    (state.gamePhase === "SHOP" || state.gamePhase === "SUMMARY") &&
-    (state.roundPreparationError || state.networkError)
-  ) {
+  if (isBlockingModalErrorActive(state)) {
     return (
       <SessionErrorDialog
         roundPreparationError={state.roundPreparationError}
@@ -311,7 +320,7 @@ function RoundPhaseOverlay({
     case "SUMMARY":
       return quitConfirmationOpen ? null : (
         <RoundSummary
-          round={state.currentManche}
+          {...roundSummaryPosition(state, gameMode === "online", freeWeapons)}
           players={state.uiPlayers}
           result={state.roundResult}
           roundOutcome={state.lastRoundOutcome}

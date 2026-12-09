@@ -7,6 +7,8 @@ import { createEmptyShopSession, gameCanvasReducer, INITIAL_STATE, type GameCanv
 import { getHudWaitCauseKey, getTerrainCursor } from "../../combatWaitStatus";
 import { attachOnlineCombat, type AttachOnlineCombatOptions } from "../attachOnlineCombat";
 import { OnlineAdvisorClient } from "../../advisor/OnlineAdvisorClient";
+import { getRNG, setRNG } from "../../../utils/random";
+import type { RoundResult } from "../../../types/game";
 
 describe("online authoritative economy updates", () => {
   const cleanups: Array<() => void> = [];
@@ -25,13 +27,19 @@ describe("online authoritative economy updates", () => {
     vi.unstubAllGlobals();
   });
 
-  function setup(advisor?: OnlineAdvisorClient) {
+  function setup(advisor?: OnlineAdvisorClient, freeWeapons = false, displayedRoundResult?: RoundResult, slot = 0) {
     const engine = new GameEngine(800, 480);
     const players = [
       makePlayer({ id: "a", money: 1000 }),
       makePlayer({ id: "b", money: 800, tank: makeTank("tank-2", 620, 300) }),
     ];
     engine.getTankManager().setPlayers(players);
+    if (freeWeapons) {
+      const previousRNG = getRNG();
+      cleanups.push(() => setRNG(previousRNG));
+      engine.setLocalMatch(false);
+      engine.reconstructCombat(makeRoundMap(), players);
+    }
     const ws = {
       readyState: WebSocket.OPEN,
       send: vi.fn(),
@@ -40,7 +48,8 @@ describe("online authoritative economy updates", () => {
     } as unknown as WebSocket;
     const dispatch = vi.fn<(action: GameCanvasAction) => void>();
     const opts: AttachOnlineCombatOptions = {
-      engine, dispatch, advisor, roomId: "room", slot: 0, token: "token", incomingWs: ws,
+      engine, dispatch, advisor, roomId: "room", slot, token: "token", incomingWs: ws,
+      freeWeapons,
       gameWsRef: { current: null },
       protocolMismatchRef: { current: false },
       authoritySlotRef: { current: 0 },
@@ -59,6 +68,7 @@ describe("online authoritative economy updates", () => {
       pendingShotPreviewsRef: { current: new Map() },
       submitShotEarningsRef: { current: vi.fn() },
       roundEndFromNetworkRef: { current: false },
+      getDisplayedRoundResult: () => displayedRoundResult ?? null,
       applyShopFinish: vi.fn(), clearCelebrationTimer: vi.fn(), setLocalShopDone: vi.fn(),
       buildOverlayAwards: () => [],
     };
@@ -70,7 +80,8 @@ describe("online authoritative economy updates", () => {
 
     const receive = (message: object): void => {
       expect(isStrictOnlineMessage(message)).toBe(true);
-      ws.onmessage?.call(ws, { data: JSON.stringify(message) } as MessageEvent<string>);
+      const activeWs = opts.gameWsRef.current;
+      activeWs?.onmessage?.call(activeWs, { data: JSON.stringify(message) } as MessageEvent<string>);
       expect(dispatch).not.toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
     };
     receive({ type: "STATE_UPDATE", currentPlayerIndex: 0, roundEnded: false, players });
@@ -96,13 +107,507 @@ describe("online authoritative economy updates", () => {
   function relaySnapshot(players: CombatSnapshot["players"], events: ShotMessage[]): CombatSnapshot {
     const active = events.at(-1)!;
     return {
-      freeAdvisor: true, roundNumber: 1, map: makeRoundMap(), initialPlayers: structuredClone(players), players,
+      freeAdvisor: true, freeWeapons: false, roundNumber: 1, map: makeRoundMap(), initialPlayers: structuredClone(players), players,
       currentPlayerIndex: 0, economicRevision: 1, roundEarningsByPlayer: { a: 0, b: 0 },
       authoritySlot: 0, authorityEpoch: 2, activeShotId: active.shotId, events,
       activeShot: { ...active, shooterSettled: false, earningsApplied: false, releaseAt: null, zeusEvaluated: false, appointment: null },
       zeus: { type: "ZEUS_STATE", activeZeusId: null, currentPlayerIndex: 0, rotationSlots: [], deadSlots: [false, false], activeStrike: null, lastAppliedStrikeId: 0 },
     };
   }
+
+  function readyState(readySlots: number[]) {
+    return { type: "ROUND_READY_STATE" as const, roundNumber: 1, humanSlots: [0, 1], readySlots, preparationFailed: false };
+  }
+
+  function endedFreeSnapshot(players: CombatSnapshot["players"], readySlots: number[]): CombatSnapshot {
+    const snapshot = relaySnapshot(players, [shot(1)]);
+    return {
+      ...snapshot,
+      freeWeapons: true,
+      players: players.map((player, index) => index === 0 ? { ...player, money: 1250 } : {
+        ...player,
+        tank: { ...player.tank, health: 0, shield: 0, isDead: true },
+      }),
+      roundEarningsByPlayer: { a: 250, b: 0 },
+      freeRoundEnd: { roundWinnerId: "a", isDraw: false, ready: readyState(readySlots) },
+      activeShotId: null, activeShot: null, events: [],
+    };
+  }
+
+  it("recovers the completed free round and only advances from an authoritative start", () => {
+    const f = setup(undefined, true);
+    for (const part of fragmentCombat(endedFreeSnapshot(f.players, [1]), "free-ended")) f.receive(part);
+    expect(f.opts.gamePhaseRef.current).toBe("SUMMARY");
+    expect(f.opts.currentMancheRef.current).toBe(2);
+    expect(f.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+      type: "RESTORE_FREE_ROUND_SUMMARY",
+      roundNumber: 1,
+      roundWinner: expect.objectContaining({ id: "a", money: 1250 }),
+      roundResult: expect.objectContaining({ earningsByPlayer: { a: 250, b: 0 } }),
+    }));
+    f.handle.confirmFreeRound(1);
+    f.handle.confirmFreeRound(1);
+    f.handle.confirmFreeRound(2);
+    expect(f.send.mock.calls.map(([data]) => JSON.parse(String(data))).filter(message => message.type === "ROUND_READY"))
+      .toEqual([{ type: "ROUND_READY", roundNumber: 1 }]);
+    expect(f.dispatch).toHaveBeenCalledWith({
+      type: "SET_FREE_ROUND_READY",
+      readiness: { roundNumber: 1, readyCount: 1, humanCount: 2, preparationFailed: false, status: "pending" },
+    });
+    f.receive({ ...readyState([0, 1]), preparationFailed: true });
+    expect(f.opts.gamePhaseRef.current).toBe("SUMMARY");
+    expect(f.dispatch).toHaveBeenLastCalledWith({
+      type: "SET_FREE_ROUND_READY",
+      readiness: { roundNumber: 1, readyCount: 2, humanCount: 2, preparationFailed: true, status: "confirmed" },
+    });
+    vi.spyOn(f.engine, "startNextRound");
+    f.receive({ type: "FREE_ROUND_START", completedRoundNumber: 1, nextRoundNumber: 2, map: makeRoundMap(2), players: f.players });
+    expect(f.engine.startNextRound).toHaveBeenCalledWith(makeRoundMap(2), f.players, 2);
+    expect(f.engine.getInitialRoundMap()?.roundNumber).toBe(2);
+    expect(f.opts.gamePhaseRef.current).toBe("COMBAT");
+    expect(f.opts.applyShopFinish).not.toHaveBeenCalled();
+  });
+
+  it.each(["CONFIRMATION", "TRANSITION"] as const)("releases a failed %s for a retry on the same connection", (writeFailure) => {
+    const f = setup(undefined, true);
+    for (const part of fragmentCombat(endedFreeSnapshot(f.players, []), "ended-with-retry")) f.receive(part);
+    f.send.mockClear();
+    f.handle.confirmFreeRound(1);
+
+    const transition = writeFailure === "TRANSITION";
+    const readySlots = transition ? [0, 1] : [];
+    if (transition) f.receive(readyState(readySlots));
+    const failure = { ...readyState(readySlots), writeFailure };
+    f.receive(failure);
+    if (!transition) f.receive(readyState([1]));
+    expect(f.dispatch).toHaveBeenLastCalledWith({
+      type: "SET_FREE_ROUND_READY",
+      readiness: { roundNumber: 1, readyCount: transition ? 2 : 1, humanCount: 2, preparationFailed: false,
+        writeFailure, status: transition ? "confirmed" : "ready" },
+    });
+
+    f.handle.confirmFreeRound(2);
+    f.handle.confirmFreeRound(1);
+    f.handle.confirmFreeRound(1);
+    expect(f.send.mock.calls).toEqual(Array.from({ length: 2 }, () => [JSON.stringify({ type: "ROUND_READY", roundNumber: 1 })]));
+    expect(f.dispatch).toHaveBeenLastCalledWith(expect.objectContaining({
+      type: "SET_FREE_ROUND_READY",
+      readiness: expect.objectContaining({ status: "pending", writeFailure }),
+    }));
+
+    f.receive({ ...failure, readySlots: transition ? [0, 1] : [1] });
+    f.handle.confirmFreeRound(1);
+    expect(f.send).toHaveBeenCalledTimes(3);
+    if (!transition) f.receive(readyState([0, 1]));
+    f.receive({ type: "FREE_ROUND_START", completedRoundNumber: 1, nextRoundNumber: 2, map: makeRoundMap(2), players: f.players });
+    expect(f.opts.gamePhaseRef.current).toBe("COMBAT");
+    expect(f.engine.getInitialRoundMap()?.roundNumber).toBe(2);
+  });
+
+  it.each([false, true])("applies the next round's first settlement after replaying the previous round (lethal=%s)", (lethal) => {
+    const f = setup(undefined, true, undefined, 1);
+    const tm = f.engine.getTurnManager();
+    tm.setLocalPlayerId("b");
+    const execute = vi.spyOn(tm, "executeRemoteFire");
+    const finishRound = vi.spyOn(f.engine, "syncRoundEndFromRemote");
+    const snapshot = { ...endedFreeSnapshot(f.players, [1]), events: [shot(1)] };
+    for (const part of fragmentCombat(snapshot, "free-ended-with-replay")) f.receive(part);
+    expect(execute).toHaveBeenCalledTimes(1);
+
+    const players = [{ ...f.players[0], money: 1250 }, f.players[1]];
+    f.receive({ type: "FREE_ROUND_START", completedRoundNumber: 1, nextRoundNumber: 2, map: makeRoundMap(2), players });
+    f.receive({ type: "STATE_UPDATE", roundNumber: 2, eventSequence: 0, currentPlayerIndex: 0, roundEnded: false, players });
+    f.receive(shot(2, 2, 1));
+    f.receive({
+      ...result([{ playerId: "a", money: 1300 }, { playerId: "b", money: 800 }]),
+      shotId: 2,
+      economicRevision: 2,
+      roundEarningsByPlayer: { a: 50, b: 0 },
+      roundOutcome: { isRoundEnd: lethal, isDraw: false, roundWinnerId: lethal ? "a" : null },
+    });
+    const finalPlayers = [
+      { ...players[0], money: 1300 },
+      { ...players[1], tank: { ...players[1].tank, health: 0, shield: 0, isDead: true } },
+    ];
+    if (lethal) {
+      f.receive({ type: "ROUND_END", roundNumber: 2, players: finalPlayers, roundWinnerId: "a", isDraw: false });
+      f.receive({ ...readyState([]), roundNumber: 2 });
+    } else {
+      f.receive({ type: "STATE_UPDATE", roundNumber: 2, eventSequence: 1, currentPlayerIndex: 1, roundEnded: false });
+    }
+    expect(f.engine.getInitialRoundMap()?.roundNumber).toBe(1);
+    expect(f.opts.lastAppliedShotIdRef.current).toBe(0);
+    expect(execute).toHaveBeenCalledTimes(1);
+
+    const settleReplay = () => {
+      f.engine.getPhysicsEngine().clear(false);
+      Reflect.set(tm, "awaitingTankStabilization", true);
+      tm.update(0.016);
+    };
+    settleReplay();
+    expect(f.engine.getInitialRoundMap()?.roundNumber).toBe(2);
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(execute).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+      identity: expect.objectContaining({ shotId: 2 }),
+    }));
+    expect(finishRound).not.toHaveBeenCalled();
+    settleReplay();
+
+    if (lethal) {
+      expect(finishRound).toHaveBeenCalledExactlyOnceWith(finalPlayers, "a", false);
+      expect(f.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+        type: "SET_FREE_ROUND_READY",
+        readiness: expect.objectContaining({ roundNumber: 2, readyCount: 0, status: "ready" }),
+      }));
+    } else {
+      expect(tm.getCurrentTurnInfo()).toMatchObject({ playerId: "b", isAwaitingServerTurn: false, isInputLocked: false });
+    }
+    expect(f.engine.buildRoundResult().earningsByPlayer).toEqual({ a: 50, b: 0 });
+    expect(f.opts.lastAppliedShotIdRef.current).toBe(2);
+    expect(f.handle.activeServerShotId()).toBeNull();
+  });
+
+  it("requires a fresh click if confirmation was lost and restores an acknowledgement lost after commit", () => {
+    class ReconnectSocket {
+      static readonly OPEN = 1;
+      static readonly CONNECTING = 0;
+      readonly readyState = 1;
+      readonly send = vi.fn();
+      readonly close = vi.fn();
+    }
+    vi.stubGlobal("WebSocket", ReconnectSocket);
+    const f = setup(undefined, true);
+    const recover = (batch: string, readySlots: number[]) => {
+      for (const part of fragmentCombat(endedFreeSnapshot(f.players, readySlots), batch)) f.receive(part);
+    };
+    const reconnect = () => {
+      const previous = f.opts.gameWsRef.current!;
+      previous.onclose?.call(previous, { code: 1006 } as CloseEvent);
+      vi.advanceTimersByTime(2_000);
+      const socket = f.opts.gameWsRef.current!;
+      socket.onopen?.call(socket, new Event("open"));
+      return vi.mocked(socket.send);
+    };
+    recover("first", []);
+    f.handle.confirmFreeRound(1);
+    const second = reconnect();
+    f.handle.confirmFreeRound(1);
+    recover("before-commit", []);
+    expect(second).not.toHaveBeenCalledWith(JSON.stringify({ type: "ROUND_READY", roundNumber: 1 }));
+    expect(f.dispatch).toHaveBeenCalledWith({
+      type: "SET_FREE_ROUND_READY",
+      readiness: { roundNumber: 1, readyCount: 0, humanCount: 2, preparationFailed: false, status: "ready" },
+    });
+    f.handle.confirmFreeRound(1);
+    expect(second).toHaveBeenLastCalledWith(JSON.stringify({ type: "ROUND_READY", roundNumber: 1 }));
+    const third = reconnect();
+    recover("after-commit", [0]);
+    f.handle.confirmFreeRound(1);
+    expect(third).not.toHaveBeenCalledWith(JSON.stringify({ type: "ROUND_READY", roundNumber: 1 }));
+    expect(f.dispatch).toHaveBeenCalledWith({
+      type: "SET_FREE_ROUND_READY",
+      readiness: { roundNumber: 1, readyCount: 1, humanCount: 2, preparationFailed: false, status: "confirmed" },
+    });
+  });
+
+  it("updates confirmations during the celebration without entering the summary", () => {
+    const f = setup(undefined, true);
+    f.opts.gamePhaseRef.current = "CELEBRATION";
+    f.receive(readyState([1]));
+    expect(f.opts.gamePhaseRef.current).toBe("CELEBRATION");
+    expect(f.opts.clearCelebrationTimer).not.toHaveBeenCalled();
+    f.handle.confirmFreeRound(1);
+    expect(f.send).not.toHaveBeenCalledWith(JSON.stringify({ type: "ROUND_READY", roundNumber: 1 }));
+  });
+
+  it("restores confirmed free-round damage and leaves the abandoned shot spent", () => {
+    const f = setup(undefined, true);
+    const finalPlayers = f.players.map((player, index) =>
+      index === 0 ? { ...player, money: 1250, inventory: { ...player.inventory, GRENADE: 2 } } : player);
+    const snapshot: CombatSnapshot = {
+      ...endedFreeSnapshot(f.players, []),
+      players: finalPlayers,
+      events: [shot(1), { ...shot(2), command: { angle: 45, power: 50, weaponId: "GRENADE" } }],
+      abandonedShotId: 2,
+      freeRoundEnd: { roundWinnerId: null, isDraw: true, ready: readyState([]) },
+    };
+    const turnManager = f.engine.getTurnManager();
+    const fire = vi.spyOn(turnManager, "executeRemoteFire");
+    for (const part of fragmentCombat(snapshot, "free-abandoned")) f.receive(part);
+    const [projectile] = f.engine.getActiveProjectiles();
+    const [, target] = f.engine.getTankManager().getPlayers();
+    f.engine.getTankManager().applyExplosionDamage({
+      explosionX: target.tank.position.x,
+      explosionY: target.tank.position.y,
+      radius: 80,
+      maxDamage: 20,
+      shooterId: "a",
+      weaponId: "MISSILE",
+      isDirectHit: false,
+      shotId: 1,
+      munitionId: projectile.munitionId,
+    });
+    const finalize = Reflect.get(f.engine, "finalizeActiveShot") as () => ResolvedShotPreview | null;
+    expect(finalize.call(f.engine)).toBeNull();
+    turnManager.onAuthoritativeShotSettled?.(1, "CATCH_UP");
+    expect(fire).toHaveBeenCalledTimes(1);
+    expect(f.opts.gamePhaseRef.current).toBe("SUMMARY");
+    expect(f.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+      type: "RESTORE_FREE_ROUND_SUMMARY",
+      isDraw: true,
+      roundResult: expect.objectContaining({ damageDealt: { a: 20 }, earningsByPlayer: { a: 250, b: 0 } }),
+    }));
+    expect(f.engine.getTankManager().getPlayers()[0].inventory.GRENADE).toBe(2);
+  });
+
+  it("refreshes confirmations in an already restored summary without replaying it", () => {
+    const f = setup(undefined, true, {
+      damageDealt: { a: 32 }, earningsByPlayer: { a: 250, b: 0 }, terrainDestroyed: 0, survivors: ["a"],
+    });
+    f.opts.lastCompletedRoundNumberRef.current = 1;
+    f.opts.currentMancheRef.current = 2;
+    f.opts.gamePhaseRef.current = "SUMMARY";
+    const reconstruct = vi.spyOn(f.engine, "reconstructCombat");
+    for (const part of fragmentCombat(endedFreeSnapshot(f.players, [0]), "saved-summary")) f.receive(part);
+    expect(reconstruct).not.toHaveBeenCalled();
+    expect(f.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+      type: "RESTORE_FREE_ROUND_SUMMARY",
+      roundResult: expect.objectContaining({ damageDealt: { a: 32 } }),
+    }));
+    expect(f.dispatch).toHaveBeenCalledWith({
+      type: "SET_FREE_ROUND_READY",
+      readiness: { roundNumber: 1, readyCount: 1, humanCount: 2, preparationFailed: false, status: "confirmed" },
+    });
+  });
+
+  it("clears nextFreeRound when FREE_ROUND_START is ignored and does not swallow subsequent settlements", () => {
+    const f = setup(undefined, true);
+    const tm = f.engine.getTurnManager();
+    tm.setLocalPlayerId("a");
+    vi.spyOn(tm, "executeRemoteFire");
+    f.receive(shot(1, 1, 1));
+    // FREE_ROUND_START arrives while replay is active, but lastCompletedRoundNumberRef is still 0.
+    f.receive({ type: "FREE_ROUND_START", completedRoundNumber: 1, nextRoundNumber: 2, map: makeRoundMap(2), players: f.players });
+    f.engine.getPhysicsEngine().clear(false);
+    Reflect.set(tm, "awaitingTankStabilization", true);
+    tm.update(0.016);
+
+    f.dispatch.mockClear();
+    f.receive(result([{ playerId: "a", money: 1200 }, { playerId: "b", money: 800 }]));
+    expect(f.opts.lastAppliedShotIdRef.current).toBe(1);
+    expect(f.engine.getTankManager().getPlayers()[0].money).toBe(1200);
+  });
+
+  it("purges nextFreeRound on WebSocket close so stale buffered messages do not apply after reconnect", () => {
+    class ReconnectSocket {
+      static readonly OPEN = 1;
+      static readonly CONNECTING = 0;
+      readonly readyState = 1;
+      readonly send = vi.fn();
+      readonly close = vi.fn();
+    }
+    vi.stubGlobal("WebSocket", ReconnectSocket);
+    const f = setup(undefined, true);
+    const tm = f.engine.getTurnManager();
+    tm.setLocalPlayerId("a");
+    vi.spyOn(tm, "executeRemoteFire");
+    const snapshot = { ...endedFreeSnapshot(f.players, [1]), events: [shot(1)] };
+    for (const part of fragmentCombat(snapshot, "replay-then-drop")) f.receive(part);
+
+    const round2Players = [{ ...f.players[0], money: 1333 }, f.players[1]];
+    f.receive({ type: "FREE_ROUND_START", completedRoundNumber: 1, nextRoundNumber: 2, map: makeRoundMap(2), players: round2Players });
+    f.receive({
+      ...result([{ playerId: "a", money: 1555 }, { playerId: "b", money: 800 }]),
+      shotId: 2,
+      economicRevision: 2,
+      roundEarningsByPlayer: { a: 555, b: 0 },
+    });
+
+    const previous = f.opts.gameWsRef.current!;
+    previous.onclose?.call(previous, { code: 1006 } as CloseEvent);
+    vi.advanceTimersByTime(2_000);
+    // Replay settles without applying the stale FREE_ROUND_START or buffered messages from the closed socket.
+    f.engine.getPhysicsEngine().clear(false);
+    Reflect.set(tm, "awaitingTankStabilization", true);
+    tm.update(0.016);
+    expect(f.engine.getInitialRoundMap()?.roundNumber).toBe(1);
+    expect(f.opts.gamePhaseRef.current).toBe("SUMMARY");
+    expect(f.opts.lastAppliedShotIdRef.current).toBe(0);
+    expect(f.engine.getTankManager().getPlayers()[0].money).toBe(1250);
+  });
+
+  it("purges transitionBuffer on catch-up reconstruction so deferred round transitions do not outlive a catch-up", () => {
+    const f = setup(undefined, true);
+    const tm = f.engine.getTurnManager();
+    tm.setLocalPlayerId("a");
+    vi.spyOn(tm, "executeRemoteFire");
+    const snapshot = { ...endedFreeSnapshot(f.players, [1]), events: [shot(1)] };
+    for (const part of fragmentCombat(snapshot, "replay-before-catchup")) f.receive(part);
+
+    const round2Players = [{ ...f.players[0], money: 1333 }, f.players[1]];
+    f.receive({ type: "FREE_ROUND_START", completedRoundNumber: 1, nextRoundNumber: 2, map: makeRoundMap(2), players: round2Players });
+    f.receive({
+      ...result([{ playerId: "a", money: 1555 }, { playerId: "b", money: 800 }]),
+      shotId: 2,
+      economicRevision: 2,
+      roundEarningsByPlayer: { a: 555, b: 0 },
+    });
+
+    const replacement = { ...endedFreeSnapshot(f.players, [0, 1]), events: [shot(1)] };
+    for (const part of fragmentCombat(replacement, "fresh-round-1-catchup")) f.receive(part);
+    f.engine.getPhysicsEngine().clear(false);
+    Reflect.set(tm, "awaitingTankStabilization", true);
+    tm.update(0.016);
+    expect(f.engine.getInitialRoundMap()?.roundNumber).toBe(1);
+    expect(f.opts.gamePhaseRef.current).toBe("SUMMARY");
+    expect(f.opts.lastAppliedShotIdRef.current).toBe(0);
+    expect(f.engine.getTankManager().getPlayers()[0].money).toBe(1250);
+  });
+
+  it("releases a timed-out pending free-round confirmation so the player can retry", () => {
+    const f = setup(undefined, true);
+    for (const part of fragmentCombat(endedFreeSnapshot(f.players, []), "pending-timeout")) f.receive(part);
+    f.send.mockClear();
+
+    f.handle.confirmFreeRound(1);
+    f.handle.confirmFreeRound(1);
+    expect(f.send).toHaveBeenCalledTimes(1);
+    expect(f.dispatch).toHaveBeenLastCalledWith({
+      type: "SET_FREE_ROUND_READY",
+      readiness: { roundNumber: 1, readyCount: 0, humanCount: 2, preparationFailed: false, status: "pending" },
+    });
+
+    vi.advanceTimersByTime(5_000);
+    expect(f.dispatch).toHaveBeenLastCalledWith({
+      type: "SET_FREE_ROUND_READY",
+      readiness: { roundNumber: 1, readyCount: 0, humanCount: 2, preparationFailed: false, status: "ready" },
+    });
+
+    f.handle.confirmFreeRound(1);
+    expect(f.send).toHaveBeenCalledTimes(2);
+
+    f.receive({ ...readyState([0, 1]), writeFailure: "TRANSITION" });
+    f.handle.confirmFreeRound(1);
+    expect(f.send).toHaveBeenCalledTimes(3);
+    expect(f.dispatch).toHaveBeenLastCalledWith({
+      type: "SET_FREE_ROUND_READY",
+      readiness: {
+        roundNumber: 1, readyCount: 2, humanCount: 2, preparationFailed: false,
+        writeFailure: "TRANSITION", status: "pending",
+      },
+    });
+    vi.advanceTimersByTime(5_000);
+    expect(f.dispatch).toHaveBeenLastCalledWith({
+      type: "SET_FREE_ROUND_READY",
+      readiness: {
+        roundNumber: 1, readyCount: 2, humanCount: 2, preparationFailed: false,
+        writeFailure: "TRANSITION", status: "confirmed",
+      },
+    });
+  });
+
+  it.each(["SUMMARY", "CELEBRATION"] as const)(
+    "clears network errors and restores free-round summary without full replay from %s",
+    (phase) => {
+      const f = setup(undefined, true, {
+        damageDealt: { a: 32 }, earningsByPlayer: { a: 250, b: 0 }, terrainDestroyed: 0, survivors: ["a"],
+      });
+      f.opts.lastCompletedRoundNumberRef.current = 1;
+      f.opts.currentMancheRef.current = 2;
+      f.opts.gamePhaseRef.current = phase;
+      const reconstruct = vi.spyOn(f.engine, "reconstructCombat");
+      for (const part of fragmentCombat(endedFreeSnapshot(f.players, [0]), `fast-${phase}`)) f.receive(part);
+      expect(reconstruct).not.toHaveBeenCalled();
+      expect(f.dispatch).toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: null });
+      expect(f.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+        type: "RESTORE_FREE_ROUND_SUMMARY",
+        roundResult: expect.objectContaining({ damageDealt: { a: 32 } }),
+      }));
+    },
+  );
+
+  it("syncs authority, applies lastFireResult, and drains deferred transitions on the summary fast path", () => {
+    const f = setup(undefined, true, {
+      damageDealt: { a: 32 }, earningsByPlayer: { a: 250, b: 0 }, terrainDestroyed: 0, survivors: ["a"],
+    });
+    f.opts.lastCompletedRoundNumberRef.current = 1;
+    f.opts.currentMancheRef.current = 2;
+    f.opts.gamePhaseRef.current = "SUMMARY";
+    f.opts.authoritySlotRef.current = 1;
+    f.opts.authorityEpochRef.current = 2;
+    f.opts.pendingFireRef.current = { actionId: "rejected-free-fire", command: { angle: 45, power: 50, weaponId: "MISSILE" } };
+
+    const snapshot: CombatSnapshot = {
+      ...endedFreeSnapshot(f.players, [0]),
+      authoritySlot: 0,
+      authorityEpoch: 4,
+      lastFireResult: {
+        type: "FIRE_REJECTED",
+        actionId: "rejected-free-fire",
+        reason: "ROUND_ENDED",
+        inventory: f.players[0].inventory,
+        currentWeapon: "MISSILE",
+      },
+    };
+    const parts = fragmentCombat(snapshot, "fast-sync");
+    const reconstruct = vi.spyOn(f.engine, "reconstructCombat");
+    f.receive(parts[0]);
+    const round2Players = [{ ...f.players[0], money: 1333 }, f.players[1]];
+    f.receive({ type: "FREE_ROUND_START", completedRoundNumber: 1, nextRoundNumber: 2, map: makeRoundMap(2), players: round2Players });
+    expect(f.engine.getInitialRoundMap()?.roundNumber).toBe(1);
+
+    for (const part of parts.slice(1)) f.receive(part);
+
+    expect(reconstruct).not.toHaveBeenCalled();
+    expect(f.opts.authoritySlotRef.current).toBe(0);
+    expect(f.opts.authorityEpochRef.current).toBe(4);
+    expect(f.opts.pendingFireRef.current).toBeNull();
+    expect(f.dispatch).toHaveBeenCalledWith({ type: "SET_FIRE_REJECTION", reason: "ROUND_ENDED" });
+    expect(f.engine.getInitialRoundMap()?.roundNumber).toBe(1);
+    expect(f.opts.gamePhaseRef.current).toBe("SUMMARY");
+
+    // A stale catch-up with an older authority epoch must not downgrade the client's epoch.
+    const olderSnapshot: CombatSnapshot = {
+      ...endedFreeSnapshot(f.players, [0, 1]),
+      authoritySlot: 1,
+      authorityEpoch: 3,
+    };
+    for (const part of fragmentCombat(olderSnapshot, "fast-stale-epoch")) f.receive(part);
+    expect(f.opts.authoritySlotRef.current).toBe(0);
+    expect(f.opts.authorityEpochRef.current).toBe(4);
+  });
+
+  it("ignores stale combat events from an earlier round when joining directly on round 2 in free-weapons mode", () => {
+    const f = setup(undefined, true);
+    const snapshot: CombatSnapshot = {
+      ...endedFreeSnapshot(f.players, []),
+      roundNumber: 2,
+      map: makeRoundMap(2),
+      freeRoundEnd: undefined,
+      events: [],
+    };
+    for (const part of fragmentCombat(snapshot, "join-round-2")) f.receive(part);
+    f.opts.lastCompletedRoundNumberRef.current = 0;
+    const executeSpy = vi.spyOn(f.engine.getTurnManager(), "executeRemoteFire");
+
+    f.receive(shot(1, 1, 1));
+    expect(executeSpy).not.toHaveBeenCalled();
+  });
+
+  it("reseeds combat RNG on direct round reconstruction in free-weapons mode", async () => {
+    const { createSeededRNG, seedFromRoomRound, secureRandom } = await import("../../../utils/random");
+    const f = setup(undefined, true);
+    const snapshot: CombatSnapshot = {
+      ...endedFreeSnapshot(f.players, []),
+      roundNumber: 2,
+      map: makeRoundMap(2),
+      freeRoundEnd: undefined,
+      events: [],
+    };
+    for (const part of fragmentCombat(snapshot, "reseed-round-2")) f.receive(part);
+    const expected = createSeededRNG(seedFromRoomRound("room", 2));
+    expect(secureRandom()).toBe(expected.next());
+  });
 
   function preview(shotId: number): ResolvedShotPreview {
     return {

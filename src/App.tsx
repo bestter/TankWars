@@ -225,6 +225,7 @@ function App() {
       localPlayerId: meta.localPlayerId,
       initialMap: meta.initialMap,
       freeAdvisor: meta.freeAdvisor,
+      freeWeapons: meta.freeWeapons,
       initialCurrentPlayerIndex: meta.initialCurrentPlayerIndex,
       slot: meta.slot,
       token: meta.token,

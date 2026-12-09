@@ -660,6 +660,7 @@ describe("Online quit confirmation during round transitions", () => {
 
       const snapshotBase = {
         freeAdvisor: true,
+        freeWeapons: false,
         roundNumber: 1,
         map: makeRoundMap(),
         initialPlayers: players,

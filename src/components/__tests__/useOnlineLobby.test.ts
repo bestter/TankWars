@@ -16,10 +16,15 @@ vi.mock('react-i18next', () => ({
 describe('useOnlineLobby', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ ok: true, numPlayers: 2, freeWeapons: false, freeAdvisor: true }),
+    }));
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it('initializes in create mode with 2 slots by default', () => {
@@ -39,16 +44,17 @@ describe('useOnlineLobby', () => {
     expect(result.current.slotConfigs[0].type).toBe('human');
     expect(result.current.slotConfigs[1].type).toBe('ai');
     expect(result.current.canCreate).toBe(true);
+    expect(result.current.freeWeapons).toBe(false);
   });
 
-  it('restores an engaged host once under Strict Mode without creating a room', async () => {
+  it('restores an engaged host and reads the current settings from the room roster', async () => {
     const session: OnlineParticipation = { version: 1, room: 'synthetic-room', slot: 0,
       token: 'synthetic-token', name: 'Host', engaged: true, mode: 'host', slots: [
         { slot: 0, type: 'human', url: 'http://localhost/?room=synthetic-room&slot=0&token=synthetic-token' },
         { slot: 1, type: 'human', url: 'http://localhost/?room=synthetic-room&slot=1&token=synthetic-guest' },
       ] };
     const socket = { close: vi.fn(), send: vi.fn(), readyState: 0,
-      onopen: null, onmessage: null, onclose: null, onerror: null };
+      onopen: null, onmessage: null as ((ev: { data: string }) => void) | null, onclose: null, onerror: null };
     const construct = vi.fn(function () { return socket; });
     vi.stubGlobal('WebSocket', construct);
     const fetchSpy = vi.spyOn(global, 'fetch');
@@ -61,10 +67,134 @@ describe('useOnlineLobby', () => {
     expect(result.current.slotsInfo).toEqual(session.slots);
     expect(result.current.myName).toBe('Host');
     expect(result.current.view).toBe('waiting');
+    expect(result.current.roomSettings).toBeUndefined();
+
+    act(() => {
+      socket.onmessage?.({ data: JSON.stringify({
+        type: 'ROSTER_UPDATE',
+        numPlayers: 2,
+        freeWeapons: true,
+        freeAdvisor: true,
+        roster: [{ slot: 0, type: 'human', name: 'Host' }],
+      }) });
+    });
+    expect(result.current.roomSettings).toEqual({ numPlayers: 2, freeWeapons: true, freeAdvisor: true });
     unmount();
     expect(socket.close).toHaveBeenCalledOnce();
     expect(socket.onclose).toBeNull();
     vi.unstubAllGlobals();
+  });
+
+  it('keeps roomSettings loading in waiting view when restored without initialToken', async () => {
+    const session: OnlineParticipation = { version: 1, room: 'synthetic-room', slot: 0,
+      token: 'synthetic-token', name: 'Host', engaged: true, mode: 'host', slots: [
+        { slot: 0, type: 'human', url: 'http://localhost/?room=synthetic-room&slot=0&token=synthetic-token' },
+        { slot: 1, type: 'human', url: 'http://localhost/?room=synthetic-room&slot=1&token=synthetic-guest' },
+      ] };
+    const socket = { close: vi.fn(), send: vi.fn(), readyState: 0,
+      onopen: null, onmessage: null as ((ev: { data: string }) => void) | null, onclose: null, onerror: null };
+    vi.stubGlobal('WebSocket', vi.fn(function () { return socket; }));
+    const { result } = renderHook(() => useOnlineLobby({
+      initialRoomId: session.room,
+      initialSlot: session.slot,
+      initialParticipation: session,
+      onStartGame: vi.fn(),
+    }));
+    await act(async () => {});
+    expect(result.current.view).toBe('waiting');
+    expect(result.current.roomSettings).toBeUndefined();
+
+    act(() => {
+      socket.onmessage?.({ data: JSON.stringify({
+        type: 'ROSTER_UPDATE',
+        numPlayers: 2,
+        freeWeapons: false,
+        freeAdvisor: true,
+        roster: [{ slot: 0, type: 'human', name: 'Host' }],
+      }) });
+    });
+    expect(result.current.roomSettings).toEqual({ numPlayers: 2, freeWeapons: false, freeAdvisor: true });
+    vi.unstubAllGlobals();
+  });
+
+  it('cancels a pending invitation lookup when the guest joins', async () => {
+    const lookup = vi.fn().mockReturnValue(new Promise<Response>(() => {}));
+    vi.stubGlobal('fetch', lookup);
+    const socket = { close: vi.fn(), send: vi.fn(), readyState: 0,
+      onopen: null, onmessage: null as ((ev: { data: string }) => void) | null, onclose: null, onerror: null };
+    const connect = vi.fn(function () { return socket; });
+    vi.stubGlobal('WebSocket', connect);
+
+    const { result } = renderHook(() => useOnlineLobby({
+      initialRoomId: 'room-test',
+      initialSlot: 1,
+      initialToken: 'guest-token',
+      onStartGame: vi.fn(),
+    }), { wrapper: StrictMode });
+    await act(async () => {});
+    expect(lookup).toHaveBeenCalledOnce();
+    const signal = lookup.mock.calls[0][1].signal as AbortSignal;
+    expect(signal.aborted).toBe(false);
+    expect(connect).not.toHaveBeenCalled();
+
+    act(() => result.current.setMyName('Guest'));
+    await act(async () => result.current.handleJoin());
+
+    expect(signal.aborted).toBe(true);
+    expect(connect).toHaveBeenCalledOnce();
+    expect(result.current.view).toBe('waiting');
+
+    act(() => {
+      socket.onmessage?.({ data: JSON.stringify({
+        type: 'ROSTER_UPDATE',
+        roster: [{ slot: 1, type: 'human', name: 'Guest' }],
+        numPlayers: 3,
+        freeWeapons: false,
+        freeAdvisor: false,
+      }) });
+    });
+    expect(result.current.roomSettings).toEqual({ numPlayers: 3, freeWeapons: false, freeAdvisor: false });
+  });
+
+  it('retains loaded invitation settings across the joining to waiting transition before ROSTER_UPDATE arrives', async () => {
+    const invitedSettings = { ok: true, numPlayers: 4 as const, freeWeapons: true, freeAdvisor: true };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => invitedSettings,
+    }));
+    const socket = { close: vi.fn(), send: vi.fn(), readyState: 0,
+      onopen: null, onmessage: null, onclose: null, onerror: null };
+    vi.stubGlobal('WebSocket', vi.fn(function () { return socket; }));
+
+    const { result } = renderHook(() => useOnlineLobby({
+      initialRoomId: 'room-test',
+      initialSlot: 1,
+      initialToken: 'guest-token',
+      onStartGame: vi.fn(),
+    }));
+    await act(async () => {});
+    expect(result.current.view).toBe('joining');
+    expect(result.current.roomSettings).toEqual({ numPlayers: 4, freeWeapons: true, freeAdvisor: true });
+
+    act(() => result.current.setMyName('Guest'));
+    await act(async () => result.current.handleJoin());
+
+    expect(result.current.view).toBe('waiting');
+    expect(result.current.roomSettings).toEqual({ numPlayers: 4, freeWeapons: true, freeAdvisor: true });
+  });
+
+  it('marks invitation settings unavailable immediately when token is missing', async () => {
+    const lookup = vi.fn();
+    vi.stubGlobal('fetch', lookup);
+    const { result } = renderHook(() => useOnlineLobby({
+      initialRoomId: 'room-test',
+      initialSlot: 1,
+      onStartGame: vi.fn(),
+    }));
+    await act(async () => {});
+    expect(result.current.view).toBe('joining');
+    expect(result.current.roomSettings).toBeNull();
+    expect(lookup).not.toHaveBeenCalled();
   });
 
   it('updates slot configs when changing number of players', () => {
@@ -116,6 +246,8 @@ describe('useOnlineLobby', () => {
       ok: true,
       roomId: 'room-xyz',
       numPlayers: 2,
+      freeWeapons: true,
+      freeAdvisor: true,
       slots: [
         { slot: 0, type: 'human', url: 'http://localhost/?room=room-xyz&slot=0&token=TOK0' },
         { slot: 1, type: 'human', url: 'http://localhost/?room=room-xyz&slot=1&token=TOK1' },
@@ -148,10 +280,18 @@ describe('useOnlineLobby', () => {
       })
     );
 
+    act(() => {
+      result.current.setFreeAdvisorPreference(false);
+      result.current.setFreeWeapons(true);
+    });
+
     await act(async () => {
       await result.current.handleCreateRoom();
     });
 
+    expect(vi.mocked(fetch).mock.calls[0]?.[1]?.body).toContain('"freeWeapons":true');
+    expect(vi.mocked(fetch).mock.calls[0]?.[1]?.body).toContain('"freeAdvisor":true');
+    expect(result.current.roomSettings).toEqual({ numPlayers: 2, freeWeapons: true, freeAdvisor: true });
     expect(result.current.view).toBe('waiting');
     expect(result.current.roomId).toBe('room-xyz');
     expect(result.current.slotsInfo.length).toBe(2);
@@ -601,14 +741,24 @@ describe('useOnlineLobby', () => {
 
     expect(() => {
       act(() => {
-        mockWs.onmessage?.({ data: JSON.stringify({ type: 'ROSTER_UPDATE', roster: 'not-an-array' }) });
-        mockWs.onmessage?.({ data: JSON.stringify({ type: 'ROSTER_UPDATE', roster: [{ slot: 99, type: 'evil', name: 'x' }] }) });
-        mockWs.onmessage?.({ data: JSON.stringify({ type: 'ROSTER_UPDATE', numPlayers: 2, roster: [{ slot: 0, type: 'human', name: 'A' }, { slot: 0, type: 'human', name: 'B' }] }) });
-        mockWs.onmessage?.({ data: JSON.stringify({ type: 'ROSTER_UPDATE', numPlayers: 2, roster: [{ slot: 2, type: 'human', name: 'Out' }] }) });
-        mockWs.onmessage?.({ data: JSON.stringify({ type: 'ROSTER_UPDATE', numPlayers: 2, roster: [{ slot: 0, type: 'human', name: 'X'.repeat(33) }] }) });
+        const settings = { type: 'ROSTER_UPDATE', numPlayers: 2, freeWeapons: false, freeAdvisor: true };
+        const invalidRosters = [
+          'not-an-array',
+          [{ slot: 99, type: 'evil', name: 'x' }],
+          [{ slot: 0, type: 'human', name: 'A' }, { slot: 0, type: 'human', name: 'B' }],
+          [{ slot: 2, type: 'human', name: 'Out' }],
+          [{ slot: 0, type: 'human', name: 'X'.repeat(33) }],
+        ];
+        for (const roster of invalidRosters) {
+          mockWs.onmessage?.({ data: JSON.stringify({ ...settings, roster }) });
+        }
+        const roster = [{ slot: 0, type: 'human', name: 'Host' }];
+        mockWs.onmessage?.({ data: JSON.stringify({ ...settings, roster, freeWeapons: null }) });
+        mockWs.onmessage?.({ data: JSON.stringify({ ...settings, roster, freeWeapons: true, freeAdvisor: false }) });
       });
     }).not.toThrow();
     expect(result.current.roster).toEqual([]);
+    expect(result.current.roomSettings).toBeUndefined();
     vi.unstubAllGlobals();
   });
 });

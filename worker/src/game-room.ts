@@ -4,11 +4,12 @@ import { COMBAT_GRAVITY } from "../../src/game/combatConstants";
 import { tokenMatches } from './tokenComparison';
 import { createAdvisorAccount, processAdvisorMessage, refundPendingAdvice, type AdvisorAccount } from './advisorAccount';
 import { isAllowedSiteOrigin, PAGES_ORIGIN } from './siteOrigin';
-import { fragmentCombat, type ActiveCombatShot, type CombatEvent } from "../../src/game/online/combatCatchUp";
+import { fragmentCombat, type ActiveCombatShot, type CombatEvent, type CombatSnapshot, type FreeRoundEnd } from "../../src/game/online/combatCatchUp";
 import { confirmShotPhysics, validateEarnings } from "../../src/game/online/earningsValidation";
 import { cloneRoomScene, initialRoomScene, replayRoomEventInPlace, resolveRoomShot, type ResolvedRoomShot, type RoomPhysicsScene } from "../../src/game/online/roomPhysics";
 import { prepareRound, isRoundMap, ROUND_WIDTH, ROUND_HEIGHT, type RoundMap } from '../../src/game/round/prepareRound';
 import { createSeededRNG, seedFromRoomRound, seedFromRoomShot } from '../../src/utils/random';
+import { replenishRosterFreeWeapons, resolveAiProfileForFreeWeapons } from '../../src/game/shop/freeWeapons';
 /**
  * GameRoom Durable Object (worker/src/game-room.ts)
  *
@@ -21,7 +22,7 @@ import { createSeededRNG, seedFromRoomRound, seedFromRoomShot } from '../../src/
  * - Prepare and persist terrain, materials, validated spawns and wind for every round
  * - Accept FIRE commands only from the correct human slot on their turn
  * - Validate and consume each FIRE before persisting and broadcasting its SHOT
- * - Own transactional shop sessions, AI purchases and idempotent SHOP_FINISH
+ * - Own shop transactions or free-round confirmations, depending on the room settings
  * - Persist shot history, active coordination and reconnect catch-up state
  *
  * The room reconstructs physical effects headlessly and validates client earnings reports.
@@ -48,7 +49,9 @@ import {
   decodeFireMessage,
   decodeShopBuySellMessage,
   decodeShopReadyMessage,
+  isRoomSettings,
   isStrictOnlineMessage,
+  parseRoomSettings,
   ONLINE_PROTOCOL_VERSION,
   PROTOCOL_MISMATCH_CLOSE_CODE,
   type GameStartMessage,
@@ -57,9 +60,11 @@ import {
   type AdvisorStateMessage,
   type AuthorityChangedMessage,
   type FireRejectedMessage,
+  type FreeRoundStartMessage,
   type ProtocolMismatchMessage,
   type RequestGameStartMessage,
   type RoundEndMessage,
+  type RoundReadyStateMessage,
   type ShopFinishMessage,
   type ShopActionAcknowledgement,
   type ShopBuySellMessage,
@@ -187,6 +192,7 @@ interface LegacyPersistedFireAction {
 interface RoomState {
   aiRngState?: number;
   aiMemories?: Record<string, AimMemory>;
+  freeWeapons: boolean;
   freeAdvisor: boolean;
   advisorAccounts: Record<number, AdvisorAccount>;
   combatSchemaVersion: number;
@@ -214,6 +220,7 @@ interface RoomState {
   currentPlayerIndex: number;
   roundEnded: boolean;
   roundClosedWithoutReport?: boolean;
+  freeRoundEnd?: FreeRoundEnd;
   authorityOrder: number[];
   earningsAuthoritySlot: number | null;
   authorityEpoch: number;
@@ -317,6 +324,40 @@ function migrateAcceptedFireActions(
   };
 }
 
+const MAX_INVITATION_BODY_BYTES = 2048;
+const MAX_INVITATION_TOKEN_LENGTH = 256;
+
+async function readBoundedInvitationBody(
+  request: Request,
+): Promise<{ ok: true; data: unknown } | { ok: false; status: 400 | 413 }> {
+  const contentLength = Number(request.headers.get('content-length'));
+  if (Number.isFinite(contentLength) && contentLength > MAX_INVITATION_BODY_BYTES) {
+    return { ok: false, status: 413 };
+  }
+  if (!request.body) return { ok: false, status: 400 };
+  const reader = request.body.getReader();
+  const bytes = new Uint8Array(MAX_INVITATION_BODY_BYTES);
+  let length = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value.byteLength > MAX_INVITATION_BODY_BYTES - length) {
+        await reader.cancel().catch(() => { /* The rejected body is no longer used. */ });
+        return { ok: false, status: 413 };
+      }
+      bytes.set(value, length);
+      length += value.byteLength;
+    }
+    const raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes.subarray(0, length));
+    return { ok: true, data: JSON.parse(raw) };
+  } catch {
+    return { ok: false, status: 400 };
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export class GameRoom extends DurableObject {
   private state: RoomState | null = null;
   private committedState: RoomState | null = null;
@@ -351,6 +392,23 @@ export class GameRoom extends DurableObject {
   private aiRetryAt?: number;
   private physicsCache?: { round: number; through: number; scene: RoomPhysicsScene };
   private pendingPhysics?: { round: number; shotId: number; result: ResolvedRoomShot };
+  private freeRoundTransitionWriteFailureRound: number | null = null;
+
+  private effectiveFreeRoundReady(ready: RoundReadyStateMessage): RoundReadyStateMessage {
+    if (this.freeRoundTransitionWriteFailureRound !== ready.roundNumber ||
+        ready.readySlots.length !== ready.humanSlots.length) {
+      return ready;
+    }
+    return { ...ready, preparationFailed: false, writeFailure: 'TRANSITION' };
+  }
+
+  private hasPendingRoundTransition(state: RoomState): boolean {
+    const ready = state.freeRoundEnd?.ready;
+    if (state.freeWeapons) {
+      return state.roundEnded && Boolean(ready && ready.readySlots.length === ready.humanSlots.length);
+    }
+    return Boolean(state.shopSession?.closingAction && this.allHumansReady(state.shopSession));
+  }
 
   // Load state from storage on cold start
   constructor(ctx: DurableObjectState, env: unknown) {
@@ -359,7 +417,10 @@ export class GameRoom extends DurableObject {
       const stored = await ctx.storage.get<RoomState>("state");
       if (stored) {
         this.state = stored;
-        this.state.freeAdvisor ??= true;
+        if (this.state.combatSchemaVersion !== ONLINE_PROTOCOL_VERSION) {
+          this.state.freeWeapons = false;
+          if (this.state.freeAdvisor === undefined) this.state.freeAdvisor = true;
+        }
         this.state.advisorAccounts ??= {};
         this.state.combatJournal = [];
         this.state.earningsResults = {};
@@ -689,8 +750,15 @@ export class GameRoom extends DurableObject {
     }
     const abandoned = this.state.roundClosedWithoutReport === true;
     const abandonedShotId = abandoned ? this.state.shotHistory.at(-1)?.shotId : undefined;
-    const snapshot = {
+    const snapshot: CombatSnapshot = {
       freeAdvisor: this.state.freeAdvisor,
+      freeWeapons: this.state.freeWeapons,
+      ...(this.state.freeRoundEnd ? {
+        freeRoundEnd: {
+          ...this.state.freeRoundEnd,
+          ready: this.effectiveFreeRoundReady(this.state.freeRoundEnd.ready),
+        },
+      } : {}),
       roundNumber: this.state.roundNumber, map: this.state.map!,
       initialPlayers: this.state.initialRoundPlayers, players: this.state.players,
       economicRevision: this.state.economicRevision, roundEarningsByPlayer: this.state.roundEarningsByPlayer,
@@ -715,8 +783,10 @@ export class GameRoom extends DurableObject {
         const roundEnd: RoundEndMessage = {
           type: 'ROUND_END',
           players: this.state.players,
-          roundWinnerId: !abandoned && alive.length === 1 ? alive[0].id : null,
-          isDraw: abandoned || alive.length === 0,
+          roundWinnerId: this.state.freeRoundEnd
+            ? this.state.freeRoundEnd.roundWinnerId
+            : !abandoned && alive.length === 1 ? alive[0].id : null,
+          isDraw: this.state.freeRoundEnd?.isDraw ?? (abandoned || alive.length === 0),
           roundNumber: this.state.roundNumber,
           abandonedShotId,
         };
@@ -771,8 +841,9 @@ export class GameRoom extends DurableObject {
     const roomId = typeof body.roomId === 'string' ? body.roomId : undefined;
     const numPlayers = typeof body.numPlayers === 'number' ? body.numPlayers : undefined;
     const slotConfigsRaw: unknown[] | undefined = Array.isArray(body.slotConfigs) ? body.slotConfigs : undefined;
+    const settings = parseRoomSettings(body);
     if (!roomId || numPlayers === undefined || !isInitialPlayerCount(numPlayers) || slotConfigsRaw?.length !== numPlayers ||
-        (body.freeAdvisor !== undefined && typeof body.freeAdvisor !== 'boolean')) {
+        !settings) {
       return new Response(JSON.stringify({ error: 'Invalid create payload' }), { status: 400 });
     }
     const slotConfigs = slotConfigsRaw.map((entry): RoomState['slotConfigs'][number] | null => {
@@ -796,7 +867,7 @@ export class GameRoom extends DurableObject {
     }
 
     this.state = {
-      freeAdvisor: body.freeAdvisor !== false,
+      ...settings,
       advisorAccounts: {},
       combatSchemaVersion: ONLINE_PROTOCOL_VERSION, economicRevision: 0, roundEarningsByPlayer: {},
       combatJournal: [], earningsResults: {}, nextEventSequence: 1, lastResolvedShotId: 0,
@@ -861,6 +932,7 @@ export class GameRoom extends DurableObject {
         ok: true,
         roomId,
         numPlayers,
+        ...settings,
         slots,
       }),
       { headers: { 'content-type': 'application/json' } },
@@ -990,13 +1062,41 @@ export class GameRoom extends DurableObject {
       }
     }
 
-    // Simple REST join status (optional)
-    if (url.pathname.endsWith('/join') && request.method === 'POST') {
-      // In real flow join is via WS; this is a convenience
-      return new Response(JSON.stringify({ ok: true, message: 'Use the WS URL from creation response' }));
+    const joinPath = /^\/api\/rooms\/([^/]+)\/join$/.exec(url.pathname);
+    if (joinPath && request.method === 'POST') {
+      return this.fetchInvitationSettings(request, joinPath[1]);
     }
 
     return new Response('GameRoom: unsupported', { status: 400 });
+  }
+
+  private async fetchInvitationSettings(request: Request, roomId: string): Promise<Response> {
+    const state = this.state;
+    if (!state || state.roomId !== roomId) return new Response('Room not found', { status: 404 });
+
+    const parsed = await readBoundedInvitationBody(request);
+    if (!parsed.ok) {
+      return parsed.status === 413
+        ? new Response('Payload too large', { status: 413 })
+        : new Response('Invalid invitation payload', { status: 400 });
+    }
+    const body = parsed.data;
+    if (typeof body !== 'object' || body === null || Array.isArray(body) ||
+        !('slot' in body) || typeof body.slot !== 'number' || !Number.isInteger(body.slot) ||
+        body.slot < 0 || body.slot >= state.numPlayers ||
+        state.slotConfigs[body.slot]?.type !== 'human') {
+      return new Response('Invalid human slot', { status: 400 });
+    }
+    const token = 'token' in body && typeof body.token === 'string' && body.token.length <= MAX_INVITATION_TOKEN_LENGTH
+      ? body.token
+      : '';
+    if (!tokenMatches(token, state.tokens[body.slot])) {
+      return new Response('Invalid token for slot', { status: 403 });
+    }
+    if (!isRoomSettings(state)) return new Response('Room settings unavailable', { status: 503 });
+
+    return Response.json({ ok: true, numPlayers: state.numPlayers, freeWeapons: state.freeWeapons,
+      freeAdvisor: state.freeAdvisor });
   }
 
   private isSlotMessageRateLimited(slot: number): boolean {
@@ -1101,29 +1201,40 @@ export class GameRoom extends DurableObject {
         return;
       }
       await this.runShotOperation(async () => {
-        if (!this.state) return;
+        if (!this.state || (ws && this.sockets.get(slot) !== ws)) return;
         const wsConn = this.sockets.get(slot);
+        const deferCatchUp = this.state.started && Boolean(this.buildGameStartMessage()) &&
+          this.hasPendingRoundTransition(this.state);
         let handledInitialCatchUp = false;
         if (wsConn && this.pendingClaimNames.has(wsConn)) {
           const hadStarted = this.state.started;
-          await this.claimHumanSlotLocked(slot, this.pendingClaimNames.get(wsConn), wsConn, strictMessage);
-          handledInitialCatchUp = hadStarted;
+          await this.claimHumanSlotLocked(
+            slot,
+            this.pendingClaimNames.get(wsConn),
+            wsConn,
+            deferCatchUp ? undefined : strictMessage,
+            deferCatchUp,
+          );
+          handledInitialCatchUp = hadStarted && !deferCatchUp;
         }
         if (!this.state.started) await this.maybeAutoStart();
         if (this.state.started && !this.buildGameStartMessage()) {
-          if (wsConn && !handledInitialCatchUp) {
+          if (wsConn && this.sockets.get(slot) === wsConn && !handledInitialCatchUp) {
             this.sendGameStartToSocket(wsConn);
           }
           return;
         }
+        const beforePreparation = this.state.roundNumber;
         const session = this.state.shopSession;
-        let shopCompleted = false;
-        if (session?.closingAction && this.allHumansReady(session)) {
+        if (this.state.freeWeapons) {
+          if (this.state.slotConfigs[slot]?.type === 'human') {
+            await this.completeFreeRound();
+          }
+        } else if (session?.closingAction && this.allHumansReady(session)) {
           await this.completeShopPhase();
-          shopCompleted = this.state.shopSession === null;
         }
-        if (this.state.started && wsConn) {
-          if (!shopCompleted && handledInitialCatchUp) {
+        if (this.state.started && wsConn && this.sockets.get(slot) === wsConn) {
+          if (this.state.roundNumber === beforePreparation && handledInitialCatchUp) {
             return;
           }
           this.sendCombatCatchUpToSocket(wsConn, slot, strictMessage);
@@ -1143,6 +1254,14 @@ export class GameRoom extends DurableObject {
         await this.saveState();
         this.sendRosterUpdate();
       });
+      return;
+    }
+
+    if (this.state.freeWeapons &&
+        (msg.type === 'SHOP_ENTER' || msg.type === 'SHOP_BUY_SELL' || msg.type === 'SHOP_READY')) {
+      this.sendToSlot(slot, {
+        type: 'SHOP_REJECTED', shopEpoch: null, reason: 'SHOP_NOT_AVAILABLE',
+      } satisfies ShopRejectedMessage);
       return;
     }
 
@@ -1175,6 +1294,14 @@ export class GameRoom extends DurableObject {
 
     if (msg?.type === 'SHOT_EARNINGS') {
       await this.runShotOperation(() => this.applyAuthoritativeEarnings(slot, msg));
+      return;
+    }
+
+    if (strictMessage?.type === 'ROUND_READY') {
+      await this.runShotOperation(async () => {
+        if (ws && (this.sockets.get(slot) !== ws || this.pendingClaimNames.has(ws))) return;
+        await this.handleFreeRoundReady(slot, strictMessage.roundNumber);
+      });
       return;
     }
 
@@ -1307,6 +1434,8 @@ export class GameRoom extends DurableObject {
       type: 'ROSTER_UPDATE',
       roster,
       numPlayers: this.state.numPlayers,
+      freeWeapons: this.state.freeWeapons,
+      freeAdvisor: this.state.freeAdvisor,
       gameStarted: this.state.started,
     });
   }
@@ -1364,9 +1493,11 @@ export class GameRoom extends DurableObject {
     if (this.state?.started && this.state.combatSchemaVersion !== ONLINE_PROTOCOL_VERSION) return null;
     if (!this.state?.started || !isRoundMap(this.state.map) ||
       this.state.map.roundNumber !== this.state.roundNumber) return null;
+    if (!this.hasValidFreeRoundEnd(this.state)) return null;
     const message = {
       type: 'GAME_START',
       freeAdvisor: this.state.freeAdvisor,
+      freeWeapons: this.state.freeWeapons,
       protocolVersion: ONLINE_PROTOCOL_VERSION,
       players: this.state.initialRoundPlayers,
       map: this.state.map,
@@ -1375,11 +1506,28 @@ export class GameRoom extends DurableObject {
     return isStrictOnlineMessage(message) && message.type === 'GAME_START' ? message : null;
   }
 
+  private hasValidFreeRoundEnd(state: RoomState): boolean {
+    const summary = state.freeRoundEnd;
+    if (!state.freeWeapons || !state.roundEnded) return summary === undefined;
+    if (typeof summary !== 'object' || summary === null || state.activeShot || state.activeZeusStrike) return false;
+    const humanSlots = new Set(this.getHumanSlots());
+    return isStrictOnlineMessage(summary.ready) && summary.ready.type === 'ROUND_READY_STATE' &&
+      summary.ready.roundNumber === state.roundNumber &&
+      summary.ready.humanSlots.length === humanSlots.size &&
+      summary.ready.humanSlots.every((slot) => humanSlots.has(slot)) &&
+      (summary.isDraw === true
+        ? summary.roundWinnerId === null
+        : summary.isDraw === false && state.players.some((player) => player.id === summary.roundWinnerId));
+  }
+
   private prepareRoomRound(players: Player[], roundNumber: number) {
     const rng = createSeededRNG(seedFromRoomRound(
       `${this.state!.roomId}:preparation:${this.state!.preparationAttempt}`, roundNumber,
     ));
-    return prepareRound(players, ROUND_WIDTH, ROUND_HEIGHT, roundNumber, false, () => rng.next());
+    const roster = this.state!.freeWeapons
+      ? replenishRosterFreeWeapons(players, this.state!.numPlayers)
+      : players;
+    return prepareRound(roster, ROUND_WIDTH, ROUND_HEIGHT, roundNumber, false, () => rng.next());
   }
 
   private async preparationFailed(roundNumber: number): Promise<void> {
@@ -1420,6 +1568,7 @@ export class GameRoom extends DurableObject {
     name?: string,
     socket?: WebSocket,
     request?: RequestGameStartMessage,
+    deferInitialSend = false,
   ): Promise<void> {
     if (socket) this.pendingClaimNames.delete(socket);
     if (this.state?.slotConfigs[slot]?.type !== 'human' ||
@@ -1463,7 +1612,7 @@ export class GameRoom extends DurableObject {
       await this.maybeAutoStart();
     }
     if (reconnectingIdleCombat) this.maybeRunAIServerTurn();
-    if (wasStarted && socket && this.state.started && this.sockets.get(slot) === socket) {
+    if (!deferInitialSend && wasStarted && socket && this.state.started && this.sockets.get(slot) === socket) {
       if (!(elected === slot && this.state.activeShot)) {
         // A lobby only consumes GAME_START. Its combat handler requests the journal
         // once it takes over the socket. An authority handoff still sends it first.
@@ -1489,6 +1638,9 @@ export class GameRoom extends DurableObject {
     // Build the initial authoritative roster (same shape the local MainMenu produces)
     const players: Player[] = this.state.slotConfigs.map((cfg, idx) => {
       const isHuman = cfg.type === 'human';
+      const configProfile = resolveAiProfileForFreeWeapons(cfg.aiProfile);
+      // The free supply accepts unknown profiles, while the roster only carries recognized profiles.
+      const profile = configProfile === cfg.aiProfile ? configProfile : undefined;
       const joinedName = this.state!.joinedHumans[idx]?.name || `Joueur-${idx + 1}`;
       const name = isHuman ? joinedName : `IA-${idx + 1}`;
       const color = this.assignColor(idx); // deterministic from slot for now (server truth)
@@ -1497,7 +1649,7 @@ export class GameRoom extends DurableObject {
         id: `player-${idx + 1}`,
         name,
         isHuman,
-        aiProfile: isHuman ? undefined : (cfg.aiProfile as Player['aiProfile']),
+        aiProfile: isHuman ? undefined : profile,
         tank: {
           id: `tank-${idx + 1}`,
           position: { x: 80 + idx * 160, y: 280 }, // will be overwritten by spawn
@@ -1896,6 +2048,7 @@ export class GameRoom extends DurableObject {
     await this.ctx.storage.deleteAll();
     this.state = null;
     this.committedState = null;
+    this.freeRoundTransitionWriteFailureRound = null;
     this.resetShotCoordination();
     this.needsIdleRefreshOnReconnect = true;
     this.needsCombatStorageSync = true;
@@ -2006,8 +2159,7 @@ export class GameRoom extends DurableObject {
   private async closeShotRound(roundWinnerId: string | null, isDraw: boolean, abandonedShotId?: number): Promise<void> {
     if (!this.state) return;
     this.resetShotCoordination();
-    this.state.roundEnded = true;
-    this.resetZeusRoundState();
+    this.markRoundEnded(roundWinnerId, isDraw);
     await this.saveState();
     const roundEnd: RoundEndMessage = {
       type: 'ROUND_END',
@@ -2018,6 +2170,27 @@ export class GameRoom extends DurableObject {
       abandonedShotId,
     };
     this.broadcast(roundEnd);
+    if (this.state.freeRoundEnd) this.broadcast(this.state.freeRoundEnd.ready);
+  }
+
+  private markRoundEnded(roundWinnerId: string | null, isDraw: boolean): void {
+    if (!this.state) return;
+    this.freeRoundTransitionWriteFailureRound = null;
+    this.state.roundEnded = true;
+    if (this.state.freeWeapons) {
+      this.state.freeRoundEnd = {
+        roundWinnerId,
+        isDraw,
+        ready: {
+          type: 'ROUND_READY_STATE',
+          roundNumber: this.state.roundNumber,
+          readySlots: [],
+          humanSlots: this.getHumanSlots(),
+          preparationFailed: false,
+        },
+      };
+    }
+    this.resetZeusRoundState();
   }
 
   private async advanceTurnAndNotify(): Promise<void> {
@@ -2364,8 +2537,7 @@ export class GameRoom extends DurableObject {
     this.appendCombatEvent(result);
     this.state.lastAppliedZeusStrike = result;
     if (reward.roundOutcome.isRoundEnd) {
-      this.state.roundEnded = true;
-      this.resetZeusRoundState();
+      this.markRoundEnded(reward.roundOutcome.roundWinnerId, reward.roundOutcome.isDraw);
     } else if (nextPlayerIndex !== null) {
       this.state.currentPlayerIndex = nextPlayerIndex;
     }
@@ -2383,6 +2555,7 @@ export class GameRoom extends DurableObject {
         roundNumber: this.state.roundNumber,
       };
       this.broadcast(roundEnd);
+      if (this.state.freeRoundEnd) this.broadcast(this.state.freeRoundEnd.ready);
       return;
     }
     this.broadcast({
@@ -2866,6 +3039,69 @@ export class GameRoom extends DurableObject {
     this.broadcast(stateMessage);
   }
 
+  private async handleFreeRoundReady(slot: number, roundNumber: number): Promise<void> {
+    const ready = this.state?.freeRoundEnd?.ready;
+    if (!ready || ready.roundNumber !== roundNumber || !ready.humanSlots.includes(slot)) return;
+    if (ready.readySlots.includes(slot)) {
+      if (ready.readySlots.length < ready.humanSlots.length) {
+        this.sendToSlot(slot, ready);
+        return;
+      }
+    } else {
+      ready.readySlots = [...ready.readySlots, slot].sort((left, right) => left - right);
+      try {
+        await this.saveState();
+      } catch (error) {
+        console.error('[GameRoom] Failed to save round confirmation', { roundNumber, slot, error });
+        const restored = this.state?.freeRoundEnd?.ready;
+        if (restored?.roundNumber === roundNumber) {
+          this.sendToSlot(slot, { ...restored, writeFailure: 'CONFIRMATION' } satisfies RoundReadyStateMessage);
+        }
+        return;
+      }
+      this.broadcast(ready);
+    }
+    await this.completeFreeRound();
+  }
+
+  private async completeFreeRound(): Promise<void> {
+    if (!this.state?.freeWeapons || !this.state.roundEnded) return;
+    const ready = this.state.freeRoundEnd?.ready;
+    if (!ready || ready.readySlots.length !== ready.humanSlots.length) return;
+    const nextRoundNumber = ready.roundNumber + 1;
+    const prepared = this.prepareRoomRound(this.state.players, nextRoundNumber);
+    try {
+      if (!prepared.ok) {
+        this.freeRoundTransitionWriteFailureRound = null;
+        delete ready.writeFailure;
+        ready.preparationFailed = true;
+        await this.preparationFailed(nextRoundNumber);
+        this.broadcast(ready);
+        return;
+      }
+      const start: FreeRoundStartMessage = {
+        type: 'FREE_ROUND_START',
+        completedRoundNumber: ready.roundNumber,
+        nextRoundNumber,
+        map: prepared.map,
+        players: structuredClone(prepared.players),
+      };
+      this.installNextRound(this.state, prepared.map, prepared.players);
+      await this.saveState();
+      this.broadcast(start);
+    } catch (error) {
+      console.error('[GameRoom] Failed to save free round transition', { roundNumber: nextRoundNumber, error });
+      const restored = this.state?.freeRoundEnd?.ready;
+      if (restored?.roundNumber === ready.roundNumber) {
+        // The confirmations are already committed. Keep the transient failure out of RoomState.
+        this.freeRoundTransitionWriteFailureRound = ready.roundNumber;
+        this.broadcast(this.effectiveFreeRoundReady(restored));
+      }
+      return;
+    }
+    this.broadcastNextRoundState();
+  }
+
   private async completeShopPhase(): Promise<void> {
     if (!this.buildGameStartMessage()) return;
     const session = this.state?.shopSession;
@@ -2909,38 +3145,49 @@ export class GameRoom extends DurableObject {
       }
     }
     this.state.processedShopActions = upgradedShopActions;
-    this.state.players = nextPlayers;
-    this.state.economicRevision++;
-    this.state.initialRoundPlayers = structuredClone(nextPlayers);
-    this.state.map = prepared.map;
     this.state.shopSession = null;
     for (const account of Object.values(this.state.advisorAccounts)) {
       account.purchasedThisVisit = 0;
     }
-    this.resetShotCoordination();
-    this.state.roundEnded = false;
-    delete this.state.roundClosedWithoutReport;
-    this.state.roundNumber = nextRoundNumber;
-    this.state.shotNumberInRound = 0;
-    this.state.shotHistory = [];
-    this.state.combatJournal = [];
-    this.state.earningsResults = {};
-    this.state.nextEventSequence = 1;
-    this.state.lastResolvedShotId = 0;
-    this.state.roundEarningsByPlayer = Object.fromEntries(this.state.players.map((p) => [p.id, 0]));
-    this.state.lastAppliedEarnings = null;
-    this.state.lastAppliedZeusStrike = null;
-    this.state.processedFireActionsBySlot = {};
-    this.state.lastFireResultBySlot = {};
-    this.resetZeusRoundState();
-    this.state.currentPlayerIndex = 0;
+    this.installNextRound(this.state, prepared.map, nextPlayers);
     await this.saveState();
 
     this.broadcast(finish);
+    this.broadcastNextRoundState();
+  }
+
+  private installNextRound(state: RoomState, map: RoundMap, players: Player[]): void {
+    this.freeRoundTransitionWriteFailureRound = null;
+    state.players = players;
+    state.economicRevision++;
+    state.initialRoundPlayers = structuredClone(players);
+    state.map = map;
+    this.resetShotCoordination();
+    state.roundEnded = false;
+    delete state.roundClosedWithoutReport;
+    delete state.freeRoundEnd;
+    state.roundNumber = map.roundNumber;
+    state.shotNumberInRound = 0;
+    state.shotHistory = [];
+    state.combatJournal = [];
+    state.earningsResults = {};
+    state.nextEventSequence = 1;
+    state.lastResolvedShotId = 0;
+    state.roundEarningsByPlayer = Object.fromEntries(players.map((player) => [player.id, 0]));
+    state.lastAppliedEarnings = null;
+    state.lastAppliedZeusStrike = null;
+    state.processedFireActionsBySlot = {};
+    state.lastFireResultBySlot = {};
+    this.resetZeusRoundState();
+    state.currentPlayerIndex = 0;
+  }
+
+  private broadcastNextRoundState(): void {
+    if (!this.state) return;
     this.sendAdvisorStates();
     this.broadcast({
       type: 'STATE_UPDATE',
-      roundNumber: this.state.roundNumber, eventSequence: this.state.nextEventSequence - 1, economicRevision: this.state.economicRevision,
+      roundNumber: this.state.roundNumber, eventSequence: 0, economicRevision: this.state.economicRevision,
       currentPlayerIndex: 0,
       roundEnded: false,
       players: this.state.players,

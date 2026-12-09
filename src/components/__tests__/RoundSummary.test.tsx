@@ -241,6 +241,65 @@ describe('RoundSummary', () => {
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'btn_return_to_menu' }));
   });
 
+  it('never focuses a disabled continue button and moves focus when online readiness changes', () => {
+    const baseReadiness = { roundNumber: 3, readyCount: 1, humanCount: 2, preparationFailed: false };
+    const { rerender } = render(
+      <RoundSummary {...defaultProps} freeWeapons={true} onlineReadiness={null} />,
+    );
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'btn_return_to_menu' }));
+
+    rerender(
+      <RoundSummary
+        {...defaultProps}
+        freeWeapons={true}
+        onlineReadiness={{ ...baseReadiness, status: 'confirmed' }}
+      />,
+    );
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'btn_return_to_menu' }));
+
+    rerender(
+      <RoundSummary
+        {...defaultProps}
+        freeWeapons={true}
+        onlineReadiness={{ ...baseReadiness, status: 'ready' }}
+      />,
+    );
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'btn_next_round' }));
+
+    rerender(
+      <RoundSummary
+        {...defaultProps}
+        freeWeapons={true}
+        onlineReadiness={{ ...baseReadiness, status: 'confirmed', preparationFailed: true }}
+      />,
+    );
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'btn_retry' }));
+  });
+
+  it.each([
+    ['CONFIRMATION', 'ready', 'free_round_confirmation_write_failed', 1],
+    ['TRANSITION', 'confirmed', 'free_round_transition_write_failed', 2],
+  ] as const)('announces a %s write failure and offers a single retry', (writeFailure, status, errorKey, readyCount) => {
+    const readiness = { roundNumber: 3, readyCount, humanCount: 2, preparationFailed: false, writeFailure };
+    const { rerender } = render(
+      <RoundSummary {...defaultProps} freeWeapons onlineReadiness={{ ...readiness, status }} />,
+    );
+    const retry = screen.getByRole('button', { name: 'btn_retry' });
+    expect(screen.getByRole('alert').textContent).toBe(errorKey);
+    expect(document.activeElement).toBe(retry);
+    expect(screen.getByRole('button', { name: 'btn_next_round' }).hasAttribute('disabled')).toBe(true);
+    fireEvent.click(retry);
+    expect(onNextRoundMock).toHaveBeenCalledTimes(1);
+
+    rerender(<RoundSummary {...defaultProps} freeWeapons onlineReadiness={{ ...readiness, status: 'pending' }} />);
+    expect(retry.hasAttribute('disabled')).toBe(true);
+    expect(document.activeElement).toBe(screen.getByRole('dialog', { name: 'round_summary_title 3' }));
+    expect(document.activeElement).not.toBe(screen.getByRole('button', { name: 'btn_return_to_menu' }));
+    expect(screen.getByRole('status').textContent).toContain('free_round_retry_pending');
+    fireEvent.click(retry);
+    expect(onNextRoundMock).toHaveBeenCalledTimes(1);
+  });
+
   it('intercepts cancel event and triggers onNextRound only when canContinue is true', () => {
     const { rerender } = render(<RoundSummary {...defaultProps} />);
     const dialog = screen.getByRole('dialog', { name: 'round_summary_title 3' });

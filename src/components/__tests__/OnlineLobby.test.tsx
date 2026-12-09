@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, act } from '@testing-library/react';
 import { OnlineLobby } from '../OnlineLobby';
 
@@ -63,7 +63,18 @@ describe('OnlineLobby', () => {
     expect(onExitToLocalMenu).toHaveBeenCalledTimes(1);
   });
 
-  it('renders joining view when initialRoomId, initialSlot, and initialToken are provided', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('shows the settings for an invitation before claiming its seat', async () => {
+    const lookup = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ ok: true, numPlayers: 4, freeWeapons: true, freeAdvisor: true }),
+    });
+    const openSocket = vi.fn();
+    vi.stubGlobal('fetch', lookup);
+    vi.stubGlobal('WebSocket', openSocket);
     render(
       <OnlineLobby
         initialRoomId="room-abc-123"
@@ -84,6 +95,32 @@ describe('OnlineLobby', () => {
     const nameInput = screen.getByLabelText('join_name_label');
     fireEvent.change(nameInput, { target: { value: 'Pilot X' } });
     expect(joinBtn.hasAttribute('disabled')).toBe(false);
+
+    await screen.findByText('lobby_weapons_free');
+    expect(screen.getByRole('status', { name: 'lobby_room_settings' }).textContent).toContain('lobby_advisor_free');
+    expect(screen.getByRole('heading', { name: /players_connected_0_4/ })).toBeDefined();
+    const [url, request] = lookup.mock.calls[0];
+    expect(url).toMatch(/\/api\/rooms\/room-abc-123\/join$/);
+    expect(request.method).toBe('POST');
+    expect(JSON.parse(request.body)).toEqual({ slot: 1, token: 'TOKEN123' });
+    expect(openSocket).not.toHaveBeenCalled();
+  });
+
+  it.each([400, 403, 404, 503])('keeps Join accessible when the settings lookup returns %s', async status => {
+    const unavailable = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status }));
+
+    try {
+      render(<OnlineLobby initialRoomId="test-room" initialSlot={0} initialToken="test-token" onStartGame={vi.fn()} />);
+      fireEvent.change(screen.getByLabelText('join_name_label'), { target: { value: 'Pilot' } });
+
+      await screen.findByText('lobby_settings_unavailable');
+      expect(screen.getByRole('button', { name: 'join_room_btn' }).hasAttribute('disabled')).toBe(false);
+      expect(unavailable).toHaveBeenCalledWith('[OnlineLobby] Could not load invitation settings:', `HTTP ${status}`);
+      expect(JSON.stringify(unavailable.mock.calls)).not.toContain('test-token');
+    } finally {
+      unavailable.mockRestore();
+    }
   });
 
   it('announces lobby errors via role="alert"', async () => {
@@ -98,9 +135,16 @@ describe('OnlineLobby', () => {
     try {
       render(<OnlineLobby onStartGame={() => {}} onExitToLocalMenu={() => {}} />);
       const advisor = screen.getByRole('checkbox', { name: 'menu_free_advisor', checked: true });
+      const freeWeapons = screen.getByRole('checkbox', { name: 'menu_free_weapons', checked: false });
       fireEvent.click(advisor);
+      fireEvent.click(freeWeapons);
+      expect(screen.getByRole('checkbox', { name: 'menu_free_advisor', checked: true }).hasAttribute('disabled')).toBe(true);
+      fireEvent.click(freeWeapons);
+      expect(screen.getByRole('checkbox', { name: 'menu_free_advisor', checked: false }).hasAttribute('disabled')).toBe(false);
       fireEvent.click(screen.getByRole('button', { name: 'create_room_btn' }));
-      expect(vi.mocked(globalThis.fetch).mock.calls[0]?.[1]?.body).toContain('"freeAdvisor":false');
+      const body = vi.mocked(globalThis.fetch).mock.calls[0]?.[1]?.body;
+      expect(body).toContain('"freeAdvisor":false');
+      expect(body).toContain('"freeWeapons":false');
       const alert = await screen.findByText('room_error_generic');
       expect(alert.getAttribute('role')).toBe('alert');
     } finally {
@@ -150,7 +194,7 @@ describe('OnlineLobby', () => {
 
       const copyBtnA = screen.getByRole('button', { name: 'copy_link — slot_label_1' });
       const copyBtnB = screen.getByRole('button', { name: 'copy_link — slot_label_2' });
-      const statusRegions = screen.getAllByRole('status');
+      const statusRegions = screen.getAllByRole('status', { name: '' });
       const statusA = statusRegions[0];
 
       await act(async () => {
