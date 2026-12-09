@@ -25,7 +25,7 @@ const localStorageData = vi.hoisted(() => {
 });
 
 import { APP_I18N_DETECTION, createAppLanguageDetector, resources } from '../i18n';
-import { renderNotFoundPage } from '../staticSite/render';
+import { renderDocPage, renderNotFoundPage } from '../staticSite/render';
 
 async function initRealDetectorAt(urlPath: string, base = '/') {
   window.history.replaceState({}, '', urlPath);
@@ -54,6 +54,7 @@ async function renderOfflineDocNoticeHtml(pathname: string): Promise<string> {
     },
     caches: {
       match: async () => undefined,
+      keys: async () => [],
     },
     console: { warn: () => {} },
     URL,
@@ -99,6 +100,24 @@ describe('explicit entry language detection (real i18next + LanguageDetector)', 
 
     const unrelatedLangParam = await initRealDetectorAt('/?lang=en');
     expect(unrelatedLangParam.resolvedLanguage).toBe('fr');
+  });
+
+  it.each(['/', '/TankWars/'])('keeps the chosen guide language when opening the game under %s', async (base) => {
+    const options = { base, isMirror: base !== '/' };
+    const parser = new DOMParser();
+    const frenchGuide = parser.parseFromString(renderDocPage('guide', 'fr', options), 'text/html');
+    expect(frenchGuide.querySelector('.doc-lang-link')?.getAttribute('href')).toBe(`${base}guide/`);
+    const englishGuide = parser.parseFromString(renderDocPage('guide', 'en', options), 'text/html');
+    const gameLinkSelectors = ['.doc-brand', '.doc-nav-link--play', '.doc-breadcrumb a', '.doc-cta', '.doc-footer a'];
+    for (const selector of gameLinkSelectors) {
+      const englishHref = englishGuide.querySelector(selector)?.getAttribute('href');
+      const frenchHref = frenchGuide.querySelector(selector)?.getAttribute('href');
+      expect(englishHref).toBe(`${base}?lng=en`);
+      expect(frenchHref).toBe(`${base}fr/`);
+      window.localStorage.setItem('i18nextLng', 'fr');
+      expect((await initRealDetectorAt(englishHref!, base)).resolvedLanguage).toBe('en');
+      expect((await initRealDetectorAt(frenchHref!, base)).resolvedLanguage).toBe('fr');
+    }
   });
 
   it('honors explicit English and French links from 404.html even when i18nextLng is set to the other language', async () => {

@@ -183,6 +183,11 @@ describe('Service worker cache strategy', () => {
       respondWith: (response: Promise<Response>) => void;
     }) => void>();
     let networkShouldFail = false;
+    const appAssets = '<script type="module" crossorigin src="/assets/app.js"></script>' +
+      '<link rel="modulepreload" crossorigin href="/assets/shared.js">' +
+      '<link rel="stylesheet" crossorigin href="/assets/app.css">';
+    const englishApp = `<html>${appAssets}app</html>`;
+    const frenchApp = `<html>${appAssets}app-fr</html>`;
     const fetchMock = vi.fn(async (request: { url: string }) => {
       if (networkShouldFail) throw new Error('Offline');
       const url = new URL(request.url);
@@ -210,8 +215,8 @@ describe('Service worker cache strategy', () => {
       if (url.pathname.startsWith('/assets/')) {
         return new Response(`js:${url.pathname}${url.search}`, { status: 200, headers: { 'Content-Type': 'application/javascript' } });
       }
-      let html = '<html>app</html>';
-      if (url.pathname === '/fr' || url.pathname === '/fr/') html = '<html>app-fr</html>';
+      let html = englishApp;
+      if (url.pathname === '/fr' || url.pathname === '/fr/') html = frenchApp;
       else if (url.pathname === '/other.html') html = '<html>other</html>';
       else if (url.pathname === '/guide' || url.pathname === '/guide/') html = '<html>guide</html>';
       else if (url.pathname === '/contact' || url.pathname === '/contact/') html = '<html>contact</html>';
@@ -231,7 +236,7 @@ describe('Service worker cache strategy', () => {
     vm.runInNewContext(fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8'), {
       self: { location: { origin }, addEventListener: listeners.set.bind(listeners) },
       fetch: fetchMock,
-      caches: { match, open },
+      caches: { match, open, keys: async () => ['tankwars-v9'] },
       console: { warn: vi.fn() },
       URL,
       Response,
@@ -264,8 +269,8 @@ describe('Service worker cache strategy', () => {
     expect(await (await navigate('/contact'))?.text()).toBe('<html>contact</html>');
     expect(await (await navigate('/contact/'))?.text()).toBe('<html>contact</html>');
     expect((await navigate('/missing-page'))?.status).toBe(404);
-    expect(await stored.get('/index.html')?.clone().text()).toBe('<html>app</html>');
-    expect(await stored.get('/fr/index.html')?.clone().text()).toBe('<html>app-fr</html>');
+    expect(await stored.get('/index.html')?.clone().text()).toBe(englishApp);
+    expect(await stored.get('/fr/index.html')?.clone().text()).toBe(frenchApp);
     expect(await stored.get('/guide/')?.clone().text()).toBe('<html>guide</html>');
 
     const invitation = '/?room=r1&slot=1&token=secret-token';
@@ -294,12 +299,12 @@ describe('Service worker cache strategy', () => {
 
     networkShouldFail = true;
     const offlineHomeEn = await navigate('/');
-    expect(await offlineHomeEn?.text()).toBe('<html>app</html>');
+    expect(offlineHomeEn?.status).toBe(503);
     const offlineExplicitEn = await navigate('/?lng=en');
-    expect(await offlineExplicitEn?.text()).toBe('<html>app</html>');
+    expect(await offlineExplicitEn?.text()).toContain('Reconnect to the internet and reload this page.');
     const offlineHomeFr = await navigate('/fr/?room=r1&slot=1&token=other-token');
-    expect(await offlineHomeFr?.text()).toBe('<html>app-fr</html>');
-    expect(offlineHomeFr?.url).toBe(`${origin}/fr/`);
+    expect(offlineHomeFr?.status).toBe(503);
+    expect(await offlineHomeFr?.text()).toContain('Rétablissez la connexion');
 
     const offlineGuideRes = await navigate('/guide');
     expect(offlineGuideRes?.status).toBe(200);
@@ -316,7 +321,7 @@ describe('Service worker cache strategy', () => {
     expect(unvisitedBody).toContain('<a class="doc-cta" href="/?lng=en" hreflang="en">Jouer (EN)</a>');
     expect(unvisitedBody).toContain('<a class="doc-cta" href="/fr/" hreflang="fr">');
     expect(unvisitedBody).toContain('hors ligne');
-    expect(unvisitedBody).not.toBe('<html>app</html>');
+    expect(unvisitedBody).not.toBe(englishApp);
 
     const offlineUnvisitedEnWeapons = await navigate('/weapons/');
     expect(offlineUnvisitedEnWeapons?.status).toBe(503);
@@ -345,8 +350,18 @@ describe('Service worker cache strategy', () => {
     expect(await offlineAsset?.text()).toBe('js:/assets/app.js');
     await expect(dispatch({ url: `${origin}/assets/app.js?v=1`, method: 'GET', mode: 'cors', destination: 'script' })).rejects.toThrow('Offline');
 
+    // Le module seul ne suffit pas si les autres ressources de démarrage manquent.
+    expect((await navigate('/'))?.status).toBe(503);
+    networkShouldFail = false;
+    await dispatch({ url: `${origin}/assets/shared.js`, method: 'GET', mode: 'cors', destination: 'script' });
+    await dispatch({ url: `${origin}/assets/app.css`, method: 'GET', mode: 'cors', destination: 'style' });
+    networkShouldFail = true;
+
+    expect(await (await navigate('/?lng=en'))?.text()).toBe(englishApp);
+    expect(await (await navigate('/fr/'))?.text()).toBe(frenchApp);
+
     const offlineInviteRes = await navigate('/?room=r1&slot=1&token=other-token');
-    expect(await offlineInviteRes?.text()).toBe('<html>app</html>');
+    expect(await offlineInviteRes?.text()).toBe(englishApp);
     expect(offlineInviteRes?.url).toBe(`${origin}/`);
     expect(match).toHaveBeenCalledWith('/index.html', { cacheName: 'tankwars-v9' });
 
@@ -550,6 +565,10 @@ describe('Service worker cache strategy', () => {
       .toBe('{"orientation":"any"}');
     expect(cacheStorage.get('tankwars-v9')?.get('/docs.css')?.body)
       .toBe('asset:/docs.css');
+    expect(cacheStorage.get('tankwars-v9')?.get('/index.html')?.body)
+      .toBe('<html>TankWars</html>');
+    expect(cacheStorage.get('tankwars-v9')?.get('/fr/index.html')?.body)
+      .toBe('<html lang="fr">TankWars FR</html>');
     expect(cacheStorage.get('tankwars-v9')?.get('/guide/')?.body)
       .toBe('<html>TankWars Guide</html>');
     expect(networkCalls.filter((call) => call === '/guide/')).toHaveLength(1);
@@ -578,9 +597,9 @@ describe('Service worker cache strategy', () => {
 
     networkAvailable = false;
     const enOffline = await respondWithFetch({ url: `${origin}/`, mode: 'navigate', destination: 'document' });
-    expect(enOffline).toMatchObject({ body: '<html>TankWars</html>', redirected: false });
+    expect(enOffline?.status).toBe(503);
     const frOffline = await respondWithFetch({ url: `${origin}/fr/`, mode: 'navigate', destination: 'document' });
-    expect(frOffline).toMatchObject({ body: '<html lang="fr">TankWars FR</html>', redirected: false });
+    expect(frOffline?.status).toBe(503);
     const directGuideOffline = await respondWithFetch({ url: `${origin}/guide/`, mode: 'navigate', destination: 'document' });
     expect(directGuideOffline).toMatchObject({ body: '<html>TankWars Guide</html>', redirected: false });
     const docsCssOffline = await respondWithFetch({ url: `${origin}/docs.css`, mode: 'no-cors', destination: 'style' });
@@ -658,6 +677,7 @@ describe('Service worker cache strategy', () => {
     const origin = 'https://tankwars.example';
     const swSource = fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8');
     const cacheStorage = new Map<string, Map<string, Response>>();
+    let failGuideWrite = false;
 
     const resolveKey = (input: string | Request): string => {
       const rawUrl = typeof input === 'string' ? input : input.url;
@@ -691,7 +711,9 @@ describe('Service worker cache strategy', () => {
             }
           },
           async put(request: string | Request, response: Response) {
-            store!.set(resolveKey(request), response);
+            const key = resolveKey(request);
+            if (failGuideWrite && key === '/guide/') throw new DOMException('Quota exceeded', 'QuotaExceededError');
+            store!.set(key, response);
           },
         };
       },
@@ -890,6 +912,11 @@ describe('Service worker cache strategy', () => {
     await swV9.installAndActivate();
 
     expect((await swV9.navigate('/guide/'))?.status).toBe(200);
+    networkAvailable = false;
+    const coldGame = await swV9.navigate('/?lng=en');
+    expect(coldGame?.status).toBe(503);
+    expect(await coldGame?.text()).toContain('Game unavailable offline');
+    networkAvailable = true;
     expect((await swV9.navigate('/contact/'))?.status).toBe(200);
     expect((await swV9.navigate('/missing-page'))?.status).toBe(404);
     expect((await swV9.navigate('/guide/?room=r1&slot=1&token=secret'))?.status).toBe(200);
@@ -980,5 +1007,31 @@ describe('Service worker cache strategy', () => {
     expect((await swV11.navigate('/weapons/'))?.status).toBe(503);
     expect((await swV11.navigate('/faq/'))?.status).toBe(503);
     expect((await swV11.navigate('/fr/faq/'))?.status).toBe(503);
+
+    // Une écriture refusée ne doit pas rendre inaccessible la dernière copie.
+    networkAvailable = true;
+    failGuideWrite = true;
+    releaseTag = 'v12';
+    const swV12 = loadServiceWorker('tankwars-v12');
+    await swV12.installAndActivate();
+    expect(cacheStorage.get('tankwars-v12')?.has('/guide/')).toBe(false);
+    expect(cacheStorage.get('tankwars-v11')?.has('/guide/')).toBe(true);
+    // Le repli documentaire ne sert pas les ressources de jeu d’un ancien cache.
+    cacheStorage.get('tankwars-v11')?.set('/assets/old.js', new Response('Old JS'));
+    networkAvailable = false;
+    expect(await (await swV12.navigate('/guide/'))?.text()).toBe('<html>guide-v10</html>');
+    expect((await swV12.navigate('/fr/guide/'))?.status).toBe(503);
+    await expect(swV12.fetchAsset('/assets/old.js')).rejects.toThrow('Offline');
+
+    // La mise à jour suivante peut reprendre la copie depuis la version conservée.
+    networkAvailable = true;
+    failGuideWrite = false;
+    releaseTag = 'v13';
+    const swV13 = loadServiceWorker('tankwars-v13');
+    await swV13.installAndActivate();
+    expect(cacheStorage.has('tankwars-v11')).toBe(false);
+    expect(cacheStorage.has('tankwars-v12')).toBe(false);
+    networkAvailable = false;
+    expect(await (await swV13.navigate('/guide/'))?.text()).toBe('<html>guide-v10</html>');
   });
 });

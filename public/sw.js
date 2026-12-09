@@ -1,5 +1,4 @@
 const CACHE_NAME = "tankwars-v9";
-const CACHE_PREFIX = "tankwars-";
 const DOC_REFRESH_TIMEOUT_MS = 4000;
 const APP_PATH_EN = "/index.html";
 const APP_PATH_FR = "/fr/index.html";
@@ -104,27 +103,15 @@ function canCacheDocumentResponse(response, requestHasToken, expectedCheck) {
     return true;
   }
   try {
-    const responsePath = new URL(response.url, self.location.origin).pathname;
-    return expectedCheck(responsePath);
+    const url = new URL(response.url, self.location.origin);
+    return url.origin === self.location.origin && expectedCheck(url.pathname);
   } catch {
     return false;
   }
 }
 
-function offlineDocUnavailableResponse(docPath) {
-  const isFr = docPath.startsWith("/fr/");
+function offlineUnavailableResponse(isFr, heading, body, links = "") {
   const lang = isFr ? "fr" : "en";
-  const title = isFr
-    ? "Page hors ligne indisponible | Bestter's TankWars"
-    : "Offline page unavailable | Bestter's TankWars";
-  const heading = isFr
-    ? "Page non disponible hors ligne"
-    : "Page unavailable offline";
-  const body = isFr
-    ? "Vous êtes hors ligne et cette page ou traduction n’a pas encore été visitée avec une connexion active."
-    : "You are offline and this page or translation has not been visited while online yet.";
-  const playEn = isFr ? "Jouer (EN)" : "Play (EN)";
-  const playFr = isFr ? "Jouer (FR)" : "Play (FR)";
   const html = `<!doctype html>
 <html lang="${lang}">
   <head>
@@ -132,7 +119,7 @@ function offlineDocUnavailableResponse(docPath) {
     <meta name="color-scheme" content="dark" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="robots" content="noindex, nofollow" />
-    <title>${title}</title>
+    <title>${heading} | Bestter's TankWars</title>
     <link rel="stylesheet" href="/docs.css" />
   </head>
   <body>
@@ -140,10 +127,7 @@ function offlineDocUnavailableResponse(docPath) {
       <main id="main-content" class="doc-main">
         <h1>${heading}</h1>
         <p>${body}</p>
-        <div class="doc-cta-row">
-          <a class="doc-cta" href="/?lng=en" hreflang="en">${playEn}</a>
-          <a class="doc-cta" href="/fr/" hreflang="fr">${playFr}</a>
-        </div>
+        ${links}
       </main>
     </div>
   </body>
@@ -158,6 +142,57 @@ function offlineDocUnavailableResponse(docPath) {
         "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none';",
     },
   });
+}
+
+function offlineDocUnavailableResponse(docPath) {
+  const isFr = docPath.startsWith("/fr/");
+  return offlineUnavailableResponse(
+    isFr,
+    isFr ? "Page non disponible hors ligne" : "Page unavailable offline",
+    isFr
+      ? "Vous êtes hors ligne et cette page ou traduction n’a pas encore été visitée avec une connexion active."
+      : "You are offline and this page or translation has not been visited while online yet.",
+    `<div class="doc-cta-row">
+          <a class="doc-cta" href="/?lng=en" hreflang="en">${isFr ? "Jouer (EN)" : "Play (EN)"}</a>
+          <a class="doc-cta" href="/fr/" hreflang="fr">${isFr ? "Jouer (FR)" : "Play (FR)"}</a>
+        </div>`
+  );
+}
+
+function offlineGameUnavailableResponse(isFr) {
+  return offlineUnavailableResponse(
+    isFr,
+    isFr ? "Jeu non disponible hors ligne" : "Game unavailable offline",
+    isFr
+      ? "Les ressources nécessaires au démarrage du jeu ne sont pas en cache. Rétablissez la connexion, puis rechargez cette page."
+      : "The resources needed to start the game are not cached. Reconnect to the internet and reload this page."
+  );
+}
+
+async function findCachedPlayableApp(appCacheKey) {
+  const options = { cacheName: CACHE_NAME };
+  try {
+    const page = await caches.match(appCacheKey, options);
+    if (!canCacheDocumentResponse(page, false, (pathname) => isStrictAppFetchPath(pathname, appCacheKey))) {
+      return null;
+    }
+    // Les entrées Vite utilisent des chemins absolus et des attributs à guillemets doubles.
+    const html = await page.clone().text();
+    const modules = Array.from(
+      html.matchAll(/<script\b[^>]*\stype="module"[^>]*\ssrc="(\/assets\/[\w.-]+\.js)"/gi),
+      (module) => module[1]
+    );
+    if (modules.length === 0) return null;
+    const links = html.matchAll(/<link\b[^>]*\srel="(?:stylesheet|modulepreload)"[^>]*\shref="(\/assets\/[\w.-]+\.(?:css|js))"/gi);
+    const assets = [...modules, ...Array.from(links, (link) => link[1])];
+    const cached = await Promise.all(assets.map((asset) => caches.match(asset, options)));
+    return cached.every((asset) => asset?.status === 200 && !asset.redirected && !isHtmlResponse(asset))
+      ? page
+      : null;
+  } catch (err) {
+    console.warn("[sw] Cached game lookup failed", err);
+    return null;
+  }
 }
 
 async function precacheAppEntry(cache, sourcePath, cacheKey) {
@@ -206,11 +241,14 @@ function parseCacheVersion(cacheName) {
   return match ? Number(match[1]) : -1;
 }
 
-function sortOldCacheKeysNewestFirst(keys) {
-  return keys.toSorted((a, b) => parseCacheVersion(b) - parseCacheVersion(a));
+function olderCacheNames(keys) {
+  const currentVersion = parseCacheVersion(CACHE_NAME);
+  return keys
+    .filter((key) => parseCacheVersion(key) >= 0 && parseCacheVersion(key) < currentVersion)
+    .sort((a, b) => parseCacheVersion(b) - parseCacheVersion(a));
 }
 
-async function matchPreservedDoc(docKey, cacheName) {
+async function matchPreservedDoc(docKey, cacheName, retainedCaches) {
   try {
     const cached = await caches.match(docKey, { cacheName });
     if (
@@ -220,9 +258,10 @@ async function matchPreservedDoc(docKey, cacheName) {
         (responsePath) => normalizeDocPath(responsePath) === docKey
       )
     ) {
-      return cached;
+      return { cacheName, response: cached };
     }
   } catch (err) {
+    retainedCaches?.add(cacheName);
     if (typeof console !== "undefined") {
       console.warn("[sw] Previous document lookup failed", err);
     }
@@ -230,26 +269,34 @@ async function matchPreservedDoc(docKey, cacheName) {
   return null;
 }
 
-async function collectPreservedDocumentationEntries(oldKeys) {
-  const preserved = new Map();
-  const candidateCaches = sortOldCacheKeysNewestFirst(
-    oldKeys.filter((key) => key.startsWith(CACHE_PREFIX))
+async function findPreservedDoc(docKey, cacheNames, retainedCaches) {
+  const candidates = await Promise.all(
+    cacheNames.map((cacheName) => matchPreservedDoc(docKey, cacheName, retainedCaches))
   );
-  if (candidateCaches.length === 0) return preserved;
+  return candidates.find((entry) => entry !== null);
+}
 
+async function collectPreservedDocumentationEntries(oldKeys, retainedCaches) {
+  if (oldKeys.length === 0) return new Map();
   const entries = await Promise.all(
     [...DOC_PATHS].map(async (docKey) => {
-      const candidates = await Promise.all(
-        candidateCaches.map((cacheName) => matchPreservedDoc(docKey, cacheName))
-      );
-      const newestValid = candidates.find((response) => response !== null);
+      const newestValid = await findPreservedDoc(docKey, oldKeys, retainedCaches);
       return newestValid ? [docKey, newestValid] : null;
     })
   );
-  for (const entry of entries) {
-    if (entry) preserved.set(entry[0], entry[1]);
+  return new Map(entries.filter(Boolean));
+}
+
+async function findCachedDocumentation(docKey) {
+  const current = await matchPreservedDoc(docKey, CACHE_NAME);
+  if (current) return current.response;
+  try {
+    const olderNames = olderCacheNames(await caches.keys());
+    return (await findPreservedDoc(docKey, olderNames))?.response;
+  } catch (err) {
+    console.warn("[sw] Older document caches lookup failed", err);
+    return null;
   }
-  return preserved;
 }
 
 async function collectActiveDocumentationKeys() {
@@ -271,12 +318,15 @@ async function collectActiveDocumentationKeys() {
   return docKeys;
 }
 
-async function seedPreservedDocumentationEntries(cache, preservedDocs) {
+async function seedPreservedDocumentationEntries(cache, preservedDocs, retainedCaches) {
   await Promise.all(
-    [...preservedDocs.entries()].map(async ([docKey, response]) => {
+    [...preservedDocs.entries()].map(async ([docKey, { cacheName, response }]) => {
+      // Une réactivation peut réutiliser le cache courant déjà rempli.
+      if (await matchPreservedDoc(docKey, CACHE_NAME)) return;
       try {
         await cache.put(docKey, response);
       } catch (err) {
+        retainedCaches.add(cacheName);
         if (typeof console !== "undefined") {
           console.warn("[sw] Preserved document migration skipped", err);
         }
@@ -311,17 +361,15 @@ self.addEventListener("install", (e) => {
 self.addEventListener("activate", (e) => {
   e.waitUntil(
     (async () => {
-      const keys = await caches.keys();
-      const oldKeys = keys.filter(
-        (key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME
-      );
+      const oldKeys = olderCacheNames(await caches.keys());
+      const retainedCaches = new Set();
       const [preservedDocs, cache] = await Promise.all([
-        collectPreservedDocumentationEntries(oldKeys),
+        collectPreservedDocumentationEntries(oldKeys, retainedCaches),
         caches.open(CACHE_NAME),
       ]);
-      await seedPreservedDocumentationEntries(cache, preservedDocs);
+      await seedPreservedDocumentationEntries(cache, preservedDocs, retainedCaches);
       await Promise.all([
-        ...oldKeys.map((key) => caches.delete(key)),
+        ...oldKeys.filter((key) => !retainedCaches.has(key)).map((key) => caches.delete(key)),
         self.clients.claim(),
       ]);
       const activeDocKeys = await collectActiveDocumentationKeys();
@@ -447,10 +495,10 @@ self.addEventListener("fetch", (e) => {
           }
           return response;
         })
-        .catch(async (err) => {
-          const fallback = await caches.match(appCacheKey, { cacheName: CACHE_NAME });
-          if (fallback) return fallback;
-          throw err;
+        .catch(async () => {
+          const fallback = await findCachedPlayableApp(appCacheKey);
+          const isFr = appCacheKey === APP_PATH_FR || requestUrl.searchParams.get("lng") === "fr";
+          return fallback ?? offlineGameUnavailableResponse(isFr);
         })
     );
     return;
@@ -483,7 +531,7 @@ self.addEventListener("fetch", (e) => {
           return response;
         })
         .catch(async () => {
-          const fallback = await caches.match(docCacheKey, { cacheName: CACHE_NAME });
+          const fallback = await findCachedDocumentation(docCacheKey);
           if (fallback) return fallback;
           return offlineDocUnavailableResponse(docCacheKey);
         })

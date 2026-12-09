@@ -456,7 +456,7 @@ export function getFaqContent(lang: AppLanguage): FaqPageContent {
         },
         {
           question: 'Le jeu fonctionne-t-il hors ligne?',
-          answer: 'Oui pour le jeu solo ou local sur un appareil et les pages de documentation déjà visitées sur tankwars-game.com, mais pas pour les salles en ligne ni le formulaire de contact. Une page de documentation ou une traduction jamais visitée affiche un message d’indisponibilité hors ligne.',
+          answer: 'Sur tankwars-game.com, ouvrez d’abord le jeu avec une connexion pour mettre ses ressources en cache. Vous pourrez ensuite revenir au jeu solo ou local et aux pages documentaires déjà visitées. Les salles en ligne, le formulaire de contact et les pages ou les traductions jamais visitées nécessitent une connexion.',
         },
         {
           question: 'Les profils IA et le conseiller de tir fonctionnent-ils aussi en ligne?',
@@ -506,7 +506,7 @@ export function getFaqContent(lang: AppLanguage): FaqPageContent {
       },
       {
         question: 'Does TankWars work offline?',
-        answer: 'Yes for solo and local hotseat play plus previously visited documentation pages on tankwars-game.com, while online rooms, contact submissions, and unvisited documentation pages require a connection. An unvisited guide, weapons, or FAQ page reports that it is unavailable offline.',
+        answer: 'On tankwars-game.com, open the game while connected first so its resources can be cached. You can then return to solo or local hotseat play and previously visited documentation pages. Online rooms, contact submissions, and unvisited pages or translations require a connection.',
       },
       {
         question: 'Are AI profiles and the Shot Advisor available online too?',

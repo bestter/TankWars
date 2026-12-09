@@ -279,7 +279,7 @@ function renderSharedDocHead(params: {
 }
 
 function renderDocBodyHeader(slug: DocSlug, lang: AppLanguage, base: string): string {
-  const homeHref = menuPathForLanguage(lang, base);
+  const homeHref = explicitMenuPathForLanguage(lang, base);
   const guideHref = docPathForLanguage('guide', lang, base);
   const weaponsHref = docPathForLanguage('weapons', lang, base);
   const faqHref = docPathForLanguage('faq', lang, base);
@@ -310,7 +310,7 @@ function renderDocBodyHeader(slug: DocSlug, lang: AppLanguage, base: string): st
 }
 
 function renderDocBreadcrumb(lang: AppLanguage, pageLabel: string, base: string): string {
-  const homeHref = menuPathForLanguage(lang, base);
+  const homeHref = explicitMenuPathForLanguage(lang, base);
   const homeLabel = lang === 'fr' ? 'Accueil' : 'Home';
   const ariaLabel = lang === 'fr' ? 'Fil d’Ariane' : 'Breadcrumb';
   return `<nav class="doc-breadcrumb" aria-label="${htmlText(ariaLabel)}">
@@ -322,7 +322,7 @@ function renderDocBreadcrumb(lang: AppLanguage, pageLabel: string, base: string)
 }
 
 function renderDocFooter(lang: AppLanguage, base: string, isMirror: boolean): string {
-  const homeHref = menuPathForLanguage(lang, base);
+  const homeHref = explicitMenuPathForLanguage(lang, base);
   const contactHref = isMirror ? `${officialHomeUrl('en')}contact/` : `${base}contact/`;
   const playText = lang === 'fr' ? 'Jouer maintenant' : 'Play now';
   const sourceText = lang === 'fr' ? 'Code source (GitHub)' : 'Source code (GitHub)';
@@ -341,7 +341,7 @@ function renderDocFooter(lang: AppLanguage, base: string, isMirror: boolean): st
 }
 
 function renderDocCtaRow(slug: DocSlug, lang: AppLanguage, base: string): string {
-  const playHref = menuPathForLanguage(lang, base);
+  const playHref = explicitMenuPathForLanguage(lang, base);
   const playLabel = lang === 'fr' ? 'Lancer une partie' : 'Start playing';
   const otherDocs: DocSlug[] = DOC_SLUGS.filter((item) => item !== slug);
   const locale = lang === 'fr' ? fr : en;
