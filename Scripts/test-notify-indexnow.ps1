@@ -740,12 +740,13 @@ try {
   Write-Output "PASS : réponse lente, 302 non suivie et HTML pathologique"
 
   # 9. Commentaires/scripts ignorés pour canonique et contenu, entités HTML décodées, 100 % noindex, et rejet sitemap
-  $commentHtml = '<!-- <link rel="canonical" href="https://wrong.example/"> --><script>const fake = ''<link rel="canonical" href="https://wrong.example/">'';</script><!-- <title>Faux titre</title> --><link rel="canonical" href="https&#58;&#47;&#47;tankwars-game.com/"><title>TankWars</title><main>Nouvel aperçu</main><script type="module" src="/assets/index-new.js"></script>'
+  $commentHtml = '<!-- <link rel="canonical" href="https://wrong.example/"> --><script>const fake = ''<link rel="canonical" href="https://wrong.example/">'';</script><!-- <title>Faux titre</title> --><!-- <script type="application/ld+json">{"@type":"FakeCommented"}</script> --><link rel="canonical" href="https&#58;&#47;&#47;tankwars-game.com/"><title>TankWars</title><main>Nouvel aperçu</main><script type="module" src="/assets/index-new.js"></script>'
   $server.Reset("normal", $commentHtml)
   $commentSnap = ConvertFrom-Json -InputObject (& $scriptUnderTest -Snapshot -DistPath $distDir) -AsHashtable
   $homeSnap = $commentSnap.pages["https://tankwars-game.com/"]
   Assert-True ($homeSnap.status -eq "present") "Un faux link dans un commentaire/script et des entités HTML dans href doivent rester valides."
   Assert-True (-not $homeSnap.content.Contains("Faux titre")) "Un titre commenté ne doit pas polluer Get-IndexableContent."
+  Assert-True (-not $homeSnap.content.Contains("FakeCommented")) "Un script JSON-LD commenté ne doit pas être extrait dans Get-IndexableContent."
 
   $singleIndexFile = Join-Path $distDir "index.html"
   try {

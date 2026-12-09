@@ -192,6 +192,12 @@ describe('Service worker cache strategy', () => {
       if (url.pathname === '/missing-page') {
         return new Response('<html>404</html>', { status: 404, headers: { 'Content-Type': 'text/html; charset=UTF-8' } });
       }
+      if (url.pathname === '/faq/') {
+        return new Response(null, { status: 204, headers: { 'Content-Type': 'text/html; charset=UTF-8' } });
+      }
+      if (url.pathname === '/weapons/' && url.searchParams.has('partial')) {
+        return new Response('<html>partial</html>', { status: 206, headers: { 'Content-Type': 'text/html; charset=UTF-8' } });
+      }
       if (url.pathname === '/manifest.json' && url.searchParams.has('html')) {
         return new Response('<html>error</html>', { status: 200, headers: { 'Content-Type': 'text/html; charset=UTF-8' } });
       }
@@ -325,9 +331,13 @@ describe('Service worker cache strategy', () => {
     await dispatch({ url: `${origin}/assets/partial.js`, method: 'GET', mode: 'cors', destination: 'script' });
     await dispatch({ url: `${origin}/assets/app.js?v=1`, method: 'GET', mode: 'cors', destination: 'script' });
     await dispatch({ url: `${origin}/assets/app.js`, method: 'GET', mode: 'cors', destination: 'script' });
+    await navigate('/faq/');
+    await navigate('/weapons/?partial=1');
     expect(stored.has('/manifest.json')).toBe(false);
     expect(stored.has('/assets/html-error.js')).toBe(false);
     expect(stored.has('/assets/partial.js')).toBe(false);
+    expect(stored.has('/faq/')).toBe(false);
+    expect(stored.has('/weapons/')).toBe(false);
     expect(await stored.get('/assets/app.js')?.clone().text()).toBe('js:/assets/app.js');
 
     networkShouldFail = true;
@@ -709,7 +719,11 @@ describe('Service worker cache strategy', () => {
     let failGuideRefresh = false;
     let openClientUrls = [`${origin}/guide/`];
 
-    const mockFetch = vi.fn(async (input: string | Request): Promise<Response> => {
+    const abortTimeoutSpy = vi.fn((ms: number) => ({ aborted: false, timeoutMs: ms }));
+
+    const mockFetch = vi.fn<
+      (input: string | Request, init?: RequestInit) => Promise<Response>
+    >(async (input) => {
       if (!networkAvailable) {
         throw new Error('Offline');
       }
@@ -823,6 +837,7 @@ describe('Service worker cache strategy', () => {
         URL,
         Promise,
         Error,
+        AbortSignal: { timeout: abortTimeoutSpy },
         console: { warn: vi.fn() },
       });
 
@@ -883,13 +898,23 @@ describe('Service worker cache strategy', () => {
     // Close /guide/ so only the menu tab (/) stays open during the SW update
     openClientUrls = [`${origin}/`];
 
-    // 2) Upgrade v9 -> v10 online while only / is open
+    // 2) Upgrade v9 -> v10 online while only / is open (and keep unrelated caches intact)
+    cacheStorage.set('other-app-v1', new Map([['/index.html', new Response('other')]]));
     releaseTag = 'v10';
     const swV10 = loadServiceWorker('tankwars-v10');
     await swV10.installAndActivate();
 
     expect(cacheStorage.has('tankwars-v9')).toBe(false);
     expect(cacheStorage.has('tankwars-v10')).toBe(true);
+    expect(cacheStorage.has('other-app-v1')).toBe(true);
+    expect(abortTimeoutSpy).toHaveBeenCalledWith(4000);
+    const guideRefreshCall = mockFetch.mock.calls.find(
+      ([input]) => typeof input === 'string' && input.endsWith('/guide/'),
+    );
+    expect(guideRefreshCall?.[1]).toMatchObject({
+      cache: 'no-cache',
+      signal: { aborted: false, timeoutMs: 4000 },
+    });
     expect(cacheStorage.get('tankwars-v10')?.has('/assets/v9-only.js')).toBe(false);
     expect(cacheStorage.get('tankwars-v10')?.has('/contact/')).toBe(false);
     expect(cacheStorage.get('tankwars-v10')?.has('/missing-page')).toBe(false);

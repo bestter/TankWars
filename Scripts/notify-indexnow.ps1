@@ -31,8 +31,8 @@ $linkTagRegex = [regex]::new(
   $nbIgnoreCaseSingle,
   $regexTimeout
 )
-$commentRegex = [regex]::new(
-  '<!--.*?(?:-->|\z)',
+$commentOrScriptRegex = [regex]::new(
+  '<!--.*?(?:-->|\z)|<script(?<attributes>\s(?:[^>"'']|"[^"]*"|''[^'']*'')*)?>(?<data>.*?)</script\s*>',
   $nbIgnoreCaseSingle,
   $regexTimeout
 )
@@ -44,11 +44,6 @@ $attrRegex = [regex]::new(
 $moduleScriptRegex = [regex]::new(
   '<script\b[^>]*\s(?:type="module"[^>]*\ssrc="(?<src>/assets/[^"]+\.js)"|src="(?<src>/assets/[^"]+\.js)"[^>]*\stype="module")[^>]*>',
   $nbIgnoreCase,
-  $regexTimeout
-)
-$scriptRegex = [regex]::new(
-  '<script(?<attributes>\s(?:[^>"'']|"[^"]*"|''[^'']*'')*)?>(?<data>.*?)</script\s*>',
-  $nbIgnoreCaseSingle,
   $regexTimeout
 )
 $metaTagRegex = [regex]::new(
@@ -81,12 +76,12 @@ $httpClient = $null
 function Get-IndexableContent {
   param([string]$Html)
 
-  # Les scripts exécutables (module Vite, analytique) ne font pas partie du contenu.
-  # Extraire les blocs JSON-LD et retirer tous les <script> en une seule passe linéaire.
+  # Les scripts exécutables (module Vite, analytique) et commentaires HTML ne font pas partie du contenu.
+  # Extraire les blocs JSON-LD actifs et retirer commentaires + <script> en une seule passe linéaire.
   $structuredData = [System.Collections.Generic.List[string]]::new()
-  $withoutScripts = $scriptRegex.Replace($Html, {
+  $cleaned = $commentOrScriptRegex.Replace($Html, {
     param($match)
-    if ($jsonLdTypeRegex.IsMatch($match.Groups['attributes'].Value)) {
+    if ($match.Groups['data'].Success -and $jsonLdTypeRegex.IsMatch($match.Groups['attributes'].Value)) {
       # Normaliser la mise en forme JSON tout en conservant les espaces dans les chaînes.
       $json = $jsonCompactRegex.Replace($match.Groups['data'].Value, '$1')
       $structuredData.Add('<script type="application/ld+json">' + $json + '</script>')
@@ -94,8 +89,7 @@ function Get-IndexableContent {
     return ''
   })
 
-  $withoutComments = $commentRegex.Replace($withoutScripts, '')
-  $fields = $fieldsRegex.Matches($withoutComments)
+  $fields = $fieldsRegex.Matches($cleaned)
   $htmlContent = (($fields.Value -join ' ') -replace '\s+', ' ').Trim()
   return (($htmlContent, ($structuredData -join ' ')) -join ' ').Trim()
 }

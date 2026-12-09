@@ -1,5 +1,6 @@
 const CACHE_NAME = "tankwars-v9";
 const CACHE_PREFIX = "tankwars-";
+const DOC_REFRESH_TIMEOUT_MS = 4000;
 const APP_PATH_EN = "/index.html";
 const APP_PATH_FR = "/fr/index.html";
 const DOCS_CSS_PATH = "/docs.css";
@@ -90,7 +91,7 @@ function isCacheableStaticAsset(pathname) {
 }
 
 function canCacheDocumentResponse(response, requestHasToken, expectedCheck) {
-  if (!response?.ok || response.redirected || requestHasToken) {
+  if (response?.status !== 200 || response.redirected || requestHasToken) {
     return false;
   }
   if (hasInvitationToken(response.url) || !isHtmlResponse(response)) {
@@ -165,7 +166,7 @@ async function precacheAppEntry(cache, sourcePath, cacheKey) {
     redirect: "error",
   });
   const page = await fetch(request);
-  if (!page.ok || !isHtmlResponse(page)) {
+  if (page.status !== 200 || !isHtmlResponse(page)) {
     throw new Error(`[sw] App document precache failed for ${sourcePath}`);
   }
   await cache.put(cacheKey, page);
@@ -173,9 +174,17 @@ async function precacheAppEntry(cache, sourcePath, cacheKey) {
 
 async function cacheDocKey(cache, docKey) {
   try {
-    const response = await fetch(new URL(docKey, self.location.origin).href, {
-      cache: "no-cache",
-    });
+    const fetchOptions = { cache: "no-cache" };
+    if (
+      typeof AbortSignal !== "undefined" &&
+      typeof AbortSignal.timeout === "function"
+    ) {
+      fetchOptions.signal = AbortSignal.timeout(DOC_REFRESH_TIMEOUT_MS);
+    }
+    const response = await fetch(
+      new URL(docKey, self.location.origin).href,
+      fetchOptions
+    );
     if (
       canCacheDocumentResponse(
         response,
@@ -266,7 +275,7 @@ async function seedPreservedDocumentationEntries(cache, preservedDocs) {
   await Promise.all(
     [...preservedDocs.entries()].map(async ([docKey, response]) => {
       try {
-        await cache.put(docKey, response.clone());
+        await cache.put(docKey, response);
       } catch (err) {
         if (typeof console !== "undefined") {
           console.warn("[sw] Preserved document migration skipped", err);
@@ -303,7 +312,9 @@ self.addEventListener("activate", (e) => {
   e.waitUntil(
     (async () => {
       const keys = await caches.keys();
-      const oldKeys = keys.filter((key) => key !== CACHE_NAME);
+      const oldKeys = keys.filter(
+        (key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME
+      );
       const [preservedDocs, cache] = await Promise.all([
         collectPreservedDocumentationEntries(oldKeys),
         caches.open(CACHE_NAME),
