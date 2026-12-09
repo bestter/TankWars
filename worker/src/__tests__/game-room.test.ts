@@ -2045,6 +2045,49 @@ describe('Authoritative free-weapon rounds', () => {
     });
   });
 
+  it('does not send catch-up to a socket replaced while REQUEST_GAME_START awaits', async () => {
+    const { room, sockets, storage } = await boot();
+    await finishRound(room);
+    await send(room, 0, ready(), sockets[0]);
+    storage.transaction.mockImplementationOnce(storage.transaction.getMockImplementation()!)
+      .mockRejectedValueOnce(new Error('round write failed'));
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await send(room, 1, ready(), sockets[1]);
+    error.mockRestore();
+
+    const first = new MockWebSocket();
+    const replacement = new MockWebSocket();
+    roomSocket(room).set(1, first);
+    const baseTx = storage.transaction.getMockImplementation()!;
+    storage.transaction.mockImplementationOnce(async (cb) => {
+      await Promise.resolve();
+      roomSocket(room).set(1, replacement);
+      return baseTx(cb);
+    });
+
+    await send(room, 1, request(), first);
+    expect(first.getAllMessages<{ type: string }>().filter(m => m.type === 'COMBAT_CATCH_UP_BEGIN')).toHaveLength(0);
+    expect(room.getRoster()!.roundNumber).toBe(2);
+  });
+
+  it('clears freeRoundTransitionWriteFailureRound when deleteExpiredRoom purges an expired room', async () => {
+    const { room, sockets, storage } = await boot();
+    await finishRound(room);
+    await send(room, 0, ready(), sockets[0]);
+    storage.transaction.mockImplementationOnce(storage.transaction.getMockImplementation()!)
+      .mockRejectedValueOnce(new Error('round write failed'));
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await send(room, 1, ready(), sockets[1]);
+    error.mockRestore();
+    expect(Reflect.get(room, 'freeRoundTransitionWriteFailureRound')).toBe(1);
+
+    roomSocket(room).clear();
+    vi.advanceTimersByTime(24 * 60 * 60 * 1000);
+    await room.alarm();
+    expect(room.getRoster()).toBeNull();
+    expect(Reflect.get(room, 'freeRoundTransitionWriteFailureRound')).toBeNull();
+  });
+
   it('settles an abandoned shot as a draw without restoring its ammunition during catch-up', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { room, sockets, restart } = await boot();

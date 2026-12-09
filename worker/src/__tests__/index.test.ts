@@ -98,6 +98,7 @@ describe('Worker Entrypoint', () => {
         body: JSON.stringify({ numPlayers: 2, ...payload }),
       }), env);
       expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
       const forwarded = mockStub.fetch.mock.calls[0]?.[1] as RequestInit;
       expect(JSON.parse(String(forwarded.body))).toMatchObject(settings);
     });
@@ -312,7 +313,21 @@ describe('Worker Entrypoint', () => {
       const response = await worker.fetch(request, env);
 
       expect(response.status).toBe(429);
+      expect(response.headers.get('cache-control')).toBe('no-store');
       expect(response.headers.get('Retry-After')).toBe('42');
+      expect(mockNamespace.idFromName).not.toHaveBeenCalled();
+    });
+
+    it('marks REST WebSocket upgrade rejections on /join as non-cacheable', async () => {
+      const { env, mockNamespace } = createMockEnv();
+      const request = new Request(`https://tankwars.pages.dev/api/rooms/${TEST_ROOM_ID}/join`, {
+        method: 'POST',
+        headers: { Upgrade: 'websocket' },
+      });
+      const response = await worker.fetch(request, env);
+
+      expect(response.status).toBe(400);
+      expect(response.headers.get('cache-control')).toBe('no-store');
       expect(mockNamespace.idFromName).not.toHaveBeenCalled();
     });
 

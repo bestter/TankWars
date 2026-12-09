@@ -526,6 +526,74 @@ describe("online authoritative economy updates", () => {
     },
   );
 
+  it("syncs authority, applies lastFireResult, and drains deferred transitions on the summary fast path", () => {
+    const f = setup(undefined, true, {
+      damageDealt: { a: 32 }, earningsByPlayer: { a: 250, b: 0 }, terrainDestroyed: 0, survivors: ["a"],
+    });
+    f.opts.lastCompletedRoundNumberRef.current = 1;
+    f.opts.currentMancheRef.current = 2;
+    f.opts.gamePhaseRef.current = "SUMMARY";
+    f.opts.authoritySlotRef.current = 1;
+    f.opts.authorityEpochRef.current = 2;
+    f.opts.pendingFireRef.current = { actionId: "rejected-free-fire", command: { angle: 45, power: 50, weaponId: "MISSILE" } };
+
+    const snapshot: CombatSnapshot = {
+      ...endedFreeSnapshot(f.players, [0]),
+      authoritySlot: 0,
+      authorityEpoch: 4,
+      lastFireResult: {
+        type: "FIRE_REJECTED",
+        actionId: "rejected-free-fire",
+        reason: "ROUND_ENDED",
+        inventory: f.players[0].inventory,
+        currentWeapon: "MISSILE",
+      },
+    };
+    const parts = fragmentCombat(snapshot, "fast-sync");
+    const reconstruct = vi.spyOn(f.engine, "reconstructCombat");
+    f.receive(parts[0]);
+    const round2Players = [{ ...f.players[0], money: 1333 }, f.players[1]];
+    f.receive({ type: "FREE_ROUND_START", completedRoundNumber: 1, nextRoundNumber: 2, map: makeRoundMap(2), players: round2Players });
+    expect(f.engine.getInitialRoundMap()?.roundNumber).toBe(1);
+
+    for (const part of parts.slice(1)) f.receive(part);
+
+    expect(reconstruct).not.toHaveBeenCalled();
+    expect(f.opts.authoritySlotRef.current).toBe(0);
+    expect(f.opts.authorityEpochRef.current).toBe(4);
+    expect(f.opts.pendingFireRef.current).toBeNull();
+    expect(f.dispatch).toHaveBeenCalledWith({ type: "SET_FIRE_REJECTION", reason: "ROUND_ENDED" });
+    expect(f.engine.getInitialRoundMap()?.roundNumber).toBe(1);
+    expect(f.opts.gamePhaseRef.current).toBe("SUMMARY");
+
+    // A stale catch-up with an older authority epoch must not downgrade the client's epoch.
+    const olderSnapshot: CombatSnapshot = {
+      ...endedFreeSnapshot(f.players, [0, 1]),
+      authoritySlot: 1,
+      authorityEpoch: 3,
+    };
+    for (const part of fragmentCombat(olderSnapshot, "fast-stale-epoch")) f.receive(part);
+    expect(f.opts.authoritySlotRef.current).toBe(0);
+    expect(f.opts.authorityEpochRef.current).toBe(4);
+  });
+
+  it("ignores stale combat events from an earlier round when joining directly on round 2 in free-weapons mode", () => {
+    const f = setup(undefined, true);
+    const snapshot: CombatSnapshot = {
+      ...endedFreeSnapshot(f.players, []),
+      roundNumber: 2,
+      map: makeRoundMap(2),
+      freeRoundEnd: undefined,
+      events: [],
+    };
+    for (const part of fragmentCombat(snapshot, "join-round-2")) f.receive(part);
+    f.opts.lastCompletedRoundNumberRef.current = 0;
+    const executeSpy = vi.spyOn(f.engine.getTurnManager(), "executeRemoteFire");
+
+    f.receive(shot(1, 1, 1));
+    expect(executeSpy).not.toHaveBeenCalled();
+  });
+
   it("reseeds combat RNG on direct round reconstruction in free-weapons mode", async () => {
     const { createSeededRNG, seedFromRoomRound, secureRandom } = await import("../../../utils/random");
     const f = setup(undefined, true);

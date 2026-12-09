@@ -795,6 +795,7 @@ export function isStrictOnlineMessage(value: unknown): value is StrictOnlineMess
       const allReady = readySlots.length === eligibleSlots.size;
       return isSafeNonNegativeInteger(roundNumber) && roundNumber > 0 &&
         typeof preparationFailed === "boolean" && (!preparationFailed || allReady) &&
+        !(preparationFailed && writeFailure !== undefined) &&
         (writeFailure === undefined || writeFailure === (allReady ? "TRANSITION" : "CONFIRMATION"));
     }
     case "FREE_ROUND_START":

@@ -125,6 +125,11 @@ export default {
       if (pathname === '/api/contact') {
         headers.set('Access-Control-Expose-Headers', 'Retry-After');
         headers.set('Cache-Control', 'no-store');
+      } else if (
+        request.method === 'POST' &&
+        (pathname === '/api/rooms' || (pathname.startsWith('/api/rooms/') && pathname.endsWith('/join')))
+      ) {
+        headers.set('Cache-Control', 'no-store');
       }
       const existingVary = headers.get('Vary');
       if (!existingVary || !existingVary.split(',').some((v) => v.trim().toLowerCase() === 'origin')) {
@@ -316,7 +321,7 @@ export default {
 
     // POST /api/rooms/:roomId/join (authenticated, read-only invitation settings)
     if (pathname.startsWith('/api/rooms/') && pathname.endsWith('/join') && request.method === 'POST') {
-      const joinHeaders = { 'content-type': 'application/json', 'cache-control': 'no-store' };
+      const joinHeaders = { 'content-type': 'application/json' };
       // Strict origin validation to prevent CSRF
       if (origin !== null && !isAllowedOrigin) {
         return withResponseHeaders(new Response(JSON.stringify({ error: 'Forbidden: Invalid Origin' }), {

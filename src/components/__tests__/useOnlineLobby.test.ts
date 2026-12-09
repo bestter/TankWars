@@ -156,6 +156,33 @@ describe('useOnlineLobby', () => {
     expect(result.current.roomSettings).toEqual({ numPlayers: 3, freeWeapons: false, freeAdvisor: false });
   });
 
+  it('retains loaded invitation settings across the joining to waiting transition before ROSTER_UPDATE arrives', async () => {
+    const invitedSettings = { ok: true, numPlayers: 4 as const, freeWeapons: true, freeAdvisor: true };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => invitedSettings,
+    }));
+    const socket = { close: vi.fn(), send: vi.fn(), readyState: 0,
+      onopen: null, onmessage: null, onclose: null, onerror: null };
+    vi.stubGlobal('WebSocket', vi.fn(function () { return socket; }));
+
+    const { result } = renderHook(() => useOnlineLobby({
+      initialRoomId: 'room-test',
+      initialSlot: 1,
+      initialToken: 'guest-token',
+      onStartGame: vi.fn(),
+    }));
+    await act(async () => {});
+    expect(result.current.view).toBe('joining');
+    expect(result.current.roomSettings).toEqual({ numPlayers: 4, freeWeapons: true, freeAdvisor: true });
+
+    act(() => result.current.setMyName('Guest'));
+    await act(async () => result.current.handleJoin());
+
+    expect(result.current.view).toBe('waiting');
+    expect(result.current.roomSettings).toEqual({ numPlayers: 4, freeWeapons: true, freeAdvisor: true });
+  });
+
   it('marks invitation settings unavailable immediately when token is missing', async () => {
     const lookup = vi.fn();
     vi.stubGlobal('fetch', lookup);

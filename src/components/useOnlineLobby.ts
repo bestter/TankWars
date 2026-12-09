@@ -74,6 +74,15 @@ function subscribeToNoSettings() {
   return () => {};
 }
 
+function resolveLobbyRoomSettings(
+  view: LobbyView,
+  roomSettings: LobbyRoomSettings | undefined,
+  invitationSettings: LobbyRoomSettings | null | undefined,
+): LobbyRoomSettings | null | undefined {
+  if (roomSettings !== undefined) return roomSettings;
+  return view === 'joining' ? invitationSettings : invitationSettings ?? undefined;
+}
+
 function isServerRosterUpdate(value: unknown): value is ServerRosterUpdate {
   if (!isLobbyRoomSettings(value) || !('type' in value) || value.type !== 'ROSTER_UPDATE'
     || !('roster' in value) || !Array.isArray(value.roster)
@@ -672,7 +681,7 @@ export function useOnlineLobby({
     freeWeapons,
     setFreeAdvisorPreference,
     setFreeWeapons,
-    roomSettings: roomSettings ?? (view === 'joining' ? invitationSettings : undefined),
+    roomSettings: resolveLobbyRoomSettings(view, roomSettings, invitationSettings),
     slotConfigs,
     roomId,
     myName,

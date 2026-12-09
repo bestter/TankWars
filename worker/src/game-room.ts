@@ -343,7 +343,7 @@ async function readBoundedInvitationBody(
       const { value, done } = await reader.read();
       if (done) break;
       if (value.byteLength > MAX_INVITATION_BODY_BYTES - length) {
-        void reader.cancel().catch(() => { /* The rejected body is no longer used. */ });
+        await reader.cancel().catch(() => { /* The rejected body is no longer used. */ });
         return { ok: false, status: 413 };
       }
       bytes.set(value, length);
@@ -1219,7 +1219,7 @@ export class GameRoom extends DurableObject {
         }
         if (!this.state.started) await this.maybeAutoStart();
         if (this.state.started && !this.buildGameStartMessage()) {
-          if (wsConn && !handledInitialCatchUp) {
+          if (wsConn && this.sockets.get(slot) === wsConn && !handledInitialCatchUp) {
             this.sendGameStartToSocket(wsConn);
           }
           return;
@@ -1233,7 +1233,7 @@ export class GameRoom extends DurableObject {
         } else if (session?.closingAction && this.allHumansReady(session)) {
           await this.completeShopPhase();
         }
-        if (this.state.started && wsConn) {
+        if (this.state.started && wsConn && this.sockets.get(slot) === wsConn) {
           if (this.state.roundNumber === beforePreparation && handledInitialCatchUp) {
             return;
           }
@@ -2048,6 +2048,7 @@ export class GameRoom extends DurableObject {
     await this.ctx.storage.deleteAll();
     this.state = null;
     this.committedState = null;
+    this.freeRoundTransitionWriteFailureRound = null;
     this.resetShotCoordination();
     this.needsIdleRefreshOnReconnect = true;
     this.needsCombatStorageSync = true;

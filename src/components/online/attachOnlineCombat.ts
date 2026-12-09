@@ -1,4 +1,4 @@
-import { CombatCatchUpAssembler, isCombatEvent, type CombatEvent, type CombatSnapshot } from "../../game/online/combatCatchUp";
+import { CombatCatchUpAssembler, type CombatEvent, type CombatSnapshot } from "../../game/online/combatCatchUp";
 import { earningsPlayers } from "../../game/online/earningsValidation";
 import { randomUUID } from "../../utils/randomUUID";
 import { createSeededRNG, seedFromRoomRound, setRNG } from "../../utils/random";
@@ -882,32 +882,33 @@ export function attachOnlineCombat(
   };
 
   function dispatchMessage(parsed: unknown): void {
-    if (opts.freeWeapons && isStrictOnlineMessage(parsed)) {
+    const strict = isStrictOnlineMessage(parsed) ? parsed : null;
+    if (opts.freeWeapons && strict) {
       // FREE_ROUND_START precedes the new round's live messages. Keep their wire
       // order while the previous round is still replaying, including settlements
       // and authority changes that do not carry a round number.
       if (nextFreeRound && (
-        ("roundNumber" in parsed && parsed.roundNumber === nextFreeRound.roundNumber) ||
-        parsed.type === "SHOT_EARNINGS_APPLIED" || parsed.type === "AUTHORITY_CHANGED"
+        ("roundNumber" in strict && strict.roundNumber === nextFreeRound.roundNumber) ||
+        strict.type === "SHOT_EARNINGS_APPLIED" || strict.type === "AUTHORITY_CHANGED"
       )) {
-        nextFreeRound.messages.push(parsed);
+        nextFreeRound.messages.push(strict);
         return;
       }
-      switch (parsed.type) {
+      switch (strict.type) {
         case "ROUND_READY_STATE":
-          receiveFreeRoundReady(parsed);
+          receiveFreeRoundReady(strict);
           return;
         case "FREE_ROUND_START":
-          if (parsed.completedRoundNumber === engine.getInitialRoundMap()?.roundNumber) {
+          if (strict.completedRoundNumber === engine.getInitialRoundMap()?.roundNumber) {
             if (shotQueue.replayActiveNow || shotQueue.pendingCount > 0) {
-              nextFreeRound ??= { roundNumber: parsed.nextRoundNumber, messages: [] };
+              nextFreeRound ??= { roundNumber: strict.nextRoundNumber, messages: [] };
             }
-            scheduleTransition({ kind: "FREE_ROUND_START", message: parsed });
+            scheduleTransition({ kind: "FREE_ROUND_START", message: strict });
           }
           return;
         case "ROUND_PREPARATION_FAILED":
-          if (parsed.reason === "EXHAUSTED" &&
-              parsed.roundNumber === (engine.getInitialRoundMap()?.roundNumber ?? 0) + 1) return;
+          if (strict.reason === "EXHAUSTED" &&
+              strict.roundNumber === (engine.getInitialRoundMap()?.roundNumber ?? 0) + 1) return;
           break;
         case "SHOP_STATE":
         case "SHOP_FINISH":
@@ -915,13 +916,14 @@ export function attachOnlineCombat(
           return;
       }
     }
-    if (isCombatEvent(parsed)) {
-      if (parsed.roundNumber <= opts.lastCompletedRoundNumberRef.current) return;
+    if (strict && (strict.type === "SHOT" || strict.type === "ZEUS_APPOINTED" ||
+        strict.type === "ZEUS_STRIKE" || strict.type === "ZEUS_STRIKE_APPLIED")) {
+      if (strict.roundNumber <= opts.lastCompletedRoundNumberRef.current) return;
       if (receivingBatchId) {
-        liveBuffered.push(parsed);
+        liveBuffered.push(strict);
         return;
       }
-      if (opts.freeWeapons && parsed.roundNumber > (engine.getInitialRoundMap()?.roundNumber ?? 0)) return;
+      if (opts.freeWeapons && strict.roundNumber !== (engine.getInitialRoundMap()?.roundNumber ?? 0)) return;
     }
     dispatchCombatMessage({
       advisor: opts.advisor,
@@ -1008,8 +1010,15 @@ export function attachOnlineCombat(
               // Confirmation can change without invalidating a locally restored summary.
               pendingFreeRound = null;
               clearFreeRoundPendingTimer();
+              nextFreeRound = null;
+              transitionBuffer.drain();
+              if (snapshot.authorityEpoch >= opts.authorityEpochRef.current) {
+                opts.authoritySlotRef.current = snapshot.authoritySlot;
+                opts.authorityEpochRef.current = snapshot.authorityEpoch;
+              }
               dispatch({ type: "SET_NETWORK_ERROR", key: null });
               applySnapshotEconomy(snapshot);
+              if (snapshot.lastFireResult) applyFireRejection(snapshot.lastFireResult);
               receiveFreeRoundReady(snapshot.freeRoundEnd.ready);
               restoreFreeRoundSummary(snapshot, displayedResult);
               finishCatchUpReception(snapshot.roundNumber, part.boundary);
