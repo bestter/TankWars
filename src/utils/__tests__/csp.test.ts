@@ -192,6 +192,18 @@ describe('Service worker cache strategy', () => {
       if (url.pathname === '/missing-page') {
         return new Response('<html>404</html>', { status: 404, headers: { 'Content-Type': 'text/html; charset=UTF-8' } });
       }
+      if (url.pathname === '/manifest.json' && url.searchParams.has('html')) {
+        return new Response('<html>error</html>', { status: 200, headers: { 'Content-Type': 'text/html; charset=UTF-8' } });
+      }
+      if (url.pathname === '/assets/html-error.js') {
+        return new Response('<html>error</html>', { status: 200, headers: { 'Content-Type': 'text/html; charset=UTF-8' } });
+      }
+      if (url.pathname === '/assets/partial.js') {
+        return new Response('partial', { status: 206, headers: { 'Content-Type': 'application/javascript' } });
+      }
+      if (url.pathname.startsWith('/assets/')) {
+        return new Response(`js:${url.pathname}${url.search}`, { status: 200, headers: { 'Content-Type': 'application/javascript' } });
+      }
       let html = '<html>app</html>';
       if (url.pathname === '/fr' || url.pathname === '/fr/') html = '<html>app-fr</html>';
       else if (url.pathname === '/other.html') html = '<html>other</html>';
@@ -288,10 +300,36 @@ describe('Service worker cache strategy', () => {
     // Une traduction jamais visitée signale son indisponibilité hors ligne (HTTP 503) sans renvoyer le jeu
     const offlineUnvisitedFrGuide = await navigate('/fr/guide/');
     expect(offlineUnvisitedFrGuide?.status).toBe(503);
+    expect(offlineUnvisitedFrGuide?.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(offlineUnvisitedFrGuide?.headers.get('Content-Security-Policy')).toContain("default-src 'none'");
     const unvisitedBody = await offlineUnvisitedFrGuide?.text();
     expect(unvisitedBody).toContain('href="/docs.css"');
+    expect(unvisitedBody).toContain('<meta name="color-scheme" content="dark" />');
+    expect(unvisitedBody).toContain('<a class="doc-cta" href="/fr/" hreflang="fr">');
     expect(unvisitedBody).toContain('hors ligne');
     expect(unvisitedBody).not.toBe('<html>app</html>');
+
+    const offlineUnvisitedEnWeapons = await navigate('/weapons/');
+    expect(offlineUnvisitedEnWeapons?.status).toBe(503);
+    const enUnvisitedBody = await offlineUnvisitedEnWeapons?.text();
+    expect(enUnvisitedBody).toContain('<a class="doc-cta" href="/fr/" hreflang="fr">Play (FR)</a>');
+    expect(enUnvisitedBody).not.toContain(' lang="fr"');
+
+    networkShouldFail = false;
+    await dispatch({ url: `${origin}/manifest.json?html=1`, method: 'GET', mode: 'cors', destination: 'manifest' });
+    await dispatch({ url: `${origin}/assets/html-error.js`, method: 'GET', mode: 'cors', destination: 'script' });
+    await dispatch({ url: `${origin}/assets/partial.js`, method: 'GET', mode: 'cors', destination: 'script' });
+    await dispatch({ url: `${origin}/assets/app.js?v=1`, method: 'GET', mode: 'cors', destination: 'script' });
+    await dispatch({ url: `${origin}/assets/app.js`, method: 'GET', mode: 'cors', destination: 'script' });
+    expect(stored.has('/manifest.json')).toBe(false);
+    expect(stored.has('/assets/html-error.js')).toBe(false);
+    expect(stored.has('/assets/partial.js')).toBe(false);
+    expect(await stored.get('/assets/app.js')?.clone().text()).toBe('js:/assets/app.js');
+
+    networkShouldFail = true;
+    const offlineAsset = await dispatch({ url: `${origin}/assets/app.js`, method: 'GET', mode: 'cors', destination: 'script' });
+    expect(await offlineAsset?.text()).toBe('js:/assets/app.js');
+    await expect(dispatch({ url: `${origin}/assets/app.js?v=1`, method: 'GET', mode: 'cors', destination: 'script' })).rejects.toThrow('Offline');
 
     const offlineInviteRes = await navigate('/?room=r1&slot=1&token=other-token');
     expect(await offlineInviteRes?.text()).toBe('<html>app</html>');
@@ -314,6 +352,7 @@ describe('Service worker cache strategy', () => {
   it('precaches EN/FR apps and docs.css, caches active direct-entry doc on activate, and refreshes stale HTTP manifest', async () => {
     interface MockResponse {
       ok: boolean;
+      status: number;
       body: string;
       headers: Headers;
       redirected: boolean;
@@ -335,13 +374,14 @@ describe('Service worker cache strategy', () => {
       respondWith?: (promise: Promise<MockResponse | undefined>) => void;
     }) => void;
 
-    const makeResponse = (body: string, redirected = false, contentType = ''): MockResponse => ({
-      ok: true,
+    const makeResponse = (body: string, redirected = false, contentType = '', status = 200): MockResponse => ({
+      ok: status >= 200 && status < 300,
+      status,
       body,
       headers: new Headers({ 'content-type': contentType }),
       redirected,
       clone() {
-        return makeResponse(body, redirected, contentType);
+        return makeResponse(body, redirected, contentType, status);
       },
     });
 
@@ -373,7 +413,7 @@ describe('Service worker cache strategy', () => {
       const key = resolveKey(input);
       const cacheMode = options?.cache ?? (typeof input === 'string' ? undefined : input.cache);
       if (httpCacheFresh && key === '/manifest.json' && cacheMode !== 'reload' && cacheMode !== 'no-cache') {
-        return makeResponse(httpCachedManifest);
+        return makeResponse(httpCachedManifest, false, 'application/manifest+json');
       }
       networkCalls.push(key);
       if (!networkAvailable) {
@@ -381,7 +421,7 @@ describe('Service worker cache strategy', () => {
       }
       if (key === '/manifest.json') {
         httpCachedManifest = networkManifestBody;
-        return makeResponse(httpCachedManifest);
+        return makeResponse(httpCachedManifest, false, 'application/manifest+json');
       }
       if (key === '/' || key === '/index.html') {
         const redirected = key === '/index.html';
@@ -457,7 +497,7 @@ describe('Service worker cache strategy', () => {
           clientsClaimCalled = true;
         },
         async matchAll() {
-          return [{ url: `${origin}/guide/` }];
+          return [{ url: `${origin}/guide/` }, { url: `${origin}/guide` }];
         },
       },
     };
@@ -498,6 +538,7 @@ describe('Service worker cache strategy', () => {
       .toBe('asset:/docs.css');
     expect(cacheStorage.get('tankwars-v9')?.get('/guide/')?.body)
       .toBe('<html>TankWars Guide</html>');
+    expect(networkCalls.filter((call) => call === '/guide/')).toHaveLength(1);
     expect(networkCalls).toContain('/manifest.json');
     expect(networkCalls).toContain('/');
     expect(networkCalls).toContain('/fr/');

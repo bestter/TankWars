@@ -50,7 +50,7 @@ export function contactPath(rawBase = '/'): string {
 
 export function isContactPathname(pathname: string, rawBase = '/'): boolean {
   const relative = getRelativePathname(pathname, rawBase);
-  return relative === 'contact' || relative === 'contact/';
+  return relative === 'contact' || relative === 'contact/' || relative === 'contact/index.html';
 }
 
 export function officialHomeUrl(lang: AppLanguage): string {

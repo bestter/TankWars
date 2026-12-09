@@ -102,6 +102,16 @@ function expectAppAssets(doc: Document, referenceDoc: Document, base: string) {
 
 function expectDocAssets(doc: Document, base: string, expectSwRegister: boolean) {
   expect(doc.querySelector('script[type="module"]')).toBeNull();
+  expect(doc.querySelector('meta[name="color-scheme"]')?.getAttribute('content')).toBe('dark');
+  const csp = doc.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') ?? '';
+  expect(csp).toContain("style-src 'self'");
+  expect(csp).toContain("object-src 'none'");
+  expect(csp).toContain("base-uri 'none'");
+  expect(csp).toContain("form-action 'none'");
+  expect(csp).not.toContain("'unsafe-inline'");
+  expect(csp).not.toContain('localhost:8787');
+  expect(csp).not.toContain('ws:');
+  expect(csp).not.toContain('wss:');
   expect(doc.querySelector('link[rel="stylesheet"]')?.getAttribute('href')).toBe(`${base}docs.css`);
   expect(doc.querySelector('link[rel="icon"][type="image/svg+xml"]')?.getAttribute('href')).toBe(`${base}favicon.svg`);
   expect(doc.querySelector('link[rel="manifest"]')?.getAttribute('href')).toBe(`${base}manifest.json`);

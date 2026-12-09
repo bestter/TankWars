@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import en from "../en.json";
 import fr from "../fr.json";
-import { detectRouteLanguage } from "../../i18n";
+import i18n, { detectRouteLanguage } from "../../i18n";
 
 function flattenKeys(value: unknown, prefix = ""): string[] {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
@@ -59,5 +59,14 @@ describe("i18n locale parity", () => {
     expect(detectRouteLanguage("/")).toBeUndefined();
     expect(detectRouteLanguage("/guide/")).toBeUndefined();
     expect(detectRouteLanguage("/TankWars/", "/TankWars/")).toBeUndefined();
+  });
+
+  it("prioritizes routeFrPath and persisted localStorage over navigator language", () => {
+    expect(i18n.options.detection?.order).toEqual([
+      "routeFrPath",
+      "localStorage",
+      "navigator",
+      "htmlTag",
+    ]);
   });
 });

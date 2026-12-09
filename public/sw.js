@@ -75,7 +75,13 @@ function hasInvitationToken(urlLike) {
 }
 
 function isHtmlResponse(response) {
-  return /^text\/html(?:\s*;|\s*$)/i.test(response.headers.get("content-type") ?? "");
+  return /^text\/html(?:\s*;|\s*$)/i.test(response.headers?.get?.("content-type") ?? "");
+}
+
+function isJsonResponse(response) {
+  return /^application\/(?:manifest\+)?json(?:\s*;|\s*$)/i.test(
+    response.headers?.get?.("content-type") ?? ""
+  );
 }
 
 function isCacheableStaticAsset(pathname) {
@@ -121,6 +127,7 @@ function offlineDocUnavailableResponse(docPath) {
 <html lang="${lang}">
   <head>
     <meta charset="UTF-8" />
+    <meta name="color-scheme" content="dark" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="robots" content="noindex, nofollow" />
     <title>${title}</title>
@@ -132,8 +139,8 @@ function offlineDocUnavailableResponse(docPath) {
         <h1>${heading}</h1>
         <p>${body}</p>
         <div class="doc-cta-row">
-          <a class="doc-cta" href="/">${playEn}</a>
-          <a class="doc-cta" href="/fr/" lang="fr">${playFr}</a>
+          <a class="doc-cta" href="/" hreflang="en">${playEn}</a>
+          <a class="doc-cta" href="/fr/" hreflang="fr">${playFr}</a>
         </div>
       </main>
     </div>
@@ -142,7 +149,12 @@ function offlineDocUnavailableResponse(docPath) {
   return new Response(html, {
     status: 503,
     statusText: "Service Unavailable",
-    headers: { "Content-Type": "text/html; charset=utf-8" },
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy":
+        "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none';",
+    },
   });
 }
 
@@ -158,17 +170,7 @@ async function precacheAppEntry(cache, sourcePath, cacheKey) {
   await cache.put(cacheKey, page);
 }
 
-async function cacheActiveDocClient(cache, client) {
-  if (!client?.url || hasInvitationToken(client.url)) return;
-  let clientUrl;
-  try {
-    clientUrl = new URL(client.url, self.location.origin);
-  } catch {
-    return;
-  }
-  if (clientUrl.origin !== self.location.origin) return;
-  const docKey = normalizeDocPath(clientUrl.pathname);
-  if (!docKey) return;
+async function cacheDocKey(cache, docKey) {
   try {
     const response = await fetch(new URL(docKey, self.location.origin).href, {
       cache: "no-cache",
@@ -195,7 +197,20 @@ async function cacheActiveDocumentationClients() {
     self.clients.matchAll({ type: "window" }),
     caches.open(CACHE_NAME),
   ]);
-  await Promise.all(windowClients.map((client) => cacheActiveDocClient(cache, client)));
+  const docKeys = new Set();
+  for (const client of windowClients) {
+    if (!client?.url || hasInvitationToken(client.url)) continue;
+    let clientUrl;
+    try {
+      clientUrl = new URL(client.url, self.location.origin);
+    } catch {
+      continue;
+    }
+    if (clientUrl.origin !== self.location.origin) continue;
+    const docKey = normalizeDocPath(clientUrl.pathname);
+    if (docKey) docKeys.add(docKey);
+  }
+  await Promise.all([...docKeys].map((docKey) => cacheDocKey(cache, docKey)));
 }
 
 self.addEventListener("install", (e) => {
@@ -298,7 +313,8 @@ self.addEventListener("fetch", (e) => {
             }
           }
           if (
-            response.ok &&
+            response.status === 200 &&
+            isJsonResponse(response) &&
             !requestHasToken &&
             !hasInvitationToken(response.url) &&
             !response.redirected
@@ -405,17 +421,22 @@ self.addEventListener("fetch", (e) => {
   }
 
   // Stratégie Cache-First pour les autres ressources locales
+  const assetCacheKey =
+    isCacheableStaticAsset(requestUrl.pathname) && !requestUrl.search
+      ? requestUrl.pathname
+      : null;
   e.respondWith(
     caches
-      .match(e.request, { cacheName: CACHE_NAME })
+      .match(assetCacheKey ?? e.request, { cacheName: CACHE_NAME })
       .then((cachedResponse) => {
         if (cachedResponse) {
           return cachedResponse;
         }
         return fetch(e.request).then((response) => {
           if (
-            isCacheableStaticAsset(requestUrl.pathname) &&
-            response?.ok &&
+            assetCacheKey &&
+            response?.status === 200 &&
+            !isHtmlResponse(response) &&
             !response.redirected &&
             !hasInvitationToken(requestUrl) &&
             !hasInvitationToken(response.url)
@@ -423,7 +444,7 @@ self.addEventListener("fetch", (e) => {
             const copy = response.clone();
             const cacheWrite = caches
               .open(CACHE_NAME)
-              .then((cache) => cache.put(requestUrl.pathname, copy))
+              .then((cache) => cache.put(assetCacheKey, copy))
               .catch((err) => {
                 if (typeof console !== "undefined") {
                   console.warn("[sw] Asset cache update failed", err);

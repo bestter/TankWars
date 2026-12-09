@@ -38,7 +38,7 @@ i18n
       escapeValue: false, // React protège déjà contre les attaques XSS
     },
     detection: {
-      order: ['routeFrPath', 'navigator', 'localStorage', 'htmlTag'],
+      order: ['routeFrPath', 'localStorage', 'navigator', 'htmlTag'],
       caches: ['localStorage'],
     },
   });

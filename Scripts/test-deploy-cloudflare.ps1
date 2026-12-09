@@ -1,4 +1,4 @@
-﻿# Tests du script privé avec HTTP et commandes natives simulés; aucune publication.
+# Tests du script privé avec HTTP et commandes natives simulés; aucune publication.
 #Requires -Version 7.4
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot

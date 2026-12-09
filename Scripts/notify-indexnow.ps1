@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.4
+#Requires -Version 7.4
 [CmdletBinding(DefaultParameterSetName = "Submit")]
 param(
   [Parameter(Mandatory, ParameterSetName = "Snapshot")]
@@ -27,8 +27,13 @@ $nbIgnoreCase = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor
                 [System.Text.RegularExpressions.RegexOptions]::NonBacktracking
 
 $linkTagRegex = [regex]::new(
-  '<link\b(?<attributes>(?:\s(?:[^>"'']|"[^"]*"|''[^'']*'')*)?)>',
-  $nbIgnoreCase,
+  '<!--.*?(?:-->|\z)|<script\b[^>]*>.*?(?:</script\s*>|\z)|<link\b(?<attributes>(?:\s(?:[^>"'']|"[^"]*"|''[^'']*'')*)?)>',
+  $nbIgnoreCaseSingle,
+  $regexTimeout
+)
+$commentRegex = [regex]::new(
+  '<!--.*?(?:-->|\z)',
+  $nbIgnoreCaseSingle,
   $regexTimeout
 )
 $attrRegex = [regex]::new(
@@ -89,7 +94,8 @@ function Get-IndexableContent {
     return ''
   })
 
-  $fields = $fieldsRegex.Matches($withoutScripts)
+  $withoutComments = $commentRegex.Replace($withoutScripts, '')
+  $fields = $fieldsRegex.Matches($withoutComments)
   $htmlContent = (($fields.Value -join ' ') -replace '\s+', ' ').Trim()
   return (($htmlContent, ($structuredData -join ' ')) -join ' ').Trim()
 }
@@ -102,17 +108,21 @@ function Test-HtmlCanonical {
 
   $foundMatch = $false
   foreach ($linkMatch in $linkTagRegex.Matches($Html)) {
+    if (-not $linkMatch.Groups['attributes'].Success) {
+      continue
+    }
     $relValue = $null
     $hrefValue = $null
     foreach ($attr in $attrRegex.Matches($linkMatch.Groups['attributes'].Value)) {
       $attrName = $attr.Groups['name'].Value.ToLowerInvariant()
-      $attrVal = if ($attr.Groups['dq'].Success) {
+      $rawVal = if ($attr.Groups['dq'].Success) {
         $attr.Groups['dq'].Value
       } elseif ($attr.Groups['sq'].Success) {
         $attr.Groups['sq'].Value
       } else {
         $attr.Groups['uq'].Value
       }
+      $attrVal = [System.Net.WebUtility]::HtmlDecode($rawVal)
       if ($attrName -eq 'rel') { $relValue = $attrVal }
       elseif ($attrName -eq 'href') { $hrefValue = $attrVal }
     }
@@ -213,8 +223,14 @@ function Get-SitemapEntries {
             throw "URL du sitemap invalide : $loc"
           }
           $relative = $loc.Substring($siteUrl.Length).TrimStart('/')
-          if ($relative -match '^contact(?:/|$)|^404\.html$') {
+          if ($relative.Contains('\') -or $relative -match '(?:^|/)\.\.?(?:/|$)' -or $relative -match '%') {
+            throw "URL du sitemap invalide (chemin non canonique) : $loc"
+          }
+          if ($relative -match '(?:^|/)contact(?:/|$)|(?:^|/)404\.html$') {
             throw "URL exclue trouvée dans sitemap.xml : $loc"
+          }
+          if ($relative -match '\.html?$') {
+            throw "URL du sitemap invalide (fichier HTML explicite) : $loc"
           }
           if (-not $seen.Add($loc)) {
             continue
@@ -412,9 +428,14 @@ try {
 
   $previousPages = Parse-PreviousSnapshot -RawSnapshot $PreviousContent
   $candidates = [System.Collections.Generic.List[object]]::new()
+  $fullDist = [System.IO.Path]::GetFullPath($DistPath).TrimEnd([System.IO.Path]::DirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+  $indexableBuildCount = 0
 
   foreach ($entry in $sitemapEntries) {
-    $localFilePath = Join-Path $DistPath $entry.LocalRelativePath
+    $localFilePath = [System.IO.Path]::GetFullPath((Join-Path $DistPath $entry.LocalRelativePath))
+    if (-not $localFilePath.StartsWith($fullDist, [System.StringComparison]::OrdinalIgnoreCase)) {
+      throw "Chemin résolu hors du dossier de build : $($entry.LocalRelativePath)"
+    }
     if (-not (Test-Path -LiteralPath $localFilePath -PathType Leaf)) {
       throw "Le build Pages ne contient pas $($entry.LocalRelativePath)."
     }
@@ -429,6 +450,7 @@ try {
       Write-Warning "IndexNow : page exclue de l’indexation dans le build ($($entry.CanonicalUrl))."
       continue
     }
+    $indexableBuildCount++
     $builtModuleSrc = $null
     if ($entry.IsPlayable) {
       $builtModule = $moduleScriptRegex.Match($localHtml)
@@ -458,6 +480,10 @@ try {
         BuiltContent = $builtContent
       })
     }
+  }
+
+  if ($indexableBuildCount -eq 0) {
+    throw "Aucune page du build n’est indexable (toutes exclues par noindex)."
   }
 
   if ($candidates.Count -eq 0) {

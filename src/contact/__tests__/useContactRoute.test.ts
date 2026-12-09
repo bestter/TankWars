@@ -123,4 +123,20 @@ describe('useContactRoute', () => {
     expect(window.location.pathname).toBe('/fr/');
     expect(result.current.showContact).toBe(false);
   });
+
+  it.each([
+    ['/', '/contact/index.html', '/'],
+    ['/TankWars/', '/TankWars/contact/index.html', '/TankWars/'],
+  ])('recognizes direct entry on %s -> %s and closes back to menu', (rawBase, directPath, expectedMenu) => {
+    vi.stubEnv('BASE_URL', rawBase);
+    window.history.replaceState(null, '', directPath);
+    const { result } = renderHook(() => useContactRoute(true, false, 'en'));
+    expect(result.current.showContact).toBe(true);
+
+    act(() => {
+      result.current.closeContact();
+    });
+    expect(window.location.pathname).toBe(expectedMenu);
+    expect(result.current.showContact).toBe(false);
+  });
 });

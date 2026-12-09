@@ -1,6 +1,7 @@
 import en from '../locales/en.json' with { type: 'json' };
 import fr from '../locales/fr.json' with { type: 'json' };
 import {
+  DOC_SLUGS,
   docPathForLanguage,
   menuPathForLanguage,
   normalizeBasePath,
@@ -23,8 +24,8 @@ import {
   REPO_URL,
 } from './content.ts';
 
-const SHARED_CSP_META =
-  "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' http://localhost:8787 ws://localhost:8787 https://*.workers.dev wss://*.workers.dev https://cloudflareinsights.com https://static.cloudflareinsights.com; font-src 'self' data:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none';";
+const DOCS_CSP_META =
+  "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self'; img-src 'self' data:; connect-src 'self' https://cloudflareinsights.com https://static.cloudflareinsights.com; font-src 'self' data:; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none';";
 
 interface BuildRenderOptions {
   readonly base: string;
@@ -178,7 +179,7 @@ function renderHomeMain(lang: AppLanguage, rawBase: string, isMirror: boolean): 
         <p>A free, turn-based artillery game with destructible terrain. No account is required. Play in English or French on desktop or mobile, or install it as a progressive web app (PWA). The game is open source under the MIT license.</p>
         <p>Each match has two to four slots for human or AI players. Play solo against AI, share one device with friends, or join an online room by invitation.</p>
         <p>The eight weapons are Missile, Grenade, Cluster Bomb, Driller, Bullet, Bulldozer, Baby Nuke, and Thermonuclear Bomb. Terrain includes DIRT, ROCK, and SOFT. Only Baby Nuke and Thermonuclear Bomb can dig through rock.</p>
-        <p>Local play offers four AI profiles (Simple, OK, Sniper, and Expert) and a Shot Advisor.</p>
+        <p>The game offers four AI profiles (Simple, OK, Sniper, and Expert) and a Shot Advisor.</p>
         ${docsLinks}
         <p><a href="${REPO_URL}#controls">Read the TankWars controls and rules</a></p>
         <p>JavaScript is required to play.</p>
@@ -190,7 +191,11 @@ export function renderHomeDocument(
   lang: AppLanguage,
   options: BuildRenderOptions,
 ): string {
-  const withLang = shellHtml.replace(/<html\b[^>]*\slang="[^"]*"/i, `<html lang="${lang}"`);
+  const htmlLangPattern = /(<html\b[^>]*\slang=")[^"]*(")/i;
+  if (!htmlLangPattern.test(shellHtml)) {
+    throw new Error('Expected <html lang="..."> in index.html');
+  }
+  const withLang = shellHtml.replace(htmlLangPattern, `$1${lang}$2`);
   return replaceHtmlSlot(
     replaceHtmlSlot(withLang, 'page-metadata', () => renderHomeMetadata(lang, options.isMirror)),
     'page-content',
@@ -246,13 +251,13 @@ function renderSharedDocHead(params: {
 }): string {
   const tags: string[] = [
     `<meta charset="UTF-8" />`,
-    `<meta name="color-scheme" content="dark light" />`,
+    `<meta name="color-scheme" content="dark" />`,
     `<meta name="theme-color" content="#000000" />`,
     `<link rel="icon" type="image/svg+xml" href="${htmlText(`${params.base}favicon.svg`)}" />`,
     `<link rel="icon" type="image/png" sizes="32x32" href="${htmlText(`${params.base}favicon-32.png`)}" />`,
     `<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />`,
     `<meta name="referrer" content="strict-origin-when-cross-origin" />`,
-    `<meta http-equiv="Content-Security-Policy" content="${htmlText(SHARED_CSP_META)}" />`,
+    `<meta http-equiv="Content-Security-Policy" content="${htmlText(DOCS_CSP_META)}" />`,
     `<link rel="manifest" href="${htmlText(`${params.base}manifest.json`)}" />`,
     `<meta name="mobile-web-app-capable" content="yes" />`,
     `<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />`,
@@ -337,7 +342,7 @@ function renderDocFooter(lang: AppLanguage, base: string, isMirror: boolean): st
 function renderDocCtaRow(slug: DocSlug, lang: AppLanguage, base: string): string {
   const playHref = menuPathForLanguage(lang, base);
   const playLabel = lang === 'fr' ? 'Lancer une partie' : 'Start playing';
-  const otherDocs: DocSlug[] = (['guide', 'weapons', 'faq'] as const).filter((item) => item !== slug);
+  const otherDocs: DocSlug[] = DOC_SLUGS.filter((item) => item !== slug);
   const locale = lang === 'fr' ? fr : en;
   const labels: Record<DocSlug, string> = {
     guide: locale.doc_nav_guide,

@@ -7,6 +7,7 @@ import {
 } from '../game/combatConstants.ts';
 import { reinforcedShieldCapacity, standardShieldCapacity } from '../game/round/shield.ts';
 import { getShopPolicy } from '../game/shop/shopPolicy.ts';
+import { ZEUS_ROTATIONS_WITHOUT_EARNINGS } from '../game/zeus/zeusDomain.ts';
 import {
   ADVISOR_TOKEN_MAX_STOCK,
   ADVISOR_TOKEN_PRICE,
@@ -259,7 +260,7 @@ export function getGuideContent(lang: AppLanguage): GuidePageContent {
           paragraphs: [
             `Les quatre profils d’IA — ${fr.ai_name_simple}, ${fr.ai_name_ok}, ${fr.ai_name_sniper} et ${fr.ai_name_expert} — sont disponibles autant en local que dans les salles en ligne. ${fr.ai_name_simple} suit une courbe progressive, ${fr.ai_name_ok} tient compte du vent et du relief, ${fr.ai_name_sniper} recherche des coups directs ou de forage précis, et ${fr.ai_name_expert} évalue les menaces mortelles et le profit net.`,
             `Le conseiller de tir est offert en local et en ligne : choisissez l’objectif ${fr.advisor_profit} pour maximiser le gain net immédiat ou ${fr.advisor_survival} pour neutraliser une menace prioritaire. En mode conseiller payant, chaque joueur commence avec un jeton par siège et peut en acheter d’autres à la boutique pour ${ADVISOR_TOKEN_PRICE} $.`,
-            'Lorsque plusieurs tirs consécutifs n’apportent aucun gain (5 tirs par joueur vivant), Zeus désigne un survivant (en priorisant les IA encore en vie) et frappe un adversaire avec l’Éclair de Zeus jusqu’à ce que la manche se conclue.',
+            `Lorsque plusieurs tirs consécutifs n’apportent aucun gain (${ZEUS_ROTATIONS_WITHOUT_EARNINGS} tirs par joueur vivant), Zeus désigne un survivant (en priorisant les IA encore en vie) et frappe un adversaire avec l’Éclair de Zeus jusqu’à ce que la manche se conclue.`,
           ],
         },
       ],
@@ -333,7 +334,7 @@ export function getGuideContent(lang: AppLanguage): GuidePageContent {
         paragraphs: [
           `All four AI profiles — ${en.ai_name_simple}, ${en.ai_name_ok}, ${en.ai_name_sniper}, and ${en.ai_name_expert} — run in both local matches and online rooms. ${en.ai_name_simple} uses round-based curves, ${en.ai_name_ok} reads wind and terrain relief, ${en.ai_name_sniper} seeks direct or drilling hits, and ${en.ai_name_expert} evaluates lethal threats and net profit.`,
           `The Shot Advisor is available in both local and online play: pick ${en.advisor_profit} to maximize immediate net profit or ${en.advisor_survival} to neutralize an incoming lethal threat. In paid advisor mode, each human starts with one token per seat and can buy more in the shop for $${ADVISOR_TOKEN_PRICE}.`,
-          'If consecutive human or AI shots earn nothing (5 shots per living player), Zeus appoints an eligible survivor (preferring living AIs first) and vaporizes one opponent per Zeus turn until the stalemate ends.',
+          `If consecutive human or AI shots earn nothing (${ZEUS_ROTATIONS_WITHOUT_EARNINGS} shots per living player), Zeus appoints an eligible survivor (preferring living AIs first) and vaporizes one opponent per Zeus turn until the stalemate ends.`,
         ],
       },
     ],
@@ -344,14 +345,11 @@ export function getWeaponsContent(lang: AppLanguage): WeaponsPageContent {
   const weapons: WeaponRowContent[] = ALL_WEAPON_IDS.map((id) => {
     const w = WEAPON_REGISTRY[id];
     const localizedName = lang === 'fr' ? fr.weapons[id] : en.weapons[id];
-    const radiusUnit = lang === 'fr' ? 'px' : 'px';
     return {
       id,
       name: localizedName,
-      damage: id === 'BULLET'
-        ? (lang === 'fr' ? `${w.damage} (${w.damage * 3} direct)` : `${w.damage} (${w.damage * 3} direct)`)
-        : String(w.damage),
-      blastRadius: `${w.blastRadius} ${radiusUnit}`,
+      damage: id === 'BULLET' ? `${w.damage} (${w.damage * 3} direct)` : String(w.damage),
+      blastRadius: `${w.blastRadius} px`,
       priceAndAvailability: formatWeaponPriceLabel(id, lang),
       effect: buildWeaponEffect(id, lang),
     };
@@ -362,7 +360,7 @@ export function getWeaponsContent(lang: AppLanguage): WeaponsPageContent {
       title: `Armes et boutique | ${GAME_NAME}`,
       description: 'Catalogue complet et tableau comparatif des 8 armes de TankWars, du bouclier renforcé et des jetons de conseiller : dégâts, rayons, prix et limites de stock.',
       heading: 'Armes et équipement de TankWars',
-      lead: 'Chaque char dispose de 100 PV et d’un bouclier standard de 40 points au début de chaque manche. Voici les huit armes et les équipements offerts à la boutique.',
+      lead: `Chaque char dispose de 100 PV et d’un bouclier standard de ${STANDARD_SHIELD} points au début de chaque manche. Voici les huit armes et les équipements offerts à la boutique.`,
       tableCaption: 'Tableau comparatif des huit armes de TankWars',
       columns: {
         weapon: 'Arme',
@@ -395,7 +393,7 @@ export function getWeaponsContent(lang: AppLanguage): WeaponsPageContent {
     title: `Weapons & Shop | ${GAME_NAME}`,
     description: 'Complete TankWars catalogue and comparison table of all 8 weapons, Reinforced Shield, and Advisor Tokens: damage, blast radius, prices, and stock limits.',
     heading: 'TankWars Weapons & Equipment',
-    lead: 'Every tank starts each round with 100 HP and a 40-point standard shield. Compare all eight weapons and between-round shop items below.',
+    lead: `Every tank starts each round with 100 HP and a ${STANDARD_SHIELD}-point standard shield. Compare all eight weapons and between-round shop items below.`,
     tableCaption: 'Comparison table of the eight TankWars weapons',
     columns: {
       weapon: 'Weapon',

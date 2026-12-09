@@ -1,4 +1,4 @@
-﻿# Tests autonomes de Scripts/notify-indexnow.ps1 avec un serveur HTTP/1.1 local contrôlé.
+# Tests autonomes de Scripts/notify-indexnow.ps1 avec un serveur HTTP/1.1 local contrôlé.
 #Requires -Version 7.4
 $ErrorActionPreference = "Stop"
 
@@ -738,6 +738,43 @@ try {
   $resObj = ConvertFrom-Json -InputObject $res -AsHashtable
   Assert-True ($resObj.pages["https://tankwars-game.com/"].status -eq "missing") "HTML sans canonique doit être missing."
   Write-Output "PASS : réponse lente, 302 non suivie et HTML pathologique"
+
+  # 9. Commentaires/scripts ignorés pour canonique et contenu, entités HTML décodées, 100 % noindex, et rejet sitemap
+  $commentHtml = '<!-- <link rel="canonical" href="https://wrong.example/"> --><script>const fake = ''<link rel="canonical" href="https://wrong.example/">'';</script><!-- <title>Faux titre</title> --><link rel="canonical" href="https&#58;&#47;&#47;tankwars-game.com/"><title>TankWars</title><main>Nouvel aperçu</main><script type="module" src="/assets/index-new.js"></script>'
+  $server.Reset("normal", $commentHtml)
+  $commentSnap = ConvertFrom-Json -InputObject (& $scriptUnderTest -Snapshot -DistPath $distDir) -AsHashtable
+  $homeSnap = $commentSnap.pages["https://tankwars-game.com/"]
+  Assert-True ($homeSnap.status -eq "present") "Un faux link dans un commentaire/script et des entités HTML dans href doivent rester valides."
+  Assert-True (-not $homeSnap.content.Contains("Faux titre")) "Un titre commenté ne doit pas polluer Get-IndexableContent."
+
+  $singleIndexFile = Join-Path $distDir "index.html"
+  try {
+    [System.IO.File]::WriteAllText($singleIndexFile, '<meta name="robots" content="noindex">' + $publishedHtml, [System.Text.UTF8Encoding]::new($false))
+    $threw = $false
+    try {
+      & $scriptUnderTest -DistPath $distDir 3>$null | Out-Null
+    } catch {
+      $threw = $true
+      Assert-True ($_.Exception.Message -match 'indexable') "Erreur attendue sur build 100 % noindex : $($_.Exception.Message)"
+    }
+    Assert-True $threw "Un build 100 % noindex doit lever une exception."
+  }
+  finally {
+    [System.IO.File]::WriteAllText($singleIndexFile, $publishedHtml, [System.Text.UTF8Encoding]::new($false))
+  }
+
+  $sitemapFile = Join-Path $distDir "sitemap.xml"
+  foreach ($badLoc in @('https://tankwars-game.com/../secret/', 'https://tankwars-game.com/fr/contact/', 'https://tankwars-game.com/page.html')) {
+    [System.IO.File]::WriteAllText($sitemapFile, "<urlset xmlns=`"http://www.sitemaps.org/schemas/sitemap/0.9`"><url><loc>$badLoc</loc></url></urlset>", [System.Text.UTF8Encoding]::new($false))
+    $threw = $false
+    try {
+      & $scriptUnderTest -Snapshot -DistPath $distDir | Out-Null
+    } catch {
+      $threw = $true
+    }
+    Assert-True $threw "Le sitemap doit rejeter l’URL invalide : $badLoc"
+  }
+  Write-Output "PASS : commentaires/entités HTML, build 100 % noindex et rejet des URLs sitemap invalides"
 
   Write-Output "Tous les scénarios HTTP locaux IndexNow multi-URLs ont réussi."
 }
