@@ -254,6 +254,7 @@ describe('Service worker cache strategy', () => {
         head: `<${tag}><!-- ${link} --></${tag}>${link}`, cache: true,
       })),
       { head: '<!-- ' + link + ' -->' + multi, cache: true },
+      { head: '<!-- </head><body> -->' + link, cache: true },
       { head: link + multi, cache: false },
       { head: multi.replace('/guide/', '/fr/guide/'), cache: false },
       { head: link.replace('canonical', 'noncanonical'), cache: false },

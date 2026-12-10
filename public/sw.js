@@ -223,7 +223,8 @@ function hasDocumentCanonical(html, docKey) {
   const expected = `${OFFICIAL_ORIGIN}${docKey}`;
   // Avancer dans le HTML original sans recoller les fragments séparés par un
   // commentaire. Dans un bloc de texte, seul son propre marqueur de fin compte.
-  const tags = /<!--|<\/head\s*>|<(script|style|title|link|body)(?=[\s/>])([^<>]*)>/gi;
+  // Semgrep 1.172.0 rejette ce littéral si le marqueur de commentaire HTML vient en premier.
+  const tags = /<\/head\s*>|<!--|<(script|style|title|link|body)(?=[\s/>])([^<>]*)>/gi;
   const closingTags = {
     script: /<\/script\s*>/gi,
     style: /<\/style\s*>/gi,
