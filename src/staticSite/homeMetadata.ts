@@ -1,4 +1,3 @@
-import pkg from '../../package.json' with { type: 'json' };
 import en from '../locales/en.json' with { type: 'json' };
 import fr from '../locales/fr.json' with { type: 'json' };
 import { officialHomeUrl, type AppLanguage } from '../utils/siteRoutes.ts';
@@ -6,7 +5,6 @@ import { officialHomeUrl, type AppLanguage } from '../utils/siteRoutes.ts';
 export const REPO_URL = 'https://github.com/bestter/TankWars';
 export const GAME_NAME = "Bestter's TankWars";
 const GAME_ID = `${officialHomeUrl('en')}#game`;
-export const GAME_VERSION = pkg.version;
 
 export const HOME_SCHEMA_ID = 'tankwars-home-schema';
 
@@ -52,7 +50,10 @@ export function getHomeContent(lang: AppLanguage): HomePageContent {
   };
 }
 
-export function buildHomeStructuredData(lang: AppLanguage): Record<string, unknown> {
+export function buildHomeStructuredData(
+  lang: AppLanguage,
+  softwareVersion: string,
+): Record<string, unknown> {
   const home = getHomeContent(lang);
   const url = officialHomeUrl(lang);
   const french = lang === 'fr';
@@ -83,7 +84,7 @@ export function buildHomeStructuredData(lang: AppLanguage): Record<string, unkno
     inLanguage: french ? 'fr' : ['en', 'fr'],
     isAccessibleForFree: true,
     offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
-    softwareVersion: GAME_VERSION,
+    softwareVersion,
     license: 'https://opensource.org/licenses/MIT',
     image: `${officialHomeUrl('en')}icon-512.png`,
     author: { '@type': 'Person', name: 'Martin Labelle', url: 'https://github.com/bestter' },

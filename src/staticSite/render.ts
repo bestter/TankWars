@@ -13,6 +13,7 @@ import {
   type DocSlug,
 } from '../utils/siteRoutes.ts';
 import {
+  GAME_VERSION,
   buildFaqStructuredData,
   buildGuideStructuredData,
   buildWeaponsStructuredData,
@@ -21,7 +22,7 @@ import {
   getWeaponsContent,
 } from './content.ts';
 import {
-  buildHomeStructuredData, GAME_NAME, GAME_VERSION, getHomeContent,
+  buildHomeStructuredData, GAME_NAME, getHomeContent,
   HOME_SCHEMA_ID, REPO_URL, type ShareCard, shareCardTags,
 } from './homeMetadata.ts';
 
@@ -99,7 +100,7 @@ function renderHomeMetadata(lang: AppLanguage, isMirror: boolean): string {
   );
 
   if (!isMirror) {
-    tags.push(jsonLdScript(buildHomeStructuredData(lang), HOME_SCHEMA_ID));
+    tags.push(jsonLdScript(buildHomeStructuredData(lang, GAME_VERSION), HOME_SCHEMA_ID));
   }
 
   return tags.map((tag) => `\n    ${tag}`).join('');

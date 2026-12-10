@@ -37,7 +37,12 @@ $commentOrScriptRegex = [regex]::new(
   $regexTimeout
 )
 $attrRegex = [regex]::new(
-  '(?:\A|\s)(?<name>[a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*(?:"(?<dq>[^"]*)"|''(?<sq>[^'']*)''|(?<uq>[^\s"''=<>`]+)))?',
+  '(?<name>[a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*(?:"(?<dq>[^"]*)"|''(?<sq>[^'']*)''|(?<uq>[^\s"''=<>`]+)))?',
+  $nbIgnoreCase,
+  $regexTimeout
+)
+$robotsDirectivePrefixRegex = [regex]::new(
+  '\A\s*(?<prefix>[a-z0-9_.-]+)\s*:\s*(?<rule>.*)\z',
   $nbIgnoreCase,
   $regexTimeout
 )
@@ -172,13 +177,15 @@ function Test-RobotsHeaderNoIndex {
     foreach ($value in $values) {
       $appliesToBing = $true
       foreach ($directive in $value.Split(',')) {
-        if ($directive -match '^\s*(?<prefix>[a-z0-9_.-]+)\s*:\s*(?<rule>.*)$') {
+        $prefixMatch = $robotsDirectivePrefixRegex.Match($directive)
+        if ($prefixMatch.Success) {
+          $prefix = $prefixMatch.Groups['prefix'].Value
           # Ces directives prennent une valeur après les deux-points et conservent la portée courante.
-          if ($Matches.prefix -in 'max-snippet', 'max-image-preview', 'max-video-preview', 'unavailable_after') {
+          if ($prefix -in 'max-snippet', 'max-image-preview', 'max-video-preview', 'unavailable_after') {
             continue
           }
-          $appliesToBing = $Matches.prefix -eq 'bingbot'
-          $directive = $Matches.rule
+          $appliesToBing = $prefix -eq 'bingbot'
+          $directive = $prefixMatch.Groups['rule'].Value
         }
         if ($appliesToBing -and $noIndexDirectiveRegex.IsMatch($directive)) {
           return $true

@@ -324,6 +324,10 @@ describe('static client documents', () => {
     vi.stubEnv('VITE_API_BASE', 'https://api.example.test');
     const { docs, assetNames, chunks } = await buildDocuments('production', '/');
     expectOkTurnLoadsSimpleSolver(chunks);
+    for (const chunk of chunks) {
+      expect(chunk.code).not.toContain('devDependencies');
+      expect(chunk.code).not.toContain('allowScripts');
+    }
     for (const fileName of DOC_FILES) {
       expect(assetNames.has(fileName)).toBe(true);
     }

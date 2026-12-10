@@ -168,6 +168,36 @@ describe('useContactRoute', () => {
     expect(history.state).toEqual({ keep: 1 });
   });
 
+  it('clears remembered menu origin when navigating back from contact via popstate', async () => {
+    history.replaceState(null, '', '/fr/');
+    const { result, rerender } = renderHook(
+      ({ lang }: { lang: 'en' | 'fr' }) => useContactRoute(true, false, lang),
+      { initialProps: { lang: 'fr' } },
+    );
+
+    act(() => result.current.openContact?.());
+    expect(location.pathname).toBe('/contact');
+
+    await act(async () => {
+      const back = new Promise<void>(resolve => window.addEventListener('popstate', () => resolve(), { once: true }));
+      history.back();
+      await back;
+    });
+    expect(result.current.showContact).toBe(false);
+
+    rerender({ lang: 'en' });
+    await act(async () => {
+      const forward = new Promise<void>(resolve => window.addEventListener('popstate', () => resolve(), { once: true }));
+      history.forward();
+      await forward;
+    });
+    expect(result.current.showContact).toBe(true);
+
+    act(() => result.current.closeContact());
+    expect(location.pathname).toBe('/');
+    expect(result.current.showContact).toBe(false);
+  });
+
   it.each([
     ['/', '/contact/index.html', '/'],
     ['/TankWars/', '/TankWars/contact/index.html', '/TankWars/'],

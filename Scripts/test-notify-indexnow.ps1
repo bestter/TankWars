@@ -799,6 +799,8 @@ try {
   $link = "<link rel='canonical' href='$canonical'>"
   foreach ($case in @(
     @{ Html = $link + $link; Status = 'missing' }
+    @{ Html = "<link rel='canonical'href='$canonical'>"; Status = 'present' }
+    @{ Html = "<meta name='robots'content='noindex'>$link"; Status = 'missing' }
     @{ Html = "<link REL='alternate canonical' rel='alternate' HREF='$canonical' href='/wrong'>"; Status = 'present' }
     @{ Html = "<link rel='alternate' rel='canonical' href='$canonical'>"; Status = 'missing' }
     @{ Html = "<link rel='canonical' href='/wrong' href='$canonical'>"; Status = 'missing' }

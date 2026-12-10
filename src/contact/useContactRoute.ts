@@ -64,9 +64,12 @@ export function useContactRoute(
   }, [allowed, requested, activeLang]);
 
   useEffect(() => {
-    const clearNavigationError = () => setNavigationFailed(false);
-    window.addEventListener('popstate', clearNavigationError);
-    return () => window.removeEventListener('popstate', clearNavigationError);
+    const handlePopState = () => {
+      setNavigationFailed(false);
+      if (!isContactPath()) menuOriginRef.current = null;
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
   const navigate = (open: boolean) => {

@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ParseKeys } from 'i18next';
+import { version } from '../../package.json';
 import { officialHomeUrl, resolveAppLanguage, type AppLanguage } from '../utils/siteRoutes';
 import { buildHomeStructuredData, getHomeContent, HOME_SCHEMA_ID, shareCardTags } from '../staticSite/homeMetadata';
 
@@ -62,7 +63,7 @@ function syncHomeSchema(lang: AppLanguage, enabled: boolean) {
   const script = existing ?? document.createElement('script');
   script.id = HOME_SCHEMA_ID;
   script.type = 'application/ld+json';
-  script.textContent = JSON.stringify(buildHomeStructuredData(lang));
+  script.textContent = JSON.stringify(buildHomeStructuredData(lang, version));
   if (!existing) document.head.append(script);
 }
 

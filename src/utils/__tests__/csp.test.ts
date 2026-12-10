@@ -867,6 +867,21 @@ describe('Service worker cache strategy', () => {
     expect(onlineManifest?.body).toBe('{"orientation":"any","rev":2}');
     expect(networkCalls).toEqual(['/manifest.json']);
 
+    networkManifestBody = '{"orientation":"portrait","rev":999}';
+    await respondWithFetch({
+      url: `${origin}/manifest.json?v=1`,
+      mode: 'cors',
+      destination: 'manifest',
+    });
+    await respondWithFetch({
+      url: `${origin}/other.webmanifest`,
+      mode: 'cors',
+      destination: 'manifest',
+    });
+    expect(cacheStorage.get('tankwars-v9')?.get('/manifest.json')?.body)
+      .toBe('{"orientation":"any","rev":2}');
+    networkManifestBody = '{"orientation":"any","rev":2}';
+
     networkAvailable = false;
     networkCalls.length = 0;
     const offlineManifest = await respondWithFetch({
@@ -1774,18 +1789,23 @@ describe('Service worker cache strategy', () => {
     // Vérifier aussi la tolérance sans console globale quand le stockage lève une erreur
     const throwingListeners = new Map<string, (event: {
       request: { url: string; method: string; mode: string; destination: string; headers?: { get: (name: string) => string | null } };
-      waitUntil: (promise: Promise<unknown>) => void;
+      waitUntil?: (promise: Promise<unknown>) => void;
       respondWith: (promise: Promise<Response>) => void;
     }) => void>();
     const server503Manifest = new Response('Unavailable', { status: 503 });
+    const headerlessCssResponse = { status: 200, redirected: false, clone() { return headerlessCssResponse; } } as unknown as Response;
+    const validCssResponse = new Response('body { color: #fff; }', { status: 200, headers: { 'Content-Type': 'text/css' } });
+    let serveHeaderlessCss = true;
     vm.runInNewContext(swSource, {
       self: { location: { origin }, addEventListener: throwingListeners.set.bind(throwingListeners) },
       fetch: async (input: string | Request) => {
         const url = new URL(typeof input === 'string' ? input : input.url, origin);
         if (url.pathname === '/manifest.json') return server503Manifest;
+        if (url.pathname === '/docs.css') return serveHeaderlessCss ? headerlessCssResponse : validCssResponse;
         throw new Error('Offline');
       },
       caches: {
+        open: async () => { throw new Error('Storage open failed'); },
         match: async () => { throw new Error('Storage failed'); },
         keys: async () => { throw new Error('Storage keys failed'); },
       },
@@ -1793,7 +1813,7 @@ describe('Service worker cache strategy', () => {
       Response,
     });
 
-    const dispatchWithoutConsole = async (route: string, mode: string, destination: string) => {
+    const dispatchWithoutConsole = async (route: string, mode: string, destination: string, omitWaitUntil = false) => {
       let pending: Promise<Response> | undefined;
       throwingListeners.get('fetch')?.({
         request: {
@@ -1803,7 +1823,7 @@ describe('Service worker cache strategy', () => {
           destination,
           headers: { get: () => null },
         },
-        waitUntil: () => {},
+        ...(omitWaitUntil ? {} : { waitUntil: () => {} }),
         respondWith(promise) { pending = promise; },
       });
       return await pending;
@@ -1812,5 +1832,8 @@ describe('Service worker cache strategy', () => {
     expect((await dispatchWithoutConsole('/', 'navigate', 'document'))?.status).toBe(503);
     expect((await dispatchWithoutConsole('/guide/', 'navigate', 'document'))?.status).toBe(503);
     expect(await dispatchWithoutConsole('/manifest.json', 'cors', 'manifest')).toBe(server503Manifest);
+    expect(await dispatchWithoutConsole('/docs.css', 'no-cors', 'style', true)).toBe(headerlessCssResponse);
+    serveHeaderlessCss = false;
+    expect(await dispatchWithoutConsole('/docs.css', 'no-cors', 'style', true)).toBe(validCssResponse);
   });
 });

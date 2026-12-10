@@ -118,7 +118,7 @@ function isValidCachedAssetResponse(response, expectedPath) {
 
 function isDocsStylesheet(response) {
   return isValidCachedAssetResponse(response, DOCS_CSS_PATH) &&
-    /^text\/css(?:\s*;|\s*$)/i.test(response.headers.get("content-type") ?? "");
+    /^text\/css(?:\s*;|\s*$)/i.test(response.headers?.get?.("content-type") ?? "");
 }
 
 async function cachedDocsStylesheet() {
@@ -144,9 +144,12 @@ async function fetchDocsStylesheet(event) {
   if (!isDocsStylesheet(response)) return (await cachedDocsStylesheet()) ?? response;
 
   const copy = response.clone();
-  event.waitUntil(caches.open(CACHE_NAME)
+  const cacheWrite = caches.open(CACHE_NAME)
     .then((cache) => cache.put(DOCS_CSS_PATH, copy))
-    .catch((err) => logWarn("[sw] Stylesheet cache update failed", err)));
+    .catch((err) => logWarn("[sw] Stylesheet cache update failed", err));
+  if (typeof event.waitUntil === "function") {
+    event.waitUntil(cacheWrite);
+  }
   return response;
 }
 
@@ -681,11 +684,11 @@ self.addEventListener("fetch", (e) => {
             }
           }
           if (
-            response.status === 200 &&
+            requestUrl.pathname === MANIFEST_PATH &&
+            !requestUrl.search &&
             isJsonResponse(response) &&
-            !requestHasToken &&
-            !hasInvitationToken(response.url) &&
-            !response.redirected
+            isValidCachedAssetResponse(response, MANIFEST_PATH) &&
+            !requestHasToken
           ) {
             const copy = response.clone();
             const cacheWrite = caches

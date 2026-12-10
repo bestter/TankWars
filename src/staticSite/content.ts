@@ -1,3 +1,4 @@
+import pkg from '../../package.json' with { type: 'json' };
 import en from '../locales/en.json' with { type: 'json' };
 import fr from '../locales/fr.json' with { type: 'json' };
 import {
@@ -34,6 +35,8 @@ import {
 } from '../utils/siteRoutes.ts';
 
 import { GAME_NAME, REPO_URL } from './homeMetadata.ts';
+
+export const GAME_VERSION = pkg.version;
 
 const STANDARD_SHIELD = standardShieldCapacity({ maxHealth: 100, maxShield: 40 });
 const REINFORCED_SHIELD_TOTAL = reinforcedShieldCapacity(STANDARD_SHIELD);
