@@ -813,6 +813,23 @@ describe('App component (State and Lifecycle integration)', () => {
     expect(window.location.pathname + window.location.search + window.location.hash).toBe('/?utm=1#top');
   });
 
+  it.each([
+    ['SecurityError', 'SecurityError'],
+    ['DataCloneError', 'DataCloneError'],
+    ['unknown-private-name', 'Unexpected error'],
+  ])('reports a safe reason when menu history throws %s', (name, reason) => {
+    translationState.language = 'fr';
+    const url = '/?from=private-value#private-fragment';
+    history.replaceState({}, '', url);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(history, 'replaceState').mockImplementationOnce(() => {
+      throw new DOMException(`History rejected ${url}`, name);
+    });
+    render(<App />);
+    expect(log.mock.calls).toEqual([['[TankWars] Menu language history update failed', reason]]);
+    expect(location.pathname + location.search + location.hash).toBe(url);
+  });
+
   it('captures invitations on /fr/ without rewriting path while in online lobby', () => {
     translationState.language = 'fr';
     window.history.replaceState({ keep: 99 }, '', '/fr/?other=yes&room=ROOM77&slot=1&token=TOK77#invite');

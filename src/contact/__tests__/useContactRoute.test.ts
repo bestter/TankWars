@@ -124,6 +124,50 @@ describe('useContactRoute', () => {
     expect(result.current.showContact).toBe(false);
   });
 
+  it('does not remember the origin of a rejected contact navigation', () => {
+    history.replaceState(null, '', '/fr/');
+    const { result } = renderHook(() => useContactRoute(true, false, 'en'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(history, 'pushState').mockImplementationOnce(() => {
+      throw new DOMException('History unavailable', 'SecurityError');
+    });
+    act(() => result.current.openContact?.());
+    expect(result.current.navigationFailed).toBe(true);
+
+    act(() => {
+      history.replaceState(null, '', '/contact/');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    expect(result.current.showContact).toBe(true);
+    act(() => result.current.closeContact());
+    expect(location.pathname).toBe('/');
+  });
+
+  it('preserves the origin for a close retry, then forgets it when revisiting contact', async () => {
+    history.replaceState({ keep: 1 }, '', '/fr/?from=docs#form');
+    const { result } = renderHook(() => useContactRoute(true, false, 'en'));
+    act(() => result.current.openContact?.());
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(history, 'pushState').mockImplementationOnce(() => {
+      throw new DOMException('History unavailable', 'SecurityError');
+    });
+    act(() => result.current.closeContact());
+    expect(result.current.navigationFailed).toBe(true);
+    expect(location.pathname).toBe('/contact');
+    act(() => result.current.closeContact());
+    expect(location.pathname).toBe('/fr/');
+
+    await act(async () => {
+      const back = new Promise<void>(resolve => window.addEventListener('popstate', () => resolve(), { once: true }));
+      history.back();
+      await back;
+    });
+    expect(result.current.showContact).toBe(true);
+    act(() => result.current.closeContact());
+    expect(location.pathname + location.search + location.hash).toBe('/?from=docs#form');
+    expect(history.state).toEqual({ keep: 1 });
+  });
+
   it.each([
     ['/', '/contact/index.html', '/'],
     ['/TankWars/', '/TankWars/contact/index.html', '/TankWars/'],

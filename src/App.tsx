@@ -182,8 +182,11 @@ function useMenuLanguageUrlSync(menuVisible: boolean, currentLang: AppLanguage):
       if (pathname === targetPath && search === nextSearch) return;
       try {
         window.history.replaceState(window.history.state, '', `${targetPath}${nextSearch}${hash}`);
-      } catch {
-        console.error('[TankWars] Menu language history update failed');
+      } catch (error) {
+        // Le message du navigateur peut contenir l’URL complète, y compris une invitation.
+        const reason = error instanceof DOMException && (error.name === 'SecurityError' || error.name === 'DataCloneError')
+          ? error.name : 'Unexpected error';
+        console.error('[TankWars] Menu language history update failed', reason);
       }
     };
     alignMenuEntry();

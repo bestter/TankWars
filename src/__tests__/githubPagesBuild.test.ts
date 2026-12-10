@@ -222,6 +222,15 @@ function expectAllInternalLinksExist(docs: BuiltFileMap, base: string) {
   }
 }
 
+function expectBilingualSkipLink(doc: Document) {
+  const firstLink = doc.body.querySelector('a[href]');
+  expect(firstLink?.getAttribute('href')).toBe('#main-content');
+  expect(firstLink?.classList.contains('skip-link')).toBe(true);
+  expect(firstLink?.textContent).toContain(en.skip_to_content);
+  expect(firstLink?.querySelector('[lang="fr"]')?.textContent).toBe(fr.skip_to_content);
+  expect(doc.querySelector('main#main-content')?.getAttribute('tabindex')).toBe('-1');
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
@@ -261,6 +270,32 @@ function expectHreflangReciprocity(docs: BuiltFileMap) {
 }
 
 describe('static client documents', () => {
+  it('keeps the revealed skip link out of the page flow on focus and activation', () => {
+    const sheet = document.createElement('style');
+    // Simulate pointer activation and non-keyboard focus independently in jsdom.
+    sheet.textContent = readFileSync('public/docs.css', 'utf8')
+      .replaceAll(':focus-visible', '[data-focus-visible]')
+      .replaceAll(':focus-within', '[data-focus]')
+      .replaceAll(':focus', '[data-focus]')
+      .replaceAll(':active', '[data-active]');
+    const link = document.createElement('a');
+    link.href = '#main-content';
+    link.className = 'skip-link visually-hidden';
+    document.head.append(sheet);
+    document.body.append(link);
+    try {
+      expect(getComputedStyle(link).position).toBe('absolute');
+      link.setAttribute('data-focus', '');
+      expect(getComputedStyle(link).position).toBe('fixed');
+      link.removeAttribute('data-focus');
+      link.setAttribute('data-active', '');
+      expect(getComputedStyle(link).position).toBe('fixed');
+    } finally {
+      link.remove();
+      sheet.remove();
+    }
+  });
+
   it('uses the button foreground on hover while keeping ordinary documentation links distinct', () => {
     const sheet = document.createElement('style');
     // jsdom has no pointer. An attribute stands in for :hover with identical specificity.
@@ -352,7 +387,7 @@ describe('static client documents', () => {
     expect(menuFr.querySelector('main a[href="/fr/guide/"]')).not.toBeNull();
     expect(menuFr.querySelector('main a[href="/fr/weapons/"]')).not.toBeNull();
     expect(menuFr.querySelector('main a[href="/fr/faq/"]')).not.toBeNull();
-    expect(menuFr.querySelector('main a[href="/"]')).not.toBeNull();
+    expect(menuFr.querySelector('main nav a[hreflang="en"]')?.getAttribute('href')).toBe('/?lng=en');
 
     const enHomeNodes = readJsonLdGraph(menuEn);
     expect(enHomeNodes.find((node) => node['@id'] === gameId)).toEqual({
@@ -506,6 +541,7 @@ describe('static client documents', () => {
     }
 
     // Contact & 404
+    expectBilingualSkipLink(notFound);
     expect(contact.querySelector('main h1')?.textContent).toBe("Contact Bestter's TankWars");
     expect(contact.querySelector('main')?.textContent).toContain('JavaScript is required to use the contact form');
     expect(contact.querySelector('script[type="application/ld+json"]')).toBeNull();
@@ -553,6 +589,8 @@ describe('static client documents', () => {
     }
 
     expectAllInternalLinksExist(docs, '/TankWars/');
+    expect(menuFr.querySelector('main nav a[hreflang="en"]')?.getAttribute('href')).toBe('/TankWars/?lng=en');
+    expectBilingualSkipLink(notFound);
     expect(menuEn.querySelector('main')?.textContent).toContain('Play locally on this mirror');
     expect(menuEn.querySelector(`main a[href="${root}"]`)).not.toBeNull();
     expect(contact.querySelector('main')?.textContent).toContain('The contact form is on the official site');

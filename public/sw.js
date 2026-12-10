@@ -171,8 +171,10 @@ function offlineUnavailableResponse(isFr, heading, body, links = "") {
     headers: {
       "Content-Type": "text/html; charset=utf-8",
       "X-Content-Type-Options": "nosniff",
+      "X-Frame-Options": "DENY",
+      "Referrer-Policy": "strict-origin-when-cross-origin",
       "Content-Security-Policy":
-        "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none';",
+        "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none';",
     },
   });
 }
@@ -335,21 +337,27 @@ async function precacheAppEntry(cache, sourcePath, cacheKey) {
   await cache.put(cacheKey, page);
 }
 
+async function withRefreshTimeout(refresh) {
+  if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+    return refresh(AbortSignal.timeout(DOC_REFRESH_TIMEOUT_MS));
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), DOC_REFRESH_TIMEOUT_MS);
+  try {
+    // Garder le délai actif pendant la lecture du corps de la réponse.
+    return await refresh(controller.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function cacheDocKey(cache, docKey) {
   try {
-    const fetchOptions = { cache: "no-cache" };
-    if (
-      typeof AbortSignal !== "undefined" &&
-      typeof AbortSignal.timeout === "function"
-    ) {
-      fetchOptions.signal = AbortSignal.timeout(DOC_REFRESH_TIMEOUT_MS);
-    }
-    const response = await fetch(
-      new URL(docKey, self.location.origin).href,
-      fetchOptions
-    );
-    const validated = await validatedDocumentation(response, docKey);
-    if (validated) await cache.put(docKey, validated);
+    await withRefreshTimeout(async (signal) => {
+      const response = await fetch(new URL(docKey, self.location.origin).href, { cache: "no-cache", signal });
+      const validated = await validatedDocumentation(response, docKey);
+      if (validated) await cache.put(docKey, validated);
+    });
   } catch (err) {
     logWarn("[sw] Active document precache skipped", err);
   }
@@ -359,20 +367,12 @@ async function cacheStartupAsset(cache, assetPath) {
   try {
     const existing = await caches.match(assetPath, { cacheName: CACHE_NAME });
     if (isValidCachedAssetResponse(existing, assetPath)) return;
-    const fetchOptions = {};
-    if (
-      typeof AbortSignal !== "undefined" &&
-      typeof AbortSignal.timeout === "function"
-    ) {
-      fetchOptions.signal = AbortSignal.timeout(DOC_REFRESH_TIMEOUT_MS);
-    }
-    const response = await fetch(
-      new URL(assetPath, self.location.origin).href,
-      fetchOptions
-    );
-    if (isValidCachedAssetResponse(response, assetPath)) {
-      await cache.put(assetPath, response);
-    }
+    await withRefreshTimeout(async (signal) => {
+      const response = await fetch(new URL(assetPath, self.location.origin).href, { signal });
+      if (isValidCachedAssetResponse(response, assetPath)) {
+        await cache.put(assetPath, response);
+      }
+    });
   } catch (err) {
     logWarn("[sw] Startup asset precache skipped", err);
   }
@@ -459,10 +459,11 @@ async function matchPreservedDoc(docKey, cacheName, retainedCaches) {
 }
 
 async function findPreservedDoc(docKey, cacheNames, retainedCaches) {
-  const candidates = await Promise.all(
-    cacheNames.map((cacheName) => matchPreservedDoc(docKey, cacheName, retainedCaches))
-  );
-  return candidates.find((entry) => entry !== null);
+  for (const cacheName of cacheNames) {
+    const entry = await matchPreservedDoc(docKey, cacheName, retainedCaches);
+    if (entry) return entry;
+  }
+  return null;
 }
 
 async function collectPreservedDocumentationEntries(cacheNames, retainedCaches) {
@@ -730,34 +731,27 @@ self.addEventListener("fetch", (e) => {
     return;
   }
 
-  if (isNavigate) {
-    // Contact, routes inconnues (404) et fichiers navigables : jamais mis en cache ni repliés vers le jeu.
+  const { pathname, search } = requestUrl;
+  const isBundle = isCacheableStaticAsset(pathname);
+  if (isNavigate || search || (!isBundle && !ASSETS.includes(pathname))) {
     e.respondWith(fetch(e.request));
     return;
   }
 
-  // Stratégie Cache-First pour les autres ressources locales
-  const assetCacheKey =
-    isCacheableStaticAsset(requestUrl.pathname) && !requestUrl.search
-      ? requestUrl.pathname
-      : null;
+  // Cache-First pour les ressources précachées et les fichiers de /assets/ sans paramètres.
   e.respondWith(
     caches
-      .match(assetCacheKey ?? e.request, { cacheName: CACHE_NAME })
+      .match(isBundle ? pathname : e.request, { cacheName: CACHE_NAME })
       .then((cachedResponse) => {
         if (cachedResponse) {
           return cachedResponse;
         }
         return fetch(e.request).then((response) => {
-          if (
-            assetCacheKey &&
-            !hasInvitationToken(requestUrl) &&
-            isValidCachedAssetResponse(response, assetCacheKey)
-          ) {
+          if (isBundle && isValidCachedAssetResponse(response, pathname)) {
             const copy = response.clone();
             const cacheWrite = caches
               .open(CACHE_NAME)
-              .then((cache) => cache.put(assetCacheKey, copy))
+              .then((cache) => cache.put(pathname, copy))
               .catch((err) => {
                 logWarn("[sw] Asset cache update failed", err);
               });

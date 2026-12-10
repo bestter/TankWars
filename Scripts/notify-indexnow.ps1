@@ -37,7 +37,7 @@ $commentOrScriptRegex = [regex]::new(
   $regexTimeout
 )
 $attrRegex = [regex]::new(
-  '(?<name>[a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"(?<dq>[^"]*)"|''(?<sq>[^'']*)''|(?<uq>[^\s"''=<>`]+))',
+  '(?:\A|\s)(?<name>[a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*(?:"(?<dq>[^"]*)"|''(?<sq>[^'']*)''|(?<uq>[^\s"''=<>`]+)))?',
   $nbIgnoreCase,
   $regexTimeout
 )
@@ -52,7 +52,6 @@ $metaTagRegex = [regex]::new(
   $regexTimeout
 )
 $noIndexDirectiveRegex = [regex]::new('(?:\A|,)\s*(?:noindex|none)\s*(?:,|\z)', $nbIgnoreCase, $regexTimeout)
-$noIndexHeaderRegex = [regex]::new('(?:\A|,)\s*(?:bingbot\s*:\s*)?(?:noindex|none)\s*(?:,|\z)', $nbIgnoreCase, $regexTimeout)
 $jsonLdTypeRegex = [regex]::new(
   '\A(?:[^"'']|"[^"]*"|''[^'']*'')*?\s+type\s*=\s*(?:"application/ld\+json"|''application/ld\+json''|application/ld\+json(?:\s|\z))',
   $nbIgnoreCase,
@@ -128,13 +127,13 @@ function Test-HtmlCanonical {
         $attr.Groups['uq'].Value
       }
       $attrVal = [System.Net.WebUtility]::HtmlDecode($rawVal)
-      if ($attrName -eq 'rel') { $relValue = $attrVal }
-      elseif ($attrName -eq 'href') { $hrefValue = $attrVal }
+      if ($attrName -eq 'rel' -and $null -eq $relValue) { $relValue = $attrVal }
+      elseif ($attrName -eq 'href' -and $null -eq $hrefValue) { $hrefValue = $attrVal }
     }
     if ($null -ne $relValue) {
       $relTokens = @($relValue.ToLowerInvariant() -split '\s+' | Where-Object { $_ })
       if ($relTokens -contains 'canonical') {
-        if ($hrefValue -cne $ExpectedCanonical) {
+        if ($foundMatch -or $hrefValue -cne $ExpectedCanonical) {
           return $false
         }
         $foundMatch = $true
@@ -171,8 +170,19 @@ function Test-RobotsHeaderNoIndex {
   $values = $null
   if ($Headers.TryGetValues('X-Robots-Tag', [ref]$values)) {
     foreach ($value in $values) {
-      if ($noIndexHeaderRegex.IsMatch($value)) {
-        return $true
+      $appliesToBing = $true
+      foreach ($directive in $value.Split(',')) {
+        if ($directive -match '^\s*(?<prefix>[a-z0-9_.-]+)\s*:\s*(?<rule>.*)$') {
+          # Ces directives prennent une valeur après les deux-points et conservent la portée courante.
+          if ($Matches.prefix -in 'max-snippet', 'max-image-preview', 'max-video-preview', 'unavailable_after') {
+            continue
+          }
+          $appliesToBing = $Matches.prefix -eq 'bingbot'
+          $directive = $Matches.rule
+        }
+        if ($appliesToBing -and $noIndexDirectiveRegex.IsMatch($directive)) {
+          return $true
+        }
       }
     }
   }
@@ -227,8 +237,9 @@ function Get-SitemapEntries {
           if (-not $loc.StartsWith($siteUrl, [System.StringComparison]::Ordinal) -or $loc.Contains('?') -or $loc.Contains('#')) {
             throw "URL du sitemap invalide : $loc"
           }
-          $relative = $loc.Substring($siteUrl.Length).TrimStart('/')
-          if ($relative.Contains('\') -or $relative -match '(?:^|/)\.\.?(?:/|$)' -or $relative -match '%') {
+          $relative = $loc.Substring($siteUrl.Length)
+          if ($relative.StartsWith('/') -or $relative.Contains('//') -or $relative.Contains('\') -or
+              $relative -match '\s|%|(?:^|/)\.\.?(?:/|$)') {
             throw "URL du sitemap invalide (chemin non canonique) : $loc"
           }
           if ($relative -match '(?:^|/)contact(?:/|$)|(?:^|/)404\.html$') {
@@ -237,21 +248,17 @@ function Get-SitemapEntries {
           if ($relative -match '\.html?$') {
             throw "URL du sitemap invalide (fichier HTML explicite) : $loc"
           }
+          if ($relative.Length -gt 0 -and -not $relative.EndsWith('/')) {
+            throw "URL du sitemap invalide (barre oblique finale manquante) : $loc"
+          }
           if (-not $seen.Add($loc)) {
             continue
-          }
-          $localRelative = if ([string]::IsNullOrEmpty($relative)) {
-            "index.html"
-          } elseif ($relative.EndsWith('/')) {
-            "${relative}index.html"
-          } else {
-            "${relative}/index.html"
           }
           $entries.Add([pscustomobject]@{
             CanonicalUrl = $loc
             PublicUrl = "${publicBaseUrl}${relative}"
-            LocalRelativePath = $localRelative
-            IsPlayable = ($relative -eq "" -or $relative -eq "fr/")
+            LocalRelativePath = "${relative}index.html"
+            IsPlayable = ($relative -eq "" -or $relative -ceq "fr/")
           })
         }
       } elseif ($reader.NodeType -eq [System.Xml.XmlNodeType]::EndElement -and $reader.LocalName -eq 'url') {
@@ -372,18 +379,29 @@ function Invoke-PublicPageGet {
 function Parse-PreviousSnapshot {
   param([string]$RawSnapshot)
 
-  if ([string]::IsNullOrWhiteSpace($RawSnapshot)) {
+  if ([string]::IsNullOrEmpty($RawSnapshot)) {
     return $null
   }
   try {
-    $parsed = ConvertFrom-Json -InputObject $RawSnapshot -AsHashtable -Depth 6
-    if ($parsed -is [hashtable] -and $parsed['version'] -eq 1 -and $parsed['pages'] -is [hashtable]) {
-      return $parsed['pages']
-    }
+    $parsed = ConvertFrom-Json -InputObject $RawSnapshot -AsHashtable -NoEnumerate -Depth 6
   }
   catch {
-    return $null
+    $parsed = $null
   }
+  if ($parsed -is [hashtable] -and $parsed['version'] -is [long] -and $parsed['version'] -eq 1 -and
+      $parsed['pages'] -is [hashtable]) {
+    $validPages = $true
+    foreach ($page in $parsed['pages'].Values) {
+      if ($page -isnot [hashtable] -or $page['status'] -cnotin 'present', 'missing', 'error' -or
+          ($page['status'] -ceq 'present' -and $page['content'] -isnot [string]) -or
+          ($page['status'] -ceq 'error' -and $page['error'] -isnot [string])) {
+        $validPages = $false
+        break
+      }
+    }
+    if ($validPages) { return $parsed['pages'] }
+  }
+  Write-Warning "IndexNow : cliché précédent illisible ou de format inattendu. Toutes les pages indexables du build seront revérifiées."
   return $null
 }
 

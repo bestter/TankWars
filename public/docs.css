@@ -53,7 +53,7 @@ body {
   white-space: nowrap !important;
 }
 
-.skip-link:focus-visible {
+.skip-link:is(:focus, :active) {
   position: fixed;
   inset-block-start: 10px;
   inset-inline-start: 10px;

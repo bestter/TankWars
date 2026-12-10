@@ -198,6 +198,40 @@ describe('Service worker cache strategy', () => {
     expect(open).not.toHaveBeenCalled();
   });
 
+  it('uses Cache-First only for static resources without a query string', async () => {
+    const origin = 'https://tankwars.example';
+    const cached = new Response('previous');
+    const online = new Response('network');
+    const match = vi.fn(async () => cached);
+    const fetch = vi.fn(async () => online);
+    const listeners = new Map<string, (event: {
+      request: { url: string; method: string; mode: string };
+      respondWith: (promise: Promise<Response>) => void;
+    }) => void>();
+    vm.runInNewContext(fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8'), {
+      self: { location: { origin }, addEventListener: listeners.set.bind(listeners) },
+      caches: { match }, fetch, URL,
+    });
+    async function request(route: string) {
+      let pending: Promise<Response> | undefined;
+      listeners.get('fetch')?.({
+        request: { url: origin + route, method: 'GET', mode: 'cors' },
+        respondWith(promise) { pending = promise; },
+      });
+      return pending;
+    }
+    for (const route of ['/guide/', '/index.html', '/fr/index.html', '/contact/', '/404.html',
+      '/assets/app.js?rev=2', '/docs.css?rev=2', '/favicon.svg?TOKEN=secret']) {
+      expect(await request(route), route).toBe(online);
+    }
+    expect(match).not.toHaveBeenCalled();
+    fetch.mockClear();
+    for (const route of ['/assets/app.js', '/docs.css', '/favicon.svg']) {
+      expect(await request(route), route).toBe(cached);
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('streams a guide before EOF and keeps validation and storage alive with waitUntil', async () => {
     const html = documentationHtml('/guide/', 'streamed');
     const encoder = new TextEncoder();
@@ -433,8 +467,15 @@ describe('Service worker cache strategy', () => {
     // Une traduction jamais visitée signale son indisponibilité hors ligne (HTTP 503) sans renvoyer le jeu
     const offlineUnvisitedFrGuide = await navigate('/fr/guide/');
     expect(offlineUnvisitedFrGuide?.status).toBe(503);
-    expect(offlineUnvisitedFrGuide?.headers.get('X-Content-Type-Options')).toBe('nosniff');
-    expect(offlineUnvisitedFrGuide?.headers.get('Content-Security-Policy')).toContain("default-src 'none'");
+    const pagesHeaders = readHeaderRules().get('/*');
+    for (const notice of [offlineHomeEn, offlineUnvisitedFrGuide]) {
+      const directives = readCspDirectives(notice?.headers.get('Content-Security-Policy'));
+      expect(directives.get('default-src')).toEqual(["'none'"]);
+      expect(directives.get('frame-ancestors')).toEqual(["'none'"]);
+      for (const header of ['X-Frame-Options', 'Referrer-Policy', 'X-Content-Type-Options']) {
+        expect(notice?.headers.get(header)).toBe(pagesHeaders?.get(header));
+      }
+    }
     const unvisitedBody = await offlineUnvisitedFrGuide?.text();
     expect(unvisitedBody).toContain('href="/docs.css"');
     expect(unvisitedBody).toContain('<meta name="color-scheme" content="dark" />');
@@ -657,6 +698,7 @@ describe('Service worker cache strategy', () => {
 
     vm.runInNewContext(content, {
       self: swSelf,
+      AbortSignal,
       caches: mockCaches,
       fetch: mockFetch,
       Request,
@@ -1170,6 +1212,64 @@ describe('Service worker cache strategy', () => {
     expect(await (await swV13.navigate('/guide/'))?.text()).toBe(documentationHtml('/guide/', 'guide-v10'));
   });
 
+  it('aborts stalled guide and startup asset bodies during activation without AbortSignal.timeout', async () => {
+    const origin = 'https://tankwars.example';
+    const clients = ['/', '/guide/', '/faq/', '/weapons/'].map((route) => ({ url: origin + route }));
+    const timers = new Map<symbol, () => void>();
+    const startTimer = vi.fn((abort: () => void, delay: number) => {
+      expect(delay).toBe(4000);
+      const id = Symbol();
+      timers.set(id, abort);
+      return id;
+    });
+    const signals = new Map<string, AbortSignal>();
+    const fetch = async (url: string, { signal }: { signal: AbortSignal }) => {
+      const route = new URL(url).pathname;
+      signals.set(route, signal);
+      if (route === '/weapons/') throw new Error('Offline');
+      if (route === '/faq/') return new Response(documentationHtml(route, 'FAQ'), { headers: { 'Content-Type': 'text/html' } });
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          signal.addEventListener('abort', () => controller.error(signal.reason), { once: true });
+        },
+      });
+      return new Response(body, { headers: { 'Content-Type': route === '/guide/' ? 'text/html' : 'text/javascript' } });
+    };
+    const stored = new Map<string, string>();
+    const put = vi.fn(async (key: string, response: Response) => { stored.set(key, await response.text()); });
+    const appHtml = '<script type="module" src="/assets/app.js"></script>';
+    const listeners = new Map<string, (e: { waitUntil: (pending: Promise<unknown>) => void }) => void>();
+    const warn = vi.fn();
+    vm.runInNewContext(fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8'), {
+      self: { location: { origin }, addEventListener: listeners.set.bind(listeners),
+        clients: { claim: async () => {}, matchAll: async () => clients } },
+      caches: {
+        keys: async () => [], open: async () => ({ put }),
+        match: async (key: string) => key === '/index.html' ? new Response(appHtml, { headers: { 'Content-Type': 'text/html' } }) : undefined,
+      },
+      fetch, URL, AbortController, AbortSignal: {}, console: { warn },
+      setTimeout: startTimer, clearTimeout: (id: symbol) => timers.delete(id),
+    });
+    const waits: Promise<unknown>[] = [];
+    listeners.get('activate')?.({ waitUntil: (p) => { waits.push(p); } });
+    // Le guide est en lecture et cache.put a commencé à consommer le script.
+    await vi.waitFor(() => {
+      expect(put).toHaveBeenCalledWith('/assets/app.js', expect.any(Response));
+      expect(stored.has('/faq/')).toBe(true);
+      expect(timers.size).toBe(2);
+    });
+    expect(startTimer).toHaveBeenCalledTimes(4);
+    for (const abort of timers.values()) abort();
+    await Promise.all(waits);
+    expect(signals.get('/assets/app.js')?.aborted).toBe(true);
+    expect(signals.get('/guide/')?.aborted).toBe(true);
+    expect(signals.get('/faq/')?.aborted).toBe(false);
+    expect(signals.get('/weapons/')?.aborted).toBe(false);
+    expect([...stored.keys()]).toEqual(['/faq/']);
+    expect(warn).toHaveBeenCalledTimes(3);
+    expect(timers.size).toBe(0);
+  });
+
   it('caches startup assets on first active game visit regardless of attribute order and skips them when only docs are open', async () => {
     const origin = 'https://tankwars.example';
     const swSource = fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8');
@@ -1416,6 +1516,9 @@ describe('Service worker cache strategy', () => {
     };
 
     const cacheStorage = new Map<string, Map<string, Response>>([
+      ['tankwars-v12', new Map([
+        ['/fr/guide/', new Response(documentationHtml('/fr/guide/', 'guide-fr-v12'), { headers: { 'Content-Type': 'text/html' } })],
+      ])],
       ['tankwars-v11', new Map([
         ['/faq/', attachUrl(new Response(documentationHtml('/faq/', 'faq-v11'), { headers: { 'Content-Type': 'text/html' } }), `${origin}/faq/`)],
         ['/assets/v11.js', new Response('newer JS')],
@@ -1443,6 +1546,7 @@ describe('Service worker cache strategy', () => {
     };
 
     let networkAvailable = true;
+    const docLookups: Array<[string, string]> = [];
 
     const mockFetch = vi.fn<(input: string | Request) => Promise<Response>>(async (input) => {
       if (!networkAvailable) throw new Error('Offline');
@@ -1497,6 +1601,10 @@ describe('Service worker cache strategy', () => {
       async match(request: string | Request, options?: { cacheName?: string }) {
         const key = resolveKey(request);
         if (options?.cacheName) {
+          docLookups.push([options.cacheName, key]);
+          if (options.cacheName === 'tankwars-v12' && key === '/fr/guide/') {
+            throw new Error('Temporary cache read failure');
+          }
           return cacheStorage.get(options.cacheName)?.get(key)?.clone();
         }
         for (const store of cacheStorage.values()) {
@@ -1532,6 +1640,7 @@ describe('Service worker cache strategy', () => {
       URL,
       Promise,
       Error,
+      AbortSignal,
     });
 
     const runLifecycle = async (type: 'install' | 'activate') => {
@@ -1544,6 +1653,10 @@ describe('Service worker cache strategy', () => {
     await runLifecycle('activate');
 
     expect(cacheStorage.has('tankwars-v10')).toBe(false);
+    expect(cacheStorage.get('tankwars-v12')?.has('/fr/guide/')).toBe(true);
+    expect(docLookups.filter(([, key]) => key === '/faq/').map(([name]) => name)).toEqual([
+      'tankwars-v12', 'tankwars-v11', 'tankwars-v9',
+    ]);
     expect(cacheStorage.has('tankwars-v9')).toBe(true);
     expect(cacheStorage.has('other-app-v1')).toBe(true);
     expect(cacheStorage.has('tankwars-v8')).toBe(true);

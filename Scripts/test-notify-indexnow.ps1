@@ -672,6 +672,37 @@ try {
   $oldStructuredDataHtml = $publishedHtml.Replace("0.18.1", "0.18.0")
   [System.IO.File]::WriteAllText((Join-Path $distDir "index.html"), $publishedHtml, [System.Text.UTF8Encoding]::new($false))
 
+  foreach ($case in @(
+    @{ Headers = @('googlebot: nofollow, noindex'); Status = 'present' }
+    @{ Headers = @('Bingbot: nofollow, none'); Status = 'missing' }
+    @{ Headers = @('bingbot: follow, other-bot: noindex, none'); Status = 'present' }
+    @{ Headers = @('googlebot: noindex, bingbot: follow, noindex'); Status = 'missing' }
+    @{ Headers = @('googlebot: follow', 'noindex'); Status = 'missing' }
+    @{ Headers = @('max-image-preview: none, noindex'); Status = 'missing' }
+    @{ Headers = @('unavailable_after: Fri, 25 Jun 2032 15:00:00 GMT, noindex'); Status = 'missing' }
+  )) {
+    $server.Reset('normal', '')
+    $server.SetRoute('/', 'normal', $publishedHtml, 200, 0, '', [string[]]$case.Headers)
+    $robotScope = ConvertFrom-Json -AsHashtable -InputObject (& $scriptUnderTest -Snapshot -DistPath $distDir)
+    Assert-True ($robotScope.pages['https://tankwars-game.com/'].status -eq $case.Status) "Portée X-Robots-Tag incorrecte pour $($case.Headers -join ' | ')."
+  }
+  Write-Output "PASS : portée des robots avec directives combinées et en-têtes distincts"
+
+  foreach ($previous in @('', '{invalid', '{"version":2,"pages":{}}',
+                           '{"version":1,"pages":{"example":{"status":"present"}}}')) {
+    $server.Reset('normal', $publishedHtml)
+    $warnings = @()
+    & $scriptUnderTest -DistPath $distDir -PreviousContent $previous -WarningVariable warnings -WarningAction SilentlyContinue 6>$null
+    $expectedWarnings = if ($previous.Length -eq 0) { 0 } else { 1 }
+    Assert-True ($warnings.Count -eq $expectedWarnings) "Nombre d’avertissements incorrect pour le cliché précédent."
+    if ($expectedWarnings) {
+      Assert-True ($warnings[0].Message -match 'cliché précédent.*revérifiées' -and -not $warnings[0].Message.Contains($previous)) "Le diagnostic doit annoncer la reprise sans recopier le cliché."
+    }
+    $posts = @($server.Requests.ToArray() | Where-Object { $_.Method -eq 'POST' })
+    Assert-True ($posts.Count -eq 1) "Le build doit être confirmé et soumis après la reprise."
+  }
+  Write-Output "PASS : avertissement sur cliché illisible ou incompatible et vérification du build"
+
   # 6. Seul un bloc JSON-LD change
   $server.Reset("normal", $oldStructuredDataHtml)
   $structuredDataSnapshot = & $scriptUnderTest -Snapshot -DistPath $distDir
@@ -748,6 +779,21 @@ try {
   Assert-True (-not $homeSnap.content.Contains("Faux titre")) "Un titre commenté ne doit pas polluer Get-IndexableContent."
   Assert-True (-not $homeSnap.content.Contains("FakeCommented")) "Un script JSON-LD commenté ne doit pas être extrait dans Get-IndexableContent."
 
+  $canonical = 'https://tankwars-game.com/'
+  $link = "<link rel='canonical' href='$canonical'>"
+  foreach ($case in @(
+    @{ Html = $link + $link; Status = 'missing' }
+    @{ Html = "<link REL='alternate canonical' rel='alternate' HREF='$canonical' href='/wrong'>"; Status = 'present' }
+    @{ Html = "<link rel='alternate' rel='canonical' href='$canonical'>"; Status = 'missing' }
+    @{ Html = "<link rel='canonical' href='/wrong' href='$canonical'>"; Status = 'missing' }
+    @{ Html = "<link rel rel='canonical' href='$canonical'>"; Status = 'missing' }
+    @{ Html = "<link rel='canonical' href href='$canonical'>"; Status = 'missing' }
+  )) {
+    $server.Reset('normal', $case.Html)
+    $snapshot = ConvertFrom-Json -AsHashtable -InputObject (& $scriptUnderTest -Snapshot -DistPath $distDir)
+    Assert-True ($snapshot.pages[$canonical].status -eq $case.Status) "Canonique inattendue pour $($case.Html)"
+  }
+
   $singleIndexFile = Join-Path $distDir "index.html"
   try {
     [System.IO.File]::WriteAllText($singleIndexFile, '<!-- <script type="module" src="/assets/index-commented-build.js"></script> -->' + $publishedHtml, [System.Text.UTF8Encoding]::new($false))
@@ -778,7 +824,10 @@ try {
   }
 
   $sitemapFile = Join-Path $distDir "sitemap.xml"
-  foreach ($badLoc in @('https://tankwars-game.com/../secret/', 'https://tankwars-game.com/fr/contact/', 'https://tankwars-game.com/page.html')) {
+  foreach ($badLoc in @('https://tankwars-game.com/../secret/', 'https://tankwars-game.com/fr/contact/', 'https://tankwars-game.com/page.html',
+                        'https://tankwars-game.com//guide/', 'https://tankwars-game.com/fr//guide/', 'https://tankwars-game.com/a b/',
+                        'https://tankwars-game.com/fr', 'https://tankwars-game.com/guide')) {
+    $server.Reset('normal', $publishedHtml)
     [System.IO.File]::WriteAllText($sitemapFile, "<urlset xmlns=`"http://www.sitemaps.org/schemas/sitemap/0.9`"><url><loc>$badLoc</loc></url></urlset>", [System.Text.UTF8Encoding]::new($false))
     $threw = $false
     try {
@@ -787,6 +836,7 @@ try {
       $threw = $true
     }
     Assert-True $threw "Le sitemap doit rejeter l’URL invalide : $badLoc"
+    Assert-True $server.Requests.IsEmpty "Le sitemap doit être validé avant tout accès HTTP : $badLoc"
   }
   Write-Output "PASS : commentaires/entités HTML, build 100 % noindex et rejet des URLs sitemap invalides"
 

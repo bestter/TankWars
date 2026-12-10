@@ -59,7 +59,7 @@ export function useContactRoute(
     if (!allowed && requested) {
       const base = getBasePath();
       const target = menuOriginRef.current ?? menuPathForLanguage(activeLang, base);
-      writeContactPath(target, 'replaceState');
+      if (writeContactPath(target, 'replaceState')) menuOriginRef.current = null;
     }
   }, [allowed, requested, activeLang]);
 
@@ -75,14 +75,13 @@ export function useContactRoute(
       return;
     }
     const base = getBasePath();
-    if (open) {
-      const originLang: AppLanguage = isFrenchEntryPath(window.location.pathname, base) ? 'fr' : 'en';
-      menuOriginRef.current = menuPathForLanguage(originLang, base);
-      setNavigationFailed(!writeContactPath(contactPath(base), 'pushState'));
-      return;
-    }
-    const target = menuOriginRef.current ?? menuPathForLanguage(activeLang, base);
-    setNavigationFailed(!writeContactPath(target, 'pushState'));
+    const nextOrigin = open
+      ? menuPathForLanguage(isFrenchEntryPath(window.location.pathname, base) ? 'fr' : 'en', base)
+      : null;
+    const target = open ? contactPath(base) : menuOriginRef.current ?? menuPathForLanguage(activeLang, base);
+    const success = writeContactPath(target, 'pushState');
+    if (success) menuOriginRef.current = nextOrigin;
+    setNavigationFailed(!success);
   };
 
   return {

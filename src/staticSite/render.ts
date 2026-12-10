@@ -127,7 +127,7 @@ function renderHomeDocsLinks(lang: AppLanguage, base: string): string {
   const weaponsHref = docPathForLanguage('weapons', lang, base);
   const faqHref = docPathForLanguage('faq', lang, base);
   const otherLang: AppLanguage = lang === 'fr' ? 'en' : 'fr';
-  const otherHref = menuPathForLanguage(otherLang, base);
+  const otherHref = explicitMenuPathForLanguage(otherLang, base);
 
   if (lang === 'fr') {
     return `<nav aria-label="${htmlText(fr.menu_docs_nav_label)}"><a href="${htmlText(guideHref)}">${htmlText(fr.doc_nav_guide)}</a> · <a href="${htmlText(weaponsHref)}">${htmlText(fr.doc_nav_weapons)}</a> · <a href="${htmlText(faqHref)}">${htmlText(fr.doc_nav_faq)}</a> · <a href="${htmlText(otherHref)}" hreflang="en" lang="en">English</a></nav>`;
@@ -521,6 +521,7 @@ ${head}
   </head>
   <body>
     <div class="doc-shell">
+      <a class="skip-link visually-hidden" href="#main-content">${htmlText(en.skip_to_content)} / <span lang="fr">${htmlText(fr.skip_to_content)}</span></a>
       <header class="doc-header">
         <a class="doc-brand" href="${htmlText(homeEn)}">${htmlText(GAME_NAME)}</a>
         <nav class="doc-header-nav" aria-label="Quick links">
