@@ -44,10 +44,30 @@ const HTTP_TOKEN_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const clientEntryAssets = new Map();
 const clientUsedAssets = new Map();
 const freshClientEntries = new Set();
+const pendingNavigationClients = new Map();
+const parsedAssetDependencies = new Map();
 let clientStateHydration = null;
 let clientStatePersistedNonEmpty = false;
 let clientStateSaveChain = Promise.resolve();
 let installSupersededAssets = null;
+
+function retainPendingNavigationClient(clientId) {
+  if (!clientId) return;
+  pendingNavigationClients.set(
+    clientId,
+    (pendingNavigationClients.get(clientId) ?? 0) + 1
+  );
+}
+
+function releasePendingNavigationClient(clientId) {
+  if (!clientId) return;
+  const remaining = (pendingNavigationClients.get(clientId) ?? 0) - 1;
+  if (remaining > 0) {
+    pendingNavigationClients.set(clientId, remaining);
+  } else {
+    pendingNavigationClients.delete(clientId);
+  }
+}
 
 function trackClientEntry(clientId, assets) {
   if (!clientId || !Array.isArray(assets) || assets.length === 0) return false;
@@ -734,6 +754,7 @@ async function cacheStartupAsset(cache, assetPath) {
         response = await fetch(targetUrl, reloadInit);
       }
       if (!isValidCachedAssetResponse(response, assetPath)) return false;
+      parsedAssetDependencies.delete(assetPath);
       await cache.put(assetPath, response);
       return true;
     });
@@ -849,7 +870,11 @@ async function fetchVerifiedAppEntry(sourcePath, cacheKey, expectedAssets) {
   }
 }
 
-async function collectKeepAssetSet(supersededAssets, candidateAssetPaths = null) {
+async function collectKeepAssetSet(
+  supersededAssets,
+  candidateAssetPaths = null,
+  protectedClientIds = []
+) {
   const roots = new Set();
   for (const appKey of [APP_PATH_EN, APP_PATH_FR]) {
     const assets = await readCachedAppStartupAssets(appKey);
@@ -866,6 +891,14 @@ async function collectKeepAssetSet(supersededAssets, candidateAssetPaths = null)
 
   const windowClients = await self.clients.matchAll({ type: "window" });
   const activeIds = new Set();
+  // Un client issu d'une navigation en cours (e.resultingClientId) est réservé et
+  // peut ne pas encore figurer dans clients.matchAll({ type: "window" }).
+  for (const id of [...protectedClientIds, ...pendingNavigationClients.keys()]) {
+    if (!id) continue;
+    activeIds.add(id);
+    for (const asset of clientUsedAssets.get(id) ?? []) roots.add(asset);
+    for (const asset of clientEntryAssets.get(id) ?? []) roots.add(asset);
+  }
   const untrackedAppClientIds = [];
   let hasUntrackedAppClient = false;
 
@@ -952,10 +985,15 @@ async function collectKeepAssetSet(supersededAssets, candidateAssetPaths = null)
     visited.add(assetPath);
     if (!assetPath.endsWith(".js")) continue;
     try {
-      const cached = await caches.match(assetPath, { cacheName: CACHE_NAME });
-      if (!isValidCachedAssetResponse(cached, assetPath)) continue;
-      const text = await cached.text();
-      for (const ref of extractReferencedAssets(text)) {
+      let refs = parsedAssetDependencies.get(assetPath);
+      if (!refs) {
+        const cached = await caches.match(assetPath, { cacheName: CACHE_NAME });
+        if (!isValidCachedAssetResponse(cached, assetPath)) continue;
+        const text = await cached.text();
+        refs = extractReferencedAssets(text);
+        parsedAssetDependencies.set(assetPath, refs);
+      }
+      for (const ref of refs) {
         if (!keep.has(ref)) {
           keep.add(ref);
           queue.push(ref);
@@ -968,7 +1006,11 @@ async function collectKeepAssetSet(supersededAssets, candidateAssetPaths = null)
   return keep;
 }
 
-async function pruneObsoleteAssets(cache, supersededAssets = []) {
+async function pruneObsoleteAssets(
+  cache,
+  supersededAssets = [],
+  protectedClientIds = []
+) {
   if (
     typeof cache?.keys !== "function" ||
     typeof cache?.delete !== "function"
@@ -1001,13 +1043,15 @@ async function pruneObsoleteAssets(cache, supersededAssets = []) {
 
     const keep = await collectKeepAssetSet(
       supersededAssets,
-      candidateAssets.map((entry) => entry.pathname)
+      candidateAssets.map((entry) => entry.pathname),
+      protectedClientIds
     );
     if (!keep) return;
 
     await Promise.all(
       candidateAssets.map(async ({ request, pathname }) => {
         if (!keep.has(pathname)) {
+          parsedAssetDependencies.delete(pathname);
           await cache.delete(request);
         }
       })
@@ -1026,69 +1070,79 @@ async function syncAppNavigation(appCacheKey, responseCopy, resultingClientId) {
   }
   const tracked = trackClientEntry(resultingClientId, newAssets);
   const trackingSave = tracked ? persistClientState() : null;
+  const protectedClients = resultingClientId ? [resultingClientId] : [];
+  retainPendingNavigationClient(resultingClientId);
 
-  return enqueueAppEntrySync(async () => {
-    if (trackingSave) {
-      await trackingSave;
-    }
-    const sibling = siblingAppEntry(appCacheKey);
-    const [cache, existingPrimary, existingSibling] = await Promise.all([
-      caches.open(CACHE_NAME),
-      readCachedAppEntry(appCacheKey),
-      readCachedAppEntry(sibling.key),
-    ]);
-    const existingAssets = existingPrimary?.assets ?? [];
-    const existingSiblingAssets = existingSibling?.assets ?? [];
-    const previousKnownAssets = [
-      ...new Set([...existingAssets, ...existingSiblingAssets]),
-    ];
-
-    const isReleaseChange =
-      previousKnownAssets.length > 0 &&
-      (!sameAssetList(existingAssets, newAssets) ||
-        !sameAssetList(existingSiblingAssets, newAssets));
-
-    if (isReleaseChange) {
-      // Préparer les nouvelles ressources de démarrage avant de remplacer les entrées HTML.
-      await Promise.all(newAssets.map((assetPath) => cacheStartupAsset(cache, assetPath)));
-      if (!(await hasCachedAssets(newAssets))) {
-        logWarn("[sw] Incomplete release assets; preserving previous cached app entries");
-        return;
+  try {
+    return await enqueueAppEntrySync(async () => {
+      if (trackingSave) {
+        await trackingSave;
       }
-    }
+      const sibling = siblingAppEntry(appCacheKey);
+      const [cache, existingPrimary, existingSibling] = await Promise.all([
+        caches.open(CACHE_NAME),
+        readCachedAppEntry(appCacheKey),
+        readCachedAppEntry(sibling.key),
+      ]);
+      const existingAssets = existingPrimary?.assets ?? [];
+      const existingSiblingAssets = existingSibling?.assets ?? [];
+      const previousKnownAssets = [
+        ...new Set([...existingAssets, ...existingSiblingAssets]),
+      ];
 
-    const siblingNeedsSync =
-      !existingSibling || !sameAssetList(existingSiblingAssets, newAssets);
-    const writes = [
-      {
-        key: appCacheKey,
-        response: responseCopy,
-        previous: existingPrimary?.response ?? null,
-      },
-    ];
+      const isReleaseChange =
+        previousKnownAssets.length > 0 &&
+        (!sameAssetList(existingAssets, newAssets) ||
+          !sameAssetList(existingSiblingAssets, newAssets));
 
-    if (siblingNeedsSync && newAssets.length > 0) {
-      const siblingResponse = await fetchVerifiedAppEntry(
-        sibling.path,
-        sibling.key,
-        newAssets
-      );
-      if (!siblingResponse) {
-        logWarn("[sw] Sibling app entry unavailable or mismatched; preserving previous cached app entries");
-        return;
+      if (isReleaseChange) {
+        // Préparer les nouvelles ressources de démarrage avant de remplacer les entrées HTML.
+        await Promise.all(newAssets.map((assetPath) => cacheStartupAsset(cache, assetPath)));
+        if (!(await hasCachedAssets(newAssets))) {
+          logWarn("[sw] Incomplete release assets; preserving previous cached app entries");
+          return;
+        }
       }
-      writes.push({
-        key: sibling.key,
-        response: siblingResponse,
-        previous: existingSibling?.response ?? null,
-      });
-    }
 
-    const committed = await commitAppEntryWrites(cache, writes);
-    if (committed) {
-      await pruneObsoleteAssets(cache, isReleaseChange ? previousKnownAssets : []);
-    }
-  });
+      const siblingNeedsSync =
+        !existingSibling || !sameAssetList(existingSiblingAssets, newAssets);
+      const writes = [
+        {
+          key: appCacheKey,
+          response: responseCopy,
+          previous: existingPrimary?.response ?? null,
+        },
+      ];
+
+      if (siblingNeedsSync && newAssets.length > 0) {
+        const siblingResponse = await fetchVerifiedAppEntry(
+          sibling.path,
+          sibling.key,
+          newAssets
+        );
+        if (!siblingResponse) {
+          logWarn("[sw] Sibling app entry unavailable or mismatched; preserving previous cached app entries");
+          return;
+        }
+        writes.push({
+          key: sibling.key,
+          response: siblingResponse,
+          previous: existingSibling?.response ?? null,
+        });
+      }
+
+      const committed = await commitAppEntryWrites(cache, writes);
+      if (committed) {
+        await pruneObsoleteAssets(
+          cache,
+          isReleaseChange ? previousKnownAssets : [],
+          protectedClients
+        );
+      }
+    });
+  } finally {
+    releasePendingNavigationClient(resultingClientId);
+  }
 }
 
 async function syncAppEntriesFromUnstoredHtml(responseCopy, resultingClientId) {
@@ -1097,63 +1151,69 @@ async function syncAppEntriesFromUnstoredHtml(responseCopy, resultingClientId) {
   if (newAssets.length === 0) return;
   const tracked = trackClientEntry(resultingClientId, newAssets);
   const trackingSave = tracked ? persistClientState() : null;
+  const protectedClients = resultingClientId ? [resultingClientId] : [];
+  retainPendingNavigationClient(resultingClientId);
 
-  return enqueueAppEntrySync(async () => {
-    if (trackingSave) {
-      await trackingSave;
-    }
-    const [cache, existingEn, existingFr] = await Promise.all([
-      caches.open(CACHE_NAME),
-      readCachedAppEntry(APP_PATH_EN),
-      readCachedAppEntry(APP_PATH_FR),
-    ]);
-    const existingEnAssets = existingEn?.assets ?? [];
-    const existingFrAssets = existingFr?.assets ?? [];
-    const enNeedsSync = !existingEn || !sameAssetList(existingEnAssets, newAssets);
-    const frNeedsSync = !existingFr || !sameAssetList(existingFrAssets, newAssets);
+  try {
+    return await enqueueAppEntrySync(async () => {
+      if (trackingSave) {
+        await trackingSave;
+      }
+      const [cache, existingEn, existingFr] = await Promise.all([
+        caches.open(CACHE_NAME),
+        readCachedAppEntry(APP_PATH_EN),
+        readCachedAppEntry(APP_PATH_FR),
+      ]);
+      const existingEnAssets = existingEn?.assets ?? [];
+      const existingFrAssets = existingFr?.assets ?? [];
+      const enNeedsSync = !existingEn || !sameAssetList(existingEnAssets, newAssets);
+      const frNeedsSync = !existingFr || !sameAssetList(existingFrAssets, newAssets);
 
-    if (!enNeedsSync && !frNeedsSync) {
-      await pruneObsoleteAssets(cache);
-      return;
-    }
+      if (!enNeedsSync && !frNeedsSync) {
+        await pruneObsoleteAssets(cache, [], protectedClients);
+        return;
+      }
 
-    await Promise.all(newAssets.map((assetPath) => cacheStartupAsset(cache, assetPath)));
-    if (!(await hasCachedAssets(newAssets))) {
-      logWarn("[sw] Incomplete release assets; preserving previous cached app entries");
-      return;
-    }
+      await Promise.all(newAssets.map((assetPath) => cacheStartupAsset(cache, assetPath)));
+      if (!(await hasCachedAssets(newAssets))) {
+        logWarn("[sw] Incomplete release assets; preserving previous cached app entries");
+        return;
+      }
 
-    const [enRes, frRes] = await Promise.all([
-      enNeedsSync ? fetchVerifiedAppEntry("/", APP_PATH_EN, newAssets) : null,
-      frNeedsSync ? fetchVerifiedAppEntry("/fr/", APP_PATH_FR, newAssets) : null,
-    ]);
-    if ((enNeedsSync && !enRes) || (frNeedsSync && !frRes)) {
-      logWarn("[sw] Incomplete EN/FR app entry fetch; preserving previous cached app entries");
-      return;
-    }
+      const [enRes, frRes] = await Promise.all([
+        enNeedsSync ? fetchVerifiedAppEntry("/", APP_PATH_EN, newAssets) : null,
+        frNeedsSync ? fetchVerifiedAppEntry("/fr/", APP_PATH_FR, newAssets) : null,
+      ]);
+      if ((enNeedsSync && !enRes) || (frNeedsSync && !frRes)) {
+        logWarn("[sw] Incomplete EN/FR app entry fetch; preserving previous cached app entries");
+        return;
+      }
 
-    const writes = [];
-    if (enNeedsSync && enRes) {
-      writes.push({
-        key: APP_PATH_EN,
-        response: enRes,
-        previous: existingEn?.response ?? null,
-      });
-    }
-    if (frNeedsSync && frRes) {
-      writes.push({
-        key: APP_PATH_FR,
-        response: frRes,
-        previous: existingFr?.response ?? null,
-      });
-    }
+      const writes = [];
+      if (enNeedsSync && enRes) {
+        writes.push({
+          key: APP_PATH_EN,
+          response: enRes,
+          previous: existingEn?.response ?? null,
+        });
+      }
+      if (frNeedsSync && frRes) {
+        writes.push({
+          key: APP_PATH_FR,
+          response: frRes,
+          previous: existingFr?.response ?? null,
+        });
+      }
 
-    const committed = await commitAppEntryWrites(cache, writes);
-    if (committed) {
-      const superseded = [...new Set([...existingEnAssets, ...existingFrAssets])];
-      await pruneObsoleteAssets(cache, superseded);
-    }
-  });
+      const committed = await commitAppEntryWrites(cache, writes);
+      if (committed) {
+        const superseded = [...new Set([...existingEnAssets, ...existingFrAssets])];
+        await pruneObsoleteAssets(cache, superseded, protectedClients);
+      }
+    });
+  } finally {
+    releasePendingNavigationClient(resultingClientId);
+  }
 }
 
 async function cacheActiveAppStartupAssets(
@@ -1391,11 +1451,13 @@ self.addEventListener("activate", (e) => {
       installSupersededAssets = null;
       await Promise.all([
         ...[...docKeys].map((docKey) => cacheDocKey(cache, docKey)),
-        cacheActiveAppStartupAssets(cache, activeAppKeys, appClients, inheritedAssets),
+        enqueueAppEntrySync(async () => {
+          await cacheActiveAppStartupAssets(cache, activeAppKeys, appClients, inheritedAssets);
+          if (inheritedAssets) {
+            await pruneObsoleteAssets(cache, inheritedAssets);
+          }
+        }),
       ]);
-      if (inheritedAssets) {
-        await pruneObsoleteAssets(cache, inheritedAssets);
-      }
     })()
   );
 });
@@ -1637,7 +1699,10 @@ self.addEventListener("fetch", (e) => {
             const copy = response.clone();
             const cacheWrite = caches
               .open(CACHE_NAME)
-              .then((cache) => cache.put(pathname, copy))
+              .then((cache) => {
+                parsedAssetDependencies.delete(pathname);
+                return cache.put(pathname, copy);
+              })
               .catch((err) => {
                 logWarn("[sw] Asset cache update failed", err);
               });
@@ -1647,7 +1712,10 @@ self.addEventListener("fetch", (e) => {
           } else if (isBundle && cachedResponse) {
             const cacheCleanup = caches
               .open(CACHE_NAME)
-              .then((cache) => cache.delete?.(pathname))
+              .then((cache) => {
+                parsedAssetDependencies.delete(pathname);
+                return cache.delete?.(pathname);
+              })
               .catch((err) => {
                 logWarn("[sw] Invalid cached asset cleanup failed", err);
               });

@@ -46,9 +46,14 @@ $robotsDirectivePrefixRegex = [regex]::new(
   $nbIgnoreCase,
   $regexTimeout
 )
-$moduleScriptRegex = [regex]::new(
-  '<!--.*?(?:-->|\z)|<script\b[^>]*\s(?:type="module"[^>]*\ssrc="(?<src>/assets/[^"]+\.js)"|src="(?<src>/assets/[^"]+\.js)"[^>]*\stype="module")[^>]*>|<script\b[^>]*>.*?(?:</script\s*>|\z)',
+$scriptModuleTagRegex = [regex]::new(
+  '<!--.*?(?:-->|\z)|<script(?<attributes>\s(?:[^>"'']|"[^"]*"|''[^'']*'')*)?>.*?(?:</script\s*>|\z)',
   $nbIgnoreCaseSingle,
+  $regexTimeout
+)
+$builtModuleSrcRegex = [regex]::new(
+  '\A/assets/[^"''\s<>]+\.js\z',
+  $nbIgnoreCase,
   $regexTimeout
 )
 $metaTagRegex = [regex]::new(
@@ -101,9 +106,24 @@ function Get-IndexableContent {
 function Get-BuiltModuleSrc {
   param([string]$Html)
 
-  foreach ($match in $moduleScriptRegex.Matches($Html)) {
-    if ($match.Groups['src'].Success) {
-      return $match.Groups['src'].Value
+  foreach ($tag in $scriptModuleTagRegex.Matches($Html)) {
+    if (-not $tag.Groups['attributes'].Success) {
+      continue
+    }
+    $attributes = @{}
+    foreach ($attr in $attrRegex.Matches($tag.Groups['attributes'].Value)) {
+      $name = $attr.Groups['name'].Value
+      if (-not $attributes.ContainsKey($name)) {
+        $attributes[$name] = [System.Net.WebUtility]::HtmlDecode(
+          $attr.Groups['dq'].Value + $attr.Groups['sq'].Value + $attr.Groups['uq'].Value
+        )
+      }
+    }
+    if ($attributes.ContainsKey('type') -and
+        $attributes['type'].Trim().Equals('module', [System.StringComparison]::OrdinalIgnoreCase) -and
+        $attributes.ContainsKey('src') -and
+        $builtModuleSrcRegex.IsMatch($attributes['src'])) {
+      return $attributes['src']
     }
   }
   return $null
@@ -463,11 +483,16 @@ try {
   $previousPages = Parse-PreviousSnapshot -RawSnapshot $PreviousContent
   $candidates = [System.Collections.Generic.List[object]]::new()
   $fullDist = [System.IO.Path]::GetFullPath($DistPath).TrimEnd([System.IO.Path]::DirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+  $pathComparison = if ([System.OperatingSystem]::IsWindows()) {
+    [System.StringComparison]::OrdinalIgnoreCase
+  } else {
+    [System.StringComparison]::Ordinal
+  }
   $indexableBuildCount = 0
 
   foreach ($entry in $sitemapEntries) {
     $localFilePath = [System.IO.Path]::GetFullPath((Join-Path $DistPath $entry.LocalRelativePath))
-    if (-not $localFilePath.StartsWith($fullDist, [System.StringComparison]::OrdinalIgnoreCase)) {
+    if (-not $localFilePath.StartsWith($fullDist, $pathComparison)) {
       throw "Chemin résolu hors du dossier de build : $($entry.LocalRelativePath)"
     }
     if (-not (Test-Path -LiteralPath $localFilePath -PathType Leaf)) {

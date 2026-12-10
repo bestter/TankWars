@@ -485,7 +485,9 @@ body {
   .doc-card,
   .doc-faq-item,
   .doc-nav-link,
+  .doc-nav-link[aria-current="page"],
   .doc-lang-link,
+  .doc-main .doc-cta,
   .doc-cta,
   .table-wrapper {
     border-color: CanvasText;

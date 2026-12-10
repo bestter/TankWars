@@ -1140,8 +1140,10 @@ progress.retro-spinner:indeterminate::-moz-progress-bar {
   text-underline-offset: 3px;
   padding: 2px 4px;
   min-block-size: 24px;
+  min-inline-size: 24px;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
 }
 
 .retro-docs-link:hover {
@@ -2255,6 +2257,7 @@ canvas {
 
   .retro-docs-link {
     min-block-size: 44px;
+    min-inline-size: 44px;
     padding: 4px 8px;
   }
 }

@@ -3565,4 +3565,591 @@ describe('Service worker cache strategy', () => {
     expect(retriedRes?.headers.get('content-type')).toBe('text/javascript; charset=utf-8');
     expect(cache.get('/assets/stale-http.js')?.headers.get('content-type')).toBe('text/javascript; charset=utf-8');
   });
+
+  it('retains resultingClientId tracking when clients.matchAll omits the reserved navigation client', async () => {
+    const origin = 'https://tankwars.example';
+    const swSource = fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8');
+    const cacheStorage = new Map<string, Map<string, Response>>();
+    let activeRelease = 'A';
+    let openClients: Array<{ id: string; url: string }> = [{ id: 'tab-1', url: `${origin}/` }];
+
+    const attachUrl = (response: Response, url: string): Response => {
+      Object.defineProperty(response, 'url', { value: url });
+      const origClone = response.clone.bind(response);
+      response.clone = () => attachUrl(origClone(), url);
+      return response;
+    };
+
+    const htmlFor = (lang: 'en' | 'fr', release: string) =>
+      `<!doctype html><html lang="${lang}"><head>` +
+      `<script type="module" crossorigin src="/assets/index-${release}.js"></script>` +
+      `<link rel="stylesheet" crossorigin href="/assets/index-${release}.css">` +
+      `</head><body>${lang.toUpperCase()}-${release}</body></html>`;
+
+    const mockFetch = vi.fn(async (input: string | Request) => {
+      const rawUrl = typeof input === 'string' ? input : input.url;
+      const url = new URL(rawUrl, origin);
+      if (url.pathname === '/manifest.json') {
+        return attachUrl(new Response('{"start_url":"./"}', { status: 200, headers: { 'Content-Type': 'application/manifest+json' } }), url.href);
+      }
+      if (url.pathname === '/docs.css' || url.pathname.endsWith('.css')) {
+        return attachUrl(new Response(`/* ${url.pathname} */`, { status: 200, headers: { 'Content-Type': 'text/css; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname === '/' || url.pathname === '/index.html') {
+        return attachUrl(new Response(htmlFor('en', activeRelease), { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname === '/fr/' || url.pathname === '/fr/index.html') {
+        return attachUrl(new Response(htmlFor('fr', activeRelease), { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname === '/contact/') {
+        return attachUrl(new Response(htmlFor('en', activeRelease), { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname.startsWith('/assets/')) {
+        return attachUrl(new Response(`export const r = "${url.pathname}";`, { status: 200, headers: { 'Content-Type': 'text/javascript; charset=utf-8' } }), url.href);
+      }
+      return attachUrl(new Response('ok', { status: 200, headers: { 'Content-Type': 'image/png' } }), url.href);
+    });
+
+    const resolveKey = (input: string | Request): string => {
+      const rawUrl = typeof input === 'string' ? input : input.url;
+      const url = new URL(rawUrl, origin);
+      return `${url.pathname}${url.search}`;
+    };
+
+    const mockCaches = {
+      async open(cacheName: string) {
+        let store = cacheStorage.get(cacheName);
+        if (!store) {
+          store = new Map();
+          cacheStorage.set(cacheName, store);
+        }
+        return {
+          async addAll(requests: Array<string | Request>) {
+            for (const request of requests) store!.set(resolveKey(request), await mockFetch(request));
+          },
+          async put(request: string | Request, response: Response) {
+            store!.set(resolveKey(request), response);
+          },
+          async keys() {
+            return Array.from(store!.keys(), (key) => new Request(`${origin}${key}`));
+          },
+          async delete(request: string | Request) {
+            return store!.delete(resolveKey(request));
+          },
+        };
+      },
+      async keys() { return Array.from(cacheStorage.keys()); },
+      async delete(cacheName: string) { return cacheStorage.delete(cacheName); },
+      async match(request: string | Request, options?: { cacheName?: string }) {
+        const key = resolveKey(request);
+        if (options?.cacheName) return cacheStorage.get(options.cacheName)?.get(key)?.clone();
+        for (const store of cacheStorage.values()) {
+          const hit = store.get(key);
+          if (hit) return hit.clone();
+        }
+        return undefined;
+      },
+    };
+
+    const listeners = new Map<string, (event: {
+      request?: { url: string; method: string; mode: string; destination: string; headers?: { get: (name: string) => string | null } };
+      clientId?: string;
+      resultingClientId?: string;
+      waitUntil?: (promise: Promise<unknown>) => void;
+      respondWith?: (promise: Promise<Response>) => void;
+    }) => void>();
+
+    vm.runInNewContext(swSource, {
+      self: {
+        location: { origin },
+        addEventListener: listeners.set.bind(listeners),
+        async skipWaiting() {},
+        clients: {
+          async claim() {},
+          async matchAll() { return openClients; },
+        },
+      },
+      caches: mockCaches,
+      fetch: mockFetch,
+      Request,
+      Response,
+      URL,
+      Promise,
+      Error,
+      AbortSignal,
+      console: { warn: vi.fn() },
+    });
+
+    const runLifecycle = async (type: 'install' | 'activate') => {
+      const waits: Promise<unknown>[] = [];
+      listeners.get(type)?.({ waitUntil: (p) => { waits.push(p); } });
+      await Promise.all(waits);
+    };
+
+    const dispatch = async (req: { url: string; mode: string; destination: string; clientId?: string; resultingClientId?: string }) => {
+      let pending: Promise<Response> | undefined;
+      const waits: Promise<unknown>[] = [];
+      listeners.get('fetch')?.({
+        request: { url: `${origin}${req.url}`, method: 'GET', mode: req.mode, destination: req.destination, headers: { get: () => null } },
+        clientId: req.clientId,
+        resultingClientId: req.resultingClientId,
+        waitUntil: (p) => { waits.push(p); },
+        respondWith: (p) => { pending = p; },
+      });
+      const res = pending ? await pending : undefined;
+      await Promise.all(waits);
+      return res;
+    };
+
+    await runLifecycle('install');
+    await runLifecycle('activate');
+
+    // Release B navigation: per W3C spec, clients.matchAll() omits reserved tab-2 during the navigation fetch
+    activeRelease = 'B';
+    await dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-2' });
+
+    const cache = cacheStorage.get('tankwars-v9')!;
+    const stateAfterB = JSON.parse(await cache.get('/__sw_client_assets__')!.clone().text()) as {
+      entries: Record<string, string[]>;
+    };
+    expect(stateAfterB.entries['tab-2']).toEqual(['/assets/index-B.js', '/assets/index-B.css']);
+    expect(cache.has('/assets/index-A.js')).toBe(true);
+    expect(cache.has('/assets/index-B.js')).toBe(true);
+
+    // Same guarantee for syncAppEntriesFromUnstoredHtml (/contact/) when tab-contact is not yet in openClients
+    openClients = [{ id: 'tab-2', url: `${origin}/` }];
+    await dispatch({ url: '/contact/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-contact' });
+    const stateAfterContact = JSON.parse(await cache.get('/__sw_client_assets__')!.clone().text()) as {
+      entries: Record<string, string[]>;
+    };
+    expect(stateAfterContact.entries['tab-contact']).toEqual(['/assets/index-B.js', '/assets/index-B.css']);
+    expect(stateAfterContact.entries['tab-2']).toEqual(['/assets/index-B.js', '/assets/index-B.css']);
+    expect(cache.has('/assets/index-A.js')).toBe(false);
+
+    // Release C arrives while tab-2 is execution-ready on B and tab-3 is reserved (omitted from matchAll)
+    activeRelease = 'C';
+    openClients = [{ id: 'tab-2', url: `${origin}/` }];
+    await dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-3' });
+    expect(cache.has('/assets/index-B.js')).toBe(true);
+    expect(cache.has('/assets/index-C.js')).toBe(true);
+    const stateAfterC = JSON.parse(await cache.get('/__sw_client_assets__')!.clone().text()) as {
+      entries: Record<string, string[]>;
+    };
+    expect(stateAfterC.entries['tab-2']).toEqual(['/assets/index-B.js', '/assets/index-B.css']);
+    expect(stateAfterC.entries['tab-3']).toEqual(['/assets/index-C.js', '/assets/index-C.css']);
+
+    // Once tab-2 closes and only tab-3 remains open on C, a same-release navigation reclaims B cleanly
+    openClients = [{ id: 'tab-3', url: `${origin}/` }];
+    await dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-4' });
+    expect(cache.has('/assets/index-B.js')).toBe(false);
+    expect(cache.has('/assets/index-B.css')).toBe(false);
+    expect(cache.has('/assets/index-C.js')).toBe(true);
+  });
+
+  it('serializes activate startup/pruning with concurrent release navigations so newly written assets are not deleted', async () => {
+    const origin = 'https://tankwars.example';
+    const swSource = fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8');
+    const cacheStorage = new Map<string, Map<string, Response>>();
+    let activeRelease = 'A';
+    const openClients: Array<{ id: string; url: string }> = [{ id: 'tab-guide', url: `${origin}/guide/` }];
+
+    let releaseGuideFetch!: () => void;
+    let holdGuideFetch = false;
+    let onGuideFetchStarted: (() => void) | null = null;
+    let releaseFrFetch!: () => void;
+    let holdFrFetch = false;
+    let onFrFetchStarted: (() => void) | null = null;
+    let waitBeforeActivateCollect: Promise<void> | null = null;
+    let onClaimCompleted: (() => void) | null = null;
+
+    const attachUrl = (response: Response, url: string): Response => {
+      Object.defineProperty(response, 'url', { value: url });
+      const origClone = response.clone.bind(response);
+      response.clone = () => attachUrl(origClone(), url);
+      return response;
+    };
+
+    const htmlFor = (lang: 'en' | 'fr', release: string) =>
+      `<!doctype html><html lang="${lang}"><head>` +
+      `<script type="module" crossorigin src="/assets/index-${release}.js"></script>` +
+      `<link rel="stylesheet" crossorigin href="/assets/index-${release}.css">` +
+      `</head><body>${lang.toUpperCase()}-${release}</body></html>`;
+
+    const guideHtml =
+      `<!doctype html><html lang="en"><head><link rel="canonical" href="https://tankwars-game.com/guide/"></head><body>guide</body></html>`;
+
+    const mockFetch = vi.fn(async (input: string | Request) => {
+      const rawUrl = typeof input === 'string' ? input : input.url;
+      const url = new URL(rawUrl, origin);
+      if (url.pathname === '/manifest.json') {
+        return attachUrl(new Response('{"start_url":"./"}', { status: 200, headers: { 'Content-Type': 'application/manifest+json' } }), url.href);
+      }
+      if (url.pathname === '/docs.css' || url.pathname.endsWith('.css')) {
+        return attachUrl(new Response(`/* ${url.pathname} */`, { status: 200, headers: { 'Content-Type': 'text/css; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname === '/guide/') {
+        if (holdGuideFetch) {
+          onGuideFetchStarted?.();
+          await new Promise<void>((resolve) => { releaseGuideFetch = resolve; });
+        }
+        return attachUrl(new Response(guideHtml, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname === '/' || url.pathname === '/index.html') {
+        return attachUrl(new Response(htmlFor('en', activeRelease), { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname === '/fr/' || url.pathname === '/fr/index.html') {
+        if (holdFrFetch) {
+          onFrFetchStarted?.();
+          await new Promise<void>((resolve) => { releaseFrFetch = resolve; });
+        }
+        return attachUrl(new Response(htmlFor('fr', activeRelease), { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname.startsWith('/assets/')) {
+        return attachUrl(new Response(`export const r = "${url.pathname}";`, { status: 200, headers: { 'Content-Type': 'text/javascript; charset=utf-8' } }), url.href);
+      }
+      return attachUrl(new Response('ok', { status: 200, headers: { 'Content-Type': 'image/png' } }), url.href);
+    });
+
+    const resolveKey = (input: string | Request): string => {
+      const rawUrl = typeof input === 'string' ? input : input.url;
+      const url = new URL(rawUrl, origin);
+      return `${url.pathname}${url.search}`;
+    };
+
+    const mockCaches = {
+      async open(cacheName: string) {
+        let store = cacheStorage.get(cacheName);
+        if (!store) {
+          store = new Map();
+          cacheStorage.set(cacheName, store);
+        }
+        return {
+          async addAll(requests: Array<string | Request>) {
+            for (const request of requests) store!.set(resolveKey(request), await mockFetch(request));
+          },
+          async put(request: string | Request, response: Response) {
+            store!.set(resolveKey(request), response);
+          },
+          async keys() {
+            return Array.from(store!.keys(), (key) => new Request(`${origin}${key}`));
+          },
+          async delete(request: string | Request) {
+            return store!.delete(resolveKey(request));
+          },
+        };
+      },
+      async keys() { return Array.from(cacheStorage.keys()); },
+      async delete(cacheName: string) { return cacheStorage.delete(cacheName); },
+      async match(request: string | Request, options?: { cacheName?: string }) {
+        const key = resolveKey(request);
+        if (options?.cacheName) return cacheStorage.get(options.cacheName)?.get(key)?.clone();
+        for (const store of cacheStorage.values()) {
+          const hit = store.get(key);
+          if (hit) return hit.clone();
+        }
+        return undefined;
+      },
+    };
+
+    const bootSw = () => {
+      const listeners = new Map<string, (event: {
+        request?: { url: string; method: string; mode: string; destination: string; headers?: { get: (name: string) => string | null } };
+        resultingClientId?: string;
+        waitUntil?: (promise: Promise<unknown>) => void;
+        respondWith?: (promise: Promise<Response>) => void;
+      }) => void>();
+
+      vm.runInNewContext(swSource, {
+        self: {
+          location: { origin },
+          addEventListener: listeners.set.bind(listeners),
+          async skipWaiting() {},
+          clients: {
+            async claim() {
+              onClaimCompleted?.();
+            },
+            async matchAll() {
+              if (waitBeforeActivateCollect) {
+                const gate = waitBeforeActivateCollect;
+                waitBeforeActivateCollect = null;
+                await gate;
+              }
+              return openClients;
+            },
+          },
+        },
+        caches: mockCaches,
+        fetch: mockFetch,
+        Request,
+        Response,
+        URL,
+        Promise,
+        Error,
+        AbortSignal,
+        console: { warn: vi.fn() },
+      });
+
+      const triggerLifecycle = (type: 'install' | 'activate') => {
+        const waits: Promise<unknown>[] = [];
+        listeners.get(type)?.({ waitUntil: (p) => { waits.push(p); } });
+        return Promise.all(waits);
+      };
+
+      const dispatch = (req: { url: string; mode: string; destination: string; resultingClientId?: string }) => {
+        let pending: Promise<Response> | undefined;
+        const waits: Promise<unknown>[] = [];
+        listeners.get('fetch')?.({
+          request: { url: `${origin}${req.url}`, method: 'GET', mode: req.mode, destination: req.destination, headers: { get: () => null } },
+          resultingClientId: req.resultingClientId,
+          waitUntil: (p) => { waits.push(p); },
+          respondWith: (p) => { pending = p; },
+        });
+        const done = (async () => {
+          const res = pending ? await pending : undefined;
+          await Promise.all(waits);
+          return res;
+        })();
+        return { response: pending, done };
+      };
+
+      return { triggerLifecycle, dispatch };
+    };
+
+    // Seed initial playable cache on release A + cached /guide/
+    const swA = bootSw();
+    await swA.triggerLifecycle('install');
+    await swA.triggerLifecycle('activate');
+    await swA.dispatch({ url: '/assets/index-A.js', mode: 'cors', destination: 'script' }).done;
+    await swA.dispatch({ url: '/assets/index-A.css', mode: 'no-cors', destination: 'style' }).done;
+
+    // Install release B over playable A so activate has inheritedAssets = [A]
+    activeRelease = 'B';
+    const swB = bootSw();
+    await swB.triggerLifecycle('install');
+
+    // During activate: hold /guide/ doc refresh and pause collectActiveClientKeys until the concurrent
+    // release C navigation has written /assets/index-C.js into CacheStorage and paused on sibling /fr/.
+    activeRelease = 'C';
+    holdGuideFetch = true;
+    holdFrFetch = true;
+    let navTask: ReturnType<typeof swB.dispatch> | null = null;
+    const frFetchStarted = new Promise<void>((resolve) => { onFrFetchStarted = resolve; });
+    const guideFetchStarted = new Promise<void>((resolve) => { onGuideFetchStarted = resolve; });
+    waitBeforeActivateCollect = frFetchStarted;
+    onClaimCompleted = () => {
+      onClaimCompleted = null;
+      navTask = swB.dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-c' });
+    };
+
+    const activatePromise = swB.triggerLifecycle('activate');
+    await Promise.all([frFetchStarted, guideFetchStarted]);
+    // Once respondWith delivers the HTML document, the browser transitions tab-c from reserved to an active window.
+    await navTask!.response;
+    openClients.push({ id: 'tab-c', url: `${origin}/` });
+
+    // Release /guide/ while Release C navigation is mid-flight between asset write and HTML commit,
+    // and verify activate cannot prune /assets/index-C.js before syncAppNavigation commits.
+    holdGuideFetch = false;
+    releaseGuideFetch();
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    const cache = cacheStorage.get('tankwars-v9')!;
+    expect(cache.has('/assets/index-C.js')).toBe(true);
+    expect(cache.has('/assets/index-C.css')).toBe(true);
+
+    // Release C sibling fetch and let both activate and navigation complete
+    holdFrFetch = false;
+    releaseFrFetch();
+    await Promise.all([activatePromise, navTask!.done]);
+
+    expect(cache.has('/assets/index-C.js')).toBe(true);
+    expect(cache.has('/assets/index-C.css')).toBe(true);
+    expect(cache.has('/assets/index-A.js')).toBe(false);
+    expect(cache.has('/assets/index-B.js')).toBe(false);
+    expect(await cache.get('/index.html')!.clone().text()).toContain('EN-C');
+    expect(await cache.get('/fr/index.html')!.clone().text()).toContain('FR-C');
+    const persisted = JSON.parse(await cache.get('/__sw_client_assets__')!.clone().text()) as {
+      entries: Record<string, string[]>;
+    };
+    expect(persisted.entries['tab-c']).toEqual(['/assets/index-C.js', '/assets/index-C.css']);
+  });
+
+  it('memoizes parsed JS bundle dependencies across repeated prunes and invalidates them on asset deletion', async () => {
+    const origin = 'https://tankwars.example';
+    const swSource = fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8');
+    const cacheStorage = new Map<string, Map<string, Response>>();
+    const assetMatchCalls: string[] = [];
+    let activeRelease = 'A';
+    let indexABody = 'import("./lazy-A.js");';
+    let openClients: Array<{ id: string; url: string }> = [{ id: 'tab-1', url: `${origin}/` }];
+
+    const attachUrl = (response: Response, url: string): Response => {
+      Object.defineProperty(response, 'url', { value: url });
+      const origClone = response.clone.bind(response);
+      response.clone = () => attachUrl(origClone(), url);
+      return response;
+    };
+
+    const htmlFor = (lang: 'en' | 'fr', release: string) =>
+      `<!doctype html><html lang="${lang}"><head>` +
+      `<script type="module" crossorigin src="/assets/index-${release}.js"></script>` +
+      `<link rel="stylesheet" crossorigin href="/assets/index-${release}.css">` +
+      `</head><body>${lang.toUpperCase()}-${release}</body></html>`;
+
+    const mockFetch = vi.fn(async (input: string | Request) => {
+      const rawUrl = typeof input === 'string' ? input : input.url;
+      const url = new URL(rawUrl, origin);
+      if (url.pathname === '/manifest.json') {
+        return attachUrl(new Response('{"start_url":"./"}', { status: 200, headers: { 'Content-Type': 'application/manifest+json' } }), url.href);
+      }
+      if (url.pathname === '/docs.css' || url.pathname.endsWith('.css')) {
+        return attachUrl(new Response('body{}', { status: 200, headers: { 'Content-Type': 'text/css; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname === '/' || url.pathname === '/index.html') {
+        return attachUrl(new Response(htmlFor('en', activeRelease), { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname === '/fr/' || url.pathname === '/fr/index.html') {
+        return attachUrl(new Response(htmlFor('fr', activeRelease), { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname === '/assets/index-A.js') {
+        return attachUrl(new Response(indexABody, { status: 200, headers: { 'Content-Type': 'text/javascript; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname.startsWith('/assets/')) {
+        return attachUrl(new Response(`export const ok = "${url.pathname}";`, { status: 200, headers: { 'Content-Type': 'text/javascript; charset=utf-8' } }), url.href);
+      }
+      return attachUrl(new Response('ok', { status: 200, headers: { 'Content-Type': 'image/png' } }), url.href);
+    });
+
+    const resolveKey = (input: string | Request): string => {
+      const rawUrl = typeof input === 'string' ? input : input.url;
+      const url = new URL(rawUrl, origin);
+      return `${url.pathname}${url.search}`;
+    };
+
+    const mockCaches = {
+      async open(cacheName: string) {
+        let store = cacheStorage.get(cacheName);
+        if (!store) {
+          store = new Map();
+          cacheStorage.set(cacheName, store);
+        }
+        return {
+          async addAll(requests: Array<string | Request>) {
+            for (const request of requests) store!.set(resolveKey(request), await mockFetch(request));
+          },
+          async put(request: string | Request, response: Response) {
+            store!.set(resolveKey(request), response);
+          },
+          async keys() {
+            return Array.from(store!.keys(), (key) => new Request(`${origin}${key}`));
+          },
+          async delete(request: string | Request) {
+            return store!.delete(resolveKey(request));
+          },
+        };
+      },
+      async keys() { return Array.from(cacheStorage.keys()); },
+      async delete(cacheName: string) { return cacheStorage.delete(cacheName); },
+      async match(request: string | Request, options?: { cacheName?: string }) {
+        const key = resolveKey(request);
+        if (key.startsWith('/assets/')) assetMatchCalls.push(key);
+        if (options?.cacheName) return cacheStorage.get(options.cacheName)?.get(key)?.clone();
+        for (const store of cacheStorage.values()) {
+          const hit = store.get(key);
+          if (hit) return hit.clone();
+        }
+        return undefined;
+      },
+    };
+
+    const listeners = new Map<string, (event: {
+      request?: { url: string; method: string; mode: string; destination: string; headers?: { get: (name: string) => string | null } };
+      clientId?: string;
+      resultingClientId?: string;
+      waitUntil?: (promise: Promise<unknown>) => void;
+      respondWith?: (promise: Promise<Response>) => void;
+    }) => void>();
+
+    vm.runInNewContext(swSource, {
+      self: {
+        location: { origin },
+        addEventListener: listeners.set.bind(listeners),
+        async skipWaiting() {},
+        clients: {
+          async claim() {},
+          async matchAll() { return openClients; },
+        },
+      },
+      caches: mockCaches,
+      fetch: mockFetch,
+      Request,
+      Response,
+      URL,
+      Promise,
+      Error,
+      AbortSignal,
+      console: { warn: vi.fn() },
+    });
+
+    const runLifecycle = async (type: 'install' | 'activate') => {
+      const waits: Promise<unknown>[] = [];
+      listeners.get(type)?.({ waitUntil: (p) => { waits.push(p); } });
+      await Promise.all(waits);
+    };
+
+    const dispatch = async (req: { url: string; mode: string; destination: string; clientId?: string; resultingClientId?: string }) => {
+      let pending: Promise<Response> | undefined;
+      const waits: Promise<unknown>[] = [];
+      listeners.get('fetch')?.({
+        request: { url: `${origin}${req.url}`, method: 'GET', mode: req.mode, destination: req.destination, headers: { get: () => null } },
+        clientId: req.clientId,
+        resultingClientId: req.resultingClientId,
+        waitUntil: (p) => { waits.push(p); },
+        respondWith: (p) => { pending = p; },
+      });
+      const res = pending ? await pending : undefined;
+      await Promise.all(waits);
+      return res;
+    };
+
+    await runLifecycle('install');
+    await runLifecycle('activate');
+
+    // Cache a lazy chunk without clientId so candidateAssetPaths contains a non-root asset (forces dependency walk)
+    await dispatch({ url: '/assets/lazy-A.js', mode: 'cors', destination: 'script' });
+
+    // First navigation parses /assets/index-A.js and /assets/lazy-A.js once and preserves lazy-A.js
+    assetMatchCalls.length = 0;
+    await dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-1' });
+    expect(assetMatchCalls).toEqual(['/assets/index-A.js', '/assets/lazy-A.js']);
+    const cache = cacheStorage.get('tankwars-v9')!;
+    expect(cache.has('/assets/lazy-A.js')).toBe(true);
+
+    // Second same-release navigation reuses memoized dependencies with ZERO CacheStorage reads of /assets/*
+    assetMatchCalls.length = 0;
+    await dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-1' });
+    expect(assetMatchCalls).toEqual([]);
+    expect(cache.has('/assets/lazy-A.js')).toBe(true);
+
+    // Transition to release B deletes /assets/index-A.js and invalidates its memoized dependencies
+    activeRelease = 'B';
+    openClients = [{ id: 'tab-2', url: `${origin}/` }];
+    await dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-2' });
+    expect(cache.has('/assets/index-A.js')).toBe(false);
+    expect(cache.has('/assets/lazy-A.js')).toBe(false);
+
+    // Re-introducing /assets/index-A.js with updated dependencies must re-read it during the release A prune
+    // (instead of reusing the deleted memoized refs pointing to ./lazy-A.js) and then preserve ./lazy-A2.js.
+    activeRelease = 'A';
+    indexABody = 'import("./lazy-A2.js");';
+    openClients = [{ id: 'tab-3', url: `${origin}/` }];
+    assetMatchCalls.length = 0;
+    await dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-3' });
+    expect(assetMatchCalls).toContain('/assets/index-A.js');
+
+    await dispatch({ url: '/assets/lazy-A2.js', mode: 'cors', destination: 'script' });
+    assetMatchCalls.length = 0;
+    await dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-3' });
+    expect(assetMatchCalls).toEqual(['/assets/lazy-A2.js']);
+    expect(cache.has('/assets/lazy-A2.js')).toBe(true);
+  });
 });

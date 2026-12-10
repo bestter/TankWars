@@ -232,6 +232,19 @@ function expectCoarseTouchTargets(doc: Document) {
     expect(coarseBlock?.[1]).toContain('.doc-footer a');
     expect(coarseBlock?.[1]).toContain('min-block-size: 44px');
     expect(coarseBlock?.[1]).toContain('min-inline-size: 44px');
+
+    const forcedColorsBlock = docsCss.match(/@media\s*\(\s*forced-colors:\s*active\s*\)\s*\{([\s\S]*?)\n\}/);
+    const forcedBorderRule = forcedColorsBlock?.[1].match(/([^{]+)\{\s*border-color:\s*CanvasText;\s*\}/);
+    expect(forcedBorderRule?.[1]).toContain('.doc-nav-link[aria-current="page"]');
+    expect(forcedBorderRule?.[1]).toContain('.doc-main .doc-cta');
+
+    const appCss = readFileSync('src/App.css', 'utf8');
+    const retroDocsRule = appCss.match(/\.retro-docs-link\s*\{([^}]*)\}/);
+    expect(retroDocsRule?.[1]).toContain('min-block-size: 24px');
+    expect(retroDocsRule?.[1]).toContain('min-inline-size: 24px');
+    expect(retroDocsRule?.[1]).toContain('justify-content: center');
+    const appCoarseBlock = appCss.match(/@media\s*\(\s*pointer:\s*coarse\s*\)\s*\{([\s\S]*?)\n\}/);
+    expect(appCoarseBlock?.[1]).toMatch(/\.retro-docs-link\s*\{[^}]*min-block-size:\s*44px[^}]*min-inline-size:\s*44px/);
   } finally {
     stylesheet.remove();
   }

@@ -52,10 +52,18 @@ export function useContactRoute(
   const requested = useSyncExternalStore(subscribeToContactPath, isContactPath);
   const [navigationFailed, setNavigationFailed] = useState(false);
   const menuOriginRef = useRef<string | null>(null);
+  const previousLangRef = useRef(activeLang);
 
   if (!allowed && navigationFailed) {
     setNavigationFailed(false);
   }
+
+  useEffect(() => {
+    if (previousLangRef.current !== activeLang) {
+      previousLangRef.current = activeLang;
+      menuOriginRef.current = null;
+    }
+  }, [activeLang]);
 
   useEffect(() => {
     if (!allowed && requested) {

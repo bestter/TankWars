@@ -801,7 +801,7 @@ describe('App component (State and Lifecycle integration)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Mock Return To Menu' }));
     expect(window.location.pathname + window.location.search + window.location.hash).toBe('/fr/?utm=1#top');
 
-    // Language switch on contact keeps /contact until returning to menu
+    // Language switch on contact keeps /contact until returning to menu directly on the updated language URL
     fireEvent.click(screen.getByRole('button', { name: 'contact_title' }));
     expect(window.location.pathname).toBe('/contact');
     replaceSpy.mockClear();
@@ -811,6 +811,7 @@ describe('App component (State and Lifecycle integration)', () => {
     expect(window.location.pathname).toBe('/contact');
     fireEvent.click(screen.getByRole('button', { name: 'contact_back' }));
     expect(window.location.pathname + window.location.search + window.location.hash).toBe('/?utm=1#top');
+    expect(replaceSpy).not.toHaveBeenCalled();
   });
 
   it.each([

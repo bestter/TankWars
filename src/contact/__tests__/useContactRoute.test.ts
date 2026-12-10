@@ -88,8 +88,9 @@ describe('useContactRoute', () => {
     expect(result.current.showContact).toBe(false);
   });
 
-  it('preserves the EN/FR menu origin when returning from contact even if activeLang changes', () => {
+  it('returns directly to the updated activeLang menu path when activeLang changes while contact is open', () => {
     window.history.replaceState(null, '', '/fr/');
+    const pushStateSpy = vi.spyOn(window.history, 'pushState');
     const { result, rerender } = renderHook(
       ({ lang }: { lang: 'en' | 'fr' }) => useContactRoute(true, false, lang),
       { initialProps: { lang: 'fr' } },
@@ -101,10 +102,12 @@ describe('useContactRoute', () => {
     expect(window.location.pathname).toBe('/contact');
 
     rerender({ lang: 'en' });
+    pushStateSpy.mockClear();
     act(() => {
       result.current.closeContact();
     });
-    expect(window.location.pathname).toBe('/fr/');
+    expect(window.location.pathname).toBe('/');
+    expect(pushStateSpy).toHaveBeenCalledOnce();
     expect(result.current.showContact).toBe(false);
   });
 

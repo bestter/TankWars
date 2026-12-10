@@ -871,6 +871,19 @@ try {
     Assert-True ($posts.Count -eq 1) "Un POST attendu quand un script module commenté ou inline précède le vrai module Vite."
     $postBody = ConvertFrom-Json -InputObject $posts[0].Body
     Assert-True (($postBody.urlList -join ',') -eq "https://tankwars-game.com/") "Le module Vite réel doit être confirmé malgré un script module commenté ou inline : $($postBody.urlList -join ',')"
+
+    foreach ($scriptVariant in @(
+      "<script type='module'src='/assets/index-new.js'></script>",
+      "<script TYPE=MODULE SRC=/assets/index-new.js></script>",
+      "<script type type='module' src='/assets/fake.js'></script><script type='module' type='text/plain' src='&#47;assets&#47;index-new.js' src='/assets/wrong.js'></script>"
+    )) {
+      $variantHtml = $publishedHtml.Replace('<script type="module" src="/assets/index-new.js"></script>', $scriptVariant)
+      [System.IO.File]::WriteAllText($singleIndexFile, $variantHtml, [System.Text.UTF8Encoding]::new($false))
+      $server.Reset("normal", $variantHtml)
+      & $scriptUnderTest -DistPath $distDir
+      $variantPosts = @($server.Requests.ToArray() | Where-Object { $_.Method -eq "POST" })
+      Assert-True ($variantPosts.Count -eq 1) "Un POST attendu pour la variante script : $scriptVariant"
+    }
   }
   finally {
     [System.IO.File]::WriteAllText($singleIndexFile, $publishedHtml, [System.Text.UTF8Encoding]::new($false))
