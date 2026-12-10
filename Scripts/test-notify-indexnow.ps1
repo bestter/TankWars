@@ -864,13 +864,13 @@ try {
 
   $singleIndexFile = Join-Path $distDir "index.html"
   try {
-    [System.IO.File]::WriteAllText($singleIndexFile, '<!-- <script type="module" src="/assets/index-commented-build.js"></script> -->' + $publishedHtml, [System.Text.UTF8Encoding]::new($false))
-    $server.Reset("normal", '<!-- <script type="module" src="/assets/index-commented-live.js"></script> -->' + $publishedHtml)
+    [System.IO.File]::WriteAllText($singleIndexFile, '<!-- <script type="module" src="/assets/index-commented-build.js"></script> --><script>const fake = ''<script type="module" src="/assets/index-inline-build.js">'';</script>' + $publishedHtml, [System.Text.UTF8Encoding]::new($false))
+    $server.Reset("normal", '<!-- <script type="module" src="/assets/index-commented-live.js"></script> --><script>const fake = ''<script type="module" src="/assets/index-inline-live.js">'';</script>' + $publishedHtml)
     & $scriptUnderTest -DistPath $distDir
     $posts = @($server.Requests.ToArray() | Where-Object { $_.Method -eq "POST" })
-    Assert-True ($posts.Count -eq 1) "Un POST attendu quand un script module commenté précède le vrai module Vite."
+    Assert-True ($posts.Count -eq 1) "Un POST attendu quand un script module commenté ou inline précède le vrai module Vite."
     $postBody = ConvertFrom-Json -InputObject $posts[0].Body
-    Assert-True (($postBody.urlList -join ',') -eq "https://tankwars-game.com/") "Le module Vite réel doit être confirmé malgré un script module commenté : $($postBody.urlList -join ',')"
+    Assert-True (($postBody.urlList -join ',') -eq "https://tankwars-game.com/") "Le module Vite réel doit être confirmé malgré un script module commenté ou inline : $($postBody.urlList -join ',')"
   }
   finally {
     [System.IO.File]::WriteAllText($singleIndexFile, $publishedHtml, [System.Text.UTF8Encoding]::new($false))

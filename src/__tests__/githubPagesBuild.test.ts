@@ -190,14 +190,18 @@ function expectScrollableNativeTable(table: HTMLTableElement) {
   expect(wrapper.tabIndex).toBe(0);
   expect(wrapper.getAttribute('aria-labelledby')).toBe(table.caption?.id);
 
+  const docsCss = readFileSync('public/docs.css', 'utf8');
   const stylesheet = document.createElement('style');
-  stylesheet.textContent = readFileSync('public/docs.css', 'utf8');
+  stylesheet.textContent = docsCss;
   document.head.append(stylesheet);
   try {
     // jsdom does not lay out narrow viewports. Inspect conditional rules as well.
     const tableElements = [table, ...table.querySelectorAll('caption, thead, tbody, tr, th, td')];
     const rules = [...styleRules(stylesheet.sheet!.cssRules)];
     expect(rules.some((rule) => wrapper.matches(rule.selectorText) && rule.style.getPropertyValue('overflow') === 'auto')).toBe(true);
+    expect(docsCss).toMatch(/\.table-wrapper\s*\{[^}]*max-block-size:\s*min\(75dvh,\s*34rem\)/);
+    expect(docsCss).toMatch(/@media\s*\(\s*max-width:\s*480px\s*\)\s*\{[^}]*\.doc-table\s+thead\s+th:first-child,\s*\.doc-table\s+tbody\s+th\s*\{[^}]*max-inline-size:\s*9\.5rem/);
+    expect(docsCss).toMatch(/\.doc-breadcrumb\s+li\s*\+\s*li::before\s*\{[^}]*content:\s*">";\s*content:\s*">"\s*\/\s*"";/);
     for (const rule of rules) {
       if (tableElements.some((element) => element.matches(rule.selectorText))) {
         expect(rule.style.getPropertyValue('display'), rule.selectorText).not.toMatch(/\b(?:block|flex|grid|contents|none)\b/);
@@ -600,7 +604,14 @@ describe('static client documents', () => {
         expect(items[idx].querySelector('p')?.textContent).toBe(accepted.text);
       });
       expect(nodes.find((n) => n['@type'] === 'BreadcrumbList')).toBeDefined();
+      expect(doc.querySelectorAll('.doc-footer span[aria-hidden="true"]')).toHaveLength(3);
+      expect(doc.querySelector('.doc-footer')?.innerHTML).not.toMatch(/<\/a>\s*·\s*<a/);
     }
+
+    expect(menuEn.querySelectorAll('main nav span[aria-hidden="true"]')).toHaveLength(3);
+    expect(menuFr.querySelectorAll('main nav span[aria-hidden="true"]')).toHaveLength(3);
+    expect(menuEn.querySelector('main nav')?.innerHTML).not.toMatch(/<\/a>\s*·\s*<a/);
+    expect(menuFr.querySelector('main nav')?.innerHTML).not.toMatch(/<\/a>\s*·\s*<a/);
 
     // Contact & 404
     expectBilingualSkipLink(notFound);

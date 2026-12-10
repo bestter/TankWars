@@ -113,12 +113,13 @@ function renderHomeDocsLinks(lang: AppLanguage, base: string): string {
   const faqHref = docPathForLanguage('faq', lang, base);
   const otherLang: AppLanguage = lang === 'fr' ? 'en' : 'fr';
   const otherHref = explicitMenuPathForLanguage(otherLang, base);
+  const separator = '<span aria-hidden="true">·</span>';
 
   if (lang === 'fr') {
-    return `<nav aria-label="${htmlText(fr.menu_docs_nav_label)}"><a href="${htmlText(guideHref)}">${htmlText(fr.doc_nav_guide)}</a> · <a href="${htmlText(weaponsHref)}">${htmlText(fr.doc_nav_weapons)}</a> · <a href="${htmlText(faqHref)}">${htmlText(fr.doc_nav_faq)}</a> · <a href="${htmlText(otherHref)}" hreflang="en" lang="en">English</a></nav>`;
+    return `<nav aria-label="${htmlText(fr.menu_docs_nav_label)}"><a href="${htmlText(guideHref)}">${htmlText(fr.doc_nav_guide)}</a> ${separator} <a href="${htmlText(weaponsHref)}">${htmlText(fr.doc_nav_weapons)}</a> ${separator} <a href="${htmlText(faqHref)}">${htmlText(fr.doc_nav_faq)}</a> ${separator} <a href="${htmlText(otherHref)}" hreflang="en" lang="en">English</a></nav>`;
   }
 
-  return `<nav aria-label="${htmlText(en.menu_docs_nav_label)}"><a href="${htmlText(guideHref)}">${htmlText(en.doc_nav_guide)}</a> · <a href="${htmlText(weaponsHref)}">${htmlText(en.doc_nav_weapons)}</a> · <a href="${htmlText(faqHref)}">${htmlText(en.doc_nav_faq)}</a> · <a href="${htmlText(otherHref)}" hreflang="fr" lang="fr">Français</a></nav>`;
+  return `<nav aria-label="${htmlText(en.menu_docs_nav_label)}"><a href="${htmlText(guideHref)}">${htmlText(en.doc_nav_guide)}</a> ${separator} <a href="${htmlText(weaponsHref)}">${htmlText(en.doc_nav_weapons)}</a> ${separator} <a href="${htmlText(faqHref)}">${htmlText(en.doc_nav_faq)}</a> ${separator} <a href="${htmlText(otherHref)}" hreflang="fr" lang="fr">Français</a></nav>`;
 }
 
 function renderHomeMain(lang: AppLanguage, rawBase: string, isMirror: boolean): string {
@@ -318,10 +319,10 @@ function renderDocFooter(lang: AppLanguage, base: string, isMirror: boolean): st
   const legal = lang === 'fr' ? fr.legal_footer : en.legal_footer;
 
   return `      <footer class="doc-footer">
-        <span>${htmlText(legal)} · v${htmlText(GAME_VERSION)}</span>
+        <span>${htmlText(legal)} <span aria-hidden="true">·</span> v${htmlText(GAME_VERSION)}</span>
         <span>
-          <a href="${htmlText(homeHref)}">${htmlText(playText)}</a> ·
-          <a href="${htmlText(REPO_URL)}">${htmlText(sourceText)}</a> ·
+          <a href="${htmlText(homeHref)}">${htmlText(playText)}</a> <span aria-hidden="true">·</span>
+          <a href="${htmlText(REPO_URL)}">${htmlText(sourceText)}</a> <span aria-hidden="true">·</span>
           <a href="${htmlText(contactHref)}">${htmlText(contactText)}</a>
         </span>
       </footer>

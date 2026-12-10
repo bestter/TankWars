@@ -26,7 +26,13 @@ const localStorageData = vi.hoisted(() => {
 
 import { APP_I18N_DETECTION, createAppLanguageDetector, resources } from '../i18n';
 import { renderDocPage, renderNotFoundPage } from '../staticSite/render';
-import { DOC_SLUGS } from '../utils/siteRoutes';
+import {
+  DOC_SLUGS,
+  isContactPathname,
+  isFrenchEntryPath,
+  isMenuEntryPath,
+  matchDocRoute,
+} from '../utils/siteRoutes';
 
 async function initRealDetectorAt(urlPath: string, base = '/') {
   window.history.replaceState({}, '', urlPath);
@@ -240,5 +246,16 @@ describe('explicit entry language detection (real i18next + LanguageDetector)', 
     window.localStorage.setItem('i18nextLng', 'fr');
     const duplicateLng = await initRealDetectorAt('/?lng=en&lng=fr');
     expect(duplicateLng.resolvedLanguage).toBe('en');
+  });
+
+  it('rejects malformed double-slash and non-leading-slash paths in site route helpers', () => {
+    for (const badPath of ['//', '///', '//fr/', '//index.html', '//contact', '//guide/', 'fr/']) {
+      expect(isFrenchEntryPath(badPath), badPath).toBe(false);
+      expect(isMenuEntryPath(badPath), badPath).toBe(false);
+      expect(isContactPathname(badPath), badPath).toBe(false);
+      expect(matchDocRoute(badPath), badPath).toBeNull();
+    }
+    expect(isFrenchEntryPath('/TankWars//fr/', '/TankWars/')).toBe(false);
+    expect(isContactPathname('/TankWars//contact/', '/TankWars/')).toBe(false);
   });
 });

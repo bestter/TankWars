@@ -2313,8 +2313,12 @@ describe('Service worker cache strategy', () => {
     expect(cache.has('/assets/shotAdvisor.worker-C.js')).toBe(true);
     expect(cache.has('/assets/shared-BC.js')).toBe(true);
 
-    // Simulate SW restart with an untracked open Tab 3 still on C while Tab 5 loads D: C must stay protected until Tab 3 closes
+    // Simulate SW restart with an untracked open Tab 3 still on C that loads a lazy chunk (populates clientUsedAssets without clientEntryAssets)
+    // before Tab 5 loads D: C's entry and other lazy chunks (e.g. shotAdvisor.worker-C.js) must stay protected until Tab 3 closes
     const restartedSw = bootSw();
+    openClients = [{ id: 'tab-3', url: `${origin}/` }];
+    await restartedSw.dispatch({ url: '/assets/AISmartStrategy-C.js', mode: 'cors', destination: 'script', clientId: 'tab-3' });
+
     activeRelease = 'D';
     openClients = [
       { id: 'tab-3', url: `${origin}/` },
@@ -2323,11 +2327,13 @@ describe('Service worker cache strategy', () => {
     await restartedSw.dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-5' });
     expect(cache.has('/assets/index-D.js')).toBe(true);
     expect(cache.has('/assets/index-C.js')).toBe(true);
+    expect(cache.has('/assets/AISmartStrategy-C.js')).toBe(true);
     expect(cache.has('/assets/shotAdvisor.worker-C.js')).toBe(true);
 
     openClients = [{ id: 'tab-5', url: `${origin}/` }];
     await restartedSw.dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-5' });
     expect(cache.has('/assets/index-C.js')).toBe(false);
+    expect(cache.has('/assets/AISmartStrategy-C.js')).toBe(false);
     expect(cache.has('/assets/shotAdvisor.worker-C.js')).toBe(false);
     expect(cache.has('/assets/index-D.js')).toBe(true);
   });
@@ -2579,7 +2585,8 @@ describe('Service worker cache strategy', () => {
     ]);
     await assertOfflineVersion(sw, 'C');
 
-    // 8. Re-installing SW into existing tankwars-v9 rolls back /index.html if /fr/index.html write fails or assets mismatch
+    // 8. Re-installing SW into existing tankwars-v9 rolls back /index.html if /fr/index.html write fails,
+    // rejects if new release startup assets fail to precache (preserving playable C), and keeps offline playability + old-tab tracking on success
     enRelease = 'D';
     frRelease = 'C';
     const swSkewInstall = bootSw();
@@ -2587,11 +2594,51 @@ describe('Service worker cache strategy', () => {
     await assertOfflineVersion(sw, 'C');
 
     frRelease = 'D';
+    failFetchPath = '/assets/index-D.js';
+    const swFailAssetInstall = bootSw();
+    await expect(swFailAssetInstall.runLifecycle('install')).rejects.toThrow(/startup assets precache failed/);
+    failFetchPath = null;
+    await assertOfflineVersion(sw, 'C');
+
     failPutKey = '/fr/index.html';
     const swFailInstall = bootSw();
     await expect(swFailInstall.runLifecycle('install')).rejects.toThrow();
     failPutKey = null;
     await assertOfflineVersion(sw, 'C');
+
+    // Successful re-install on D while an existing tab is still on C must keep C tracked for that tab and D playable offline
+    openClients = [{ id: 'tab-old-c', url: `${origin}/` }];
+    const swReinstallD = bootSw();
+    await swReinstallD.runLifecycle('install');
+    await swReinstallD.runLifecycle('activate');
+    expect(cacheStorage.get('tankwars-v9')?.has('/assets/index-D.js')).toBe(true);
+    expect(cacheStorage.get('tankwars-v9')?.has('/assets/index-C.js')).toBe(true);
+    await assertOfflineVersion(swReinstallD, 'D');
+
+    // Moving to release E with tab-old-c still open must keep C protected (inherited at activate) while pruning D once unneeded
+    enRelease = 'E';
+    frRelease = 'E';
+    openClients = [
+      { id: 'tab-old-c', url: `${origin}/` },
+      { id: 'tab-e', url: `${origin}/` },
+    ];
+    await swReinstallD.dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-e' });
+    expect(cacheStorage.get('tankwars-v9')?.has('/assets/index-C.js')).toBe(true);
+    expect(cacheStorage.get('tankwars-v9')?.has('/assets/index-E.js')).toBe(true);
+    expect(cacheStorage.get('tankwars-v9')?.has('/assets/index-D.js')).toBe(false);
+
+    // Re-installing SW on F while only /guide/ is open must still preserve offline game playability and prune obsolete assets
+    enRelease = 'F';
+    frRelease = 'F';
+    openClients = [{ id: 'tab-guide', url: `${origin}/guide/` }];
+    const swGuideUpgrade = bootSw();
+    await swGuideUpgrade.runLifecycle('install');
+    await swGuideUpgrade.runLifecycle('activate');
+    expect(cacheStorage.get('tankwars-v9')?.has('/assets/index-F.js')).toBe(true);
+    expect(cacheStorage.get('tankwars-v9')?.has('/assets/index-F.css')).toBe(true);
+    expect(cacheStorage.get('tankwars-v9')?.has('/assets/index-E.js')).toBe(false);
+    expect(cacheStorage.get('tankwars-v9')?.has('/assets/index-C.js')).toBe(false);
+    await assertOfflineVersion(swGuideUpgrade, 'F');
 
     // 9. Empty cache without prior entries deletes the first written key on second write failure
     cacheStorage.get('tankwars-v9')?.delete('/index.html');
@@ -2601,5 +2648,159 @@ describe('Service worker cache strategy', () => {
     failPutKey = null;
     expect(cacheStorage.get('tankwars-v9')?.has('/index.html')).toBe(false);
     expect(cacheStorage.get('tankwars-v9')?.has('/fr/index.html')).toBe(false);
+  });
+
+  it('skips scanning JS bundles during pruning when every cached asset is already in roots and escapes offline notice text', async () => {
+    const origin = 'https://tankwars.example';
+    const swSource = fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8');
+    const cacheStorage = new Map<string, Map<string, Response>>();
+    const assetMatchCalls: string[] = [];
+
+    const attachUrl = (response: Response, url: string): Response => {
+      Object.defineProperty(response, 'url', { value: url });
+      const origClone = response.clone.bind(response);
+      response.clone = () => attachUrl(origClone(), url);
+      return response;
+    };
+
+    const html = (lang: 'en' | 'fr') =>
+      `<!doctype html><html lang="${lang}"><head>` +
+      `<script type="module" crossorigin src="/assets/index-fast.js"></script>` +
+      `<link rel="stylesheet" crossorigin href="/assets/index-fast.css">` +
+      `</head><body>${lang}</body></html>`;
+
+    const mockFetch = vi.fn(async (input: string | Request) => {
+      const rawUrl = typeof input === 'string' ? input : input.url;
+      const url = new URL(rawUrl, origin);
+      if (url.pathname === '/manifest.json') {
+        return attachUrl(new Response('{"start_url":"./"}', { status: 200, headers: { 'Content-Type': 'application/manifest+json' } }), url.href);
+      }
+      if (url.pathname === '/docs.css') {
+        return attachUrl(new Response('body{}', { status: 200, headers: { 'Content-Type': 'text/css' } }), url.href);
+      }
+      if (url.pathname === '/' || url.pathname === '/index.html') {
+        return attachUrl(new Response(html('en'), { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname === '/fr/' || url.pathname === '/fr/index.html') {
+        return attachUrl(new Response(html('fr'), { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname.endsWith('.css')) {
+        return attachUrl(new Response('body{}', { status: 200, headers: { 'Content-Type': 'text/css' } }), url.href);
+      }
+      if (url.pathname.endsWith('.js')) {
+        return attachUrl(new Response('console.log("fast");', { status: 200, headers: { 'Content-Type': 'application/javascript' } }), url.href);
+      }
+      return attachUrl(new Response('ok', { status: 200, headers: { 'Content-Type': 'image/png' } }), url.href);
+    });
+
+    const resolveKey = (input: string | Request): string => {
+      const rawUrl = typeof input === 'string' ? input : input.url;
+      const url = new URL(rawUrl, origin);
+      return `${url.pathname}${url.search}`;
+    };
+
+    const mockCaches = {
+      async open(cacheName: string) {
+        let store = cacheStorage.get(cacheName);
+        if (!store) {
+          store = new Map();
+          cacheStorage.set(cacheName, store);
+        }
+        return {
+          async addAll(requests: Array<string | Request>) {
+            for (const request of requests) store!.set(resolveKey(request), await mockFetch(request));
+          },
+          async put(request: string | Request, response: Response) {
+            store!.set(resolveKey(request), response);
+          },
+          async keys() {
+            return Array.from(store!.keys(), (key) => new Request(`${origin}${key}`));
+          },
+          async delete(request: string | Request) {
+            return store!.delete(resolveKey(request));
+          },
+        };
+      },
+      async keys() { return Array.from(cacheStorage.keys()); },
+      async delete(cacheName: string) { return cacheStorage.delete(cacheName); },
+      async match(request: string | Request, options?: { cacheName?: string }) {
+        const key = resolveKey(request);
+        if (key.startsWith('/assets/')) assetMatchCalls.push(key);
+        if (options?.cacheName) return cacheStorage.get(options.cacheName)?.get(key)?.clone();
+        for (const store of cacheStorage.values()) {
+          const hit = store.get(key);
+          if (hit) return hit.clone();
+        }
+        return undefined;
+      },
+    };
+
+    const listeners = new Map<string, (event: {
+      request?: { url: string; method: string; mode: string; destination: string; headers?: { get: (name: string) => string | null } };
+      resultingClientId?: string;
+      waitUntil?: (promise: Promise<unknown>) => void;
+      respondWith?: (promise: Promise<Response>) => void;
+    }) => void>();
+
+    const context = {
+      self: {
+        location: { origin },
+        addEventListener: listeners.set.bind(listeners),
+        async skipWaiting() {},
+        clients: {
+          async claim() {},
+          async matchAll() { return [{ id: 'tab-fast', url: `${origin}/` }]; },
+        },
+      },
+      caches: mockCaches,
+      fetch: mockFetch,
+      Request,
+      Response,
+      URL,
+      Promise,
+      Error,
+      AbortSignal,
+      console: { warn: vi.fn() },
+    };
+    vm.runInNewContext(swSource, context);
+
+    const runLifecycle = async (type: 'install' | 'activate') => {
+      const waits: Promise<unknown>[] = [];
+      listeners.get(type)?.({ waitUntil: (p) => { waits.push(p); } });
+      await Promise.all(waits);
+    };
+
+    await runLifecycle('install');
+    await runLifecycle('activate');
+
+    // Clear recorded asset matches, then perform a same-release navigation:
+    // every cached /assets/* entry is already in roots, so /assets/index-fast.js must not be read from cache for regex scanning.
+    assetMatchCalls.length = 0;
+    let pending: Promise<Response> | undefined;
+    const waits: Promise<unknown>[] = [];
+    listeners.get('fetch')?.({
+      request: { url: `${origin}/`, method: 'GET', mode: 'navigate', destination: 'document', headers: { get: () => null } },
+      resultingClientId: 'tab-fast',
+      waitUntil: (p) => { waits.push(p); },
+      respondWith: (p) => { pending = p; },
+    });
+    await pending;
+    await Promise.all(waits);
+    expect(assetMatchCalls).toEqual([]);
+
+    // Verify offlineUnavailableResponse escapes HTML characters in heading and body.
+    const escapedRes = vm.runInNewContext(
+      `${swSource}\nofflineUnavailableResponse(false, '<img src=x onerror=1> & "quote"', "Body <script>'test'</script>");`,
+      {
+        self: { location: { origin }, addEventListener: () => {} },
+        Response,
+        URL,
+      },
+    ) as Response;
+    const escapedHtml = await escapedRes.text();
+    expect(escapedHtml).toContain('&lt;img src=x onerror=1&gt; &amp; &quot;quote&quot;');
+    expect(escapedHtml).toContain('Body &lt;script&gt;&#39;test&#39;&lt;/script&gt;');
+    expect(escapedHtml).not.toContain('<img src=x');
+    expect(escapedHtml).not.toContain('<script>');
   });
 });

@@ -47,7 +47,7 @@ $robotsDirectivePrefixRegex = [regex]::new(
   $regexTimeout
 )
 $moduleScriptRegex = [regex]::new(
-  '<!--.*?(?:-->|\z)|<script\b[^>]*\s(?:type="module"[^>]*\ssrc="(?<src>/assets/[^"]+\.js)"|src="(?<src>/assets/[^"]+\.js)"[^>]*\stype="module")[^>]*>',
+  '<!--.*?(?:-->|\z)|<script\b[^>]*\s(?:type="module"[^>]*\ssrc="(?<src>/assets/[^"]+\.js)"|src="(?<src>/assets/[^"]+\.js)"[^>]*\stype="module")[^>]*>|<script\b[^>]*>.*?(?:</script\s*>|\z)',
   $nbIgnoreCaseSingle,
   $regexTimeout
 )

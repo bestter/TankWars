@@ -23,6 +23,7 @@ const ASSETS = [
 ];
 const clientEntryAssets = new Map();
 const clientUsedAssets = new Map();
+let installSupersededAssets = null;
 
 function trackClientEntry(clientId, assets) {
   if (!clientId || !Array.isArray(assets) || assets.length === 0) return;
@@ -219,8 +220,19 @@ function canCacheDocumentResponse(response, requestHasToken, expectedCheck) {
   }
 }
 
+function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 function offlineUnavailableResponse(isFr, heading, body, links = "") {
   const lang = isFr ? "fr" : "en";
+  const safeHeading = escapeHtml(heading);
+  const safeBody = escapeHtml(body);
   const html = `<!doctype html>
 <html lang="${lang}">
   <head>
@@ -228,14 +240,14 @@ function offlineUnavailableResponse(isFr, heading, body, links = "") {
     <meta name="color-scheme" content="dark" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="robots" content="noindex, nofollow" />
-    <title>${heading} | Bestter's TankWars</title>
+    <title>${safeHeading} | Bestter's TankWars</title>
     <link rel="stylesheet" href="/docs.css" />
   </head>
   <body>
     <div class="doc-shell">
       <main id="main-content" class="doc-main">
-        <h1>${heading}</h1>
-        <p>${body}</p>
+        <h1>${safeHeading}</h1>
+        <p>${safeBody}</p>
         ${links}
       </main>
     </div>
@@ -428,6 +440,28 @@ async function precacheAppEntries(cache) {
   if (!sameAssetList(enEntry.assets, frEntry.assets)) {
     throw new Error("[sw] App document precache asset mismatch between EN and FR");
   }
+  const existingEnAssets = existingEn?.assets ?? [];
+  const existingFrAssets = existingFr?.assets ?? [];
+  const previousAssets = [...new Set([...existingEnAssets, ...existingFrAssets])];
+  const isReleaseChange =
+    enEntry.assets.length > 0 &&
+    previousAssets.length > 0 &&
+    (!sameAssetList(existingEnAssets, enEntry.assets) ||
+      !sameAssetList(existingFrAssets, enEntry.assets));
+  const hadPlayablePreviousRelease =
+    isReleaseChange &&
+    ((existingEn ? await hasCachedAssets(existingEnAssets) : false) ||
+      (existingFr ? await hasCachedAssets(existingFrAssets) : false));
+
+  if (hadPlayablePreviousRelease) {
+    // Préserver la jouabilité hors ligne déjà acquise avant de remplacer les entrées HTML.
+    await Promise.all(
+      enEntry.assets.map((assetPath) => cacheStartupAsset(cache, assetPath))
+    );
+    if (!(await hasCachedAssets(enEntry.assets))) {
+      throw new Error("[sw] App release startup assets precache failed");
+    }
+  }
   const committed = await commitAppEntryWrites(cache, [
     { key: APP_PATH_EN, response: enEntry.page, previous: existingEn?.response ?? null },
     { key: APP_PATH_FR, response: frEntry.page, previous: existingFr?.response ?? null },
@@ -435,6 +469,7 @@ async function precacheAppEntries(cache) {
   if (!committed) {
     throw new Error("[sw] App document precache commit failed");
   }
+  installSupersededAssets = isReleaseChange ? previousAssets : null;
 }
 
 async function withRefreshTimeout(refresh) {
@@ -588,7 +623,7 @@ async function fetchVerifiedAppEntry(sourcePath, cacheKey, expectedAssets) {
   }
 }
 
-async function collectKeepAssetSet(supersededAssets) {
+async function collectKeepAssetSet(supersededAssets, candidateAssetPaths = null) {
   const roots = new Set();
   for (const appKey of [APP_PATH_EN, APP_PATH_FR]) {
     const assets = await readCachedAppStartupAssets(appKey);
@@ -625,9 +660,9 @@ async function collectKeepAssetSet(supersededAssets) {
 
     const entryAssets = id ? clientEntryAssets.get(id) : undefined;
     const usedAssets = id ? clientUsedAssets.get(id) : undefined;
-    if (entryAssets || usedAssets) {
-      for (const asset of entryAssets ?? []) roots.add(asset);
-      for (const asset of usedAssets ?? []) roots.add(asset);
+    for (const asset of usedAssets ?? []) roots.add(asset);
+    if (entryAssets) {
+      for (const asset of entryAssets) roots.add(asset);
     } else {
       hasUntrackedAppClient = true;
       if (id) untrackedAppClientIds.push(id);
@@ -651,6 +686,14 @@ async function collectKeepAssetSet(supersededAssets) {
 
   if (roots.size === 0) return null;
 
+  // Si chaque ressource /assets/* présente en cache est déjà protégée, éviter la lecture des bundles JS.
+  if (
+    Array.isArray(candidateAssetPaths) &&
+    candidateAssetPaths.every((pathname) => roots.has(pathname))
+  ) {
+    return new Set(roots);
+  }
+
   const keep = new Set(roots);
   const queue = [...roots];
   const visited = new Set();
@@ -662,7 +705,7 @@ async function collectKeepAssetSet(supersededAssets) {
     try {
       const cached = await caches.match(assetPath, { cacheName: CACHE_NAME });
       if (!isValidCachedAssetResponse(cached, assetPath)) continue;
-      const text = await cached.clone().text();
+      const text = await cached.text();
       for (const ref of extractReferencedAssets(text)) {
         if (!keep.has(ref)) {
           keep.add(ref);
@@ -684,28 +727,38 @@ async function pruneObsoleteAssets(cache, supersededAssets = []) {
     return;
   }
   try {
-    const keep = await collectKeepAssetSet(supersededAssets);
-    if (!keep) return;
     const requests = await cache.keys();
+    const candidateAssets = [];
+    for (const request of requests) {
+      let url;
+      try {
+        url = new URL(
+          typeof request === "string" ? request : request.url,
+          self.location.origin
+        );
+      } catch {
+        continue;
+      }
+      if (
+        url.origin !== self.location.origin ||
+        url.search ||
+        !isCacheableStaticAsset(url.pathname)
+      ) {
+        continue;
+      }
+      candidateAssets.push({ request, pathname: url.pathname });
+    }
+    if (candidateAssets.length === 0) return;
+
+    const keep = await collectKeepAssetSet(
+      supersededAssets,
+      candidateAssets.map((entry) => entry.pathname)
+    );
+    if (!keep) return;
+
     await Promise.all(
-      requests.map(async (request) => {
-        let url;
-        try {
-          url = new URL(
-            typeof request === "string" ? request : request.url,
-            self.location.origin
-          );
-        } catch {
-          return;
-        }
-        if (
-          url.origin !== self.location.origin ||
-          url.search ||
-          !isCacheableStaticAsset(url.pathname)
-        ) {
-          return;
-        }
-        if (!keep.has(url.pathname)) {
+      candidateAssets.map(async ({ request, pathname }) => {
+        if (!keep.has(pathname)) {
           await cache.delete(request);
         }
       })
@@ -848,7 +901,12 @@ async function syncAppEntriesFromUnstoredHtml(responseCopy, resultingClientId) {
   });
 }
 
-async function cacheActiveAppStartupAssets(cache, appKeys, appClients = []) {
+async function cacheActiveAppStartupAssets(
+  cache,
+  appKeys,
+  appClients = [],
+  inheritedAssets = null
+) {
   if (appKeys.size === 0) return;
   const assetPaths = new Set();
   const assetsByAppKey = new Map();
@@ -871,7 +929,9 @@ async function cacheActiveAppStartupAssets(cache, appKeys, appClients = []) {
     })
   );
   for (const { id, appKey } of appClients) {
-    trackClientEntry(id, assetsByAppKey.get(appKey));
+    // Si install vient de remplacer une release antérieure dans le même cache,
+    // les onglets déjà ouverts exécutent encore l'ancienne génération.
+    trackClientEntry(id, inheritedAssets ?? assetsByAppKey.get(appKey));
   }
   await Promise.all([...assetPaths].map((assetPath) => cacheStartupAsset(cache, assetPath)));
 }
@@ -1064,10 +1124,15 @@ self.addEventListener("activate", (e) => {
       const { docKeys: activeDocKeys, appKeys: activeAppKeys, appClients } =
         await collectActiveClientKeys();
       const docKeys = new Set([...preservedDocs.keys(), ...activeDocKeys]);
+      const inheritedAssets = installSupersededAssets;
+      installSupersededAssets = null;
       await Promise.all([
         ...[...docKeys].map((docKey) => cacheDocKey(cache, docKey)),
-        cacheActiveAppStartupAssets(cache, activeAppKeys, appClients),
+        cacheActiveAppStartupAssets(cache, activeAppKeys, appClients, inheritedAssets),
       ]);
+      if (inheritedAssets) {
+        await pruneObsoleteAssets(cache, inheritedAssets);
+      }
     })()
   );
 });

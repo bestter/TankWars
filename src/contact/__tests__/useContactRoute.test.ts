@@ -213,4 +213,29 @@ describe('useContactRoute', () => {
     expect(window.location.pathname).toBe(expectedMenu);
     expect(result.current.showContact).toBe(false);
   });
+
+  it('strips explicit ?lng= on direct /contact/ entry while preserving other params, hash, and history.state', () => {
+    window.history.replaceState({ fromDoc: true }, '', '/contact/?lng=fr&from=docs#form');
+    const pushStateSpy = vi.spyOn(window.history, 'pushState');
+    const { result } = renderHook(() => useContactRoute(true, false, 'fr'));
+    expect(result.current.showContact).toBe(true);
+    expect(window.location.pathname).toBe('/contact/');
+    expect(window.location.search).toBe('?from=docs');
+    expect(window.location.hash).toBe('#form');
+    expect(window.history.state).toEqual({ fromDoc: true });
+    expect(pushStateSpy).not.toHaveBeenCalled();
+
+    act(() => {
+      result.current.closeContact();
+    });
+    expect(window.location.pathname).toBe('/fr/');
+    expect(window.location.search).toBe('?from=docs');
+    expect(window.location.hash).toBe('#form');
+  });
+
+  it('rejects double-slash contact paths', () => {
+    window.history.replaceState(null, '', `${window.location.origin}//contact`);
+    const { result } = renderHook(() => useContactRoute(true, false, 'en'));
+    expect(result.current.showContact).toBe(false);
+  });
 });

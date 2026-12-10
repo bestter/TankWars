@@ -6,6 +6,7 @@ import {
   isFrenchEntryPath,
   menuPathForLanguage,
   normalizeBasePath,
+  stripExplicitLanguageQuery,
   type AppLanguage,
 } from '../utils/siteRoutes';
 
@@ -30,8 +31,9 @@ function subscribeToContactPath(onChange: () => void) {
 
 function writeContactPath(path: string, mode: 'pushState' | 'replaceState') {
   const { search, hash } = window.location;
+  const nextSearch = stripExplicitLanguageQuery(search);
   try {
-    window.history[mode](window.history.state, '', `${path}${search}${hash}`);
+    window.history[mode](window.history.state, '', `${path}${nextSearch}${hash}`);
   } catch {
     console.error('[TankWars] Contact history update failed', mode);
     return false;
@@ -60,6 +62,17 @@ export function useContactRoute(
       const base = getBasePath();
       const target = menuOriginRef.current ?? menuPathForLanguage(activeLang, base);
       if (writeContactPath(target, 'replaceState')) menuOriginRef.current = null;
+      return;
+    }
+    if (allowed && requested) {
+      const { pathname, search, hash } = window.location;
+      const nextSearch = stripExplicitLanguageQuery(search);
+      if (nextSearch === search) return;
+      try {
+        window.history.replaceState(window.history.state, '', `${pathname}${nextSearch}${hash}`);
+      } catch {
+        console.error('[TankWars] Contact language query cleanup failed');
+      }
     }
   }, [allowed, requested, activeLang]);
 

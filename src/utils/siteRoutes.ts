@@ -18,9 +18,10 @@ export function resolveAppLanguage(lang: string | undefined): AppLanguage {
 }
 
 function getRelativePathname(pathname: string, rawBase = '/'): string | null {
+  if (!pathname.startsWith('/') || pathname.includes('//')) return null;
   const base = normalizeBasePath(rawBase);
   if (base === '/') {
-    return pathname.replace(/^\/+/, '');
+    return pathname.slice(1);
   }
   const baseNoSlash = base.slice(0, -1);
   if (pathname === baseNoSlash) return '';
@@ -75,7 +76,6 @@ export function matchDocRoute(
   pathname: string,
   rawBase = '/',
 ): { slug: DocSlug; lang: AppLanguage } | null {
-  if (pathname.includes('//')) return null;
   const relative = getRelativePathname(pathname, rawBase);
   if (relative === null) return null;
   let clean = relative;
