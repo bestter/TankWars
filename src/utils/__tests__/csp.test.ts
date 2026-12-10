@@ -2331,4 +2331,275 @@ describe('Service worker cache strategy', () => {
     expect(cache.has('/assets/shotAdvisor.worker-C.js')).toBe(false);
     expect(cache.has('/assets/index-D.js')).toBe(true);
   });
+
+  it('commits EN and FR app HTML entries atomically and rolls back the first entry if fetching or writing the second entry fails', async () => {
+    const origin = 'https://tankwars.example';
+    const getSwSource = () => fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8');
+    const cacheStorage = new Map<string, Map<string, Response>>();
+    let enRelease = 'A';
+    let frRelease = 'A';
+    let networkAvailable = true;
+    let failFetchPath: string | null = null;
+    let failPutKey: string | null = null;
+    let openClients: Array<{ id: string; url: string }> = [{ id: 'tab-1', url: `${origin}/` }];
+
+    const attachUrl = (response: Response, url: string): Response => {
+      Object.defineProperty(response, 'url', { value: url });
+      const origClone = response.clone.bind(response);
+      response.clone = () => attachUrl(origClone(), url);
+      return response;
+    };
+
+    const htmlFor = (lang: 'en' | 'fr', release: string) =>
+      `<!doctype html><html lang="${lang}"><head>` +
+      `<script type="module" crossorigin src="/assets/index-${release}.js"></script>` +
+      `<link rel="stylesheet" crossorigin href="/assets/index-${release}.css">` +
+      `</head><body>${lang.toUpperCase()}-${release}</body></html>`;
+
+    const contactHtmlFor = (release: string) =>
+      `<!doctype html><html lang="en"><head>` +
+      `<script type="module" crossorigin src="/assets/index-${release}.js"></script>` +
+      `<link rel="stylesheet" crossorigin href="/assets/index-${release}.css">` +
+      `</head><body>CONTACT-${release}</body></html>`;
+
+    const mockFetch = vi.fn(async (input: string | Request) => {
+      if (!networkAvailable) throw new Error('Offline');
+      const rawUrl = typeof input === 'string' ? input : input.url;
+      const url = new URL(rawUrl, origin);
+      if (failFetchPath && url.pathname === failFetchPath) {
+        return attachUrl(new Response('Gateway Timeout', { status: 504 }), url.href);
+      }
+      if (url.pathname === '/manifest.json') {
+        return attachUrl(new Response('{"start_url":"./"}', { status: 200, headers: { 'Content-Type': 'application/manifest+json' } }), url.href);
+      }
+      if (url.pathname === '/docs.css') {
+        return attachUrl(new Response('body{}', { status: 200, headers: { 'Content-Type': 'text/css' } }), url.href);
+      }
+      if (url.pathname === '/' || url.pathname === '/index.html') {
+        return attachUrl(new Response(htmlFor('en', enRelease), { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname === '/fr/' || url.pathname === '/fr/index.html') {
+        return attachUrl(new Response(htmlFor('fr', frRelease), { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname === '/contact/') {
+        return attachUrl(new Response(contactHtmlFor(enRelease), { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname.endsWith('.css')) {
+        return attachUrl(new Response(`/* ${url.pathname} */`, { status: 200, headers: { 'Content-Type': 'text/css' } }), url.href);
+      }
+      if (url.pathname.startsWith('/assets/')) {
+        return attachUrl(new Response(`console.log("${url.pathname}");`, { status: 200, headers: { 'Content-Type': 'application/javascript' } }), url.href);
+      }
+      return attachUrl(new Response(`asset:${url.pathname}`, { status: 200, headers: { 'Content-Type': 'image/png' } }), url.href);
+    });
+
+    const resolveKey = (input: string | Request): string => {
+      const rawUrl = typeof input === 'string' ? input : input.url;
+      const url = new URL(rawUrl, origin);
+      return `${url.pathname}${url.search}`;
+    };
+
+    const mockCaches = {
+      async open(cacheName: string) {
+        let store = cacheStorage.get(cacheName);
+        if (!store) {
+          store = new Map();
+          cacheStorage.set(cacheName, store);
+        }
+        return {
+          async addAll(requests: Array<string | Request>) {
+            for (const request of requests) store!.set(resolveKey(request), await mockFetch(request));
+          },
+          async put(request: string | Request, response: Response) {
+            const key = resolveKey(request);
+            if (failPutKey && key === failPutKey) {
+              throw new DOMException('Quota exceeded', 'QuotaExceededError');
+            }
+            store!.set(key, response);
+          },
+          async keys() {
+            return Array.from(store!.keys(), (key) => new Request(`${origin}${key}`));
+          },
+          async delete(request: string | Request) {
+            return store!.delete(resolveKey(request));
+          },
+        };
+      },
+      async keys() { return Array.from(cacheStorage.keys()); },
+      async delete(cacheName: string) { return cacheStorage.delete(cacheName); },
+      async match(request: string | Request, options?: { cacheName?: string }) {
+        const key = resolveKey(request);
+        if (options?.cacheName) return cacheStorage.get(options.cacheName)?.get(key)?.clone();
+        for (const store of cacheStorage.values()) {
+          const hit = store.get(key);
+          if (hit) return hit.clone();
+        }
+        return undefined;
+      },
+    };
+
+    const bootSw = () => {
+      const listeners = new Map<string, (event: {
+        request?: { url: string; method: string; mode: string; destination: string; headers?: { get: (name: string) => string | null } };
+        clientId?: string;
+        resultingClientId?: string;
+        waitUntil?: (promise: Promise<unknown>) => void;
+        respondWith?: (promise: Promise<Response>) => void;
+      }) => void>();
+      vm.runInNewContext(getSwSource(), {
+        self: {
+          location: { origin },
+          addEventListener: listeners.set.bind(listeners),
+          async skipWaiting() {},
+          clients: {
+            async claim() {},
+            async matchAll() { return openClients; },
+          },
+        },
+        caches: mockCaches,
+        fetch: mockFetch,
+        Request,
+        Response,
+        URL,
+        Promise,
+        Error,
+        AbortSignal,
+        console: { warn: vi.fn() },
+      });
+
+      const runLifecycle = async (type: 'install' | 'activate') => {
+        const waits: Promise<unknown>[] = [];
+        listeners.get(type)?.({ waitUntil: (p) => { waits.push(p); } });
+        await Promise.all(waits);
+      };
+
+      const dispatch = async (req: { url: string; mode: string; destination: string; clientId?: string; resultingClientId?: string }) => {
+        let pending: Promise<Response> | undefined;
+        const waits: Promise<unknown>[] = [];
+        listeners.get('fetch')?.({
+          request: { url: `${origin}${req.url}`, method: 'GET', mode: req.mode, destination: req.destination, headers: { get: () => null } },
+          clientId: req.clientId,
+          resultingClientId: req.resultingClientId,
+          waitUntil: (p) => { waits.push(p); },
+          respondWith: (p) => { pending = p; },
+        });
+        const res = pending ? await pending : undefined;
+        await Promise.all(waits);
+        return res;
+      };
+      return { runLifecycle, dispatch };
+    };
+
+    const assertOfflineVersion = async (swInstance: ReturnType<typeof bootSw>, expectedRelease: string) => {
+      const prevNetwork = networkAvailable;
+      networkAvailable = false;
+      try {
+        const enRes = await swInstance.dispatch({ url: '/', mode: 'navigate', destination: 'document' });
+        const frRes = await swInstance.dispatch({ url: '/fr/', mode: 'navigate', destination: 'document' });
+        expect(enRes?.status).toBe(200);
+        expect(frRes?.status).toBe(200);
+        expect(await enRes?.text()).toContain(`EN-${expectedRelease}`);
+        expect(await frRes?.text()).toContain(`FR-${expectedRelease}`);
+      } finally {
+        networkAvailable = prevNetwork;
+      }
+    };
+
+    // Initial playable cache on release A for both EN and FR
+    const sw = bootSw();
+    await sw.runLifecycle('install');
+    await sw.runLifecycle('activate');
+    await assertOfflineVersion(sw, 'A');
+
+    // 1. Sibling fetch fails (HTTP 504 on /fr/) while navigating to / on release B -> must keep BOTH on A
+    enRelease = 'B';
+    frRelease = 'B';
+    failFetchPath = '/fr/';
+    openClients = [{ id: 'tab-b1', url: `${origin}/` }];
+    const onlineB1 = await sw.dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-b1' });
+    expect(await onlineB1?.text()).toContain('EN-B');
+    failFetchPath = null;
+    await assertOfflineVersion(sw, 'A');
+
+    // 2. CDN rollout skew (/ serves B while /fr/ still serves A) -> must keep BOTH on A
+    enRelease = 'B';
+    frRelease = 'A';
+    openClients = [{ id: 'tab-b2', url: `${origin}/` }];
+    await sw.dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-b2' });
+    await assertOfflineVersion(sw, 'A');
+
+    // 3. Second cache.put throws QuotaExceededError (/index.html succeeds, /fr/index.html fails) -> must roll back /index.html to A
+    frRelease = 'B';
+    failPutKey = '/fr/index.html';
+    openClients = [{ id: 'tab-b3', url: `${origin}/` }];
+    await sw.dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-b3' });
+    failPutKey = null;
+    expect(cacheStorage.get('tankwars-v9')?.has('/assets/index-A.js')).toBe(true);
+    await assertOfflineVersion(sw, 'A');
+
+    // 4. Same guarantees via /contact/ and tokenized URLs (syncAppEntriesFromUnstoredHtml)
+    failFetchPath = '/fr/';
+    await sw.dispatch({ url: '/contact/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-c1' });
+    failFetchPath = null;
+    await assertOfflineVersion(sw, 'A');
+
+    failPutKey = '/fr/index.html';
+    await sw.dispatch({ url: '/?room=r1&slot=1&token=secret-tok', mode: 'navigate', destination: 'document', resultingClientId: 'tab-c2' });
+    failPutKey = null;
+    await assertOfflineVersion(sw, 'A');
+
+    // 5. Once both / and /fr/ succeed and writes pass, navigating via /contact/ atomically promotes BOTH to B
+    openClients = [{ id: 'tab-c3', url: `${origin}/contact/` }];
+    await sw.dispatch({ url: '/contact/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-c3' });
+    expect(cacheStorage.get('tankwars-v9')?.has('/contact/')).toBe(false);
+    await assertOfflineVersion(sw, 'B');
+
+    // 6. Reverse direction (/fr/ visited on C while / fails fetch or /index.html fails put) -> must roll back /fr/index.html to B
+    enRelease = 'C';
+    frRelease = 'C';
+    failFetchPath = '/';
+    openClients = [{ id: 'tab-fr1', url: `${origin}/fr/` }];
+    await sw.dispatch({ url: '/fr/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-fr1' });
+    failFetchPath = null;
+    await assertOfflineVersion(sw, 'B');
+
+    failPutKey = '/index.html';
+    await sw.dispatch({ url: '/fr/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-fr2' });
+    failPutKey = null;
+    await assertOfflineVersion(sw, 'B');
+
+    // 7. Concurrent EN + FR navigations on release C serialize cleanly onto C
+    openClients = [
+      { id: 'tab-conc-en', url: `${origin}/` },
+      { id: 'tab-conc-fr', url: `${origin}/fr/` },
+    ];
+    await Promise.all([
+      sw.dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-conc-en' }),
+      sw.dispatch({ url: '/fr/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-conc-fr' }),
+    ]);
+    await assertOfflineVersion(sw, 'C');
+
+    // 8. Re-installing SW into existing tankwars-v9 rolls back /index.html if /fr/index.html write fails or assets mismatch
+    enRelease = 'D';
+    frRelease = 'C';
+    const swSkewInstall = bootSw();
+    await expect(swSkewInstall.runLifecycle('install')).rejects.toThrow(/mismatch/);
+    await assertOfflineVersion(sw, 'C');
+
+    frRelease = 'D';
+    failPutKey = '/fr/index.html';
+    const swFailInstall = bootSw();
+    await expect(swFailInstall.runLifecycle('install')).rejects.toThrow();
+    failPutKey = null;
+    await assertOfflineVersion(sw, 'C');
+
+    // 9. Empty cache without prior entries deletes the first written key on second write failure
+    cacheStorage.get('tankwars-v9')?.delete('/index.html');
+    cacheStorage.get('tankwars-v9')?.delete('/fr/index.html');
+    failPutKey = '/fr/index.html';
+    await sw.dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-empty' });
+    failPutKey = null;
+    expect(cacheStorage.get('tankwars-v9')?.has('/index.html')).toBe(false);
+    expect(cacheStorage.get('tankwars-v9')?.has('/fr/index.html')).toBe(false);
+  });
 });

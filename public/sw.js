@@ -401,16 +401,40 @@ async function findCachedPlayableApp(appCacheKey) {
   }
 }
 
-async function precacheAppEntry(cache, sourcePath, cacheKey) {
+async function fetchPrecacheAppEntry(sourcePath, cacheKey) {
   const request = new Request(new URL(sourcePath, self.location.origin), {
     cache: "reload",
     redirect: "error",
   });
   const page = await fetch(request);
-  if (page.status !== 200 || !isHtmlResponse(page)) {
+  if (
+    !canCacheDocumentResponse(page, false, (pathname) =>
+      isStrictAppFetchPath(pathname, cacheKey)
+    )
+  ) {
     throw new Error(`[sw] App document precache failed for ${sourcePath}`);
   }
-  await cache.put(cacheKey, page);
+  const assets = extractStartupAssets(await page.clone().text());
+  return { page, assets };
+}
+
+async function precacheAppEntries(cache) {
+  const [enEntry, frEntry, existingEn, existingFr] = await Promise.all([
+    fetchPrecacheAppEntry("/", APP_PATH_EN),
+    fetchPrecacheAppEntry("/fr/", APP_PATH_FR),
+    readCachedAppEntry(APP_PATH_EN),
+    readCachedAppEntry(APP_PATH_FR),
+  ]);
+  if (!sameAssetList(enEntry.assets, frEntry.assets)) {
+    throw new Error("[sw] App document precache asset mismatch between EN and FR");
+  }
+  const committed = await commitAppEntryWrites(cache, [
+    { key: APP_PATH_EN, response: enEntry.page, previous: existingEn?.response ?? null },
+    { key: APP_PATH_FR, response: frEntry.page, previous: existingFr?.response ?? null },
+  ]);
+  if (!committed) {
+    throw new Error("[sw] App document precache commit failed");
+  }
 }
 
 async function withRefreshTimeout(refresh) {
@@ -458,18 +482,64 @@ async function cacheStartupAsset(cache, assetPath) {
   }
 }
 
-async function readCachedAppStartupAssets(appKey) {
+async function readCachedAppEntry(appKey) {
   try {
     const page = await caches.match(appKey, { cacheName: CACHE_NAME });
     if (!canCacheDocumentResponse(page, false, (pathname) => isStrictAppFetchPath(pathname, appKey))) {
       return null;
     }
     const html = await page.clone().text();
-    return extractStartupAssets(html);
+    return { response: page, assets: extractStartupAssets(html) };
   } catch (err) {
     logWarn("[sw] Cached app startup inspection failed", err);
     return null;
   }
+}
+
+async function readCachedAppStartupAssets(appKey) {
+  const entry = await readCachedAppEntry(appKey);
+  return entry ? entry.assets : null;
+}
+
+async function rollbackAppEntryWrite(cache, entry) {
+  try {
+    if (entry.previous) {
+      const restored =
+        typeof entry.previous.clone === "function"
+          ? entry.previous.clone()
+          : entry.previous;
+      await cache.put(entry.key, restored);
+    } else if (typeof cache.delete === "function") {
+      await cache.delete(entry.key);
+    }
+  } catch (rollbackErr) {
+    logWarn("[sw] App entry cache rollback failed", rollbackErr);
+  }
+}
+
+async function commitAppEntryWrites(cache, entries) {
+  const results = await Promise.allSettled(
+    entries.map((entry) => cache.put(entry.key, entry.response))
+  );
+  const failed = results.find((result) => result.status === "rejected");
+  if (!failed) {
+    return true;
+  }
+  logWarn("[sw] App entry cache write failed; rolling back", failed.reason);
+  await Promise.all(
+    entries
+      .filter((_, index) => results[index].status === "fulfilled")
+      .map((entry) => rollbackAppEntryWrite(cache, entry))
+  );
+  return false;
+}
+
+let appEntrySyncChain = Promise.resolve();
+
+function enqueueAppEntrySync(task) {
+  const run = appEntrySyncChain.then(task, task);
+  appEntrySyncChain = run.catch(() => undefined);
+  return run;
 }
 
 async function hasCachedAssets(assets) {
@@ -491,20 +561,23 @@ function siblingAppEntry(appCacheKey) {
 }
 
 async function fetchVerifiedAppEntry(sourcePath, cacheKey, expectedAssets) {
-  if (typeof Request !== "function") return null;
   try {
     return await withRefreshTimeout(async (signal) => {
-      const request = new Request(new URL(sourcePath, self.location.origin), {
-        cache: "no-cache",
-        redirect: "error",
-      });
+      const targetUrl = new URL(sourcePath, self.location.origin).href;
+      const request =
+        typeof Request === "function"
+          ? new Request(targetUrl, {
+              cache: "no-cache",
+              redirect: "error",
+            })
+          : { url: targetUrl };
       const response = await fetch(request, signal ? { signal } : undefined);
       if (!canCacheDocumentResponse(response, false, (pathname) => isStrictAppFetchPath(pathname, cacheKey))) {
         return null;
       }
       const html = await response.clone().text();
       const assets = extractStartupAssets(html);
-      if (expectedAssets.length > 0 && !sameAssetList(assets, expectedAssets)) {
+      if (!sameAssetList(assets, expectedAssets)) {
         return null;
       }
       return response;
@@ -647,52 +720,71 @@ async function syncAppNavigation(appCacheKey, responseCopy, resultingClientId) {
   const newAssets = extractStartupAssets(newHtml);
   trackClientEntry(resultingClientId, newAssets);
 
-  const cache = await caches.open(CACHE_NAME);
-  const existingAssets = (await readCachedAppStartupAssets(appCacheKey)) ?? [];
-  const sibling = siblingAppEntry(appCacheKey);
-  const existingSiblingAssets = (await readCachedAppStartupAssets(sibling.key)) ?? [];
+  return enqueueAppEntrySync(async () => {
+    const sibling = siblingAppEntry(appCacheKey);
+    const [cache, existingPrimary, existingSibling] = await Promise.all([
+      caches.open(CACHE_NAME),
+      readCachedAppEntry(appCacheKey),
+      readCachedAppEntry(sibling.key),
+    ]);
+    const existingAssets = existingPrimary?.assets ?? [];
+    const existingSiblingAssets = existingSibling?.assets ?? [];
+    const previousKnownAssets = [
+      ...new Set([...existingAssets, ...existingSiblingAssets]),
+    ];
 
-  const isReleaseChange =
-    newAssets.length > 0 &&
-    existingAssets.length > 0 &&
-    !sameAssetList(existingAssets, newAssets);
-
-  if (isReleaseChange) {
-    // Préparer les nouvelles ressources de démarrage avant de remplacer les entrées HTML.
-    await Promise.all(newAssets.map((assetPath) => cacheStartupAsset(cache, assetPath)));
-    if (!(await hasCachedAssets(newAssets))) {
-      logWarn("[sw] Incomplete release assets; preserving previous cached app entries");
+    if (newAssets.length === 0 && previousKnownAssets.length > 0) {
+      logWarn("[sw] Missing startup assets in app response; preserving cached app entries");
       return;
     }
-  }
 
-  let siblingResponse = null;
-  const siblingNeedsSync =
-    newAssets.length > 0 &&
-    (existingSiblingAssets.length === 0 || !sameAssetList(existingSiblingAssets, newAssets));
-  if (siblingNeedsSync) {
-    siblingResponse = await fetchVerifiedAppEntry(sibling.path, sibling.key, newAssets);
-  }
+    const isReleaseChange =
+      newAssets.length > 0 &&
+      previousKnownAssets.length > 0 &&
+      (!sameAssetList(existingAssets, newAssets) ||
+        !sameAssetList(existingSiblingAssets, newAssets));
 
-  let updatedPrimary = false;
-  try {
-    await cache.put(appCacheKey, responseCopy);
-    updatedPrimary = true;
-  } catch (err) {
-    logWarn("[sw] Cache update failed", err);
-  }
-
-  if (siblingResponse) {
-    try {
-      await cache.put(sibling.key, siblingResponse);
-    } catch (err) {
-      logWarn("[sw] Sibling app cache update failed", err);
+    if (isReleaseChange) {
+      // Préparer les nouvelles ressources de démarrage avant de remplacer les entrées HTML.
+      await Promise.all(newAssets.map((assetPath) => cacheStartupAsset(cache, assetPath)));
+      if (!(await hasCachedAssets(newAssets))) {
+        logWarn("[sw] Incomplete release assets; preserving previous cached app entries");
+        return;
+      }
     }
-  }
 
-  if (updatedPrimary) {
-    await pruneObsoleteAssets(cache, isReleaseChange ? existingAssets : []);
-  }
+    const siblingNeedsSync =
+      !existingSibling || !sameAssetList(existingSiblingAssets, newAssets);
+    const writes = [
+      {
+        key: appCacheKey,
+        response: responseCopy,
+        previous: existingPrimary?.response ?? null,
+      },
+    ];
+
+    if (siblingNeedsSync && newAssets.length > 0) {
+      const siblingResponse = await fetchVerifiedAppEntry(
+        sibling.path,
+        sibling.key,
+        newAssets
+      );
+      if (!siblingResponse) {
+        logWarn("[sw] Sibling app entry unavailable or mismatched; preserving previous cached app entries");
+        return;
+      }
+      writes.push({
+        key: sibling.key,
+        response: siblingResponse,
+        previous: existingSibling?.response ?? null,
+      });
+    }
+
+    const committed = await commitAppEntryWrites(cache, writes);
+    if (committed) {
+      await pruneObsoleteAssets(cache, isReleaseChange ? previousKnownAssets : []);
+    }
+  });
 }
 
 async function syncAppEntriesFromUnstoredHtml(responseCopy, resultingClientId) {
@@ -701,48 +793,59 @@ async function syncAppEntriesFromUnstoredHtml(responseCopy, resultingClientId) {
   if (newAssets.length === 0) return;
   trackClientEntry(resultingClientId, newAssets);
 
-  const cache = await caches.open(CACHE_NAME);
-  const existingEnAssets = (await readCachedAppStartupAssets(APP_PATH_EN)) ?? [];
-  const existingFrAssets = (await readCachedAppStartupAssets(APP_PATH_FR)) ?? [];
-  const enNeedsSync = !sameAssetList(existingEnAssets, newAssets);
-  const frNeedsSync = !sameAssetList(existingFrAssets, newAssets);
+  return enqueueAppEntrySync(async () => {
+    const [cache, existingEn, existingFr] = await Promise.all([
+      caches.open(CACHE_NAME),
+      readCachedAppEntry(APP_PATH_EN),
+      readCachedAppEntry(APP_PATH_FR),
+    ]);
+    const existingEnAssets = existingEn?.assets ?? [];
+    const existingFrAssets = existingFr?.assets ?? [];
+    const enNeedsSync = !existingEn || !sameAssetList(existingEnAssets, newAssets);
+    const frNeedsSync = !existingFr || !sameAssetList(existingFrAssets, newAssets);
 
-  if (!enNeedsSync && !frNeedsSync) {
-    await pruneObsoleteAssets(cache);
-    return;
-  }
-
-  await Promise.all(newAssets.map((assetPath) => cacheStartupAsset(cache, assetPath)));
-  if (!(await hasCachedAssets(newAssets))) {
-    logWarn("[sw] Incomplete release assets; preserving previous cached app entries");
-    return;
-  }
-
-  const [enRes, frRes] = await Promise.all([
-    enNeedsSync ? fetchVerifiedAppEntry("/", APP_PATH_EN, newAssets) : null,
-    frNeedsSync ? fetchVerifiedAppEntry("/fr/", APP_PATH_FR, newAssets) : null,
-  ]);
-  let updatedAny = false;
-  if (enRes) {
-    try {
-      await cache.put(APP_PATH_EN, enRes);
-      updatedAny = true;
-    } catch (err) {
-      logWarn("[sw] EN app cache update failed", err);
+    if (!enNeedsSync && !frNeedsSync) {
+      await pruneObsoleteAssets(cache);
+      return;
     }
-  }
-  if (frRes) {
-    try {
-      await cache.put(APP_PATH_FR, frRes);
-      updatedAny = true;
-    } catch (err) {
-      logWarn("[sw] FR app cache update failed", err);
+
+    await Promise.all(newAssets.map((assetPath) => cacheStartupAsset(cache, assetPath)));
+    if (!(await hasCachedAssets(newAssets))) {
+      logWarn("[sw] Incomplete release assets; preserving previous cached app entries");
+      return;
     }
-  }
-  if (updatedAny) {
-    const superseded = [...new Set([...existingEnAssets, ...existingFrAssets])];
-    await pruneObsoleteAssets(cache, superseded);
-  }
+
+    const [enRes, frRes] = await Promise.all([
+      enNeedsSync ? fetchVerifiedAppEntry("/", APP_PATH_EN, newAssets) : null,
+      frNeedsSync ? fetchVerifiedAppEntry("/fr/", APP_PATH_FR, newAssets) : null,
+    ]);
+    if ((enNeedsSync && !enRes) || (frNeedsSync && !frRes)) {
+      logWarn("[sw] Incomplete EN/FR app entry fetch; preserving previous cached app entries");
+      return;
+    }
+
+    const writes = [];
+    if (enNeedsSync && enRes) {
+      writes.push({
+        key: APP_PATH_EN,
+        response: enRes,
+        previous: existingEn?.response ?? null,
+      });
+    }
+    if (frNeedsSync && frRes) {
+      writes.push({
+        key: APP_PATH_FR,
+        response: frRes,
+        previous: existingFr?.response ?? null,
+      });
+    }
+
+    const committed = await commitAppEntryWrites(cache, writes);
+    if (committed) {
+      const superseded = [...new Set([...existingEnAssets, ...existingFrAssets])];
+      await pruneObsoleteAssets(cache, superseded);
+    }
+  });
 }
 
 async function cacheActiveAppStartupAssets(cache, appKeys, appClients = []) {
@@ -935,8 +1038,7 @@ self.addEventListener("install", (e) => {
         }));
         if (!isDocsStylesheet(stylesheet)) throw new Error("[sw] Stylesheet precache failed");
         await cache.put(DOCS_CSS_PATH, stylesheet);
-        await precacheAppEntry(cache, "/", APP_PATH_EN);
-        await precacheAppEntry(cache, "/fr/", APP_PATH_FR);
+        await precacheAppEntries(cache);
       })
       .then(() => self.skipWaiting())
   );
