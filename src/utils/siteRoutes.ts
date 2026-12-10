@@ -71,6 +71,29 @@ export function docPathForLanguage(slug: DocSlug, lang: AppLanguage, rawBase = '
   return lang === 'fr' ? `${base}fr/${slug}/` : `${base}${slug}/`;
 }
 
+export function matchDocRoute(
+  pathname: string,
+  rawBase = '/',
+): { slug: DocSlug; lang: AppLanguage } | null {
+  if (pathname.includes('//')) return null;
+  const relative = getRelativePathname(pathname, rawBase);
+  if (relative === null) return null;
+  let clean = relative;
+  if (clean.endsWith('/index.html')) {
+    clean = clean.slice(0, -'/index.html'.length);
+  } else if (clean === 'index.html') {
+    clean = '';
+  }
+  clean = clean.replace(/\/+$/, '');
+  const isFr = clean.startsWith('fr/');
+  const lang: AppLanguage = isFr ? 'fr' : 'en';
+  const slugCandidate = isFr ? clean.slice(3) : clean;
+  if (!(DOC_SLUGS as readonly string[]).includes(slugCandidate)) {
+    return null;
+  }
+  return { slug: slugCandidate as DocSlug, lang };
+}
+
 export function contactPath(rawBase = '/'): string {
   return `${normalizeBasePath(rawBase)}contact`;
 }

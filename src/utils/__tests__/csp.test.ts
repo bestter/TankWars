@@ -1510,16 +1510,15 @@ describe('Service worker cache strategy', () => {
       await runLifecycle('install');
       await runLifecycle('activate');
 
-      const navigateOffline = async (route: string) => {
-        networkAvailable = false;
+      const dispatch = async (req: { url: string; method?: string; mode: string; destination: string }) => {
         let pending: Promise<Response> | undefined;
         const waits: Promise<unknown>[] = [];
         listeners.get('fetch')?.({
           request: {
-            url: `${origin}${route}`,
-            method: 'GET',
-            mode: 'navigate',
-            destination: 'document',
+            url: `${origin}${req.url}`,
+            method: req.method ?? 'GET',
+            mode: req.mode,
+            destination: req.destination,
             headers: { get: () => null },
           },
           waitUntil(promise) {
@@ -1529,12 +1528,17 @@ describe('Service worker cache strategy', () => {
             pending = promise;
           },
         });
-        const response = await pending;
+        const response = pending ? await pending : undefined;
         await Promise.all(waits);
         return response;
       };
 
-      return { cacheStorage, fetchCalls, navigateOffline };
+      const navigateOffline = async (route: string) => {
+        networkAvailable = false;
+        return dispatch({ url: route, mode: 'navigate', destination: 'document' });
+      };
+
+      return { cacheStorage, fetchCalls, dispatch, navigateOffline };
     };
 
     // Cas A : onglet de jeu actif dès la première visite (y compris avec jeton d'invitation)
@@ -1576,6 +1580,40 @@ describe('Service worker cache strategy', () => {
     expect(offlineDocsGame?.status).toBe(503);
     expect(await offlineDocsGame?.text()).toContain('Game unavailable offline');
     expect((await docsOnly.navigateOffline('/guide/'))?.status).toBe(200);
+
+    // Cas C : première visite directe sur Contact (seul onglet ouvert à l'activation)
+    for (const contactUrl of [
+      `${origin}/contact/`,
+      `${origin}/contact/?room=r1&slot=1&token=secret-contact`,
+      `${origin}/contact/index.html`,
+    ]) {
+      const contactOnly = await runCase([contactUrl]);
+      const contactCache = contactOnly.cacheStorage.get('tankwars-v9');
+      expect(contactCache?.has('/assets/index-abc.js')).toBe(true);
+      expect(contactCache?.has('/assets/index-abc.css')).toBe(true);
+      expect(contactCache?.has('/assets/shared.js')).toBe(true);
+      for (const [key, res] of contactCache?.entries() ?? []) {
+        expect(key.toLowerCase()).not.toContain('contact');
+        expect(key.toLowerCase()).not.toContain('token');
+        expect(res.url.toLowerCase()).not.toContain('contact');
+        expect(res.url.toLowerCase()).not.toContain('token');
+      }
+
+      const fetchCountBeforePost = contactOnly.fetchCalls.length;
+      const contactPost = await contactOnly.dispatch({
+        url: '/api/contact',
+        method: 'POST',
+        mode: 'cors',
+        destination: '',
+      });
+      expect(contactPost).toBeUndefined();
+      expect(contactOnly.fetchCalls).toHaveLength(fetchCountBeforePost);
+
+      expect((await contactOnly.navigateOffline('/'))?.status).toBe(200);
+      expect((await contactOnly.navigateOffline('/fr/'))?.status).toBe(200);
+      expect((await contactOnly.navigateOffline('/?lng=en'))?.status).toBe(200);
+      await expect(contactOnly.navigateOffline('/contact/')).rejects.toThrow('Offline');
+    }
   });
 
   it('preserves guides across rollback, prunes non-doc entries from retained caches, and localizes the offline notice', async () => {

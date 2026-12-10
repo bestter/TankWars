@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import { build } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { version } from '../../package.json';
@@ -97,6 +98,24 @@ function expectHead(
   expect(doc.querySelector('link[rel="canonical"]')?.getAttribute('href') ?? null).toBe(canonical);
   expect(doc.querySelectorAll('main')).toHaveLength(1);
   expect(doc.querySelectorAll('main h1')).toHaveLength(1);
+}
+
+function expectResolvedManifest(manifestUrl: string, expectedBaseUrl: string) {
+  const manifest = JSON.parse(readFileSync('public/manifest.json', 'utf8')) as {
+    start_url: string;
+    scope?: string;
+    icons: Array<{ src: string }>;
+  };
+  expect(new URL(manifest.start_url, manifestUrl).href).toBe(expectedBaseUrl);
+  expect(manifest.scope).toBeDefined();
+  expect(new URL(manifest.scope!, manifestUrl).href).toBe(expectedBaseUrl);
+  expect(manifest.icons.length).toBeGreaterThan(0);
+  for (const icon of manifest.icons) {
+    const resolvedIcon = new URL(icon.src, manifestUrl);
+    expect(resolvedIcon.href.startsWith(expectedBaseUrl), `${icon.src} -> ${resolvedIcon.href}`).toBe(true);
+    const relAsset = resolvedIcon.href.slice(expectedBaseUrl.length);
+    expect(existsSync(path.resolve('public', relAsset)), `Missing icon file public/${relAsset}`).toBe(true);
+  }
 }
 
 function expectAppAssets(doc: Document, referenceDoc: Document, base: string) {
@@ -357,6 +376,7 @@ describe('static client documents', () => {
     expectAppAssets(menuEn, menuEn, '/');
     expectAppAssets(menuFr, menuEn, '/');
     expectAppAssets(contact, menuEn, '/');
+    expectResolvedManifest(`${root}manifest.json`, root);
     for (const doc of [guideEn, guideFr, weaponsEn, weaponsFr, faqEn, faqFr]) {
       expectDocAssets(doc, '/', true);
     }
@@ -588,6 +608,8 @@ describe('static client documents', () => {
     expectAppAssets(menuEn, menuEn, '/TankWars/');
     expectAppAssets(menuFr, menuEn, '/TankWars/');
     expectAppAssets(contact, menuEn, '/TankWars/');
+    const mirrorRoot = 'https://bestter.github.io/TankWars/';
+    expectResolvedManifest(`${mirrorRoot}manifest.json`, mirrorRoot);
     for (const doc of [guideEn, guideFr, weaponsEn, weaponsFr, faqEn, faqFr, notFound]) {
       expectDocAssets(doc, '/TankWars/', false);
     }

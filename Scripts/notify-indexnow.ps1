@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+﻿#Requires -Version 7.4
 [CmdletBinding(DefaultParameterSetName = "Submit")]
 param(
   [Parameter(Mandatory, ParameterSetName = "Snapshot")]
@@ -68,7 +68,7 @@ $jsonCompactRegex = [regex]::new(
   $regexTimeout
 )
 $fieldsRegex = [regex]::new(
-  '<title\b[^>]*>.*?</title>|<main\b[^>]*>.*?</main>|<meta\b[^>]*(?:\sname="(?:description|twitter:[^"]+)"|\sproperty="og:[^"]+")[^>]*>|<link\b[^>]*\srel="(?:canonical|alternate)"[^>]*>',
+  '<title\b[^>]*>.*?</title\s*>|<header\b[^>]*>.*?</header\s*>|<main\b[^>]*>.*?</main\s*>|<footer\b[^>]*>.*?</footer\s*>|<meta\b[^>]*(?:\sname="(?:description|twitter:[^"]+)"|\sproperty="og:[^"]+")[^>]*>|<link\b[^>]*\srel="(?:canonical|alternate)"[^>]*>',
   $nbIgnoreCaseSingle,
   $regexTimeout
 )

@@ -1,4 +1,4 @@
-# Tests autonomes de Scripts/notify-indexnow.ps1 avec un serveur HTTP/1.1 local contrôlé.
+﻿# Tests autonomes de Scripts/notify-indexnow.ps1 avec un serveur HTTP/1.1 local contrôlé.
 #Requires -Version 7.4
 $ErrorActionPreference = "Stop"
 
@@ -567,6 +567,56 @@ try {
   Assert-True ($posts.Count -eq 1) "Un POST attendu pour alternatifs seuls."
   Assert-True ($posts[0].Body -match '"urlList":\["https://tankwars-game\.com/guide/"\]') "urlList doit rester un tableau JSON à 1 élément : $($posts[0].Body)"
   Write-Output "PASS : alternatifs hreflang seuls sur une page (tableau JSON à 1 URL)"
+
+  # 3b. Changements de navigation dans <header> et <footer> détectés, mais nom haché d'un JS ignoré
+  $guideHeader = '<header class="doc-header"><a href="/?lng=en">TankWars</a><a href="/fr/guide/">Français</a></header>'
+  $guideFooter = '<footer class="doc-footer"><a href="/?lng=en">Play now</a><a href="/contact/?lng=en">Contact</a></footer>'
+  $guideWithNavNew = $guideNew + "`n" + $guideHeader + "`n" + $guideFooter + "`n" + '<script type="module" src="/assets/guide-new123.js"></script>'
+  $guideFile = Join-Path $distDir "guide/index.html"
+  try {
+    [System.IO.File]::WriteAllText($guideFile, $guideWithNavNew, [System.Text.UTF8Encoding]::new($false))
+
+    # Cas A : seul le href du lien Contact dans <footer> change (libellé Contact identique)
+    $server.Reset("normal", "")
+    $server.SetRoute("/", "normal", $homeNew)
+    $server.SetRoute("/fr/", "normal", $frNew)
+    $server.SetRoute("/guide/", "normal", $guideWithNavNew.Replace('href="/contact/?lng=en"', 'href="/contact/?lng=fr"'))
+    $prevFooter = & $scriptUnderTest -Snapshot -DistPath $distDir
+    $server.Reset("normal", "")
+    $server.SetRoute("/guide/", "normal", $guideWithNavNew)
+    $output = (& $scriptUnderTest -DistPath $distDir -PreviousContent $prevFooter 6>&1 | Out-String)
+    $posts = @($server.Requests.ToArray() | Where-Object { $_.Method -eq "POST" })
+    Assert-True ($posts.Count -eq 1) "Un POST attendu quand seul le href Contact du pied de page change."
+    Assert-True ($posts[0].Body -match '"urlList":\["https://tankwars-game\.com/guide/"\]') "urlList inattendue pour changement footer : $($posts[0].Body)"
+
+    # Cas B : changement pertinent dans <header> (lien de navigation)
+    $server.Reset("normal", "")
+    $server.SetRoute("/", "normal", $homeNew)
+    $server.SetRoute("/fr/", "normal", $frNew)
+    $server.SetRoute("/guide/", "normal", $guideWithNavNew.Replace('href="/fr/guide/"', 'href="/fr/ancien-guide/"'))
+    $prevHeader = & $scriptUnderTest -Snapshot -DistPath $distDir
+    $server.Reset("normal", "")
+    $server.SetRoute("/guide/", "normal", $guideWithNavNew)
+    $output = (& $scriptUnderTest -DistPath $distDir -PreviousContent $prevHeader 6>&1 | Out-String)
+    $posts = @($server.Requests.ToArray() | Where-Object { $_.Method -eq "POST" })
+    Assert-True ($posts.Count -eq 1) "Un POST attendu quand la navigation d’en-tête change."
+    Assert-True ($posts[0].Body -match '"urlList":\["https://tankwars-game\.com/guide/"\]') "urlList inattendue pour changement header : $($posts[0].Body)"
+
+    # Cas C : seul le nom haché d'un fichier JS change (lot vide attendu)
+    $server.Reset("normal", "")
+    $server.SetRoute("/", "normal", $homeNew.Replace("index-new.js", "index-old999.js"))
+    $server.SetRoute("/fr/", "normal", $frNew.Replace("index-new.js", "index-old999.js"))
+    $server.SetRoute("/guide/", "normal", $guideWithNavNew.Replace("guide-new123.js", "guide-old999.js"))
+    $prevJsHashOnly = & $scriptUnderTest -Snapshot -DistPath $distDir
+    $server.Reset("normal", "")
+    $output = (& $scriptUnderTest -DistPath $distDir -PreviousContent $prevJsHashOnly 6>&1 | Out-String)
+    Assert-True ($output -match "IndexNow : contenu inchangé\.") "Lot vide attendu quand seul le hash JS change. $output"
+    Assert-True ($server.Requests.IsEmpty) "Aucune requête attendue quand seul le hash JS change."
+    Write-Output "PASS : détection navigation <header>/<footer> et exclusion du bruit de hash JS"
+  }
+  finally {
+    [System.IO.File]::WriteAllText($guideFile, $guideNew, [System.Text.UTF8Encoding]::new($false))
+  }
 
   # 4. Lot partiellement confirmé avec reprise sur une page et avertissement sur l'autre
   $server.Reset("normal", "")

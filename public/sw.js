@@ -57,6 +57,14 @@ function canonicalAppCacheKey(pathname) {
   return null;
 }
 
+function isContactPath(pathname) {
+  return (
+    pathname === "/contact" ||
+    pathname === "/contact/" ||
+    pathname === "/contact/index.html"
+  );
+}
+
 function isStrictAppFetchPath(pathname, appCacheKey) {
   if (appCacheKey === APP_PATH_EN) {
     return pathname === "/" || pathname === APP_PATH_EN;
@@ -544,6 +552,11 @@ async function collectActiveClientKeys() {
     const appKey = canonicalAppCacheKey(clientUrl.pathname);
     if (appKey) {
       appKeys.add(appKey);
+      continue;
+    }
+    if (isContactPath(clientUrl.pathname)) {
+      // La coquille Contact partage les ressources de démarrage du jeu déjà précaché.
+      appKeys.add(APP_PATH_EN);
       continue;
     }
     if (hasInvitationToken(client.url)) continue;

@@ -7,7 +7,7 @@ import {
   renderHomeDocument,
   renderNotFoundPage,
 } from './src/staticSite/render.ts'
-import { DOC_SLUGS, normalizeBasePath } from './src/utils/siteRoutes.ts'
+import { DOC_SLUGS, matchDocRoute, normalizeBasePath } from './src/utils/siteRoutes.ts'
 
 function buildId(): string {
   try {
@@ -23,9 +23,37 @@ function clientDocumentEntries(isMirror: boolean): Plugin {
   let resolvedBase = '/'
   return {
     name: 'tankwars-client-document-entries',
-    apply: 'build',
     configResolved(config) {
       resolvedBase = normalizeBasePath(config.base)
+    },
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        if ((req.method !== 'GET' && req.method !== 'HEAD') || !req.url) {
+          next()
+          return
+        }
+        let pathname: string
+        try {
+          pathname = new URL(req.url, 'http://localhost').pathname
+        } catch {
+          next()
+          return
+        }
+        const match = matchDocRoute(pathname, resolvedBase)
+        if (!match) {
+          next()
+          return
+        }
+        const html = renderDocPage(match.slug, match.lang, {
+          base: resolvedBase,
+          isMirror,
+          registerSw: false,
+        })
+        res.statusCode = 200
+        res.setHeader('Content-Type', 'text/html; charset=utf-8')
+        res.setHeader('Cache-Control', 'no-cache')
+        res.end(req.method === 'HEAD' ? undefined : html)
+      })
     },
     generateBundle: {
       order: 'post',

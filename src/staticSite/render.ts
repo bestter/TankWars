@@ -32,6 +32,7 @@ const DOCS_CSP_META =
 interface BuildRenderOptions {
   readonly base: string;
   readonly isMirror: boolean;
+  readonly registerSw?: boolean;
 }
 
 function htmlText(value: string): string {
@@ -443,7 +444,7 @@ export function renderDocPage(
       ? buildWeaponsStructuredData(lang)
       : buildFaqStructuredData(lang);
   const imageAlt = getHomeContent(lang).imageAlt;
-  const registerSw = !options.isMirror && base === '/';
+  const registerSw = options.registerSw ?? (!options.isMirror && base === '/');
 
   const head = renderSharedDocHead({
     base,
