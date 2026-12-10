@@ -413,6 +413,10 @@ try {
   $httpClient.Timeout = [System.Threading.Timeout]::InfiniteTimeSpan
   $httpClient.MaxResponseContentBufferSize = $maxPublicHtmlBytes
 
+  if (-not [string]::IsNullOrWhiteSpace($DistPath)) {
+    # Set-Location ne change pas le répertoire de travail des API .NET.
+    $DistPath = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($DistPath)
+  }
   $sitemapPath = Resolve-SitemapPath -ExplicitDistPath $DistPath
   $sitemapEntries = Get-SitemapEntries -SitemapPath $sitemapPath
 

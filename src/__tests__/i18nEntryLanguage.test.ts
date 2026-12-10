@@ -26,6 +26,7 @@ const localStorageData = vi.hoisted(() => {
 
 import { APP_I18N_DETECTION, createAppLanguageDetector, resources } from '../i18n';
 import { renderDocPage, renderNotFoundPage } from '../staticSite/render';
+import { DOC_SLUGS } from '../utils/siteRoutes';
 
 async function initRealDetectorAt(urlPath: string, base = '/') {
   window.history.replaceState({}, '', urlPath);
@@ -123,6 +124,23 @@ describe('explicit entry language detection (real i18next + LanguageDetector)', 
       window.localStorage.setItem('i18nextLng', 'fr');
       expect((await initRealDetectorAt(englishHref!, base)).resolvedLanguage).toBe('en');
       expect((await initRealDetectorAt(frenchHref!, base)).resolvedLanguage).toBe('fr');
+    }
+  });
+
+  it.each(['en', 'fr'] as const)('opens Contact in %s from official and mirror documents despite opposite browser preferences', async (lang) => {
+    const otherLanguage = lang === 'fr' ? 'en' : 'fr';
+    vi.spyOn(window.navigator, 'languages', 'get').mockReturnValue([otherLanguage]);
+    vi.spyOn(window.navigator, 'language', 'get').mockReturnValue(otherLanguage);
+    for (const base of ['/', '/TankWars/']) {
+      const isMirror = base !== '/';
+      for (const slug of DOC_SLUGS) {
+        const doc = new DOMParser().parseFromString(renderDocPage(slug, lang, { base, isMirror }), 'text/html');
+        const href = doc.querySelector('.doc-footer a[href*="contact/"]')?.getAttribute('href');
+        expect(href).toBe(`${isMirror ? 'https://tankwars-game.com' : ''}/contact/?lng=${lang}`);
+        const target = new URL(href!, window.location.origin);
+        window.localStorage.setItem('i18nextLng', otherLanguage);
+        expect((await initRealDetectorAt(target.pathname + target.search)).resolvedLanguage).toBe(lang);
+      }
     }
   });
 

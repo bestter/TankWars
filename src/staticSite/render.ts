@@ -2,6 +2,7 @@ import en from '../locales/en.json' with { type: 'json' };
 import fr from '../locales/fr.json' with { type: 'json' };
 import {
   DOC_SLUGS,
+  EXPLICIT_LANGUAGE_QUERY_PARAM,
   docPathForLanguage,
   explicitMenuPathForLanguage,
   menuPathForLanguage,
@@ -14,16 +15,15 @@ import {
 import {
   buildFaqStructuredData,
   buildGuideStructuredData,
-  buildHomeStructuredData,
   buildWeaponsStructuredData,
-  GAME_NAME,
-  GAME_VERSION,
   getFaqContent,
   getGuideContent,
-  getHomeContent,
   getWeaponsContent,
-  REPO_URL,
 } from './content.ts';
+import {
+  buildHomeStructuredData, GAME_NAME, GAME_VERSION, getHomeContent,
+  HOME_SCHEMA_ID, REPO_URL, type ShareCard, shareCardTags,
+} from './homeMetadata.ts';
 
 const DOCS_CSP_META =
   "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self'; img-src 'self' data:; connect-src 'self' https://cloudflareinsights.com https://static.cloudflareinsights.com; font-src 'self' data:; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none';";
@@ -42,9 +42,9 @@ function htmlText(value: string): string {
     .replaceAll("'", '&#39;');
 }
 
-function jsonLdScript(schema: Record<string, unknown>): string {
+function jsonLdScript(schema: Record<string, unknown>, id?: string): string {
   // A JSON data block, not inline JavaScript. Prevent a literal closing tag in its data.
-  return `<script type="application/ld+json">${JSON.stringify(schema).replaceAll('<', '\\u003c')}</script>`;
+  return `<script type="application/ld+json"${id ? ` id="${htmlText(id)}"` : ''}>${JSON.stringify(schema).replaceAll('<', '\\u003c')}</script>`;
 }
 
 function replaceHtmlSlot(
@@ -67,26 +67,9 @@ function renderAlternateLinks(enUrl: string, frUrl: string): string[] {
   ];
 }
 
-function renderShareCards(params: {
-  readonly url: string;
-  readonly title: string;
-  readonly description: string;
-  readonly imageAlt: string;
-}): string[] {
-  const image = `${officialHomeUrl('en')}icon-512.png`;
-  return [
-    `<meta property="og:type" content="website" />`,
-    `<meta property="og:url" content="${htmlText(params.url)}" />`,
-    `<meta property="og:title" content="${htmlText(params.title)}" />`,
-    `<meta property="og:description" content="${htmlText(params.description)}" />`,
-    `<meta property="og:image" content="${htmlText(image)}" />`,
-    `<meta property="og:image:alt" content="${htmlText(params.imageAlt)}" />`,
-    `<meta name="twitter:card" content="summary" />`,
-    `<meta name="twitter:title" content="${htmlText(params.title)}" />`,
-    `<meta name="twitter:description" content="${htmlText(params.description)}" />`,
-    `<meta name="twitter:image" content="${htmlText(image)}" />`,
-    `<meta name="twitter:image:alt" content="${htmlText(params.imageAlt)}" />`,
-  ];
+function renderShareCards(params: ShareCard): string[] {
+  return shareCardTags(params).map(([attr, key, value]) =>
+    `<meta ${attr}="${key}" content="${htmlText(value)}" />`);
 }
 
 function renderHomeMetadata(lang: AppLanguage, isMirror: boolean): string {
@@ -116,7 +99,7 @@ function renderHomeMetadata(lang: AppLanguage, isMirror: boolean): string {
   );
 
   if (!isMirror) {
-    tags.push(jsonLdScript(buildHomeStructuredData(lang)));
+    tags.push(jsonLdScript(buildHomeStructuredData(lang), HOME_SCHEMA_ID));
   }
 
   return tags.map((tag) => `\n    ${tag}`).join('');
@@ -325,7 +308,8 @@ function renderDocBreadcrumb(lang: AppLanguage, pageLabel: string, base: string)
 
 function renderDocFooter(lang: AppLanguage, base: string, isMirror: boolean): string {
   const homeHref = explicitMenuPathForLanguage(lang, base);
-  const contactHref = isMirror ? `${officialHomeUrl('en')}contact/` : `${base}contact/`;
+  const contactBase = isMirror ? officialHomeUrl('en') : base;
+  const contactHref = `${contactBase}contact/?${EXPLICIT_LANGUAGE_QUERY_PARAM}=${lang}`;
   const playText = lang === 'fr' ? 'Jouer maintenant' : 'Play now';
   const sourceText = lang === 'fr' ? 'Code source (GitHub)' : 'Source code (GitHub)';
   const contactText = lang === 'fr' ? fr.contact_title : en.contact_title;

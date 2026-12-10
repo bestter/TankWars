@@ -121,6 +121,10 @@ describe('Content Security Policy (CSP) Safety Checks', () => {
       ['/contact/*', 'noindex, nofollow'],
     ]);
   });
+
+  it('requires HTTP revalidation of the unversioned documentation stylesheet', () => {
+    expect(readHeaderRules().get('/docs.css')?.get('Cache-Control')).toBe('no-cache');
+  });
 });
 
 describe('Service worker cache strategy', () => {
@@ -221,15 +225,68 @@ describe('Service worker cache strategy', () => {
       return pending;
     }
     for (const route of ['/guide/', '/index.html', '/fr/index.html', '/contact/', '/404.html',
-      '/assets/app.js?rev=2', '/docs.css?rev=2', '/favicon.svg?TOKEN=secret']) {
+      '/assets/app.js?rev=2', '/docs.css?rev=2', '/docs.css?TOKEN=secret', '/favicon.svg?TOKEN=secret']) {
       expect(await request(route), route).toBe(online);
     }
     expect(match).not.toHaveBeenCalled();
     fetch.mockClear();
-    for (const route of ['/assets/app.js', '/docs.css', '/favicon.svg']) {
+    for (const route of ['/assets/app.js', '/favicon.svg']) {
       expect(await request(route), route).toBe(cached);
     }
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('revalidates docs.css after a CSS-only release and retains the last valid stylesheet offline', async () => {
+    const origin = 'https://tankwars.example';
+    const request = new Request(origin + '/docs.css');
+    const stylesheet = (revision: string) => new Response(revision, { headers: { 'Content-Type': 'text/css; charset=utf-8' } });
+    let cached = stylesheet('first release');
+    const put = vi.fn(async (_path: string, copy: Response) => { cached = copy; });
+    const network = vi.fn<typeof fetch>();
+    const listeners = new Map<string, (event: {
+      request: Request;
+      respondWith: (promise: Promise<Response>) => void;
+      waitUntil: (promise: Promise<unknown>) => void;
+    }) => void>();
+    vm.runInNewContext(fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8'), {
+      self: { location: { origin }, addEventListener: listeners.set.bind(listeners) },
+      caches: { match: async () => cached.clone(), open: async () => ({ put }) },
+      fetch: network, URL,
+    });
+    async function loadStyle() {
+      let pending: Promise<Response> | undefined;
+      const writes: Promise<unknown>[] = [];
+      listeners.get('fetch')?.({
+        request,
+        respondWith(promise) { pending = promise; },
+        waitUntil(promise) { writes.push(promise); },
+      });
+      const response = await pending;
+      await Promise.all(writes);
+      return response;
+    }
+
+    network.mockResolvedValueOnce(stylesheet('second release'));
+    expect(await (await loadStyle())?.text()).toBe('second release');
+    expect(network).toHaveBeenCalledWith(request, expect.objectContaining({ cache: 'no-cache' }));
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(await cached.clone().text()).toBe('second release');
+
+    for (const invalid of [
+      new Response('Unavailable', { status: 503 }),
+      new Response('<html>Fallback</html>', { headers: { 'Content-Type': 'text/html' } }),
+      Object.defineProperty(stylesheet('redirect'), 'redirected', { value: true }),
+      Object.defineProperty(stylesheet('invitation'), 'url', { value: origin + '/docs.css?token=sensitive' }),
+    ]) {
+      network.mockResolvedValueOnce(invalid);
+      expect(await (await loadStyle())?.text()).toBe('second release');
+    }
+    network.mockRejectedValueOnce(new TypeError('Offline'));
+    expect(await (await loadStyle())?.text()).toBe('second release');
+    expect(put).toHaveBeenCalledTimes(1);
+    cached = new Response('old invalid entry');
+    network.mockRejectedValueOnce(new TypeError('Offline'));
+    await expect(loadStyle()).rejects.toThrow('Offline');
   });
 
   it('streams a guide before EOF and keeps validation and storage alive with waitUntil', async () => {
@@ -634,6 +691,7 @@ describe('Service worker cache strategy', () => {
       if (key === '/guide/') {
         return makeResponse(documentationHtml('/guide/', 'TankWars Guide'), false, 'text/html; charset=UTF-8');
       }
+      if (key === '/docs.css') return makeResponse('asset:/docs.css', false, 'text/css');
       return makeResponse(`asset:${key}`);
     };
 

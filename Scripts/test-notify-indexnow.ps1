@@ -672,6 +672,22 @@ try {
   $oldStructuredDataHtml = $publishedHtml.Replace("0.18.1", "0.18.0")
   [System.IO.File]::WriteAllText((Join-Path $distDir "index.html"), $publishedHtml, [System.Text.UTF8Encoding]::new($false))
 
+  $server.Reset('normal', $publishedHtml)
+  Push-Location -LiteralPath $fixtureRoot
+  try {
+    $snapshot = ConvertFrom-Json -AsHashtable -InputObject (& $scriptUnderTest -Snapshot -DistPath dist)
+    Assert-True ($snapshot.pages.Count -eq 1 -and $snapshot.pages['https://tankwars-game.com/'].status -eq 'present') "Le cliché doit lire le sitemap du dossier dist relatif à l’emplacement PowerShell."
+    & $scriptUnderTest -DistPath dist
+  }
+  finally {
+    Pop-Location
+  }
+  $posts = @($server.Requests.ToArray() | Where-Object { $_.Method -eq 'POST' -and $_.Target -eq '/indexnow' })
+  Assert-True ($posts.Count -eq 1) "Un POST local est attendu pour le build relatif."
+  $payload = ConvertFrom-Json -InputObject $posts[0].Body
+  Assert-True ($payload.key -ceq $indexNowKey -and ($payload.urlList -join ',') -ceq 'https://tankwars-game.com/') "La soumission doit utiliser la page et la clé du même build relatif."
+  Write-Output "PASS : cliché et soumission avec -DistPath dist après un changement d’emplacement PowerShell"
+
   foreach ($case in @(
     @{ Headers = @('googlebot: nofollow, noindex'); Status = 'present' }
     @{ Headers = @('Bingbot: nofollow, none'); Status = 'missing' }

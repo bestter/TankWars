@@ -1,4 +1,3 @@
-import pkg from '../../package.json' with { type: 'json' };
 import en from '../locales/en.json' with { type: 'json' };
 import fr from '../locales/fr.json' with { type: 'json' };
 import {
@@ -34,10 +33,7 @@ import {
   type AppLanguage,
 } from '../utils/siteRoutes.ts';
 
-export const REPO_URL = 'https://github.com/bestter/TankWars';
-export const GAME_NAME = "Bestter's TankWars";
-const GAME_ID = `${officialHomeUrl('en')}#game`;
-export const GAME_VERSION = pkg.version;
+import { GAME_NAME, REPO_URL } from './homeMetadata.ts';
 
 const STANDARD_SHIELD = standardShieldCapacity({ maxHealth: 100, maxShield: 40 });
 const REINFORCED_SHIELD_TOTAL = reinforcedShieldCapacity(STANDARD_SHIELD);
@@ -110,25 +106,6 @@ interface FaqPageContent {
   readonly heading: string;
   readonly lead: string;
   readonly entries: readonly FaqEntry[];
-}
-
-interface HomePageContent {
-  readonly seoTitle: string;
-  readonly seoDescription: string;
-  readonly seoMirrorDescription: string;
-  readonly heading: string;
-  readonly imageAlt: string;
-}
-
-export function getHomeContent(lang: AppLanguage): HomePageContent {
-  const locale = lang === 'fr' ? fr : en;
-  return {
-    seoTitle: locale.seo_title,
-    seoDescription: locale.seo_description,
-    seoMirrorDescription: locale.seo_mirror_description,
-    heading: GAME_NAME,
-    imageAlt: lang === 'fr' ? 'Icône du jeu TankWars' : 'TankWars game icon',
-  };
 }
 
 function formatWeaponPriceLabel(id: WeaponId, lang: AppLanguage): string {
@@ -519,86 +496,6 @@ export function getFaqContent(lang: AppLanguage): FaqPageContent {
       {
         question: 'How can I contact the TankWars team?',
         answer: `You can reach the team via the "${en.contact_title}" button on the main menu at ${officialHomeUrl('en')}. No account is needed to send a message.`,
-      },
-    ],
-  };
-}
-
-export function buildHomeStructuredData(lang: AppLanguage): Record<string, unknown> {
-  const home = getHomeContent(lang);
-  const url = officialHomeUrl(lang);
-  const videoGameNode = lang === 'fr'
-    ? {
-        '@type': ['VideoGame', 'WebApplication'],
-        '@id': GAME_ID,
-        url,
-        name: GAME_NAME,
-        alternateName: 'TankWars',
-        description: home.seoDescription,
-        applicationCategory: 'GameApplication',
-        operatingSystem: 'Tout système (navigateur Web)',
-        browserRequirements: 'JavaScript est requis pour jouer.',
-        gamePlatform: ['Navigateur Web', 'Ordinateur', 'Mobile'],
-        genre: ['Jeu d’artillerie', 'Stratégie au tour par tour', 'Arcade rétro'],
-        playMode: [
-          { '@id': 'https://schema.org/SinglePlayer' },
-          { '@id': 'https://schema.org/MultiPlayer' },
-        ],
-        numberOfPlayers: {
-          '@type': 'QuantitativeValue',
-          minValue: 2,
-          maxValue: 4,
-          unitText: 'emplacements humains ou IA',
-        },
-        inLanguage: 'fr',
-        isAccessibleForFree: true,
-        offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
-        softwareVersion: GAME_VERSION,
-        license: 'https://opensource.org/licenses/MIT',
-        image: `${officialHomeUrl('en')}icon-512.png`,
-        author: { '@type': 'Person', name: 'Martin Labelle', url: 'https://github.com/bestter' },
-        sameAs: [REPO_URL],
-      }
-    : {
-        '@type': ['VideoGame', 'WebApplication'],
-        '@id': GAME_ID,
-        url,
-        name: GAME_NAME,
-        alternateName: 'TankWars',
-        description: home.seoDescription,
-        applicationCategory: 'GameApplication',
-        operatingSystem: 'Any (Web Browser)',
-        browserRequirements: 'JavaScript is required to play.',
-        gamePlatform: ['Web browser', 'Desktop', 'Mobile'],
-        genre: ['Artillery game', 'Turn-based strategy', 'Retro arcade'],
-        playMode: [
-          { '@id': 'https://schema.org/SinglePlayer' },
-          { '@id': 'https://schema.org/MultiPlayer' },
-        ],
-        numberOfPlayers: {
-          '@type': 'QuantitativeValue',
-          minValue: 2,
-          maxValue: 4,
-          unitText: 'human or AI player slots',
-        },
-        inLanguage: ['en', 'fr'],
-        isAccessibleForFree: true,
-        offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
-        softwareVersion: GAME_VERSION,
-        license: 'https://opensource.org/licenses/MIT',
-        image: `${officialHomeUrl('en')}icon-512.png`,
-        author: { '@type': 'Person', name: 'Martin Labelle', url: 'https://github.com/bestter' },
-        sameAs: [REPO_URL],
-      };
-
-  return {
-    '@context': 'https://schema.org',
-    '@graph': [
-      videoGameNode,
-      {
-        '@type': 'SoftwareSourceCode',
-        codeRepository: { '@id': REPO_URL },
-        targetProduct: { '@id': GAME_ID },
       },
     ],
   };

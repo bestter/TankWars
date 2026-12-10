@@ -1,7 +1,8 @@
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ParseKeys } from 'i18next';
-import { officialHomeUrl, resolveAppLanguage } from '../utils/siteRoutes';
+import { officialHomeUrl, resolveAppLanguage, type AppLanguage } from '../utils/siteRoutes';
+import { buildHomeStructuredData, getHomeContent, HOME_SCHEMA_ID, shareCardTags } from '../staticSite/homeMetadata';
 
 type SEOProps =
   | { page: 'home' }
@@ -52,6 +53,19 @@ function syncAlternateHreflangs(includeAlternates: boolean) {
   });
 }
 
+function syncHomeSchema(lang: AppLanguage, enabled: boolean) {
+  const existing = document.head.querySelector<HTMLScriptElement>(`script#${HOME_SCHEMA_ID}`);
+  if (!enabled) {
+    existing?.remove();
+    return;
+  }
+  const script = existing ?? document.createElement('script');
+  script.id = HOME_SCHEMA_ID;
+  script.type = 'application/ld+json';
+  script.textContent = JSON.stringify(buildHomeStructuredData(lang));
+  if (!existing) document.head.append(script);
+}
+
 export function SEO(props: SEOProps) {
   const { t, i18n } = useTranslation();
   const currentLang = resolveAppLanguage(i18n?.resolvedLanguage ?? i18n?.language);
@@ -66,6 +80,7 @@ export function SEO(props: SEOProps) {
       : undefined;
   const robots = mirror ? 'noindex, follow' : props.page === 'contact' ? 'noindex, nofollow' : undefined;
   const includeAlternates = !mirror && props.page === 'home';
+  const home = props.page === 'home';
 
   useEffect(() => {
     // Réutiliser les balises du document initial pour ne pas ajouter de doublons.
@@ -75,7 +90,17 @@ export function SEO(props: SEOProps) {
     syncHeadElement('meta[name="robots" i]', 'meta', robots ? { name: 'robots', content: robots } : undefined);
     syncHeadElement('link[rel~="canonical" i]', 'link', canonical ? { rel: 'canonical', href: canonical } : undefined);
     syncAlternateHreflangs(includeAlternates);
-  }, [currentLang, title, description, robots, canonical, includeAlternates]);
+    const tags = shareCardTags({
+      url: officialHomeUrl(currentLang),
+      title,
+      description,
+      imageAlt: getHomeContent(currentLang).imageAlt,
+    });
+    for (const [attr, key, content] of tags) {
+      syncHeadElement(`meta[${attr}="${key}" i]`, 'meta', home ? { [attr]: key, content } : undefined);
+    }
+    syncHomeSchema(currentLang, home && !mirror);
+  }, [currentLang, title, description, robots, canonical, includeAlternates, home, mirror]);
 
   return null;
 }

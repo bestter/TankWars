@@ -20,7 +20,6 @@ const ASSETS = [
   "/favicon-32.png",
   "/apple-touch-icon.png",
   "/icon-512.png",
-  DOCS_CSS_PATH,
 ];
 
 function logWarn(message, err) {
@@ -115,6 +114,40 @@ function isValidCachedAssetResponse(response, expectedPath) {
   } catch {
     return false;
   }
+}
+
+function isDocsStylesheet(response) {
+  return isValidCachedAssetResponse(response, DOCS_CSS_PATH) &&
+    /^text\/css(?:\s*;|\s*$)/i.test(response.headers.get("content-type") ?? "");
+}
+
+async function cachedDocsStylesheet() {
+  try {
+    const cached = await caches.match(DOCS_CSS_PATH, { cacheName: CACHE_NAME });
+    return isDocsStylesheet(cached) ? cached : null;
+  } catch (err) {
+    logWarn("[sw] Cached stylesheet lookup failed", err);
+    return null;
+  }
+}
+
+async function fetchDocsStylesheet(event) {
+  let response;
+  try {
+    // Son URL reste la même après une publication limitée aux styles.
+    response = await fetch(event.request, { cache: "no-cache" });
+  } catch (err) {
+    const cached = await cachedDocsStylesheet();
+    if (cached) return cached;
+    throw err;
+  }
+  if (!isDocsStylesheet(response)) return (await cachedDocsStylesheet()) ?? response;
+
+  const copy = response.clone();
+  event.waitUntil(caches.open(CACHE_NAME)
+    .then((cache) => cache.put(DOCS_CSS_PATH, copy))
+    .catch((err) => logWarn("[sw] Stylesheet cache update failed", err)));
+  return response;
 }
 
 function isExplicitFrenchQuery(searchParams) {
@@ -548,6 +581,12 @@ self.addEventListener("install", (e) => {
           RELOAD_FETCH_OPTIONS
         );
         await cache.addAll([...assetRequests, manifest]);
+        const stylesheet = await fetch(new Request(new URL(DOCS_CSS_PATH, self.location.origin), {
+          cache: "reload",
+          redirect: "error",
+        }));
+        if (!isDocsStylesheet(stylesheet)) throw new Error("[sw] Stylesheet precache failed");
+        await cache.put(DOCS_CSS_PATH, stylesheet);
         await precacheAppEntry(cache, "/", APP_PATH_EN);
         await precacheAppEntry(cache, "/fr/", APP_PATH_FR);
       })
@@ -732,6 +771,10 @@ self.addEventListener("fetch", (e) => {
   }
 
   const { pathname, search } = requestUrl;
+  if (!isNavigate && !search && pathname === DOCS_CSS_PATH) {
+    e.respondWith(fetchDocsStylesheet(e));
+    return;
+  }
   const isBundle = isCacheableStaticAsset(pathname);
   if (isNavigate || search || (!isBundle && !ASSETS.includes(pathname))) {
     e.respondWith(fetch(e.request));
