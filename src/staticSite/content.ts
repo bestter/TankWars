@@ -340,7 +340,7 @@ export function getWeaponsContent(lang: AppLanguage): WeaponsPageContent {
       title: `Armes et boutique | ${GAME_NAME}`,
       description: 'Catalogue complet et tableau comparatif des 8 armes de TankWars, du bouclier renforcé et des jetons de conseiller : dégâts, rayons, prix et limites de stock.',
       heading: 'Armes et équipement de TankWars',
-      lead: `Chaque char dispose de 100 PV et d’un bouclier standard de ${STANDARD_SHIELD} points au début de chaque manche. Voici les huit armes et les équipements offerts à la boutique.`,
+      lead: `Chaque char commence la partie avec 100 PV et un bouclier standard de ${STANDARD_SHIELD} points; aux manches suivantes, il repart avec 100 PV et au moins ${STANDARD_SHIELD} points de bouclier — jusqu’à ${REINFORCED_SHIELD_TOTAL} points après achat d’un bouclier renforcé, ou en conservant son solde s’il a survécu avec plus de ${STANDARD_SHIELD} points. Voici les huit armes et les équipements offerts à la boutique.`,
       tableCaption: 'Tableau comparatif des huit armes de TankWars',
       columns: {
         weapon: 'Arme',
@@ -356,7 +356,7 @@ export function getWeaponsContent(lang: AppLanguage): WeaponsPageContent {
           id: 'REINFORCED_SHIELD',
           name: fr.shop_shield_name,
           priceAndLimits: `${REINFORCED_SHIELD_PRICE} $ (max 1 par visite, actif à la manche suivante)`,
-          effect: `${fr.shop_shield_description} Porte le bouclier de ${STANDARD_SHIELD} à ${REINFORCED_SHIELD_TOTAL} points.`,
+          effect: `${fr.shop_shield_description} Porte le bouclier de ${STANDARD_SHIELD} à ${REINFORCED_SHIELD_TOTAL} points; un survivant qui termine une manche au-dessus de ${STANDARD_SHIELD} points conserve ce solde à la manche suivante.`,
         },
         {
           id: 'ADVISOR_TOKEN',
@@ -373,7 +373,7 @@ export function getWeaponsContent(lang: AppLanguage): WeaponsPageContent {
     title: `Weapons & Shop | ${GAME_NAME}`,
     description: 'Complete TankWars catalogue and comparison table of all 8 weapons, Reinforced Shield, and Advisor Tokens: damage, blast radius, prices, and stock limits.',
     heading: 'TankWars Weapons & Equipment',
-    lead: `Every tank starts each round with 100 HP and a ${STANDARD_SHIELD}-point standard shield. Compare all eight weapons and between-round shop items below.`,
+    lead: `Every tank starts a match with 100 HP and a ${STANDARD_SHIELD}-point standard shield; on subsequent rounds, tanks start with 100 HP and at least ${STANDARD_SHIELD} shield points—up to ${REINFORCED_SHIELD_TOTAL} points after buying a Reinforced Shield, or keeping their remaining balance if they survived with more than ${STANDARD_SHIELD} points. Compare all eight weapons and between-round shop items below.`,
     tableCaption: 'Comparison table of the eight TankWars weapons',
     columns: {
       weapon: 'Weapon',
@@ -389,7 +389,7 @@ export function getWeaponsContent(lang: AppLanguage): WeaponsPageContent {
         id: 'REINFORCED_SHIELD',
         name: en.shop_shield_name,
         priceAndLimits: `$${REINFORCED_SHIELD_PRICE} (max 1 per visit, activates next round)`,
-        effect: `${en.shop_shield_description} Raises shield capacity from ${STANDARD_SHIELD} to ${REINFORCED_SHIELD_TOTAL} points.`,
+        effect: `${en.shop_shield_description} Raises shield capacity from ${STANDARD_SHIELD} to ${REINFORCED_SHIELD_TOTAL} points; a survivor finishing a round above ${STANDARD_SHIELD} points carries that remaining shield into the next round.`,
       },
       {
         id: 'ADVISOR_TOKEN',
@@ -436,7 +436,7 @@ export function getFaqContent(lang: AppLanguage): FaqPageContent {
         },
         {
           question: 'Le jeu fonctionne-t-il hors ligne?',
-          answer: 'Oui, lorsque les ressources nécessaires sont en cache. Sur tankwars-game.com, ouvrez le jeu avec une connexion. Avant de vous déconnecter, laissez chaque profil d’IA que vous voulez utiliser jouer un tour en partie locale. Pour jouer avec SIMPLE, faites aussi jouer un tour au profil OK pendant que vous êtes en ligne. OK charge le module de visée que SIMPLE peut sauter si son premier tir est une gaffe. Les pages documentaires déjà visitées restent lisibles hors ligne. Les salles en ligne, le formulaire de contact et les pages ou traductions jamais visitées nécessitent une connexion.',
+          answer: 'Oui, lorsque les ressources nécessaires sont en cache. Sur tankwars-game.com, ouvrez le jeu avec une connexion. Avant de vous déconnecter, laissez chaque profil d’IA que vous voulez utiliser jouer un tour en partie locale. Pour jouer avec SIMPLE, faites aussi jouer un tour au profil OK pendant que vous êtes en ligne. OK charge le module de visée que SIMPLE peut sauter si son premier tir est une gaffe. Pour utiliser le conseiller de tir hors ligne, demandez aussi une suggestion pendant que vous êtes en ligne afin de mettre en cache son module de calcul. Les pages documentaires déjà visitées restent lisibles hors ligne. Les salles en ligne, le formulaire de contact et les pages ou traductions jamais visitées nécessitent une connexion.',
         },
         {
           question: 'Les profils IA et le conseiller de tir fonctionnent-ils aussi en ligne?',
@@ -486,7 +486,7 @@ export function getFaqContent(lang: AppLanguage): FaqPageContent {
       },
       {
         question: 'Does TankWars work offline?',
-        answer: 'Yes, once the required resources are cached. On tankwars-game.com, open the game while connected. Before disconnecting, let each AI profile you plan to use take a turn in a local match. To play with SIMPLE, also let the OK profile take a turn while online. OK loads the aiming module that SIMPLE can skip if its first shot is a blunder. Previously visited documentation stays readable offline. Online rooms, contact submissions, and unvisited pages or translations require a connection.',
+        answer: 'Yes, once the required resources are cached. On tankwars-game.com, open the game while connected. Before disconnecting, let each AI profile you plan to use take a turn in a local match. To play with SIMPLE, also let the OK profile take a turn while online. OK loads the aiming module that SIMPLE can skip if its first shot is a blunder. To use the Shot Advisor offline, also request one shot suggestion while online so its calculation worker is cached. Previously visited documentation stays readable offline. Online rooms, contact submissions, and unvisited pages or translations require a connection.',
       },
       {
         question: 'Are AI profiles and the Shot Advisor available online too?',

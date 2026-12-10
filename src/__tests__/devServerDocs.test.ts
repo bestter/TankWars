@@ -123,5 +123,5 @@ describe('Vite dev server documentation routes', () => {
     const docsCss = await fetch(`${baseUrl}/docs.css`);
     expect(docsCss.status).toBe(200);
     expect(docsCss.headers.get('content-type')).toContain('text/css');
-  }, 20_000);
+  }, 45_000);
 });

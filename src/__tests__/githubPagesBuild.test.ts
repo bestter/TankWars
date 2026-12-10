@@ -8,6 +8,7 @@ import {
   CLUSTER_SUBMUNITION_COUNT,
   THERMONUCLEAR_INSTANT_KILL_RADIUS,
 } from '../game/combatConstants';
+import { reinforcedShieldCapacity, shieldAtRoundStart, standardShieldCapacity } from '../game/round/shield';
 import { getShopPolicy } from '../game/shop/shopPolicy';
 import {
   ADVISOR_TOKEN_MAX_STOCK,
@@ -61,7 +62,22 @@ async function buildDocuments(mode: string, base: string) {
   for (const fileName of DOC_FILES) {
     docs.set(fileName, readHtml(fileName));
   }
-  return { docs, assetNames, chunks: output.filter(entry => entry.type === 'chunk') };
+  return { docs, assetNames, chunks: output.filter(entry => entry.type === 'chunk'), assets: output.filter(entry => entry.type === 'asset') };
+}
+
+// The offline FAQ recommends running the Shot Advisor once online so its worker is cached.
+// Verify the emitted worker bundle is self-contained with zero external chunk imports.
+function expectAdvisorWorkerSelfContained(
+  chunks: Awaited<ReturnType<typeof buildDocuments>>['chunks'],
+  assets: Awaited<ReturnType<typeof buildDocuments>>['assets'],
+) {
+  const entry = chunks.find(chunk => chunk.isEntry);
+  const workerAsset = assets.find(asset => /^assets\/shotAdvisor\.worker-[\w-]+\.js$/.test(asset.fileName));
+  if (!entry || !workerAsset || typeof workerAsset.source !== 'string') {
+    throw new Error('Expected entry chunk and emitted shotAdvisor worker bundle in the build');
+  }
+  expect(entry.code).toContain(`/${workerAsset.fileName}`);
+  expect(workerAsset.source).not.toMatch(/\bimport\s*(?:[\s\S]*?\s+from\s*)?["']\.\/[^"']+\.js["']/);
 }
 
 // The offline FAQ recommends an OK turn to load SIMPLE's solver. Check the
@@ -341,8 +357,9 @@ describe('static client documents', () => {
   it('builds all ten official documents with reciprocal hreflang, localized graphs, and source-derived facts', async () => {
     vi.stubEnv('VITE_HOTSEAT_ONLY', 'false');
     vi.stubEnv('VITE_API_BASE', 'https://api.example.test');
-    const { docs, assetNames, chunks } = await buildDocuments('production', '/');
+    const { docs, assetNames, chunks, assets } = await buildDocuments('production', '/');
     expectOkTurnLoadsSimpleSolver(chunks);
+    expectAdvisorWorkerSelfContained(chunks, assets);
     for (const chunk of chunks) {
       expect(chunk.code).not.toContain('devDependencies');
       expect(chunk.code).not.toContain('allowScripts');
@@ -525,6 +542,24 @@ describe('static client documents', () => {
       expect(text).toContain(String(ADVISOR_TOKEN_PRICE));
       expect(text).toContain(String(ADVISOR_TOKEN_MAX_STOCK));
 
+      // Verify shield rules match engine logic (initial 40, reinforced 160, survivor carry-over > 40)
+      const standardShield = standardShieldCapacity({ maxHealth: 100, maxShield: 40 });
+      const reinforcedShield = reinforcedShieldCapacity(standardShield);
+      const survivorCarry = shieldAtRoundStart(
+        { id: 't', position: { x: 0, y: 0 }, angle: 45, power: 50, health: 100, maxHealth: 100, shield: 115, maxShield: 40, isDead: false, currentWeapon: 'MISSILE', color: '#FFFFFF' },
+        false,
+        true,
+      );
+      expect(survivorCarry).toBe(115);
+      expect(text).not.toContain(lang === 'fr'
+        ? `un bouclier standard de ${standardShield} points au début de chaque manche`
+        : `starts each round with 100 HP and a ${standardShield}-point standard shield`);
+      expect(text).toContain(String(standardShield));
+      expect(text).toContain(String(reinforcedShield));
+      expect(text).toMatch(lang === 'fr'
+        ? new RegExp(`survécu avec plus de ${standardShield} points`)
+        : new RegExp(`survived with more than ${standardShield} points`));
+
       const nodes = readJsonLdGraph(doc);
       const itemList = nodes.find((n) => n['@type'] === 'ItemList');
       expect(itemList?.inLanguage).toBe(lang);
@@ -546,6 +581,9 @@ describe('static client documents', () => {
       expect(offlineItem?.querySelector('p')?.textContent).toContain(lang === 'fr'
         ? 'faites aussi jouer un tour au profil OK'
         : 'also let the OK profile take a turn');
+      expect(offlineItem?.querySelector('p')?.textContent).toMatch(lang === 'fr'
+        ? /conseiller de tir.*suggestion.*en ligne/i
+        : /Shot Advisor.*suggestion.*while online/i);
       expect(items.length).toBeGreaterThanOrEqual(8);
       expect(items.length).toBeLessThanOrEqual(12);
       expect(doc.querySelector('main')?.textContent).toContain('Kenneth Morse');

@@ -21,6 +21,38 @@ const ASSETS = [
   "/apple-touch-icon.png",
   "/icon-512.png",
 ];
+const clientEntryAssets = new Map();
+const clientUsedAssets = new Map();
+
+function trackClientEntry(clientId, assets) {
+  if (!clientId || !Array.isArray(assets) || assets.length === 0) return;
+  clientEntryAssets.set(clientId, [...assets]);
+}
+
+function trackClientAsset(clientId, pathname) {
+  if (!clientId || !isCacheableStaticAsset(pathname)) return;
+  let used = clientUsedAssets.get(clientId);
+  if (!used) {
+    used = new Set();
+    clientUsedAssets.set(clientId, used);
+  }
+  used.add(pathname);
+}
+
+function sameAssetList(a, b) {
+  if (a.length !== b.length) return false;
+  const setB = new Set(b);
+  return a.every((item) => setB.has(item));
+}
+
+function extractReferencedAssets(sourceText) {
+  const referenced = new Set();
+  const pattern = /(?:["'`])(?:\.\/|\/?assets\/)([\w.-]+\.(?:js|css))(?=["'`])/g;
+  for (const match of sourceText.matchAll(pattern)) {
+    referenced.add(`/assets/${match[1]}`);
+  }
+  return [...referenced];
+}
 
 function logWarn(message, err) {
   if (typeof console !== "undefined") {
@@ -385,6 +417,9 @@ async function withRefreshTimeout(refresh) {
   if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
     return refresh(AbortSignal.timeout(DOC_REFRESH_TIMEOUT_MS));
   }
+  if (typeof AbortController === "undefined" || typeof setTimeout !== "function") {
+    return refresh(undefined);
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), DOC_REFRESH_TIMEOUT_MS);
   try {
@@ -398,7 +433,7 @@ async function withRefreshTimeout(refresh) {
 async function cacheDocKey(cache, docKey) {
   try {
     await withRefreshTimeout(async (signal) => {
-      const response = await fetch(new URL(docKey, self.location.origin).href, { cache: "no-cache", signal });
+      const response = await fetch(new URL(docKey, self.location.origin).href, { cache: "no-cache", ...(signal ? { signal } : {}) });
       const validated = await validatedDocumentation(response, docKey);
       if (validated) await cache.put(docKey, validated);
     });
@@ -410,21 +445,310 @@ async function cacheDocKey(cache, docKey) {
 async function cacheStartupAsset(cache, assetPath) {
   try {
     const existing = await caches.match(assetPath, { cacheName: CACHE_NAME });
-    if (isValidCachedAssetResponse(existing, assetPath)) return;
-    await withRefreshTimeout(async (signal) => {
-      const response = await fetch(new URL(assetPath, self.location.origin).href, { signal });
-      if (isValidCachedAssetResponse(response, assetPath)) {
-        await cache.put(assetPath, response);
-      }
+    if (isValidCachedAssetResponse(existing, assetPath)) return true;
+    return await withRefreshTimeout(async (signal) => {
+      const response = await fetch(new URL(assetPath, self.location.origin).href, signal ? { signal } : undefined);
+      if (!isValidCachedAssetResponse(response, assetPath)) return false;
+      await cache.put(assetPath, response);
+      return true;
     });
   } catch (err) {
     logWarn("[sw] Startup asset precache skipped", err);
+    return false;
   }
 }
 
-async function cacheActiveAppStartupAssets(cache, appKeys) {
+async function readCachedAppStartupAssets(appKey) {
+  try {
+    const page = await caches.match(appKey, { cacheName: CACHE_NAME });
+    if (!canCacheDocumentResponse(page, false, (pathname) => isStrictAppFetchPath(pathname, appKey))) {
+      return null;
+    }
+    const html = await page.clone().text();
+    return extractStartupAssets(html);
+  } catch (err) {
+    logWarn("[sw] Cached app startup inspection failed", err);
+    return null;
+  }
+}
+
+async function hasCachedAssets(assets) {
+  if (assets.length === 0) return false;
+  const checks = await Promise.all(
+    assets.map((asset) =>
+      caches.match(asset, { cacheName: CACHE_NAME })
+        .then((res) => isValidCachedAssetResponse(res, asset))
+        .catch(() => false)
+    )
+  );
+  return checks.every(Boolean);
+}
+
+function siblingAppEntry(appCacheKey) {
+  return appCacheKey === APP_PATH_EN
+    ? { key: APP_PATH_FR, path: "/fr/" }
+    : { key: APP_PATH_EN, path: "/" };
+}
+
+async function fetchVerifiedAppEntry(sourcePath, cacheKey, expectedAssets) {
+  if (typeof Request !== "function") return null;
+  try {
+    return await withRefreshTimeout(async (signal) => {
+      const request = new Request(new URL(sourcePath, self.location.origin), {
+        cache: "no-cache",
+        redirect: "error",
+      });
+      const response = await fetch(request, signal ? { signal } : undefined);
+      if (!canCacheDocumentResponse(response, false, (pathname) => isStrictAppFetchPath(pathname, cacheKey))) {
+        return null;
+      }
+      const html = await response.clone().text();
+      const assets = extractStartupAssets(html);
+      if (expectedAssets.length > 0 && !sameAssetList(assets, expectedAssets)) {
+        return null;
+      }
+      return response;
+    });
+  } catch (err) {
+    logWarn("[sw] Sibling app entry sync skipped", err);
+    return null;
+  }
+}
+
+async function collectKeepAssetSet(supersededAssets) {
+  const roots = new Set();
+  for (const appKey of [APP_PATH_EN, APP_PATH_FR]) {
+    const assets = await readCachedAppStartupAssets(appKey);
+    if (assets) {
+      for (const asset of assets) roots.add(asset);
+    }
+  }
+
+  if (typeof self.clients?.matchAll !== "function") {
+    return null;
+  }
+
+  const windowClients = await self.clients.matchAll({ type: "window" });
+  const activeIds = new Set();
+  const untrackedAppClientIds = [];
+  let hasUntrackedAppClient = false;
+
+  for (const client of windowClients) {
+    if (!client?.url) continue;
+    let clientUrl;
+    try {
+      clientUrl = new URL(client.url, self.location.origin);
+    } catch {
+      continue;
+    }
+    if (clientUrl.origin !== self.location.origin) continue;
+    const isAppClient =
+      Boolean(canonicalAppCacheKey(clientUrl.pathname)) ||
+      isContactPath(clientUrl.pathname);
+    if (!isAppClient) continue;
+
+    const id = client.id;
+    if (id) activeIds.add(id);
+
+    const entryAssets = id ? clientEntryAssets.get(id) : undefined;
+    const usedAssets = id ? clientUsedAssets.get(id) : undefined;
+    if (entryAssets || usedAssets) {
+      for (const asset of entryAssets ?? []) roots.add(asset);
+      for (const asset of usedAssets ?? []) roots.add(asset);
+    } else {
+      hasUntrackedAppClient = true;
+      if (id) untrackedAppClientIds.push(id);
+    }
+  }
+
+  // Libérer les références mémoire des onglets fermés.
+  for (const id of [...clientEntryAssets.keys()]) {
+    if (!activeIds.has(id)) clientEntryAssets.delete(id);
+  }
+  for (const id of [...clientUsedAssets.keys()]) {
+    if (!activeIds.has(id)) clientUsedAssets.delete(id);
+  }
+
+  if (hasUntrackedAppClient && supersededAssets.length > 0) {
+    for (const id of untrackedAppClientIds) {
+      trackClientEntry(id, supersededAssets);
+    }
+    for (const asset of supersededAssets) roots.add(asset);
+  }
+
+  if (roots.size === 0) return null;
+
+  const keep = new Set(roots);
+  const queue = [...roots];
+  const visited = new Set();
+  while (queue.length > 0) {
+    const assetPath = queue.pop();
+    if (!assetPath || visited.has(assetPath)) continue;
+    visited.add(assetPath);
+    if (!assetPath.endsWith(".js")) continue;
+    try {
+      const cached = await caches.match(assetPath, { cacheName: CACHE_NAME });
+      if (!isValidCachedAssetResponse(cached, assetPath)) continue;
+      const text = await cached.clone().text();
+      for (const ref of extractReferencedAssets(text)) {
+        if (!keep.has(ref)) {
+          keep.add(ref);
+          queue.push(ref);
+        }
+      }
+    } catch (err) {
+      logWarn("[sw] Asset dependency scan skipped", err);
+    }
+  }
+  return keep;
+}
+
+async function pruneObsoleteAssets(cache, supersededAssets = []) {
+  if (
+    typeof cache?.keys !== "function" ||
+    typeof cache?.delete !== "function"
+  ) {
+    return;
+  }
+  try {
+    const keep = await collectKeepAssetSet(supersededAssets);
+    if (!keep) return;
+    const requests = await cache.keys();
+    await Promise.all(
+      requests.map(async (request) => {
+        let url;
+        try {
+          url = new URL(
+            typeof request === "string" ? request : request.url,
+            self.location.origin
+          );
+        } catch {
+          return;
+        }
+        if (
+          url.origin !== self.location.origin ||
+          url.search ||
+          !isCacheableStaticAsset(url.pathname)
+        ) {
+          return;
+        }
+        if (!keep.has(url.pathname)) {
+          await cache.delete(request);
+        }
+      })
+    );
+  } catch (err) {
+    logWarn("[sw] Obsolete asset pruning skipped", err);
+  }
+}
+
+async function syncAppNavigation(appCacheKey, responseCopy, resultingClientId) {
+  const newHtml = await responseCopy.clone().text();
+  const newAssets = extractStartupAssets(newHtml);
+  trackClientEntry(resultingClientId, newAssets);
+
+  const cache = await caches.open(CACHE_NAME);
+  const existingAssets = (await readCachedAppStartupAssets(appCacheKey)) ?? [];
+  const sibling = siblingAppEntry(appCacheKey);
+  const existingSiblingAssets = (await readCachedAppStartupAssets(sibling.key)) ?? [];
+
+  const isReleaseChange =
+    newAssets.length > 0 &&
+    existingAssets.length > 0 &&
+    !sameAssetList(existingAssets, newAssets);
+
+  if (isReleaseChange) {
+    // Préparer les nouvelles ressources de démarrage avant de remplacer les entrées HTML.
+    await Promise.all(newAssets.map((assetPath) => cacheStartupAsset(cache, assetPath)));
+    if (!(await hasCachedAssets(newAssets))) {
+      logWarn("[sw] Incomplete release assets; preserving previous cached app entries");
+      return;
+    }
+  }
+
+  let siblingResponse = null;
+  const siblingNeedsSync =
+    newAssets.length > 0 &&
+    (existingSiblingAssets.length === 0 || !sameAssetList(existingSiblingAssets, newAssets));
+  if (siblingNeedsSync) {
+    siblingResponse = await fetchVerifiedAppEntry(sibling.path, sibling.key, newAssets);
+  }
+
+  let updatedPrimary = false;
+  try {
+    await cache.put(appCacheKey, responseCopy);
+    updatedPrimary = true;
+  } catch (err) {
+    logWarn("[sw] Cache update failed", err);
+  }
+
+  if (siblingResponse) {
+    try {
+      await cache.put(sibling.key, siblingResponse);
+    } catch (err) {
+      logWarn("[sw] Sibling app cache update failed", err);
+    }
+  }
+
+  if (updatedPrimary) {
+    await pruneObsoleteAssets(cache, isReleaseChange ? existingAssets : []);
+  }
+}
+
+async function syncAppEntriesFromUnstoredHtml(responseCopy, resultingClientId) {
+  const newHtml = await responseCopy.text();
+  const newAssets = extractStartupAssets(newHtml);
+  if (newAssets.length === 0) return;
+  trackClientEntry(resultingClientId, newAssets);
+
+  const cache = await caches.open(CACHE_NAME);
+  const existingEnAssets = (await readCachedAppStartupAssets(APP_PATH_EN)) ?? [];
+  const existingFrAssets = (await readCachedAppStartupAssets(APP_PATH_FR)) ?? [];
+  const enNeedsSync = !sameAssetList(existingEnAssets, newAssets);
+  const frNeedsSync = !sameAssetList(existingFrAssets, newAssets);
+
+  if (!enNeedsSync && !frNeedsSync) {
+    await pruneObsoleteAssets(cache);
+    return;
+  }
+
+  await Promise.all(newAssets.map((assetPath) => cacheStartupAsset(cache, assetPath)));
+  if (!(await hasCachedAssets(newAssets))) {
+    logWarn("[sw] Incomplete release assets; preserving previous cached app entries");
+    return;
+  }
+
+  const [enRes, frRes] = await Promise.all([
+    enNeedsSync ? fetchVerifiedAppEntry("/", APP_PATH_EN, newAssets) : null,
+    frNeedsSync ? fetchVerifiedAppEntry("/fr/", APP_PATH_FR, newAssets) : null,
+  ]);
+  let updatedAny = false;
+  if (enRes) {
+    try {
+      await cache.put(APP_PATH_EN, enRes);
+      updatedAny = true;
+    } catch (err) {
+      logWarn("[sw] EN app cache update failed", err);
+    }
+  }
+  if (frRes) {
+    try {
+      await cache.put(APP_PATH_FR, frRes);
+      updatedAny = true;
+    } catch (err) {
+      logWarn("[sw] FR app cache update failed", err);
+    }
+  }
+  if (updatedAny) {
+    const superseded = [...new Set([...existingEnAssets, ...existingFrAssets])];
+    await pruneObsoleteAssets(cache, superseded);
+  }
+}
+
+async function cacheActiveAppStartupAssets(cache, appKeys, appClients = []) {
   if (appKeys.size === 0) return;
   const assetPaths = new Set();
+  const assetsByAppKey = new Map();
   await Promise.all(
     [...appKeys].map(async (appKey) => {
       try {
@@ -433,7 +757,9 @@ async function cacheActiveAppStartupAssets(cache, appKeys) {
           return;
         }
         const html = await page.clone().text();
-        for (const assetPath of extractStartupAssets(html)) {
+        const startup = extractStartupAssets(html);
+        assetsByAppKey.set(appKey, startup);
+        for (const assetPath of startup) {
           assetPaths.add(assetPath);
         }
       } catch (err) {
@@ -441,6 +767,9 @@ async function cacheActiveAppStartupAssets(cache, appKeys) {
       }
     })
   );
+  for (const { id, appKey } of appClients) {
+    trackClientEntry(id, assetsByAppKey.get(appKey));
+  }
   await Promise.all([...assetPaths].map((assetPath) => cacheStartupAsset(cache, assetPath)));
 }
 
@@ -536,8 +865,9 @@ async function findCachedDocumentation(docKey) {
 async function collectActiveClientKeys() {
   const docKeys = new Set();
   const appKeys = new Set();
+  const appClients = [];
   if (typeof self.clients?.matchAll !== "function") {
-    return { docKeys, appKeys };
+    return { docKeys, appKeys, appClients };
   }
   const windowClients = await self.clients.matchAll({ type: "window" });
   for (const client of windowClients) {
@@ -552,18 +882,20 @@ async function collectActiveClientKeys() {
     const appKey = canonicalAppCacheKey(clientUrl.pathname);
     if (appKey) {
       appKeys.add(appKey);
+      if (client.id) appClients.push({ id: client.id, appKey });
       continue;
     }
     if (isContactPath(clientUrl.pathname)) {
       // La coquille Contact partage les ressources de démarrage du jeu déjà précaché.
       appKeys.add(APP_PATH_EN);
+      if (client.id) appClients.push({ id: client.id, appKey: APP_PATH_EN });
       continue;
     }
     if (hasInvitationToken(client.url)) continue;
     const docKey = normalizeDocPath(clientUrl.pathname);
     if (docKey) docKeys.add(docKey);
   }
-  return { docKeys, appKeys };
+  return { docKeys, appKeys, appClients };
 }
 
 async function seedPreservedDocumentationEntries(cache, preservedDocs, retainedCaches) {
@@ -627,12 +959,12 @@ self.addEventListener("activate", (e) => {
         ...[...retainedCaches].map((key) => pruneRetainedCache(key)),
         self.clients.claim(),
       ]);
-      const { docKeys: activeDocKeys, appKeys: activeAppKeys } =
+      const { docKeys: activeDocKeys, appKeys: activeAppKeys, appClients } =
         await collectActiveClientKeys();
       const docKeys = new Set([...preservedDocs.keys(), ...activeDocKeys]);
       await Promise.all([
         ...[...docKeys].map((docKey) => cacheDocKey(cache, docKey)),
-        cacheActiveAppStartupAssets(cache, activeAppKeys),
+        cacheActiveAppStartupAssets(cache, activeAppKeys, appClients),
       ]);
     })()
   );
@@ -738,14 +1070,26 @@ self.addEventListener("fetch", (e) => {
           );
           if (canCache) {
             const copy = response.clone();
-            const cacheWrite = caches
-              .open(CACHE_NAME)
-              .then((cache) => cache.put(appCacheKey, copy))
+            const cacheWrite = syncAppNavigation(appCacheKey, copy, e.resultingClientId)
               .catch((err) => {
                 logWarn("[sw] Cache update failed", err);
               });
             if (typeof e.waitUntil === "function") {
               e.waitUntil(cacheWrite);
+            }
+          } else if (
+            requestHasToken &&
+            response?.status === 200 &&
+            !response.redirected &&
+            isHtmlResponse(response)
+          ) {
+            const copy = response.clone();
+            const syncTask = syncAppEntriesFromUnstoredHtml(copy, e.resultingClientId)
+              .catch((err) => {
+                logWarn("[sw] Tokenized navigation sync skipped", err);
+              });
+            if (typeof e.waitUntil === "function") {
+              e.waitUntil(syncTask);
             }
           }
           return response;
@@ -791,10 +1135,33 @@ self.addEventListener("fetch", (e) => {
     e.respondWith(fetchDocsStylesheet(e));
     return;
   }
+  if (isNavigate && isContactPath(pathname)) {
+    e.respondWith(
+      fetch(e.request).then((response) => {
+        if (response?.status === 200 && !response.redirected && isHtmlResponse(response)) {
+          const copy = response.clone();
+          const syncTask = syncAppEntriesFromUnstoredHtml(copy, e.resultingClientId)
+            .catch((err) => {
+              logWarn("[sw] Contact navigation sync skipped", err);
+            });
+          if (typeof e.waitUntil === "function") {
+            e.waitUntil(syncTask);
+          }
+        }
+        return response;
+      })
+    );
+    return;
+  }
+
   const isBundle = isCacheableStaticAsset(pathname);
   if (isNavigate || search || (!isBundle && !ASSETS.includes(pathname))) {
     e.respondWith(fetch(e.request));
     return;
+  }
+
+  if (isBundle && e.clientId) {
+    trackClientAsset(e.clientId, pathname);
   }
 
   // Cache-First pour les ressources précachées et les fichiers de /assets/ sans paramètres.

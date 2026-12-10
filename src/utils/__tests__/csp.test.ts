@@ -1874,4 +1874,461 @@ describe('Service worker cache strategy', () => {
     serveHeaderlessCss = false;
     expect(await dispatchWithoutConsole('/docs.css', 'no-cors', 'style', true)).toBe(validCssResponse);
   });
+
+  it('keeps EN and FR offline entries synchronized across releases with identical sw.js and preserves the last playable version on mid-update failure', async () => {
+    const origin = 'https://tankwars.example';
+    const swSource = fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8');
+    const cacheStorage = new Map<string, Map<string, Response>>();
+    let activeRelease = 'A';
+    let networkAvailable = true;
+    let failAssetPath: string | null = null;
+    let openClients: Array<{ id: string; url: string }> = [{ id: 'tab-guide', url: `${origin}/guide/` }];
+
+    const attachUrl = (response: Response, url: string): Response => {
+      Object.defineProperty(response, 'url', { value: url });
+      const origClone = response.clone.bind(response);
+      response.clone = () => attachUrl(origClone(), url);
+      return response;
+    };
+
+    const htmlFor = (lang: 'en' | 'fr', release: string) =>
+      `<!doctype html><html lang="${lang}"><head>` +
+      `<script type="module" crossorigin src="/assets/index-${release}.js"></script>` +
+      `<link rel="stylesheet" crossorigin href="/assets/index-${release}.css">` +
+      `</head><body>${lang.toUpperCase()}-${release}</body></html>`;
+
+    const mockFetch = vi.fn(async (input: string | Request) => {
+      if (!networkAvailable) throw new Error('Offline');
+      const rawUrl = typeof input === 'string' ? input : input.url;
+      const url = new URL(rawUrl, origin);
+      if (failAssetPath && url.pathname === failAssetPath) {
+        return attachUrl(new Response('Unavailable', { status: 503 }), url.href);
+      }
+      if (url.pathname === '/manifest.json') {
+        return attachUrl(new Response('{"start_url":"./"}', { status: 200, headers: { 'Content-Type': 'application/manifest+json' } }), url.href);
+      }
+      if (url.pathname === '/docs.css') {
+        return attachUrl(new Response('body{}', { status: 200, headers: { 'Content-Type': 'text/css' } }), url.href);
+      }
+      if (url.pathname === '/guide/') {
+        return attachUrl(new Response(documentationHtml('/guide/', `guide-${activeRelease}`), { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname === '/' || url.pathname === '/index.html') {
+        return attachUrl(new Response(htmlFor('en', activeRelease), { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname === '/fr/' || url.pathname === '/fr/index.html') {
+        return attachUrl(new Response(htmlFor('fr', activeRelease), { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname.endsWith('.css')) {
+        return attachUrl(new Response(`/* css ${url.pathname} */`, { status: 200, headers: { 'Content-Type': 'text/css' } }), url.href);
+      }
+      if (url.pathname.startsWith('/assets/')) {
+        return attachUrl(new Response(`console.log("${url.pathname}");`, { status: 200, headers: { 'Content-Type': 'application/javascript' } }), url.href);
+      }
+      return attachUrl(new Response(`asset:${url.pathname}`, { status: 200, headers: { 'Content-Type': 'image/png' } }), url.href);
+    });
+
+    const resolveKey = (input: string | Request): string => {
+      const rawUrl = typeof input === 'string' ? input : input.url;
+      const url = new URL(rawUrl, origin);
+      return `${url.pathname}${url.search}`;
+    };
+
+    const mockCaches = {
+      async open(cacheName: string) {
+        let store = cacheStorage.get(cacheName);
+        if (!store) {
+          store = new Map();
+          cacheStorage.set(cacheName, store);
+        }
+        return {
+          async addAll(requests: Array<string | Request>) {
+            for (const request of requests) store!.set(resolveKey(request), await mockFetch(request));
+          },
+          async put(request: string | Request, response: Response) {
+            store!.set(resolveKey(request), response);
+          },
+          async keys() {
+            return Array.from(store!.keys(), (key) => new Request(`${origin}${key}`));
+          },
+          async delete(request: string | Request) {
+            return store!.delete(resolveKey(request));
+          },
+        };
+      },
+      async keys() { return Array.from(cacheStorage.keys()); },
+      async delete(cacheName: string) { return cacheStorage.delete(cacheName); },
+      async match(request: string | Request, options?: { cacheName?: string }) {
+        const key = resolveKey(request);
+        if (options?.cacheName) return cacheStorage.get(options.cacheName)?.get(key)?.clone();
+        for (const store of cacheStorage.values()) {
+          const hit = store.get(key);
+          if (hit) return hit.clone();
+        }
+        return undefined;
+      },
+    };
+
+    const listeners = new Map<string, (event: {
+      request?: { url: string; method: string; mode: string; destination: string; headers?: { get: (name: string) => string | null } };
+      clientId?: string;
+      resultingClientId?: string;
+      waitUntil?: (promise: Promise<unknown>) => void;
+      respondWith?: (promise: Promise<Response>) => void;
+    }) => void>();
+
+    vm.runInNewContext(swSource, {
+      self: {
+        location: { origin },
+        addEventListener: listeners.set.bind(listeners),
+        async skipWaiting() {},
+        clients: {
+          async claim() {},
+          async matchAll() { return openClients; },
+        },
+      },
+      caches: mockCaches,
+      fetch: mockFetch,
+      Request,
+      Response,
+      URL,
+      Promise,
+      Error,
+      AbortSignal,
+      console: { warn: vi.fn() },
+    });
+
+    const runLifecycle = async (type: 'install' | 'activate') => {
+      const waits: Promise<unknown>[] = [];
+      listeners.get(type)?.({ waitUntil: (p) => { waits.push(p); } });
+      await Promise.all(waits);
+    };
+
+    const dispatch = async (req: { url: string; mode: string; destination: string; clientId?: string; resultingClientId?: string }) => {
+      let pending: Promise<Response> | undefined;
+      const waits: Promise<unknown>[] = [];
+      listeners.get('fetch')?.({
+        request: { url: `${origin}${req.url}`, method: 'GET', mode: req.mode, destination: req.destination, headers: { get: () => null } },
+        clientId: req.clientId,
+        resultingClientId: req.resultingClientId,
+        waitUntil: (p) => { waits.push(p); },
+        respondWith: (p) => { pending = p; },
+      });
+      const res = pending ? await pending : undefined;
+      await Promise.all(waits);
+      return res;
+    };
+
+    // 1. Fresh visit to /guide/ on release A -> SW activates without game /assets/*
+    await runLifecycle('install');
+    await runLifecycle('activate');
+    expect(cacheStorage.get('tankwars-v9')?.has('/assets/index-A.js')).toBe(false);
+
+    // 2. Deploy release B (identical sw.js) and navigate to / online
+    activeRelease = 'B';
+    openClients = [{ id: 'tab-b', url: `${origin}/` }];
+    const onlineEnB = await dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-b' });
+    expect(await onlineEnB?.text()).toContain('EN-B');
+
+    // 3. Simulate language switch via replaceState('/fr/'), cut network, reload /fr/ and /
+    openClients = [{ id: 'tab-b', url: `${origin}/fr/` }];
+    networkAvailable = false;
+    const offlineFrB = await dispatch({ url: '/fr/', mode: 'navigate', destination: 'document' });
+    expect(offlineFrB?.status).toBe(200);
+    expect(await offlineFrB?.text()).toContain('FR-B');
+    const offlineEnB = await dispatch({ url: '/', mode: 'navigate', destination: 'document' });
+    expect(offlineEnB?.status).toBe(200);
+    expect(await offlineEnB?.text()).toContain('EN-B');
+
+    // 4. Mid-update failure on release C (CSS fails 503): must preserve playable release B for both EN and FR
+    networkAvailable = true;
+    activeRelease = 'C';
+    failAssetPath = '/assets/index-C.css';
+    openClients = [{ id: 'tab-c-fail', url: `${origin}/` }];
+    await dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-c-fail' });
+
+    networkAvailable = false;
+    const preservedEnB = await dispatch({ url: '/', mode: 'navigate', destination: 'document' });
+    expect(preservedEnB?.status).toBe(200);
+    expect(await preservedEnB?.text()).toContain('EN-B');
+    const preservedFrB = await dispatch({ url: '/fr/', mode: 'navigate', destination: 'document' });
+    expect(preservedFrB?.status).toBe(200);
+    expect(await preservedFrB?.text()).toContain('FR-B');
+
+    // 5. Reverse direction: clean release C visited at /fr/ syncs / as well
+    networkAvailable = true;
+    failAssetPath = null;
+    openClients = [{ id: 'tab-c-ok', url: `${origin}/fr/` }];
+    await dispatch({ url: '/fr/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-c-ok' });
+
+    networkAvailable = false;
+    const syncedEnC = await dispatch({ url: '/', mode: 'navigate', destination: 'document' });
+    expect(syncedEnC?.status).toBe(200);
+    expect(await syncedEnC?.text()).toContain('EN-C');
+    const syncedFrC = await dispatch({ url: '/fr/', mode: 'navigate', destination: 'document' });
+    expect(syncedFrC?.status).toBe(200);
+    expect(await syncedFrC?.text()).toContain('FR-C');
+  });
+
+  it('prunes obsolete asset generations while preserving active open tabs, lazy AI chunks, advisor worker, and failed-write safety', async () => {
+    const origin = 'https://tankwars.example';
+    const swSource = fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8');
+    const cacheStorage = new Map<string, Map<string, Response>>();
+    let activeRelease = 'A';
+    let networkAvailable = true;
+    let failPutKey: string | null = null;
+    let openClients: Array<{ id: string; url: string }> = [{ id: 'tab-1', url: `${origin}/` }];
+
+    const attachUrl = (response: Response, url: string): Response => {
+      Object.defineProperty(response, 'url', { value: url });
+      const origClone = response.clone.bind(response);
+      response.clone = () => attachUrl(origClone(), url);
+      return response;
+    };
+
+    const htmlFor = (lang: 'en' | 'fr', release: string) =>
+      `<!doctype html><html lang="${lang}"><head>` +
+      `<script type="module" crossorigin src="/assets/index-${release}.js"></script>` +
+      `<link rel="stylesheet" crossorigin href="/assets/index-${release}.css">` +
+      `</head><body>${lang}-${release}</body></html>`;
+
+    const jsBodies: Record<string, string> = {
+      '/assets/index-A.js': 'const deps=["assets/AIHeuristicStrategy-A.js","assets/AISniperStrategy-A.js"]; new Worker(`/assets/shotAdvisor.worker-A.js`);',
+      '/assets/AIHeuristicStrategy-A.js': 'import "./index-A.js"; import "./heuristicShot-A.js";',
+      '/assets/AISniperStrategy-A.js': 'import "./index-A.js";',
+      '/assets/heuristicShot-A.js': 'export const h="A";',
+      '/assets/shotAdvisor.worker-A.js': 'self.onmessage=()=>{};',
+      '/assets/index-B.js': 'const deps=["assets/AIHeuristicStrategy-B.js","assets/shared-BC.js"]; new Worker(`/assets/shotAdvisor.worker-B.js`);',
+      '/assets/AIHeuristicStrategy-B.js': 'import "./index-B.js";',
+      '/assets/shotAdvisor.worker-B.js': 'self.onmessage=()=>{};',
+      '/assets/shared-BC.js': 'export const shared="BC";',
+      '/assets/index-C.js': 'const deps=["assets/AISmartStrategy-C.js","assets/shared-BC.js"]; new Worker(`/assets/shotAdvisor.worker-C.js`);',
+      '/assets/AISmartStrategy-C.js': 'import "./index-C.js";',
+      '/assets/shotAdvisor.worker-C.js': 'self.onmessage=()=>{};',
+      '/assets/index-D.js': 'const deps=[];',
+    };
+
+    const mockFetch = vi.fn(async (input: string | Request) => {
+      if (!networkAvailable) throw new Error('Offline');
+      const rawUrl = typeof input === 'string' ? input : input.url;
+      const url = new URL(rawUrl, origin);
+      if (url.pathname === '/manifest.json') {
+        return attachUrl(new Response('{"start_url":"./"}', { status: 200, headers: { 'Content-Type': 'application/manifest+json' } }), url.href);
+      }
+      if (url.pathname === '/docs.css') {
+        return attachUrl(new Response('body{}', { status: 200, headers: { 'Content-Type': 'text/css' } }), url.href);
+      }
+      if (url.pathname === '/' || url.pathname === '/index.html') {
+        return attachUrl(new Response(htmlFor('en', activeRelease), { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname === '/fr/' || url.pathname === '/fr/index.html') {
+        return attachUrl(new Response(htmlFor('fr', activeRelease), { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname.endsWith('.css')) {
+        return attachUrl(new Response(`/* ${url.pathname} */`, { status: 200, headers: { 'Content-Type': 'text/css' } }), url.href);
+      }
+      if (url.pathname in jsBodies) {
+        return attachUrl(new Response(jsBodies[url.pathname], { status: 200, headers: { 'Content-Type': 'application/javascript' } }), url.href);
+      }
+      return attachUrl(new Response(`asset:${url.pathname}`, { status: 200, headers: { 'Content-Type': 'image/png' } }), url.href);
+    });
+
+    const resolveKey = (input: string | Request): string => {
+      const rawUrl = typeof input === 'string' ? input : input.url;
+      const url = new URL(rawUrl, origin);
+      return `${url.pathname}${url.search}`;
+    };
+
+    const mockCaches = {
+      async open(cacheName: string) {
+        let store = cacheStorage.get(cacheName);
+        if (!store) {
+          store = new Map();
+          cacheStorage.set(cacheName, store);
+        }
+        return {
+          async addAll(requests: Array<string | Request>) {
+            for (const request of requests) store!.set(resolveKey(request), await mockFetch(request));
+          },
+          async put(request: string | Request, response: Response) {
+            const key = resolveKey(request);
+            if (failPutKey && key === failPutKey) {
+              throw new DOMException('Quota exceeded', 'QuotaExceededError');
+            }
+            store!.set(key, response);
+          },
+          async keys() {
+            return Array.from(store!.keys(), (key) => new Request(`${origin}${key}`));
+          },
+          async delete(request: string | Request) {
+            return store!.delete(resolveKey(request));
+          },
+        };
+      },
+      async keys() { return Array.from(cacheStorage.keys()); },
+      async delete(cacheName: string) { return cacheStorage.delete(cacheName); },
+      async match(request: string | Request, options?: { cacheName?: string }) {
+        const key = resolveKey(request);
+        if (options?.cacheName) return cacheStorage.get(options.cacheName)?.get(key)?.clone();
+        for (const store of cacheStorage.values()) {
+          const hit = store.get(key);
+          if (hit) return hit.clone();
+        }
+        return undefined;
+      },
+    };
+
+    const bootSw = () => {
+      const listeners = new Map<string, (event: {
+        request?: { url: string; method: string; mode: string; destination: string; headers?: { get: (name: string) => string | null } };
+        clientId?: string;
+        resultingClientId?: string;
+        waitUntil?: (promise: Promise<unknown>) => void;
+        respondWith?: (promise: Promise<Response>) => void;
+      }) => void>();
+      vm.runInNewContext(swSource, {
+        self: {
+          location: { origin },
+          addEventListener: listeners.set.bind(listeners),
+          async skipWaiting() {},
+          clients: {
+            async claim() {},
+            async matchAll() { return openClients; },
+          },
+        },
+        caches: mockCaches,
+        fetch: mockFetch,
+        Request,
+        Response,
+        URL,
+        Promise,
+        Error,
+        AbortSignal,
+        console: { warn: vi.fn() },
+      });
+
+      const runLifecycle = async (type: 'install' | 'activate') => {
+        const waits: Promise<unknown>[] = [];
+        listeners.get(type)?.({ waitUntil: (p) => { waits.push(p); } });
+        await Promise.all(waits);
+      };
+
+      const dispatch = async (req: { url: string; mode: string; destination: string; clientId?: string; resultingClientId?: string }) => {
+        let pending: Promise<Response> | undefined;
+        const waits: Promise<unknown>[] = [];
+        listeners.get('fetch')?.({
+          request: { url: `${origin}${req.url}`, method: 'GET', mode: req.mode, destination: req.destination, headers: { get: () => null } },
+          clientId: req.clientId,
+          resultingClientId: req.resultingClientId,
+          waitUntil: (p) => { waits.push(p); },
+          respondWith: (p) => { pending = p; },
+        });
+        const res = pending ? await pending : undefined;
+        await Promise.all(waits);
+        return res;
+      };
+      return { runLifecycle, dispatch };
+    };
+
+    const sw = bootSw();
+    await sw.runLifecycle('install');
+    await sw.runLifecycle('activate');
+
+    // Tab 1 plays on generation A and loads lazy AI + advisor worker
+    await sw.dispatch({ url: '/assets/AIHeuristicStrategy-A.js', mode: 'cors', destination: 'script', clientId: 'tab-1' });
+    await sw.dispatch({ url: '/assets/heuristicShot-A.js', mode: 'cors', destination: 'script', clientId: 'tab-1' });
+    await sw.dispatch({ url: '/assets/shotAdvisor.worker-A.js', mode: 'same-origin', destination: 'worker', clientId: 'tab-1' });
+
+    // Generation B published; Tab 2 opens / while Tab 1 remains open on A
+    activeRelease = 'B';
+    openClients = [
+      { id: 'tab-1', url: `${origin}/` },
+      { id: 'tab-2', url: `${origin}/` },
+    ];
+    await sw.dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-2' });
+    await sw.dispatch({ url: '/assets/AIHeuristicStrategy-B.js', mode: 'cors', destination: 'script', clientId: 'tab-2' });
+    await sw.dispatch({ url: '/assets/shared-BC.js', mode: 'cors', destination: 'script', clientId: 'tab-2' });
+    await sw.dispatch({ url: '/assets/shotAdvisor.worker-B.js', mode: 'same-origin', destination: 'worker', clientId: 'tab-2' });
+
+    const cache = cacheStorage.get('tankwars-v9')!;
+    // Both A (for open Tab 1) and B (current entries) must remain cached
+    expect(cache.has('/assets/index-A.js')).toBe(true);
+    expect(cache.has('/assets/heuristicShot-A.js')).toBe(true);
+    expect(cache.has('/assets/shotAdvisor.worker-A.js')).toBe(true);
+    expect(cache.has('/assets/index-B.js')).toBe(true);
+
+    // Generation C published; Tab 2 closed, Tab 1 STILL open on A, Tab 3 opens C
+    activeRelease = 'C';
+    openClients = [
+      { id: 'tab-1', url: `${origin}/` },
+      { id: 'tab-3', url: `${origin}/` },
+    ];
+    await sw.dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-3' });
+    await sw.dispatch({ url: '/assets/AISmartStrategy-C.js', mode: 'cors', destination: 'script', clientId: 'tab-3' });
+    await sw.dispatch({ url: '/assets/shotAdvisor.worker-C.js', mode: 'same-origin', destination: 'worker', clientId: 'tab-3' });
+
+    // Obsolete generation B assets must be pruned, while shared-BC.js, active Tab 1 (A), and current C are preserved
+    expect(cache.has('/assets/index-B.js')).toBe(false);
+    expect(cache.has('/assets/index-B.css')).toBe(false);
+    expect(cache.has('/assets/AIHeuristicStrategy-B.js')).toBe(false);
+    expect(cache.has('/assets/shotAdvisor.worker-B.js')).toBe(false);
+    expect(cache.has('/assets/shared-BC.js')).toBe(true);
+    expect(cache.has('/assets/index-A.js')).toBe(true);
+    expect(cache.has('/assets/AIHeuristicStrategy-A.js')).toBe(true);
+    expect(cache.has('/assets/heuristicShot-A.js')).toBe(true);
+    expect(cache.has('/assets/shotAdvisor.worker-A.js')).toBe(true);
+    expect(cache.has('/assets/index-C.js')).toBe(true);
+    expect(cache.has('/assets/AISmartStrategy-C.js')).toBe(true);
+    expect(cache.has('/assets/shotAdvisor.worker-C.js')).toBe(true);
+
+    // Tab 1 can still play offline using its cached lazy AI chunk and worker
+    networkAvailable = false;
+    expect((await sw.dispatch({ url: '/assets/heuristicShot-A.js', mode: 'cors', destination: 'script', clientId: 'tab-1' }))?.status).toBe(200);
+    expect((await sw.dispatch({ url: '/assets/shotAdvisor.worker-A.js', mode: 'same-origin', destination: 'worker', clientId: 'tab-1' }))?.status).toBe(200);
+
+    // Failed write (QuotaExceededError) on generation D must not delete C or A
+    networkAvailable = true;
+    activeRelease = 'D';
+    failPutKey = '/assets/index-D.js';
+    await sw.dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-4' });
+    expect(cache.has('/assets/index-C.js')).toBe(true);
+    expect(cache.has('/assets/AISmartStrategy-C.js')).toBe(true);
+    expect(cache.has('/assets/index-A.js')).toBe(true);
+    networkAvailable = false;
+    expect(await (await sw.dispatch({ url: '/fr/', mode: 'navigate', destination: 'document' }))?.text()).toContain('fr-C');
+
+    // Tab 1 closes; next online navigation on C reclaims generation A
+    networkAvailable = true;
+    failPutKey = null;
+    activeRelease = 'C';
+    openClients = [{ id: 'tab-3', url: `${origin}/` }];
+    await sw.dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-3' });
+    expect(cache.has('/assets/index-A.js')).toBe(false);
+    expect(cache.has('/assets/index-A.css')).toBe(false);
+    expect(cache.has('/assets/AIHeuristicStrategy-A.js')).toBe(false);
+    expect(cache.has('/assets/heuristicShot-A.js')).toBe(false);
+    expect(cache.has('/assets/shotAdvisor.worker-A.js')).toBe(false);
+    expect(cache.has('/assets/index-C.js')).toBe(true);
+    expect(cache.has('/assets/AISmartStrategy-C.js')).toBe(true);
+    expect(cache.has('/assets/shotAdvisor.worker-C.js')).toBe(true);
+    expect(cache.has('/assets/shared-BC.js')).toBe(true);
+
+    // Simulate SW restart with an untracked open Tab 3 still on C while Tab 5 loads D: C must stay protected until Tab 3 closes
+    const restartedSw = bootSw();
+    activeRelease = 'D';
+    openClients = [
+      { id: 'tab-3', url: `${origin}/` },
+      { id: 'tab-5', url: `${origin}/` },
+    ];
+    await restartedSw.dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-5' });
+    expect(cache.has('/assets/index-D.js')).toBe(true);
+    expect(cache.has('/assets/index-C.js')).toBe(true);
+    expect(cache.has('/assets/shotAdvisor.worker-C.js')).toBe(true);
+
+    openClients = [{ id: 'tab-5', url: `${origin}/` }];
+    await restartedSw.dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-5' });
+    expect(cache.has('/assets/index-C.js')).toBe(false);
+    expect(cache.has('/assets/shotAdvisor.worker-C.js')).toBe(false);
+    expect(cache.has('/assets/index-D.js')).toBe(true);
+  });
 });
