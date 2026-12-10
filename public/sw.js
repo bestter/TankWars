@@ -21,23 +21,154 @@ const ASSETS = [
   "/apple-touch-icon.png",
   "/icon-512.png",
 ];
+const CLIENT_STATE_PATH = "/__sw_client_assets__";
+const JAVASCRIPT_MIME_ESSENCES = new Set([
+  "application/ecmascript",
+  "application/javascript",
+  "application/x-ecmascript",
+  "application/x-javascript",
+  "text/ecmascript",
+  "text/javascript",
+  "text/javascript1.0",
+  "text/javascript1.1",
+  "text/javascript1.2",
+  "text/javascript1.3",
+  "text/javascript1.4",
+  "text/javascript1.5",
+  "text/jscript",
+  "text/livescript",
+  "text/x-ecmascript",
+  "text/x-javascript",
+]);
+const HTTP_TOKEN_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const clientEntryAssets = new Map();
 const clientUsedAssets = new Map();
+const freshClientEntries = new Set();
+let clientStateHydration = null;
+let clientStatePersistedNonEmpty = false;
+let clientStateSaveChain = Promise.resolve();
 let installSupersededAssets = null;
 
 function trackClientEntry(clientId, assets) {
-  if (!clientId || !Array.isArray(assets) || assets.length === 0) return;
-  clientEntryAssets.set(clientId, [...assets]);
+  if (!clientId || !Array.isArray(assets) || assets.length === 0) return false;
+  const previous = clientEntryAssets.get(clientId);
+  const next = [...assets];
+  freshClientEntries.add(clientId);
+  if (previous && sameAssetList(previous, next)) {
+    return false;
+  }
+  if (previous) {
+    clientUsedAssets.delete(clientId);
+  }
+  clientEntryAssets.set(clientId, next);
+  return true;
 }
 
 function trackClientAsset(clientId, pathname) {
-  if (!clientId || !isCacheableStaticAsset(pathname)) return;
+  if (!clientId || !isCacheableStaticAsset(pathname)) return false;
   let used = clientUsedAssets.get(clientId);
   if (!used) {
     used = new Set();
     clientUsedAssets.set(clientId, used);
   }
+  if (used.has(pathname)) return false;
   used.add(pathname);
+  return true;
+}
+
+async function ensureClientStateLoaded() {
+  if (clientStateHydration) return clientStateHydration;
+  clientStateHydration = (async () => {
+    try {
+      const stored = await caches.match(CLIENT_STATE_PATH, { cacheName: CACHE_NAME });
+      if (!stored) return;
+      clientStatePersistedNonEmpty = true;
+      const parsed = JSON.parse(await stored.clone().text());
+      if (!parsed || typeof parsed !== "object") return;
+      const entries = parsed.entries;
+      if (entries && typeof entries === "object") {
+        for (const [id, list] of Object.entries(entries)) {
+          if (
+            !id ||
+            freshClientEntries.has(id) ||
+            clientEntryAssets.has(id) ||
+            !Array.isArray(list)
+          ) {
+            continue;
+          }
+          const validList = list.filter(
+            (item) => typeof item === "string" && isCacheableStaticAsset(item)
+          );
+          if (validList.length > 0) {
+            clientEntryAssets.set(id, validList);
+          }
+        }
+      }
+      const used = parsed.used;
+      if (used && typeof used === "object") {
+        for (const [id, list] of Object.entries(used)) {
+          if (!id || freshClientEntries.has(id) || !Array.isArray(list)) {
+            continue;
+          }
+          for (const item of list) {
+            if (typeof item === "string" && isCacheableStaticAsset(item)) {
+              trackClientAsset(id, item);
+            }
+          }
+        }
+      }
+    } catch (err) {
+      logWarn("[sw] Persisted client state load skipped", err);
+    }
+  })();
+  return clientStateHydration;
+}
+
+async function writeClientStateSnapshot(existingCache = null) {
+  if (clientEntryAssets.size === 0 && clientUsedAssets.size === 0) {
+    if (!clientStatePersistedNonEmpty) return;
+    try {
+      const cache = existingCache ?? (await caches.open(CACHE_NAME));
+      if (typeof cache?.delete === "function") {
+        await cache.delete(CLIENT_STATE_PATH);
+      }
+      clientStatePersistedNonEmpty = false;
+    } catch (err) {
+      logWarn("[sw] Persisted client state cleanup skipped", err);
+    }
+    return;
+  }
+  const entries = {};
+  for (const [id, assets] of clientEntryAssets.entries()) {
+    if (id && assets.length > 0) entries[id] = assets;
+  }
+  const used = {};
+  for (const [id, assets] of clientUsedAssets.entries()) {
+    if (id && assets.size > 0) used[id] = [...assets];
+  }
+  try {
+    const cache = existingCache ?? (await caches.open(CACHE_NAME));
+    if (typeof cache?.put !== "function") return;
+    await cache.put(
+      CLIENT_STATE_PATH,
+      new Response(JSON.stringify({ entries, used }), {
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+      })
+    );
+    clientStatePersistedNonEmpty = true;
+  } catch (err) {
+    logWarn("[sw] Persisted client state save skipped", err);
+  }
+}
+
+function persistClientState(existingCache = null) {
+  const task = async () => {
+    await ensureClientStateLoaded();
+    await writeClientStateSnapshot(existingCache);
+  };
+  const run = clientStateSaveChain.then(task, task);
+  clientStateSaveChain = run.catch(() => undefined);
+  return run;
 }
 
 function sameAssetList(a, b) {
@@ -122,18 +253,85 @@ function hasInvitationToken(urlLike) {
   }
 }
 
+function splitHeaderValues(headerValue) {
+  const values = [];
+  let start = 0;
+  let inQuotes = false;
+  let escaped = false;
+  for (let i = 0; i < headerValue.length; i += 1) {
+    const ch = headerValue[i];
+    if (inQuotes) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inQuotes = false;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      values.push(headerValue.slice(start, i));
+      start = i + 1;
+    }
+  }
+  values.push(headerValue.slice(start));
+  return values;
+}
+
+function parseSingleMimeEssence(rawSegment) {
+  const trimmed = rawSegment.replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, "");
+  const slashIndex = trimmed.indexOf("/");
+  if (slashIndex <= 0) return null;
+  const type = trimmed.slice(0, slashIndex);
+  if (!HTTP_TOKEN_PATTERN.test(type)) return null;
+  const afterSlash = trimmed.slice(slashIndex + 1);
+  const semiIndex = afterSlash.indexOf(";");
+  const rawSubtype = semiIndex === -1 ? afterSlash : afterSlash.slice(0, semiIndex);
+  const subtype = rawSubtype.replace(/[\t\n\r ]+$/g, "");
+  if (!subtype || !HTTP_TOKEN_PATTERN.test(subtype)) return null;
+  return `${type.toLowerCase()}/${subtype.toLowerCase()}`;
+}
+
+function extractMimeEssence(contentTypeHeader) {
+  if (typeof contentTypeHeader !== "string" || contentTypeHeader.length === 0) {
+    return null;
+  }
+  let essence = null;
+  for (const segment of splitHeaderValues(contentTypeHeader)) {
+    const parsed = parseSingleMimeEssence(segment);
+    if (!parsed || parsed === "*/*" || parsed.endsWith("/*")) {
+      continue;
+    }
+    essence = parsed;
+  }
+  return essence;
+}
+
 function isHtmlResponse(response) {
-  return /^text\/html(?:\s*;|\s*$)/i.test(response.headers?.get?.("content-type") ?? "");
+  return extractMimeEssence(response?.headers?.get?.("content-type") ?? "") === "text/html";
 }
 
 function isJsonResponse(response) {
-  return /^application\/(?:manifest\+)?json(?:\s*;|\s*$)/i.test(
-    response.headers?.get?.("content-type") ?? ""
-  );
+  const essence = extractMimeEssence(response?.headers?.get?.("content-type") ?? "");
+  return essence === "application/json" || essence === "application/manifest+json";
 }
 
 function isCacheableStaticAsset(pathname) {
   return pathname.startsWith("/assets/");
+}
+
+function hasValidAssetMimeType(response, pathname) {
+  if (!pathname) return true;
+  const lowerPath = pathname.toLowerCase();
+  if (lowerPath.endsWith(".js") || lowerPath.endsWith(".mjs")) {
+    const essence = extractMimeEssence(response?.headers?.get?.("content-type") ?? "");
+    return essence !== null && JAVASCRIPT_MIME_ESSENCES.has(essence);
+  }
+  if (lowerPath.endsWith(".css")) {
+    return extractMimeEssence(response?.headers?.get?.("content-type") ?? "") === "text/css";
+  }
+  return true;
 }
 
 function isValidCachedAssetResponse(response, expectedPath) {
@@ -146,20 +344,22 @@ function isValidCachedAssetResponse(response, expectedPath) {
     return false;
   }
   if (!response.url) {
-    return true;
+    return hasValidAssetMimeType(response, expectedPath);
   }
   try {
     const url = new URL(response.url, self.location.origin);
     if (url.origin !== self.location.origin) return false;
-    return expectedPath ? url.pathname === expectedPath && !url.search : true;
+    if (expectedPath && (url.pathname !== expectedPath || Boolean(url.search))) {
+      return false;
+    }
+    return hasValidAssetMimeType(response, expectedPath || url.pathname);
   } catch {
     return false;
   }
 }
 
 function isDocsStylesheet(response) {
-  return isValidCachedAssetResponse(response, DOCS_CSS_PATH) &&
-    /^text\/css(?:\s*;|\s*$)/i.test(response.headers?.get?.("content-type") ?? "");
+  return isValidCachedAssetResponse(response, DOCS_CSS_PATH);
 }
 
 async function cachedDocsStylesheet() {
@@ -391,7 +591,7 @@ function extractStartupAssets(html) {
   return modules.length === 0 ? [] : [...new Set([...modules, ...linkAssets])];
 }
 
-async function findCachedPlayableApp(appCacheKey) {
+async function findCachedPlayableApp(appCacheKey, resultingClientId = undefined) {
   const options = { cacheName: CACHE_NAME };
   try {
     const page = await caches.match(appCacheKey, options);
@@ -406,7 +606,11 @@ async function findCachedPlayableApp(appCacheKey) {
         caches.match(asset, options).then((res) => isValidCachedAssetResponse(res, asset))
       )
     );
-    return cached.every(Boolean) ? page : null;
+    if (!cached.every(Boolean)) return null;
+    if (trackClientEntry(resultingClientId, assets)) {
+      await persistClientState();
+    }
+    return page;
   } catch (err) {
     logWarn("[sw] Cached game lookup failed", err);
     return null;
@@ -427,6 +631,9 @@ async function fetchPrecacheAppEntry(sourcePath, cacheKey) {
     throw new Error(`[sw] App document precache failed for ${sourcePath}`);
   }
   const assets = extractStartupAssets(await page.clone().text());
+  if (assets.length === 0) {
+    throw new Error(`[sw] App document precache missing startup module for ${sourcePath}`);
+  }
   return { page, assets };
 }
 
@@ -437,7 +644,11 @@ async function precacheAppEntries(cache) {
     readCachedAppEntry(APP_PATH_EN),
     readCachedAppEntry(APP_PATH_FR),
   ]);
-  if (!sameAssetList(enEntry.assets, frEntry.assets)) {
+  if (
+    enEntry.assets.length === 0 ||
+    frEntry.assets.length === 0 ||
+    !sameAssetList(enEntry.assets, frEntry.assets)
+  ) {
     throw new Error("[sw] App document precache asset mismatch between EN and FR");
   }
   const existingEnAssets = existingEn?.assets ?? [];
@@ -506,7 +717,22 @@ async function cacheStartupAsset(cache, assetPath) {
     const existing = await caches.match(assetPath, { cacheName: CACHE_NAME });
     if (isValidCachedAssetResponse(existing, assetPath)) return true;
     return await withRefreshTimeout(async (signal) => {
-      const response = await fetch(new URL(assetPath, self.location.origin).href, signal ? { signal } : undefined);
+      const targetUrl = new URL(assetPath, self.location.origin).href;
+      const reloadInit = { cache: "reload", ...(signal ? { signal } : {}) };
+      const initialInit = existing
+        ? reloadInit
+        : signal
+          ? { signal }
+          : undefined;
+      let response = await fetch(targetUrl, initialInit);
+      if (
+        !existing &&
+        response?.status === 200 &&
+        !response.redirected &&
+        !hasValidAssetMimeType(response, assetPath)
+      ) {
+        response = await fetch(targetUrl, reloadInit);
+      }
       if (!isValidCachedAssetResponse(response, assetPath)) return false;
       await cache.put(assetPath, response);
       return true;
@@ -612,7 +838,7 @@ async function fetchVerifiedAppEntry(sourcePath, cacheKey, expectedAssets) {
       }
       const html = await response.clone().text();
       const assets = extractStartupAssets(html);
-      if (!sameAssetList(assets, expectedAssets)) {
+      if (assets.length === 0 || !sameAssetList(assets, expectedAssets)) {
         return null;
       }
       return response;
@@ -635,6 +861,8 @@ async function collectKeepAssetSet(supersededAssets, candidateAssetPaths = null)
   if (typeof self.clients?.matchAll !== "function") {
     return null;
   }
+
+  await ensureClientStateLoaded();
 
   const windowClients = await self.clients.matchAll({ type: "window" });
   const activeIds = new Set();
@@ -669,19 +897,40 @@ async function collectKeepAssetSet(supersededAssets, candidateAssetPaths = null)
     }
   }
 
-  // Libérer les références mémoire des onglets fermés.
+  // Libérer les références mémoire et persistées des onglets fermés.
+  let stateMutated = false;
   for (const id of [...clientEntryAssets.keys()]) {
-    if (!activeIds.has(id)) clientEntryAssets.delete(id);
+    if (!activeIds.has(id)) {
+      clientEntryAssets.delete(id);
+      freshClientEntries.delete(id);
+      stateMutated = true;
+    }
   }
   for (const id of [...clientUsedAssets.keys()]) {
-    if (!activeIds.has(id)) clientUsedAssets.delete(id);
+    if (!activeIds.has(id)) {
+      clientUsedAssets.delete(id);
+      stateMutated = true;
+    }
   }
 
-  if (hasUntrackedAppClient && supersededAssets.length > 0) {
-    for (const id of untrackedAppClientIds) {
-      trackClientEntry(id, supersededAssets);
+  if (hasUntrackedAppClient) {
+    if (supersededAssets.length > 0) {
+      for (const id of untrackedAppClientIds) {
+        if (trackClientEntry(id, supersededAssets)) {
+          stateMutated = true;
+        }
+      }
+      for (const asset of supersededAssets) roots.add(asset);
+    } else {
+      if (stateMutated) {
+        await persistClientState();
+      }
+      return null;
     }
-    for (const asset of supersededAssets) roots.add(asset);
+  }
+
+  if (stateMutated) {
+    await persistClientState();
   }
 
   if (roots.size === 0) return null;
@@ -771,9 +1020,17 @@ async function pruneObsoleteAssets(cache, supersededAssets = []) {
 async function syncAppNavigation(appCacheKey, responseCopy, resultingClientId) {
   const newHtml = await responseCopy.clone().text();
   const newAssets = extractStartupAssets(newHtml);
-  trackClientEntry(resultingClientId, newAssets);
+  if (newAssets.length === 0) {
+    logWarn("[sw] Missing startup assets in app response; preserving cached app entries");
+    return;
+  }
+  const tracked = trackClientEntry(resultingClientId, newAssets);
+  const trackingSave = tracked ? persistClientState() : null;
 
   return enqueueAppEntrySync(async () => {
+    if (trackingSave) {
+      await trackingSave;
+    }
     const sibling = siblingAppEntry(appCacheKey);
     const [cache, existingPrimary, existingSibling] = await Promise.all([
       caches.open(CACHE_NAME),
@@ -786,13 +1043,7 @@ async function syncAppNavigation(appCacheKey, responseCopy, resultingClientId) {
       ...new Set([...existingAssets, ...existingSiblingAssets]),
     ];
 
-    if (newAssets.length === 0 && previousKnownAssets.length > 0) {
-      logWarn("[sw] Missing startup assets in app response; preserving cached app entries");
-      return;
-    }
-
     const isReleaseChange =
-      newAssets.length > 0 &&
       previousKnownAssets.length > 0 &&
       (!sameAssetList(existingAssets, newAssets) ||
         !sameAssetList(existingSiblingAssets, newAssets));
@@ -844,9 +1095,13 @@ async function syncAppEntriesFromUnstoredHtml(responseCopy, resultingClientId) {
   const newHtml = await responseCopy.text();
   const newAssets = extractStartupAssets(newHtml);
   if (newAssets.length === 0) return;
-  trackClientEntry(resultingClientId, newAssets);
+  const tracked = trackClientEntry(resultingClientId, newAssets);
+  const trackingSave = tracked ? persistClientState() : null;
 
   return enqueueAppEntrySync(async () => {
+    if (trackingSave) {
+      await trackingSave;
+    }
     const [cache, existingEn, existingFr] = await Promise.all([
       caches.open(CACHE_NAME),
       readCachedAppEntry(APP_PATH_EN),
@@ -908,6 +1163,7 @@ async function cacheActiveAppStartupAssets(
   inheritedAssets = null
 ) {
   if (appKeys.size === 0) return;
+  await ensureClientStateLoaded();
   const assetPaths = new Set();
   const assetsByAppKey = new Map();
   await Promise.all(
@@ -928,10 +1184,17 @@ async function cacheActiveAppStartupAssets(
       }
     })
   );
+  let trackedAny = false;
   for (const { id, appKey } of appClients) {
+    if (!id || clientEntryAssets.has(id)) continue;
     // Si install vient de remplacer une release antérieure dans le même cache,
-    // les onglets déjà ouverts exécutent encore l'ancienne génération.
-    trackClientEntry(id, inheritedAssets ?? assetsByAppKey.get(appKey));
+    // les onglets déjà ouverts non encore persistés exécutent l'ancienne génération.
+    if (trackClientEntry(id, inheritedAssets ?? assetsByAppKey.get(appKey))) {
+      trackedAny = true;
+    }
+  }
+  if (trackedAny) {
+    await persistClientState(cache);
   }
   await Promise.all([...assetPaths].map((assetPath) => cacheStartupAsset(cache, assetPath)));
 }
@@ -1262,7 +1525,7 @@ self.addEventListener("fetch", (e) => {
           return response;
         })
         .catch(async () => {
-          const fallback = await findCachedPlayableApp(appCacheKey);
+          const fallback = await findCachedPlayableApp(appCacheKey, e.resultingClientId);
           const isFr = appCacheKey === APP_PATH_FR || isExplicitFrenchQuery(requestUrl.searchParams);
           return fallback ?? offlineGameUnavailableResponse(isFr);
         })
@@ -1328,7 +1591,12 @@ self.addEventListener("fetch", (e) => {
   }
 
   if (isBundle && e.clientId) {
-    trackClientAsset(e.clientId, pathname);
+    if (trackClientAsset(e.clientId, pathname)) {
+      const trackWrite = persistClientState();
+      if (typeof e.waitUntil === "function") {
+        e.waitUntil(trackWrite);
+      }
+    }
   }
 
   // Cache-First pour les ressources précachées et les fichiers de /assets/ sans paramètres.
@@ -1336,10 +1604,35 @@ self.addEventListener("fetch", (e) => {
     caches
       .match(isBundle ? pathname : e.request, { cacheName: CACHE_NAME })
       .then((cachedResponse) => {
-        if (cachedResponse) {
+        const hasValidCached = cachedResponse
+          ? isBundle
+            ? isValidCachedAssetResponse(cachedResponse, pathname)
+            : cachedResponse.status === 200 &&
+              !cachedResponse.redirected &&
+              !isHtmlResponse(cachedResponse)
+          : false;
+        if (hasValidCached) {
           return cachedResponse;
         }
-        return fetch(e.request).then((response) => {
+        const usedReload = Boolean(isBundle && cachedResponse);
+        const networkFetch = usedReload
+          ? fetch(e.request, RELOAD_FETCH_OPTIONS)
+          : fetch(e.request);
+        return networkFetch.then(async (firstResponse) => {
+          let response = firstResponse;
+          if (
+            isBundle &&
+            !usedReload &&
+            response?.status === 200 &&
+            !response.redirected &&
+            !hasValidAssetMimeType(response, pathname)
+          ) {
+            try {
+              response = await fetch(e.request, RELOAD_FETCH_OPTIONS);
+            } catch {
+              // Conserver la réponse initiale si la revalidation directe échoue.
+            }
+          }
           if (isBundle && isValidCachedAssetResponse(response, pathname)) {
             const copy = response.clone();
             const cacheWrite = caches
@@ -1350,6 +1643,16 @@ self.addEventListener("fetch", (e) => {
               });
             if (typeof e.waitUntil === "function") {
               e.waitUntil(cacheWrite);
+            }
+          } else if (isBundle && cachedResponse) {
+            const cacheCleanup = caches
+              .open(CACHE_NAME)
+              .then((cache) => cache.delete?.(pathname))
+              .catch((err) => {
+                logWarn("[sw] Invalid cached asset cleanup failed", err);
+              });
+            if (typeof e.waitUntil === "function") {
+              e.waitUntil(cacheCleanup);
             }
           }
           return response;

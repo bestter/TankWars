@@ -204,7 +204,7 @@ describe('Service worker cache strategy', () => {
 
   it('uses Cache-First only for static resources without a query string', async () => {
     const origin = 'https://tankwars.example';
-    const cached = new Response('previous');
+    const cached = new Response('previous', { headers: { 'Content-Type': 'text/javascript; charset=utf-8' } });
     const online = new Response('network');
     const match = vi.fn(async () => cached);
     const fetch = vi.fn(async () => online);
@@ -415,7 +415,8 @@ describe('Service worker cache strategy', () => {
         return new Response('partial', { status: 206, headers: { 'Content-Type': 'application/javascript' } });
       }
       if (url.pathname.startsWith('/assets/')) {
-        return new Response(`js:${url.pathname}${url.search}`, { status: 200, headers: { 'Content-Type': 'application/javascript' } });
+        const mime = url.pathname.endsWith('.css') ? 'text/css; charset=utf-8' : 'application/javascript';
+        return new Response(`js:${url.pathname}${url.search}`, { status: 200, headers: { 'Content-Type': mime } });
       }
       let html = englishApp;
       if (url.pathname === '/fr' || url.pathname === '/fr/') html = frenchApp;
@@ -679,14 +680,14 @@ describe('Service worker cache strategy', () => {
         if (redirected && (typeof input !== 'string' && input.redirect === 'error')) {
           throw new TypeError('Unexpected redirect');
         }
-        return makeResponse('<html>TankWars</html>', redirected, 'text/html; charset=UTF-8');
+        return makeResponse('<html><script type="module" src="/assets/app.js"></script>TankWars</html>', redirected, 'text/html; charset=UTF-8');
       }
       if (key === '/fr/' || key === '/fr/index.html') {
         const redirected = key === '/fr/index.html';
         if (redirected && (typeof input !== 'string' && input.redirect === 'error')) {
           throw new TypeError('Unexpected redirect');
         }
-        return makeResponse('<html lang="fr">TankWars FR</html>', redirected, 'text/html; charset=UTF-8');
+        return makeResponse('<html lang="fr"><script type="module" src="/assets/app.js"></script>TankWars FR</html>', redirected, 'text/html; charset=UTF-8');
       }
       if (key === '/guide/') {
         return makeResponse(documentationHtml('/guide/', 'TankWars Guide'), false, 'text/html; charset=UTF-8');
@@ -790,9 +791,9 @@ describe('Service worker cache strategy', () => {
     expect(cacheStorage.get('tankwars-v9')?.get('/docs.css')?.body)
       .toBe('asset:/docs.css');
     expect(cacheStorage.get('tankwars-v9')?.get('/index.html')?.body)
-      .toBe('<html>TankWars</html>');
+      .toBe('<html><script type="module" src="/assets/app.js"></script>TankWars</html>');
     expect(cacheStorage.get('tankwars-v9')?.get('/fr/index.html')?.body)
-      .toBe('<html lang="fr">TankWars FR</html>');
+      .toBe('<html lang="fr"><script type="module" src="/assets/app.js"></script>TankWars FR</html>');
     expect(cacheStorage.get('tankwars-v9')?.get('/guide/')?.body)
       .toBe(documentationHtml('/guide/', 'TankWars Guide'));
     expect(networkCalls.filter((call) => call === '/guide/')).toHaveLength(1);
@@ -1005,7 +1006,7 @@ describe('Service worker cache strategy', () => {
       }
       if (url.pathname === '/' || url.pathname === '/index.html') {
         return attachResponseMetadata(
-          new Response(`<html>app-${releaseTag}</html>`, {
+          new Response(`<html><script type="module" src="/assets/app-${releaseTag}.js"></script>app-${releaseTag}</html>`, {
             status: 200,
             headers: { 'Content-Type': 'text/html; charset=utf-8' },
           }),
@@ -1014,7 +1015,7 @@ describe('Service worker cache strategy', () => {
       }
       if (url.pathname === '/fr/' || url.pathname === '/fr/index.html') {
         return attachResponseMetadata(
-          new Response(`<html lang="fr">app-fr-${releaseTag}</html>`, {
+          new Response(`<html lang="fr"><script type="module" src="/assets/app-${releaseTag}.js"></script>app-fr-${releaseTag}</html>`, {
             status: 200,
             headers: { 'Content-Type': 'text/html; charset=utf-8' },
           }),
@@ -1148,7 +1149,7 @@ describe('Service worker cache strategy', () => {
 
     // 1) Initial v9 installation and visit to /guide/ plus excluded routes and a v9 asset
     const swV9 = loadServiceWorker('tankwars-v9');
-    openClientUrls = [`${origin}/`];
+    openClientUrls = [`${origin}/guide/`];
     await swV9.installAndActivate();
 
     expect((await swV9.navigate('/guide/'))?.status).toBe(200);
@@ -1670,7 +1671,7 @@ describe('Service worker cache strategy', () => {
         return attachUrl(new Response('{"version":"v9"}', { status: 200, headers: { 'Content-Type': 'application/manifest+json' } }), url.href);
       }
       if (url.pathname === '/' || url.pathname === '/fr/') {
-        return attachUrl(new Response('<html>app-v9-no-modules</html>', { status: 200, headers: { 'Content-Type': 'text/html' } }), url.href);
+        return attachUrl(new Response('<html><script type="module" src="/assets/app-v9.js"></script>app-v9</html>', { status: 200, headers: { 'Content-Type': 'text/html' } }), url.href);
       }
       return attachUrl(new Response('static', { status: 200, headers: { 'Content-Type': 'text/css' } }), url.href);
     });
@@ -2802,5 +2803,766 @@ describe('Service worker cache strategy', () => {
     expect(escapedHtml).toContain('Body &lt;script&gt;&#39;test&#39;&lt;/script&gt;');
     expect(escapedHtml).not.toContain('<img src=x');
     expect(escapedHtml).not.toContain('<script>');
+  });
+
+  it('preserves open tab A advisor module across SW restart and same-release B navigation, then reclaims A once unneeded', async () => {
+    const origin = 'https://tankwars.example';
+    const swSource = fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8');
+    const cacheStorage = new Map<string, Map<string, Response>>();
+    let activeRelease = 'A';
+    let networkAvailable = true;
+    let openClients: Array<{ id: string; url: string }> = [{ id: 'tab-a', url: `${origin}/` }];
+
+    const attachUrl = (response: Response, url: string): Response => {
+      Object.defineProperty(response, 'url', { value: url });
+      const origClone = response.clone.bind(response);
+      response.clone = () => attachUrl(origClone(), url);
+      return response;
+    };
+
+    const htmlFor = (lang: 'en' | 'fr', release: string) =>
+      `<!doctype html><html lang="${lang}"><head>` +
+      `<script type="module" crossorigin src="/assets/index-${release}.js"></script>` +
+      `<link rel="stylesheet" crossorigin href="/assets/index-${release}.css">` +
+      `</head><body>${lang.toUpperCase()}-${release}</body></html>`;
+
+    const jsBodies: Record<string, string> = {
+      '/assets/index-A.js': 'new Worker("/assets/shotAdvisor.worker-A.js"); import("./advisorChunk-A.js");',
+      '/assets/shotAdvisor.worker-A.js': 'import "./advisorChunk-A.js"; self.onmessage = () => {};',
+      '/assets/advisorChunk-A.js': 'export const advisorVersion = "A";',
+      '/assets/index-B.js': 'new Worker("/assets/shotAdvisor.worker-B.js");',
+      '/assets/shotAdvisor.worker-B.js': 'self.onmessage = () => {};',
+      '/assets/index-C.js': 'new Worker("/assets/shotAdvisor.worker-C.js");',
+      '/assets/shotAdvisor.worker-C.js': 'self.onmessage = () => {};',
+    };
+
+    const mockFetch = vi.fn(async (input: string | Request) => {
+      if (!networkAvailable) throw new Error('Offline');
+      const rawUrl = typeof input === 'string' ? input : input.url;
+      const url = new URL(rawUrl, origin);
+      if (url.pathname === '/manifest.json') {
+        return attachUrl(new Response('{"start_url":"./"}', { status: 200, headers: { 'Content-Type': 'application/manifest+json' } }), url.href);
+      }
+      if (url.pathname === '/docs.css' || url.pathname.endsWith('.css')) {
+        return attachUrl(new Response(`/* ${url.pathname} */`, { status: 200, headers: { 'Content-Type': 'text/css; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname === '/' || url.pathname === '/index.html') {
+        return attachUrl(new Response(htmlFor('en', activeRelease), { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname === '/fr/' || url.pathname === '/fr/index.html') {
+        return attachUrl(new Response(htmlFor('fr', activeRelease), { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname in jsBodies) {
+        return attachUrl(new Response(jsBodies[url.pathname], { status: 200, headers: { 'Content-Type': 'text/javascript; charset=utf-8' } }), url.href);
+      }
+      return attachUrl(new Response(`asset:${url.pathname}`, { status: 200, headers: { 'Content-Type': 'image/png' } }), url.href);
+    });
+
+    const resolveKey = (input: string | Request): string => {
+      const rawUrl = typeof input === 'string' ? input : input.url;
+      const url = new URL(rawUrl, origin);
+      return `${url.pathname}${url.search}`;
+    };
+
+    const mockCaches = {
+      async open(cacheName: string) {
+        let store = cacheStorage.get(cacheName);
+        if (!store) {
+          store = new Map();
+          cacheStorage.set(cacheName, store);
+        }
+        return {
+          async addAll(requests: Array<string | Request>) {
+            for (const request of requests) store!.set(resolveKey(request), await mockFetch(request));
+          },
+          async put(request: string | Request, response: Response) {
+            store!.set(resolveKey(request), response);
+          },
+          async keys() {
+            return Array.from(store!.keys(), (key) => new Request(`${origin}${key}`));
+          },
+          async delete(request: string | Request) {
+            return store!.delete(resolveKey(request));
+          },
+        };
+      },
+      async keys() { return Array.from(cacheStorage.keys()); },
+      async delete(cacheName: string) { return cacheStorage.delete(cacheName); },
+      async match(request: string | Request, options?: { cacheName?: string }) {
+        const key = resolveKey(request);
+        if (options?.cacheName) return cacheStorage.get(options.cacheName)?.get(key)?.clone();
+        for (const store of cacheStorage.values()) {
+          const hit = store.get(key);
+          if (hit) return hit.clone();
+        }
+        return undefined;
+      },
+    };
+
+    const bootSw = () => {
+      const listeners = new Map<string, (event: {
+        request?: { url: string; method: string; mode: string; destination: string; headers?: { get: (name: string) => string | null } };
+        clientId?: string;
+        resultingClientId?: string;
+        waitUntil?: (promise: Promise<unknown>) => void;
+        respondWith?: (promise: Promise<Response>) => void;
+      }) => void>();
+
+      vm.runInNewContext(swSource, {
+        self: {
+          location: { origin },
+          addEventListener: listeners.set.bind(listeners),
+          async skipWaiting() {},
+          clients: {
+            async claim() {},
+            async matchAll() { return openClients; },
+          },
+        },
+        caches: mockCaches,
+        fetch: mockFetch,
+        Request,
+        Response,
+        URL,
+        Promise,
+        Error,
+        AbortSignal,
+        console: { warn: vi.fn() },
+      });
+
+      const runLifecycle = async (type: 'install' | 'activate') => {
+        const waits: Promise<unknown>[] = [];
+        listeners.get(type)?.({ waitUntil: (p) => { waits.push(p); } });
+        await Promise.all(waits);
+      };
+
+      const dispatch = async (req: { url: string; mode: string; destination: string; clientId?: string; resultingClientId?: string }) => {
+        let pending: Promise<Response> | undefined;
+        const waits: Promise<unknown>[] = [];
+        listeners.get('fetch')?.({
+          request: { url: `${origin}${req.url}`, method: 'GET', mode: req.mode, destination: req.destination, headers: { get: () => null } },
+          clientId: req.clientId,
+          resultingClientId: req.resultingClientId,
+          waitUntil: (p) => { waits.push(p); },
+          respondWith: (p) => { pending = p; },
+        });
+        const res = pending ? await pending : undefined;
+        await Promise.all(waits);
+        return res;
+      };
+
+      return { runLifecycle, dispatch };
+    };
+
+    // 1. Tab A boots on version A; advisor worker and chunk for A are cached while online
+    const sw1 = bootSw();
+    await sw1.runLifecycle('install');
+    await sw1.runLifecycle('activate');
+    await sw1.dispatch({ url: '/assets/shotAdvisor.worker-A.js', mode: 'same-origin', destination: 'worker', clientId: 'tab-a-other' });
+    await sw1.dispatch({ url: '/assets/advisorChunk-A.js', mode: 'cors', destination: 'script', clientId: 'tab-a-other' });
+
+    // 2. Version B is published and cached by Tab B while Tab A stays open on A
+    activeRelease = 'B';
+    openClients = [
+      { id: 'tab-a', url: `${origin}/` },
+      { id: 'tab-b', url: `${origin}/` },
+    ];
+    await sw1.dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-b' });
+
+    const cache = cacheStorage.get('tankwars-v9')!;
+    expect(cache.has('/assets/index-A.js')).toBe(true);
+    expect(cache.has('/assets/shotAdvisor.worker-A.js')).toBe(true);
+    expect(cache.has('/assets/advisorChunk-A.js')).toBe(true);
+    expect(cache.has('/assets/index-B.js')).toBe(true);
+
+    // 3. Stop and restart SW (in-memory maps lost, CacheStorage and open tabs preserved),
+    // then trigger a navigation on B WITHOUT publishing any new version (supersededAssets is empty)
+    const sw2 = bootSw();
+    openClients = [
+      { id: 'tab-a', url: `${origin}/` },
+      { id: 'tab-b-reload', url: `${origin}/` },
+    ];
+    await sw2.dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-b-reload' });
+
+    expect(cache.has('/assets/index-A.js')).toBe(true);
+    expect(cache.has('/assets/index-A.css')).toBe(true);
+    expect(cache.has('/assets/shotAdvisor.worker-A.js')).toBe(true);
+    expect(cache.has('/assets/advisorChunk-A.js')).toBe(true);
+
+    // Tab A must still be able to load its advisor worker and chunk offline
+    networkAvailable = false;
+    const offlineAdvisorWorker = await sw2.dispatch({
+      url: '/assets/shotAdvisor.worker-A.js',
+      mode: 'same-origin',
+      destination: 'worker',
+      clientId: 'tab-a',
+    });
+    expect(offlineAdvisorWorker?.status).toBe(200);
+    expect(await offlineAdvisorWorker?.text()).toContain('advisorChunk-A.js');
+    const offlineAdvisorChunk = await sw2.dispatch({
+      url: '/assets/advisorChunk-A.js',
+      mode: 'cors',
+      destination: 'script',
+      clientId: 'tab-a',
+    });
+    expect(offlineAdvisorChunk?.status).toBe(200);
+
+    // 4. Restart SW again, close Tab B, publish C on Tab C while Tab A stays open on A:
+    // B becomes obsolete and is reclaimed, while A stays protected for Tab A
+    networkAvailable = true;
+    activeRelease = 'C';
+    const sw3 = bootSw();
+    openClients = [
+      { id: 'tab-a', url: `${origin}/` },
+      { id: 'tab-c', url: `${origin}/` },
+    ];
+    await sw3.dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-c' });
+    expect(cache.has('/assets/index-B.js')).toBe(false);
+    expect(cache.has('/assets/index-B.css')).toBe(false);
+    expect(cache.has('/assets/index-A.js')).toBe(true);
+    expect(cache.has('/assets/shotAdvisor.worker-A.js')).toBe(true);
+    expect(cache.has('/assets/index-C.js')).toBe(true);
+
+    // 5. Close Tab A, restart SW once more, and navigate on C (same release): A's space must now be reclaimed
+    openClients = [{ id: 'tab-c', url: `${origin}/` }];
+    const sw4 = bootSw();
+    await sw4.dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-c' });
+    expect(cache.has('/assets/index-A.js')).toBe(false);
+    expect(cache.has('/assets/index-A.css')).toBe(false);
+    expect(cache.has('/assets/shotAdvisor.worker-A.js')).toBe(false);
+    expect(cache.has('/assets/advisorChunk-A.js')).toBe(false);
+    expect(cache.has('/assets/index-C.js')).toBe(true);
+
+    // 6. Fallback safety if persisted client state is unavailable/lost across a restart:
+    // keep an untracked open tab's cached bundle deferred until that tab closes, then reclaim space
+    cache.set(
+      '/assets/shotAdvisor.worker-A.js',
+      attachUrl(new Response(jsBodies['/assets/shotAdvisor.worker-A.js'], { status: 200, headers: { 'Content-Type': 'text/javascript' } }), `${origin}/assets/shotAdvisor.worker-A.js`),
+    );
+    cache.delete('/__sw_client_assets__');
+    openClients = [
+      { id: 'tab-untracked-a', url: `${origin}/` },
+      { id: 'tab-c-next', url: `${origin}/` },
+    ];
+    const sw5 = bootSw();
+    await sw5.dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-c-next' });
+    expect(cache.has('/assets/shotAdvisor.worker-A.js')).toBe(true);
+
+    openClients = [{ id: 'tab-c-next', url: `${origin}/` }];
+    await sw5.dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-c-next' });
+    expect(cache.has('/assets/shotAdvisor.worker-A.js')).toBe(false);
+  });
+
+  it('prevents HTTP 200 maintenance pages without a startup module from overwriting playable EN and FR entries during reinstall', async () => {
+    const origin = 'https://tankwars.example';
+    const swSource = fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8');
+    const cacheStorage = new Map<string, Map<string, Response>>();
+    let enMode: 'A' | 'B' | 'maintenance' = 'A';
+    let frMode: 'A' | 'B' | 'maintenance' = 'A';
+    let networkAvailable = true;
+    const openClients: Array<{ id: string; url: string }> = [{ id: 'tab-1', url: `${origin}/` }];
+
+    const attachUrl = (response: Response, url: string): Response => {
+      Object.defineProperty(response, 'url', { value: url });
+      const origClone = response.clone.bind(response);
+      response.clone = () => attachUrl(origClone(), url);
+      return response;
+    };
+
+    const playableHtml = (lang: 'en' | 'fr', release: 'A' | 'B') =>
+      `<!doctype html><html lang="${lang}"><head>` +
+      `<script type="module" crossorigin src="/assets/index-${release}.js"></script>` +
+      `<link rel="stylesheet" crossorigin href="/assets/index-${release}.css">` +
+      `</head><body>${lang.toUpperCase()}-${release}</body></html>`;
+
+    const maintenanceHtml = (lang: 'en' | 'fr') =>
+      `<!doctype html><html lang="${lang}"><head>` +
+      `<title>Maintenance</title>` +
+      `<link rel="stylesheet" href="/assets/maintenance.css">` +
+      `<script src="/assets/legacy-banner.js"></script>` +
+      `<!-- <script type="module" src="/assets/index-B.js"></script> -->` +
+      `</head><body>Maintenance (${lang})</body></html>`;
+
+    const mockFetch = vi.fn(async (input: string | Request) => {
+      if (!networkAvailable) throw new Error('Offline');
+      const rawUrl = typeof input === 'string' ? input : input.url;
+      const url = new URL(rawUrl, origin);
+      if (url.pathname === '/manifest.json') {
+        return attachUrl(new Response('{"start_url":"./"}', { status: 200, headers: { 'Content-Type': 'application/manifest+json' } }), url.href);
+      }
+      if (url.pathname === '/docs.css' || url.pathname.endsWith('.css')) {
+        return attachUrl(new Response(`/* ${url.pathname} */`, { status: 200, headers: { 'Content-Type': 'text/css; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname === '/' || url.pathname === '/index.html') {
+        const body = enMode === 'maintenance' ? maintenanceHtml('en') : playableHtml('en', enMode);
+        return attachUrl(new Response(body, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname === '/fr/' || url.pathname === '/fr/index.html') {
+        const body = frMode === 'maintenance' ? maintenanceHtml('fr') : playableHtml('fr', frMode);
+        return attachUrl(new Response(body, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname.endsWith('.js')) {
+        return attachUrl(new Response(`console.log("${url.pathname}");`, { status: 200, headers: { 'Content-Type': 'text/javascript; charset=utf-8' } }), url.href);
+      }
+      return attachUrl(new Response(`asset:${url.pathname}`, { status: 200, headers: { 'Content-Type': 'image/png' } }), url.href);
+    });
+
+    const resolveKey = (input: string | Request): string => {
+      const rawUrl = typeof input === 'string' ? input : input.url;
+      const url = new URL(rawUrl, origin);
+      return `${url.pathname}${url.search}`;
+    };
+
+    const mockCaches = {
+      async open(cacheName: string) {
+        let store = cacheStorage.get(cacheName);
+        if (!store) {
+          store = new Map();
+          cacheStorage.set(cacheName, store);
+        }
+        return {
+          async addAll(requests: Array<string | Request>) {
+            for (const request of requests) store!.set(resolveKey(request), await mockFetch(request));
+          },
+          async put(request: string | Request, response: Response) {
+            store!.set(resolveKey(request), response);
+          },
+          async keys() {
+            return Array.from(store!.keys(), (key) => new Request(`${origin}${key}`));
+          },
+          async delete(request: string | Request) {
+            return store!.delete(resolveKey(request));
+          },
+        };
+      },
+      async keys() { return Array.from(cacheStorage.keys()); },
+      async delete(cacheName: string) { return cacheStorage.delete(cacheName); },
+      async match(request: string | Request, options?: { cacheName?: string }) {
+        const key = resolveKey(request);
+        if (options?.cacheName) return cacheStorage.get(options.cacheName)?.get(key)?.clone();
+        for (const store of cacheStorage.values()) {
+          const hit = store.get(key);
+          if (hit) return hit.clone();
+        }
+        return undefined;
+      },
+    };
+
+    const bootSw = () => {
+      const listeners = new Map<string, (event: {
+        request?: { url: string; method: string; mode: string; destination: string; headers?: { get: (name: string) => string | null } };
+        waitUntil?: (promise: Promise<unknown>) => void;
+        respondWith?: (promise: Promise<Response>) => void;
+      }) => void>();
+
+      vm.runInNewContext(swSource, {
+        self: {
+          location: { origin },
+          addEventListener: listeners.set.bind(listeners),
+          async skipWaiting() {},
+          clients: {
+            async claim() {},
+            async matchAll() { return openClients; },
+          },
+        },
+        caches: mockCaches,
+        fetch: mockFetch,
+        Request,
+        Response,
+        URL,
+        Promise,
+        Error,
+        AbortSignal,
+        console: { warn: vi.fn() },
+      });
+
+      const runLifecycle = async (type: 'install' | 'activate') => {
+        const waits: Promise<unknown>[] = [];
+        listeners.get(type)?.({ waitUntil: (p) => { waits.push(p); } });
+        await Promise.all(waits);
+      };
+
+      const navigate = async (route: string) => {
+        let pending: Promise<Response> | undefined;
+        const waits: Promise<unknown>[] = [];
+        listeners.get('fetch')?.({
+          request: { url: `${origin}${route}`, method: 'GET', mode: 'navigate', destination: 'document', headers: { get: () => null } },
+          waitUntil: (p) => { waits.push(p); },
+          respondWith: (p) => { pending = p; },
+        });
+        const res = pending ? await pending : undefined;
+        await Promise.all(waits);
+        return res;
+      };
+
+      return { runLifecycle, navigate };
+    };
+
+    const assertBothPlayableOffline = async (swInstance: ReturnType<typeof bootSw>, expectedRelease: 'A' | 'B') => {
+      networkAvailable = false;
+      try {
+        const enRes = await swInstance.navigate('/');
+        const frRes = await swInstance.navigate('/fr/');
+        expect(enRes?.status).toBe(200);
+        expect(frRes?.status).toBe(200);
+        expect(await enRes?.text()).toContain(`EN-${expectedRelease}`);
+        expect(await frRes?.text()).toContain(`FR-${expectedRelease}`);
+      } finally {
+        networkAvailable = true;
+      }
+    };
+
+    // Start from a cache where both EN and FR entries are playable offline on release A
+    const activeSw = bootSw();
+    await activeSw.runLifecycle('install');
+    await activeSw.runLifecycle('activate');
+    await assertBothPlayableOffline(activeSw, 'A');
+
+    // Scenario 1: Both / and /fr/ return HTTP 200 maintenance HTML without startup modules during reinstall
+    enMode = 'maintenance';
+    frMode = 'maintenance';
+    await expect(bootSw().runLifecycle('install')).rejects.toThrow();
+    await assertBothPlayableOffline(activeSw, 'A');
+
+    // Scenario 2a: Only /fr/ returns invalid maintenance HTML while / serves a valid new release B
+    enMode = 'B';
+    frMode = 'maintenance';
+    await expect(bootSw().runLifecycle('install')).rejects.toThrow();
+    await assertBothPlayableOffline(activeSw, 'A');
+
+    // Scenario 2b: Only / returns invalid maintenance HTML while /fr/ serves a valid new release B
+    enMode = 'maintenance';
+    frMode = 'B';
+    await expect(bootSw().runLifecycle('install')).rejects.toThrow();
+    await assertBothPlayableOffline(activeSw, 'A');
+
+    // Control case: Both / and /fr/ serve a valid new release B pair -> accepted and playable offline
+    enMode = 'B';
+    frMode = 'B';
+    const upgradedSw = bootSw();
+    await upgradedSw.runLifecycle('install');
+    await upgradedSw.runLifecycle('activate');
+    await assertBothPlayableOffline(upgradedSw, 'B');
+
+    // Online navigation receiving maintenance HTML must never overwrite playable entries (nor write into an empty cache)
+    enMode = 'maintenance';
+    frMode = 'maintenance';
+    expect((await upgradedSw.navigate('/'))?.status).toBe(200);
+    await assertBothPlayableOffline(upgradedSw, 'B');
+  });
+
+  it('rejects JavaScript and CSS responses with invalid MIME types, replaces poisoned cached entries once fixed at the same URL, and withholds offline playability until valid', async () => {
+    const origin = 'https://tankwars.example';
+    const swSource = fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8');
+    const cacheStorage = new Map<string, Map<string, Response>>();
+    let jsContentType = 'text/plain';
+    let cssContentType = 'text/plain; charset=utf-8';
+    let networkAvailable = true;
+
+    const attachUrl = (response: Response, url: string): Response => {
+      Object.defineProperty(response, 'url', { value: url });
+      const origClone = response.clone.bind(response);
+      response.clone = () => attachUrl(origClone(), url);
+      return response;
+    };
+
+    const appHtml = (lang: 'en' | 'fr') =>
+      `<!doctype html><html lang="${lang}"><head>` +
+      `<script type="module" crossorigin src="/assets/index-A.js"></script>` +
+      `<link rel="stylesheet" crossorigin href="/assets/index-A.css">` +
+      `</head><body>${lang.toUpperCase()}-A</body></html>`;
+
+    const mockFetch = vi.fn(async (input: string | Request) => {
+      if (!networkAvailable) throw new Error('Offline');
+      const rawUrl = typeof input === 'string' ? input : input.url;
+      const url = new URL(rawUrl, origin);
+      if (url.pathname === '/manifest.json') {
+        return attachUrl(new Response('{"start_url":"./"}', { status: 200, headers: { 'Content-Type': 'application/manifest+json' } }), url.href);
+      }
+      if (url.pathname === '/docs.css') {
+        return attachUrl(new Response('body{}', { status: 200, headers: { 'Content-Type': 'text/css; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname === '/' || url.pathname === '/index.html') {
+        return attachUrl(new Response(appHtml('en'), { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname === '/fr/' || url.pathname === '/fr/index.html') {
+        return attachUrl(new Response(appHtml('fr'), { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }), url.href);
+      }
+      if (url.pathname === '/assets/index-A.js') {
+        const headers = jsContentType ? { 'Content-Type': jsContentType } : undefined;
+        return attachUrl(new Response(`export const mime = ${JSON.stringify(jsContentType)};`, { status: 200, headers }), url.href);
+      }
+      if (url.pathname === '/assets/index-A.css') {
+        const headers = cssContentType ? { 'Content-Type': cssContentType } : undefined;
+        return attachUrl(new Response(`body { content: ${JSON.stringify(cssContentType)}; }`, { status: 200, headers }), url.href);
+      }
+      if (url.pathname === '/assets/legacy-mime.js') {
+        return attachUrl(new Response('export const legacy = true;', { status: 200, headers: { 'Content-Type': 'application/javascript; charset=UTF-8' } }), url.href);
+      }
+      if (url.pathname === '/assets/ecmascript-mime.js') {
+        return attachUrl(new Response('export const es = true;', { status: 200, headers: { 'Content-Type': 'text/ecmascript; charset=utf-8' } }), url.href);
+      }
+      return attachUrl(new Response(`asset:${url.pathname}`, { status: 200, headers: { 'Content-Type': 'image/png' } }), url.href);
+    });
+
+    const resolveKey = (input: string | Request): string => {
+      const rawUrl = typeof input === 'string' ? input : input.url;
+      const url = new URL(rawUrl, origin);
+      return `${url.pathname}${url.search}`;
+    };
+
+    const mockCaches = {
+      async open(cacheName: string) {
+        let store = cacheStorage.get(cacheName);
+        if (!store) {
+          store = new Map();
+          cacheStorage.set(cacheName, store);
+        }
+        return {
+          async addAll(requests: Array<string | Request>) {
+            for (const request of requests) store!.set(resolveKey(request), await mockFetch(request));
+          },
+          async put(request: string | Request, response: Response) {
+            store!.set(resolveKey(request), response);
+          },
+          async keys() {
+            return Array.from(store!.keys(), (key) => new Request(`${origin}${key}`));
+          },
+          async delete(request: string | Request) {
+            return store!.delete(resolveKey(request));
+          },
+        };
+      },
+      async keys() { return Array.from(cacheStorage.keys()); },
+      async delete(cacheName: string) { return cacheStorage.delete(cacheName); },
+      async match(request: string | Request, options?: { cacheName?: string }) {
+        const key = resolveKey(request);
+        if (options?.cacheName) return cacheStorage.get(options.cacheName)?.get(key)?.clone();
+        for (const store of cacheStorage.values()) {
+          const hit = store.get(key);
+          if (hit) return hit.clone();
+        }
+        return undefined;
+      },
+    };
+
+    const listeners = new Map<string, (event: {
+      request?: { url: string; method: string; mode: string; destination: string; headers?: { get: (name: string) => string | null } };
+      waitUntil?: (promise: Promise<unknown>) => void;
+      respondWith?: (promise: Promise<Response>) => void;
+    }) => void>();
+
+    vm.runInNewContext(swSource, {
+      self: {
+        location: { origin },
+        addEventListener: listeners.set.bind(listeners),
+        async skipWaiting() {},
+        clients: {
+          async claim() {},
+          async matchAll() { return []; },
+        },
+      },
+      caches: mockCaches,
+      fetch: mockFetch,
+      Request,
+      Response,
+      URL,
+      Promise,
+      Error,
+      AbortSignal,
+      console: { warn: vi.fn() },
+    });
+
+    const runLifecycle = async (type: 'install' | 'activate') => {
+      const waits: Promise<unknown>[] = [];
+      listeners.get(type)?.({ waitUntil: (p) => { waits.push(p); } });
+      await Promise.all(waits);
+    };
+
+    const dispatch = async (url: string, mode: string, destination: string) => {
+      let pending: Promise<Response> | undefined;
+      const waits: Promise<unknown>[] = [];
+      listeners.get('fetch')?.({
+        request: { url: `${origin}${url}`, method: 'GET', mode, destination, headers: { get: () => null } },
+        waitUntil: (p) => { waits.push(p); },
+        respondWith: (p) => { pending = p; },
+      });
+      const res = pending ? await pending : undefined;
+      await Promise.all(waits);
+      return res;
+    };
+
+    await runLifecycle('install');
+    await runLifecycle('activate');
+    const cache = cacheStorage.get('tankwars-v9')!;
+
+    // 1. Invalid network MIME responses must not be written to CacheStorage
+    for (const badJsMime of [
+      'text/plain',
+      'text/plain; charset=utf-8',
+      'application/octet-stream',
+      'text/css',
+      'text/javascript; charset=utf-8, text/plain',
+      '',
+    ]) {
+      jsContentType = badJsMime;
+      await dispatch('/assets/index-A.js', 'cors', 'script');
+      expect(cache.has('/assets/index-A.js'), `JS MIME ${badJsMime}`).toBe(false);
+    }
+
+    for (const badCssMime of [
+      'text/plain',
+      'text/plain; charset=utf-8',
+      'application/javascript',
+      'text/css; charset=utf-8, text/plain',
+      '',
+    ]) {
+      cssContentType = badCssMime;
+      await dispatch('/assets/index-A.css', 'no-cors', 'style');
+      expect(cache.has('/assets/index-A.css'), `CSS MIME ${badCssMime}`).toBe(false);
+    }
+
+    // 2. Seed an invalid pre-existing cached copy (e.g. text/plain) at the SAME URL
+    cache.set(
+      '/assets/index-A.js',
+      attachUrl(new Response('poisoned plain-text js', { status: 200, headers: { 'Content-Type': 'text/plain' } }), `${origin}/assets/index-A.js`),
+    );
+    cache.set(
+      '/assets/index-A.css',
+      attachUrl(new Response('body { color: green; }', { status: 200, headers: { 'Content-Type': 'text/css; charset=utf-8' } }), `${origin}/assets/index-A.css`),
+    );
+
+    // Offline, a poisoned JS copy must NOT suffice to declare the game playable (nor be served from cache)
+    networkAvailable = false;
+    expect((await dispatch('/', 'navigate', 'document'))?.status).toBe(503);
+    expect((await dispatch('/fr/', 'navigate', 'document'))?.status).toBe(503);
+    await expect(dispatch('/assets/index-A.js', 'cors', 'script')).rejects.toThrow('Offline');
+
+    // Likewise if JS is valid in cache, a poisoned CSS copy in cache must withhold playability and be replaceable
+    cache.set(
+      '/assets/index-A.js',
+      attachUrl(new Response('export const ok = 1;', { status: 200, headers: { 'Content-Type': 'text/javascript' } }), `${origin}/assets/index-A.js`),
+    );
+    cache.set(
+      '/assets/index-A.css',
+      attachUrl(new Response('poisoned plain-text css', { status: 200, headers: { 'Content-Type': 'text/plain' } }), `${origin}/assets/index-A.css`),
+    );
+    expect((await dispatch('/', 'navigate', 'document'))?.status).toBe(503);
+    await expect(dispatch('/assets/index-A.css', 'no-cors', 'style')).rejects.toThrow('Offline');
+
+    // Re-seed both with poisoned text/plain copies, go online, and fix server headers at the SAME URLs
+    cache.set(
+      '/assets/index-A.js',
+      attachUrl(new Response('poisoned plain-text js', { status: 200, headers: { 'Content-Type': 'text/plain' } }), `${origin}/assets/index-A.js`),
+    );
+    networkAvailable = true;
+    jsContentType = 'text/javascript; charset=utf-8';
+    cssContentType = 'text/css; charset=utf-8';
+
+    const recoveredJs = await dispatch('/assets/index-A.js', 'cors', 'script');
+    expect(recoveredJs?.headers.get('content-type')).toBe('text/javascript; charset=utf-8');
+    expect(await recoveredJs?.text()).toContain('"text/javascript; charset=utf-8"');
+    expect(cache.get('/assets/index-A.js')?.headers.get('content-type')).toBe('text/javascript; charset=utf-8');
+
+    const recoveredCss = await dispatch('/assets/index-A.css', 'no-cors', 'style');
+    expect(recoveredCss?.headers.get('content-type')).toBe('text/css; charset=utf-8');
+    expect(cache.get('/assets/index-A.css')?.headers.get('content-type')).toBe('text/css; charset=utf-8');
+
+    // Also cache valid browser-accepted JS MIME variants with charset parameters
+    expect((await dispatch('/assets/legacy-mime.js', 'cors', 'script'))?.status).toBe(200);
+    expect((await dispatch('/assets/ecmascript-mime.js', 'cors', 'script'))?.status).toBe(200);
+
+    // 3. Offline: valid cached JS and CSS resources work without network and the game is now playable
+    mockFetch.mockClear();
+    networkAvailable = false;
+    expect(await (await dispatch('/assets/index-A.js', 'cors', 'script'))?.text()).toContain('"text/javascript; charset=utf-8"');
+    expect(await (await dispatch('/assets/index-A.css', 'no-cors', 'style'))?.text()).toContain('"text/css; charset=utf-8"');
+    expect(await (await dispatch('/assets/legacy-mime.js', 'cors', 'script'))?.text()).toBe('export const legacy = true;');
+    expect(await (await dispatch('/assets/ecmascript-mime.js', 'cors', 'script'))?.text()).toBe('export const es = true;');
+    expect(mockFetch).not.toHaveBeenCalled();
+
+    const playableEn = await dispatch('/', 'navigate', 'document');
+    const playableFr = await dispatch('/fr/', 'navigate', 'document');
+    expect(playableEn?.status).toBe(200);
+    expect(playableFr?.status).toBe(200);
+    expect(await playableEn?.text()).toContain('EN-A');
+    expect(await playableFr?.text()).toContain('FR-A');
+
+    // 4. Startup asset precache (cacheStartupAsset) also replaces a pre-existing poisoned entry using cache: 'reload'
+    cache.set(
+      '/assets/index-A.js',
+      attachUrl(new Response('poisoned startup js', { status: 200, headers: { 'Content-Type': 'text/plain' } }), `${origin}/assets/index-A.js`),
+    );
+    networkAvailable = true;
+    jsContentType = 'application/javascript; charset=utf-8';
+    const activateListeners = new Map<string, (event: { waitUntil?: (promise: Promise<unknown>) => void }) => void>();
+    vm.runInNewContext(swSource, {
+      self: {
+        location: { origin },
+        addEventListener: activateListeners.set.bind(activateListeners),
+        async skipWaiting() {},
+        clients: {
+          async claim() {},
+          async matchAll() { return [{ id: 'tab-active', url: `${origin}/` }]; },
+        },
+      },
+      caches: mockCaches,
+      fetch: mockFetch,
+      Request,
+      Response,
+      URL,
+      Promise,
+      Error,
+      AbortSignal,
+      console: { warn: vi.fn() },
+    });
+    mockFetch.mockClear();
+    const actWaits: Promise<unknown>[] = [];
+    activateListeners.get('activate')?.({ waitUntil: (p) => { actWaits.push(p); } });
+    await Promise.all(actWaits);
+    expect(cache.get('/assets/index-A.js')?.headers.get('content-type')).toBe('application/javascript; charset=utf-8');
+    expect(mockFetch).toHaveBeenCalledWith(
+      `${origin}/assets/index-A.js`,
+      expect.objectContaining({ cache: 'reload' }),
+    );
+
+    // 5. Stale browser HTTP cache serving an earlier 200 text/plain response (when CacheStorage rejected it)
+    // is bypassed with a single cache: 'reload' retry once the origin fixes Content-Type at the same URL
+    cache.delete('/assets/stale-http.js');
+    const httpCacheFirstFetch = vi.fn(async (_input: string | Request, init?: RequestInit) => {
+      const mode = init?.cache;
+      const mime = mode === 'reload' ? 'text/javascript; charset=utf-8' : 'text/plain';
+      return attachUrl(
+        new Response(`export const mode = "${mode ?? 'default'}";`, { status: 200, headers: { 'Content-Type': mime } }),
+        `${origin}/assets/stale-http.js`,
+      );
+    });
+    const retryListeners = new Map<string, (event: {
+      request: { url: string; method: string; mode: string; destination: string; headers?: { get: () => null } };
+      waitUntil?: (promise: Promise<unknown>) => void;
+      respondWith?: (promise: Promise<Response>) => void;
+    }) => void>();
+    vm.runInNewContext(swSource, {
+      self: { location: { origin }, addEventListener: retryListeners.set.bind(retryListeners) },
+      caches: mockCaches,
+      fetch: httpCacheFirstFetch,
+      Request,
+      Response,
+      URL,
+      Promise,
+      Error,
+      console: { warn: vi.fn() },
+    });
+    let retryPending: Promise<Response> | undefined;
+    const retryWaits: Promise<unknown>[] = [];
+    retryListeners.get('fetch')?.({
+      request: { url: `${origin}/assets/stale-http.js`, method: 'GET', mode: 'cors', destination: 'script', headers: { get: () => null } },
+      waitUntil: (p) => { retryWaits.push(p); },
+      respondWith: (p) => { retryPending = p; },
+    });
+    const retriedRes = await retryPending;
+    await Promise.all(retryWaits);
+    expect(httpCacheFirstFetch).toHaveBeenCalledTimes(2);
+    expect(retriedRes?.headers.get('content-type')).toBe('text/javascript; charset=utf-8');
+    expect(cache.get('/assets/stale-http.js')?.headers.get('content-type')).toBe('text/javascript; charset=utf-8');
   });
 });
