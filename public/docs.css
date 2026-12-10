@@ -401,7 +401,7 @@ body {
   margin-block-start: 18px;
 }
 
-.doc-cta {
+.doc-main .doc-cta {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -414,7 +414,7 @@ body {
   text-decoration: none;
 }
 
-.doc-cta:hover {
+.doc-main .doc-cta:hover {
   background: var(--vga-green);
   color: var(--vga-black);
 }

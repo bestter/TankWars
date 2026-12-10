@@ -60,7 +60,22 @@ async function buildDocuments(mode: string, base: string) {
   for (const fileName of DOC_FILES) {
     docs.set(fileName, readHtml(fileName));
   }
-  return { docs, assetNames };
+  return { docs, assetNames, chunks: output.filter(entry => entry.type === 'chunk') };
+}
+
+// The offline FAQ recommends an OK turn to load SIMPLE's solver. Check the
+// emitted static dependency graph so changing a source import to lazy breaks the test.
+function expectOkTurnLoadsSimpleSolver(chunks: Awaited<ReturnType<typeof buildDocuments>>['chunks']) {
+  const ok = chunks.find(chunk => chunk.moduleIds.some(id => id.endsWith('/AIHeuristicStrategy.ts')));
+  const solver = chunks.find(chunk => chunk.moduleIds.some(id => id.endsWith('/heuristicShot.ts')));
+  if (!ok || !solver) throw new Error('Expected the OK strategy and shared aiming module in the build');
+  const loaded = new Set([ok.fileName]);
+  for (const name of loaded) {
+    for (const dependency of chunks.find(chunk => chunk.fileName === name)?.imports ?? []) {
+      loaded.add(dependency);
+    }
+  }
+  expect(loaded.has(solver.fileName)).toBe(true);
 }
 
 function expectHead(
@@ -246,12 +261,34 @@ function expectHreflangReciprocity(docs: BuiltFileMap) {
 }
 
 describe('static client documents', () => {
+  it('uses the button foreground on hover while keeping ordinary documentation links distinct', () => {
+    const sheet = document.createElement('style');
+    // jsdom has no pointer. An attribute stands in for :hover with identical specificity.
+    sheet.textContent = readFileSync('public/docs.css', 'utf8').replaceAll(':hover', '[data-hover]');
+    const main = document.createElement('main');
+    main.className = 'doc-main';
+    main.innerHTML = '<a class="doc-cta" href="/">Play</a><a href="/faq/">FAQ</a>';
+    document.head.append(sheet);
+    document.body.append(main);
+    try {
+      const [play, link] = main.querySelectorAll('a');
+      expect(getComputedStyle(play).color).toBe('var(--vga-green)');
+      play.setAttribute('data-hover', '');
+      link.setAttribute('data-hover', '');
+      expect(getComputedStyle(play).color).toBe('var(--vga-black)');
+      expect(getComputedStyle(link).color).toBe('var(--vga-yellow)');
+    } finally {
+      main.remove();
+      sheet.remove();
+    }
+  });
   afterEach(() => vi.unstubAllEnvs());
 
   it('builds all ten official documents with reciprocal hreflang, localized graphs, and source-derived facts', async () => {
     vi.stubEnv('VITE_HOTSEAT_ONLY', 'false');
     vi.stubEnv('VITE_API_BASE', 'https://api.example.test');
-    const { docs, assetNames } = await buildDocuments('production', '/');
+    const { docs, assetNames, chunks } = await buildDocuments('production', '/');
+    expectOkTurnLoadsSimpleSolver(chunks);
     for (const fileName of DOC_FILES) {
       expect(assetNames.has(fileName)).toBe(true);
     }
@@ -448,8 +485,8 @@ describe('static client documents', () => {
       const items = [...doc.querySelectorAll('article.doc-faq-item')];
       const offlineItem = items.find((item) => /hors ligne|offline/i.test(item.querySelector('h2')?.textContent ?? ''));
       expect(offlineItem?.querySelector('p')?.textContent).toContain(lang === 'fr'
-        ? 'laissez chaque profil d’IA voulu jouer au moins un tour dans une partie locale avec une connexion'
-        : 'let each AI profile you plan to use take at least one turn in a local match while connected');
+        ? 'faites aussi jouer un tour au profil OK'
+        : 'also let the OK profile take a turn');
       expect(items.length).toBeGreaterThanOrEqual(8);
       expect(items.length).toBeLessThanOrEqual(12);
       expect(doc.querySelector('main')?.textContent).toContain('Kenneth Morse');

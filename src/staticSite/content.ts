@@ -456,7 +456,7 @@ export function getFaqContent(lang: AppLanguage): FaqPageContent {
         },
         {
           question: 'Le jeu fonctionne-t-il hors ligne?',
-          answer: 'Oui, lorsque les ressources nécessaires sont en cache. Sur tankwars-game.com, ouvrez le jeu avec une connexion. Pour jouer en solo hors ligne, laissez chaque profil d’IA voulu jouer au moins un tour dans une partie locale avec une connexion, afin de charger son module. Les pages documentaires déjà visitées restent lisibles hors ligne. Les salles en ligne, le formulaire de contact et les pages ou traductions jamais visitées nécessitent une connexion.',
+          answer: 'Oui, lorsque les ressources nécessaires sont en cache. Sur tankwars-game.com, ouvrez le jeu avec une connexion. Avant de vous déconnecter, laissez chaque profil d’IA que vous voulez utiliser jouer un tour en partie locale. Pour jouer avec SIMPLE, faites aussi jouer un tour au profil OK pendant que vous êtes en ligne. OK charge le module de visée que SIMPLE peut sauter si son premier tir est une gaffe. Les pages documentaires déjà visitées restent lisibles hors ligne. Les salles en ligne, le formulaire de contact et les pages ou traductions jamais visitées nécessitent une connexion.',
         },
         {
           question: 'Les profils IA et le conseiller de tir fonctionnent-ils aussi en ligne?',
@@ -506,7 +506,7 @@ export function getFaqContent(lang: AppLanguage): FaqPageContent {
       },
       {
         question: 'Does TankWars work offline?',
-        answer: 'Yes, once the required resources are cached. On tankwars-game.com, open the game while connected. To play solo offline, let each AI profile you plan to use take at least one turn in a local match while connected so its module loads. Previously visited documentation stays readable offline. Online rooms, contact submissions, and unvisited pages or translations require a connection.',
+        answer: 'Yes, once the required resources are cached. On tankwars-game.com, open the game while connected. Before disconnecting, let each AI profile you plan to use take a turn in a local match. To play with SIMPLE, also let the OK profile take a turn while online. OK loads the aiming module that SIMPLE can skip if its first shot is a blunder. Previously visited documentation stays readable offline. Online rooms, contact submissions, and unvisited pages or translations require a connection.',
       },
       {
         question: 'Are AI profiles and the Shot Advisor available online too?',

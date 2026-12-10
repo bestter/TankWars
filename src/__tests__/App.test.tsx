@@ -824,6 +824,28 @@ describe('App component (State and Lifecycle integration)', () => {
     expect(window.history.state).toEqual({ keep: 99 });
   });
 
+  it.each(['/', '/TankWars/'])('keeps the displayed language on back and forward within the menu under %s', async (base) => {
+    vi.stubEnv('BASE_URL', base);
+    translationState.language = 'fr';
+    history.replaceState({ entry: 1 }, '', `${base}fr/?from=docs`);
+    const { rerender } = render(<App />);
+    history.pushState({ entry: 2 }, '', '#main-content');
+    translationState.language = 'en';
+    rerender(<App />);
+    const length = history.length;
+
+    for (const [direction, entry, hash] of [['back', 1, ''], ['forward', 2, '#main-content']] as const) {
+      await act(async () => {
+        const traversed = new Promise<void>(resolve => window.addEventListener('popstate', () => resolve(), { once: true }));
+        history[direction]();
+        await traversed;
+      });
+      expect(location.pathname + location.search + location.hash).toBe(`${base}?from=docs${hash}`);
+      expect(history.state).toEqual({ entry });
+      expect(history.length).toBe(length);
+    }
+  });
+
   it('aligns mirror menu URLs under BASE_URL /TankWars/', () => {
     deploymentMode.hotseatOnly = true;
     vi.stubEnv('MODE', 'github-pages');

@@ -24,6 +24,7 @@ import { ContactScreen } from "./contact/ContactScreen";
 import { useContactRoute } from "./contact/useContactRoute";
 import {
   type AppLanguage,
+  isMenuEntryPath,
   menuPathForLanguage,
   resolveAppLanguage,
   stripExplicitLanguageQuery,
@@ -171,15 +172,23 @@ function readActiveLanguage(i18nInstance?: { resolvedLanguage?: string; language
 function useMenuLanguageUrlSync(menuVisible: boolean, currentLang: AppLanguage): void {
   useEffect(() => {
     if (!menuVisible) return;
-    const targetPath = menuPathForLanguage(currentLang, import.meta.env.BASE_URL);
-    const { pathname, search, hash } = window.location;
-    const nextSearch = stripExplicitLanguageQuery(search);
-    if (pathname === targetPath && search === nextSearch) return;
-    try {
-      window.history.replaceState(window.history.state, '', `${targetPath}${nextSearch}${hash}`);
-    } catch {
-      console.error('[TankWars] Menu language history update failed');
-    }
+    const base = import.meta.env.BASE_URL;
+    const targetPath = menuPathForLanguage(currentLang, base);
+    const alignMenuEntry = () => {
+      const { pathname, search, hash } = window.location;
+      // A popstate may already point at Contact before React switches screens.
+      if (!isMenuEntryPath(pathname, base)) return;
+      const nextSearch = stripExplicitLanguageQuery(search);
+      if (pathname === targetPath && search === nextSearch) return;
+      try {
+        window.history.replaceState(window.history.state, '', `${targetPath}${nextSearch}${hash}`);
+      } catch {
+        console.error('[TankWars] Menu language history update failed');
+      }
+    };
+    alignMenuEntry();
+    window.addEventListener('popstate', alignMenuEntry);
+    return () => window.removeEventListener('popstate', alignMenuEntry);
   }, [menuVisible, currentLang]);
 }
 

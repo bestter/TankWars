@@ -35,6 +35,11 @@ export function isFrenchEntryPath(pathname: string, rawBase = '/'): boolean {
   return relative === 'fr' || relative === 'fr/' || relative === 'fr/index.html';
 }
 
+export function isMenuEntryPath(pathname: string, rawBase = '/'): boolean {
+  const relative = getRelativePathname(pathname, rawBase);
+  return relative === '' || relative === 'index.html' || isFrenchEntryPath(pathname, rawBase);
+}
+
 export function menuPathForLanguage(lang: AppLanguage, rawBase = '/'): string {
   const base = normalizeBasePath(rawBase);
   return lang === 'fr' ? `${base}fr/` : base;
