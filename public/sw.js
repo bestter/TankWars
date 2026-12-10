@@ -221,34 +221,56 @@ function* nonCommentHtmlSlices(html) {
 
 function hasDocumentCanonical(html, docKey) {
   const expected = `${OFFICIAL_ORIGIN}${docKey}`;
+  // Avancer dans le HTML original sans recoller les fragments séparés par un
+  // commentaire. Dans un bloc de texte, seul son propre marqueur de fin compte.
+  const tags = /<!--|<\/head\s*>|<(script|style|title|link|body)(?=[\s/>])([^<>]*)>/gi;
+  const closingTags = {
+    script: /<\/script\s*>/gi,
+    style: /<\/style\s*>/gi,
+    title: /<\/title\s*>/gi,
+  };
   let found = false;
-  for (const slice of nonCommentHtmlSlices(html)) {
-    const tags = /<(script|style|title|link|body)\b([^<>]*)>|<\/head\s*>/gi;
-    for (let match = tags.exec(slice); match; match = tags.exec(slice)) {
-      const [, name, attrs] = match;
-      const tag = name?.toLowerCase();
-      if (!tag || tag === "body") return found;
-      if (tag !== "link") {
-        const endTag = new RegExp(`</${tag}\\s*>`, "gi");
-        endTag.lastIndex = tags.lastIndex;
-        if (!endTag.exec(slice)) return false;
-        tags.lastIndex = endTag.lastIndex;
-        continue;
-      }
-      if (!/(?:^|\s)rel\s*=\s*(["'])canonical\1/i.test(attrs)) continue;
-      const href = attrs.match(/(?:^|\s)href\s*=\s*(["'])([^"']*)\1/i)?.[2];
-      if (found || href !== expected) return false;
-      found = true;
+  for (let match = tags.exec(html); match; match = tags.exec(html)) {
+    if (match[0] === "<!--") {
+      const end = html.indexOf("-->", tags.lastIndex);
+      if (end === -1) return false;
+      tags.lastIndex = end + 3;
+      continue;
     }
+    const [, name, attrs] = match;
+    const tag = name?.toLowerCase();
+    if (!tag || tag === "body") return found;
+    if (tag !== "link") {
+      const endTag = closingTags[tag];
+      endTag.lastIndex = tags.lastIndex;
+      if (!endTag.exec(html)) return false;
+      tags.lastIndex = endTag.lastIndex;
+      continue;
+    }
+    // Consommer chaque valeur entre guillemets au complet pour ne pas prendre
+    // un exemple de rel ou href dans un autre attribut pour un vrai attribut.
+    let rel;
+    let href;
+    for (const [, key, double, single] of attrs.matchAll(/\s([^\s"'<>/=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+      const attribute = key.toLowerCase();
+      if (attribute === "rel") rel ??= double ?? single;
+      if (attribute === "href") href ??= double ?? single;
+    }
+    if (!rel || !/(?:^|[\t\n\f\r ])canonical(?:$|[\t\n\f\r ])/i.test(rel)) continue;
+    if (found || href !== expected) return false;
+    found = true;
   }
   return false;
 }
 
-async function canCacheDocumentationResponse(response, requestHasToken, docKey) {
-  if (!canCacheDocumentResponse(response, requestHasToken, (pathname) => normalizeDocPath(pathname) === docKey)) {
-    return false;
+async function validatedDocumentation(response, docKey, { preserveOriginal = false } = {}) {
+  if (!canCacheDocumentResponse(response, false, (pathname) => normalizeDocPath(pathname) === docKey)) {
+    return null;
   }
-  return hasDocumentCanonical(await response.clone().text(), docKey);
+  // Pour une navigation, réserver la copie avant de rendre le flux au navigateur.
+  const candidate = preserveOriginal ? response.clone() : response;
+  const html = await candidate.clone().text();
+  return hasDocumentCanonical(html, docKey) ? candidate : null;
 }
 
 function extractStartupAssets(html) {
@@ -325,9 +347,8 @@ async function cacheDocKey(cache, docKey) {
       new URL(docKey, self.location.origin).href,
       fetchOptions
     );
-    if (await canCacheDocumentationResponse(response, false, docKey)) {
-      await cache.put(docKey, response);
-    }
+    const validated = await validatedDocumentation(response, docKey);
+    if (validated) await cache.put(docKey, validated);
   } catch (err) {
     logWarn("[sw] Active document precache skipped", err);
   }
@@ -427,9 +448,8 @@ async function pruneRetainedCache(cacheName) {
 async function matchPreservedDoc(docKey, cacheName, retainedCaches) {
   try {
     const cached = await caches.match(docKey, { cacheName });
-    if (await canCacheDocumentationResponse(cached, false, docKey)) {
-      return { cacheName, response: cached };
-    }
+    const response = await validatedDocumentation(cached, docKey);
+    if (response) return { cacheName, response };
   } catch (err) {
     retainedCaches?.add(cacheName);
     logWarn("[sw] Previous document lookup failed", err);
@@ -683,29 +703,28 @@ self.addEventListener("fetch", (e) => {
   }
 
   if (docCacheKey) {
-    const requestHasToken = hasInvitationToken(requestUrl);
+    const network = fetch(e.request);
+    if (!hasInvitationToken(requestUrl)) {
+      // Enregistrer la copie avant respondWith. Seul waitUntil attend le corps
+      // complet et l’écriture, et seul un échec réseau déclenche le repli.
+      const cacheWrite = network
+        .then(
+          async (response) => {
+            const copy = await validatedDocumentation(response, docCacheKey, { preserveOriginal: true });
+            if (!copy) return;
+            const cache = await caches.open(CACHE_NAME);
+            await cache.put(docCacheKey, copy);
+          },
+          () => undefined // Le rejet réseau est traité par respondWith.
+        )
+        .catch((err) => logWarn("[sw] Document cache update failed", err));
+      e.waitUntil?.(cacheWrite);
+    }
     e.respondWith(
-      fetch(e.request)
-        .then(async (response) => {
-          if (await canCacheDocumentationResponse(response, requestHasToken, docCacheKey)) {
-            const copy = response.clone();
-            const cacheWrite = caches
-              .open(CACHE_NAME)
-              .then((cache) => cache.put(docCacheKey, copy))
-              .catch((err) => {
-                logWarn("[sw] Document cache update failed", err);
-              });
-            if (typeof e.waitUntil === "function") {
-              e.waitUntil(cacheWrite);
-            }
-          }
-          return response;
-        })
-        .catch(async () => {
-          const fallback = await findCachedDocumentation(docCacheKey);
-          if (fallback) return fallback;
-          return offlineDocUnavailableResponse(docCacheKey);
-        })
+      network.catch(async () => {
+        const fallback = await findCachedDocumentation(docCacheKey);
+        return fallback ?? offlineDocUnavailableResponse(docCacheKey);
+      })
     );
     return;
   }

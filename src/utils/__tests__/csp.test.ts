@@ -8,6 +8,35 @@ function documentationHtml(route: string, body: string) {
   return `<html><head><link rel="canonical" href="https://tankwars-game.com${route}"></head><body>${body}</body></html>`;
 }
 
+function navigateToGuide(network: Response) {
+  const origin = 'https://tankwars.example';
+  const waits: Promise<unknown>[] = [];
+  const put = vi.fn(async (_key: string, response: Response) => response.text());
+  const match = vi.fn(async () => undefined);
+  const warn = vi.fn();
+  const listeners = new Map<string, (event: {
+    request: { url: string; method: string; mode: string; destination: string };
+    waitUntil: (promise: Promise<unknown>) => void;
+    respondWith: (promise: Promise<Response>) => void;
+  }) => void>();
+  vm.runInNewContext(fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8'), {
+    self: { location: { origin }, addEventListener: listeners.set.bind(listeners) },
+    fetch: async () => network,
+    caches: { open: async () => ({ put }), match, keys: async () => [] },
+    console: { warn },
+    URL,
+    Response,
+  });
+  let navigation: Promise<Response> | undefined;
+  listeners.get('fetch')?.({
+    request: { url: origin + '/guide/', method: 'GET', mode: 'navigate', destination: 'document' },
+    waitUntil(promise) { waits.push(promise); },
+    respondWith(promise) { navigation = promise; },
+  });
+  if (!navigation) throw new Error('Guide navigation was not intercepted');
+  return { navigation, waits, put, match, warn };
+}
+
 function readCspDirectives(policy: string | null | undefined) {
   if (!policy) throw new Error('Content Security Policy is missing');
 
@@ -167,6 +196,83 @@ describe('Service worker cache strategy', () => {
       return `${url.pathname}${url.search}`;
     })).toEqual(lookups);
     expect(open).not.toHaveBeenCalled();
+  });
+
+  it('streams a guide before EOF and keeps validation and storage alive with waitUntil', async () => {
+    const html = documentationHtml('/guide/', 'streamed');
+    const encoder = new TextEncoder();
+    let finish!: () => void;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(html));
+        finish = () => controller.close();
+      },
+    });
+    const network = new Response(stream, { headers: { 'Content-Type': 'text/html' } });
+    const { navigation, waits, put } = navigateToGuide(network);
+    try {
+      // Le corps reste ouvert pendant tout le tour de boucle, sans délai arbitraire.
+      const nextTurn = new Promise<void>((resolve) => setImmediate(resolve));
+      expect(await Promise.race([navigation, nextTurn])).toBe(network);
+      expect(waits).toHaveLength(1);
+      expect(put).not.toHaveBeenCalled();
+    } finally {
+      finish();
+    }
+    expect(await network.text()).toBe(html);
+    await Promise.all(waits);
+    expect(put).toHaveBeenCalledExactlyOnceWith('/guide/', expect.any(Response));
+    expect(await put.mock.results[0].value).toBe(html);
+  });
+
+  it.each(['clone', 'text', 'put'])('keeps the online guide when cache %s fails', async (operation) => {
+    const html = documentationHtml('/guide/', 'online');
+    const network = new Response(html, { headers: { 'Content-Type': 'text/html' } });
+    const error = new Error(operation);
+    if (operation === 'clone') {
+      vi.spyOn(network, 'clone').mockImplementation(() => { throw error; });
+    } else if (operation === 'text') {
+      const brokenStream = new ReadableStream({ start(controller) { controller.error(error); } });
+      vi.spyOn(network, 'clone').mockReturnValue(new Response(brokenStream));
+    }
+    const { navigation, waits, put, match, warn } = navigateToGuide(network);
+    if (operation === 'put') put.mockRejectedValueOnce(error);
+    expect(await navigation).toBe(network);
+    expect(await network.text()).toBe(html);
+    await Promise.all(waits);
+    expect(match).not.toHaveBeenCalled();
+    expect(put).toHaveBeenCalledTimes(operation === 'put' ? 1 : 0);
+    expect(warn).toHaveBeenCalledWith('[sw] Document cache update failed', error);
+  });
+
+  it('recognizes only a unique canonical link in the document head', async () => {
+    const url = 'https://tankwars-game.com/guide/';
+    const link = `<link rel="canonical" href="${url}">`;
+    const multi = `<LINK href='${url}' REL="alternate\tCaNoNiCaL next">`;
+    const cases = [
+      ...['script', 'style', 'title'].map((tag) => ({
+        head: `<${tag}><!-- ${link} --></${tag}>${link}`, cache: true,
+      })),
+      { head: '<!-- ' + link + ' -->' + multi, cache: true },
+      { head: link + multi, cache: false },
+      { head: multi.replace('/guide/', '/fr/guide/'), cache: false },
+      { head: link.replace('canonical', 'noncanonical'), cache: false },
+      { head: `<link title='a rel="alternate canonical"' href="${url}">`, cache: false },
+      { head: `<link rel="canonical" title='a href="${url}"' href="/">`, cache: false },
+      { head: '<!-- ' + link, cache: false },
+      { head: '<script>' + link, cache: false },
+      { head: `<li<!-- -->nk rel="canonical" href="${url}">`, cache: false },
+      { head: '</head><body>' + link, cache: false },
+    ];
+    for (const { head, cache } of cases) {
+      const html = `<html><head>${head}</head><body>Guide</body></html>`;
+      const network = new Response(html, { headers: { 'Content-Type': 'text/html' } });
+      const { navigation, waits, put, warn } = navigateToGuide(network);
+      expect(await navigation).toBe(network);
+      await Promise.all(waits);
+      expect(warn).not.toHaveBeenCalled();
+      expect(put, head).toHaveBeenCalledTimes(cache ? 1 : 0);
+    }
   });
 
   it('isolates EN/FR and doc routes without token leaks, distinguishes 404/unvisited docs/game, and skips /api/ routes', async () => {
