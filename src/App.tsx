@@ -26,7 +26,7 @@ import {
   type AppLanguage,
   resolveAppLanguage,
 } from "./utils/siteRoutes";
-import { alignMenuLanguageEntry } from "./utils/menuLanguageUrl";
+import { syncMenuLanguageUrl } from "./utils/menuLanguageUrl";
 // Vite replaces MODE at build time: outside endurance, the false branch removes
 // this dynamic import and its dedicated modules. Keep the import inside the gate.
 const EnduranceScreen = import.meta.env.MODE === "endurance"
@@ -170,11 +170,7 @@ function readActiveLanguage(i18nInstance?: { resolvedLanguage?: string; language
 function useMenuLanguageUrlSync(menuVisible: boolean, currentLang: AppLanguage): void {
   useEffect(() => {
     if (!menuVisible) return;
-    const base = import.meta.env.BASE_URL;
-    const alignMenuEntry = () => alignMenuLanguageEntry(currentLang, base);
-    alignMenuEntry();
-    window.addEventListener('popstate', alignMenuEntry);
-    return () => window.removeEventListener('popstate', alignMenuEntry);
+    return syncMenuLanguageUrl(currentLang, import.meta.env.BASE_URL);
   }, [menuVisible, currentLang]);
 }
 

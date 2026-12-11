@@ -18,41 +18,62 @@ if (import.meta.env.PROD) {
   console.timeEnd = noop;
 }
 
-function announceGameDocument(url: string | null) {
-  const announce = () => navigator.serviceWorker.controller?.postMessage({ type: "game-document", url });
-  navigator.serviceWorker.addEventListener("controllerchange", announce);
+function reportWorkerError(action: string, error: unknown) {
+  // Browser messages can contain the current URL, including an invitation token.
+  const reason = error instanceof DOMException || error instanceof Error ? error.name : "Unexpected error";
+  console.error(`Service Worker ${action} failed`, reason);
+}
+
+function announceGameDocument(worker: ServiceWorkerContainer, url: string | null) {
+  const announce = () => {
+    try {
+      worker.controller?.postMessage({ type: "game-document", url });
+    } catch (error) {
+      reportWorkerError("document announcement", error);
+    }
+  };
+  worker.addEventListener("controllerchange", announce);
   announce();
 }
 
-function trackGameDocument() {
+function trackGameDocument(worker: ServiceWorkerContainer) {
   if (typeof URL.createObjectURL !== "function") {
-    announceGameDocument(null);
+    announceGameDocument(worker, null);
     return;
   }
-  // The browser keeps this empty Blob alive with the document, including in back/forward cache.
-  const documentUrl = URL.createObjectURL(new Blob([]));
-  announceGameDocument(documentUrl);
-  window.addEventListener("pagehide", (event) => {
-    if (!event.persisted) URL.revokeObjectURL(documentUrl);
-  });
+  let marker: string | null = null;
+  try {
+    // Keep the marker alive while the document is in the back/forward cache.
+    const url = URL.createObjectURL(new Blob([]));
+    marker = url;
+    window.addEventListener("pagehide", (event) => {
+      if (!event.persisted) URL.revokeObjectURL(url);
+    });
+  } catch (error) {
+    if (marker) URL.revokeObjectURL(marker);
+    marker = null;
+    reportWorkerError("document marker creation", error);
+  }
+  announceGameDocument(worker, marker);
 }
 
-// The service worker precaches root-level URLs.
+async function registerServiceWorker() {
+  try {
+    await navigator.serviceWorker.register("/sw.js");
+  } catch (error) {
+    reportWorkerError("registration", error);
+  }
+}
+
+// The service worker precaches root-level URLs. Tracking must not prevent registration or rendering.
 if ("serviceWorker" in navigator && import.meta.env.PROD && import.meta.env.BASE_URL === "/") {
-  trackGameDocument();
-  window.addEventListener("load", () => {
-    navigator.serviceWorker
-      .register("/sw.js")
-      .then((reg) => {
-        console.log("Service Worker registered successfully", reg);
-      })
-      .catch((err) => {
-        const errorMessage = err instanceof Error ? err.message : String(err);
-        console.error("Service Worker registration failed", errorMessage);
-      });
-  });
+  try {
+    window.addEventListener("load", registerServiceWorker);
+    trackGameDocument(navigator.serviceWorker);
+  } catch (error) {
+    reportWorkerError("document tracking", error);
+  }
 }
-
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

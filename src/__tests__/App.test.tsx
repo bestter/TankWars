@@ -66,6 +66,14 @@ function expectMetadata(
   }
 }
 
+async function navigateFragment(navigate: () => void) {
+  await act(async () => {
+    const changed = new Promise<void>(resolve => window.addEventListener('hashchange', () => resolve(), { once: true }));
+    navigate();
+    await changed;
+  });
+}
+
 // Mock GameCanvas to test mounting/unmounting and props passed by App
 vi.mock('../components/GameCanvas', () => ({
   GameCanvas: (props: GameCanvasProps) => (
@@ -729,14 +737,10 @@ describe('App component (State and Lifecycle integration)', () => {
     expect(skipLink.compareDocumentPosition(langSwitcher) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     // Activating skip link focuses main content
-    fireEvent.click(skipLink);
+    await navigateFragment(() => fireEvent.click(skipLink));
     expect(document.activeElement).toBe(main);
-    // jsdom applique la navigation vers `#main-content` dans une tâche ultérieure : la terminer ici
-    // évite qu’elle modifie l’adresse pendant un test suivant.
-    await act(async () => {
-      await new Promise(resolve => setTimeout(resolve, 0));
-    });
     expect(window.location.hash).toBe('#main-content');
+    expect(history.state?.tankwarsLanguage).toBeUndefined();
 
     // Landmarks persist on view transitions
     const startBtn = screen.getByRole('button', { name: 'start_battle_button' });
@@ -827,10 +831,14 @@ describe('App component (State and Lifecycle integration)', () => {
     expect(replaceSpy).not.toHaveBeenCalled();
   });
 
-  it('keeps English after reloading the menu reached from the English guide through Contact, without ?lng=en', async () => {
+  it.each([
+    ['en', 'fr-CA', 'contact', '/contact/?lng=en', '/'],
+    ['en', 'fr-CA', 'play', '/?lng=en', '/#main-content'],
+    ['fr', 'en-CA', 'play', '/fr/', '/fr/#main-content'],
+  ] as const)('keeps %s with a %s browser after guide → %s → menu → reload', async (lang, browser, via, href, expectedUrl) => {
     vi.stubEnv('VITE_CONTACT_USE_LOCAL_WORKER', 'true');
-    vi.spyOn(window.navigator, 'languages', 'get').mockReturnValue(['fr-CA']);
-    vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('fr-CA');
+    vi.spyOn(window.navigator, 'languages', 'get').mockReturnValue([browser]);
+    vi.spyOn(window.navigator, 'language', 'get').mockReturnValue(browser);
     const storedPreferences = new Map<string, string>();
     vi.spyOn(window, 'localStorage', 'get').mockReturnValue({
       get length() { return storedPreferences.size; },
@@ -858,37 +866,62 @@ describe('App component (State and Lifecycle integration)', () => {
       return instance.resolvedLanguage;
     };
 
-    const englishGuide = new DOMParser().parseFromString(renderDocPage('guide', 'en', { base: '/', isMirror: false }), 'text/html');
-    const contactHref = englishGuide.querySelector('.doc-footer a[href*="contact/"]')?.getAttribute('href');
-    expect(contactHref).toBe('/contact/?lng=en');
-    window.history.replaceState(null, '', contactHref!);
+    const guide = new DOMParser().parseFromString(renderDocPage('guide', lang, { base: '/', isMirror: false }), 'text/html');
+    const selector = via === 'contact' ? '.doc-footer a[href*="contact/"]' : '.doc-nav-link--play';
+    const link = guide.querySelector(selector)?.getAttribute('href');
+    expect(link).toBe(href);
+    window.history.replaceState(null, '', link!);
     const arrival = await detectLanguage();
-    expect(arrival).toBe('en');
-    translationState.language = arrival as 'en';
-    const contactVisit = render(<App />);
-    expect(screen.getByRole('heading', { name: 'contact_title' })).toBeDefined();
+    expect(arrival).toBe(lang);
+    translationState.language = lang;
+    const visit = render(<App />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'contact_back' }));
+    if (via === 'contact') {
+      expect(screen.getByRole('heading', { name: 'contact_title' })).toBeDefined();
+      fireEvent.click(screen.getByRole('button', { name: 'contact_back' }));
+    } else {
+      expect(location.pathname + location.search + location.hash).toBe(lang === 'fr' ? '/fr/' : '/');
+      const length = history.length;
+      await navigateFragment(() => fireEvent.click(screen.getByRole('link', { name: 'skip_to_content' })));
+      expect(document.activeElement).toBe(screen.getByRole('main'));
+      expect(history.length).toBe(length + 1);
+    }
     await screen.findByRole('button', { name: 'start_battle_button' });
     const displayedUrl = window.location.pathname + window.location.search + window.location.hash;
-    expect(displayedUrl).toBe('/');
-    contactVisit.unmount();
+    expect(displayedUrl).toBe(expectedUrl);
+    visit.unmount();
 
     // Rechargement : le navigateur garde l’adresse affichée et l’état de son entrée, sans `?lng=en`.
     navigationType = 'reload';
     const reloaded = await detectLanguage();
     expect(window.location.pathname + window.location.search + window.location.hash).toBe(displayedUrl);
-    expect(reloaded).toBe('en');
-    translationState.language = reloaded as 'en';
+    expect(reloaded).toBe(lang);
     render(<App />);
     expect(screen.getByRole('button', { name: 'start_battle_button' })).toBeDefined();
-    expect(window.location.pathname + window.location.search + window.location.hash).toBe('/');
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe(displayedUrl);
 
     // Une visite indépendante de `/` suit encore la langue du navigateur.
     navigationType = 'navigate';
-    storedPreferences.clear();
     window.history.replaceState(null, '', '/');
-    expect(await detectLanguage()).toBe('fr');
+    expect(await detectLanguage()).toBe(browser.slice(0, 2));
+  });
+
+  it('preserves menu state through the skip link, a language switch and back/forward', async () => {
+    history.replaceState({ keep: 7 }, '', '/?lng=en&from=guide');
+    const { rerender } = render(<App />);
+    const replace = vi.spyOn(history, 'replaceState');
+    await navigateFragment(() => fireEvent.click(screen.getByRole('link', { name: 'skip_to_content' })));
+    expect(history.state).toEqual({ keep: 7, tankwarsLanguage: 'en' });
+    expect(replace).toHaveBeenCalledOnce();
+    const length = history.length;
+    fireEvent.click(screen.getByRole('button', { name: 'FR' }));
+    rerender(<App />);
+    for (const [direction, hash] of [['back', ''], ['forward', '#main-content']] as const) {
+      await navigateFragment(() => history[direction]());
+      expect(location.pathname + location.search + location.hash).toBe(`/fr/?from=guide${hash}`);
+      expect(history.state).toEqual({ keep: 7, tankwarsLanguage: 'fr' });
+      expect(history.length).toBe(length);
+    }
   });
 
   it.each([
