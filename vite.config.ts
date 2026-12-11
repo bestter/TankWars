@@ -21,10 +21,12 @@ function buildId(): string {
 
 function clientDocumentEntries(isMirror: boolean): Plugin {
   let resolvedBase = '/'
+  let hotseatOnly = false
   return {
     name: 'tankwars-client-document-entries',
     configResolved(config) {
       resolvedBase = normalizeBasePath(config.base)
+      hotseatOnly = config.env.VITE_HOTSEAT_ONLY === 'true'
     },
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
@@ -47,6 +49,7 @@ function clientDocumentEntries(isMirror: boolean): Plugin {
         const html = renderDocPage(match.slug, match.lang, {
           base: resolvedBase,
           isMirror,
+          hotseatOnly,
           registerSw: false,
         })
         res.statusCode = 200
@@ -62,7 +65,7 @@ function clientDocumentEntries(isMirror: boolean): Plugin {
         if (index?.type !== 'asset' || typeof index.source !== 'string') this.error('Missing built index.html document')
         // Reuse the built shell so app entries and contact share the same base-prefixed assets and CSP.
         const shellHtml = index.source
-        const renderOptions = { base: resolvedBase, isMirror }
+        const renderOptions = { base: resolvedBase, isMirror, hotseatOnly }
 
         index.source = renderHomeDocument(shellHtml, 'en', renderOptions)
         this.emitFile({

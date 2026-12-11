@@ -2235,7 +2235,8 @@ describe('Service worker cache strategy', () => {
     await sw.runLifecycle('install');
     await sw.runLifecycle('activate');
 
-    // Tab 1 plays on generation A and loads lazy AI + advisor worker
+    // Observe the HTML served to Tab 1 before testing selective pruning across releases.
+    await sw.dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-1' });
     await sw.dispatch({ url: '/assets/AIHeuristicStrategy-A.js', mode: 'cors', destination: 'script', clientId: 'tab-1' });
     await sw.dispatch({ url: '/assets/heuristicShot-A.js', mode: 'cors', destination: 'script', clientId: 'tab-1' });
     await sw.dispatch({ url: '/assets/shotAdvisor.worker-A.js', mode: 'same-origin', destination: 'worker', clientId: 'tab-1' });
@@ -2314,7 +2315,7 @@ describe('Service worker cache strategy', () => {
     expect(cache.has('/assets/shotAdvisor.worker-C.js')).toBe(true);
     expect(cache.has('/assets/shared-BC.js')).toBe(true);
 
-    // Simulate SW restart with an untracked open Tab 3 still on C that loads a lazy chunk (populates clientUsedAssets without clientEntryAssets)
+    // Restart with Tab 3's persisted navigation to C and let it load a lazy chunk
     // before Tab 5 loads D: C's entry and other lazy chunks (e.g. shotAdvisor.worker-C.js) must stay protected until Tab 3 closes
     const restartedSw = bootSw();
     openClients = [{ id: 'tab-3', url: `${origin}/` }];
@@ -2607,8 +2608,8 @@ describe('Service worker cache strategy', () => {
     failPutKey = null;
     await assertOfflineVersion(sw, 'C');
 
-    // Successful re-install on D while an existing tab is still on C must keep C tracked for that tab and D playable offline
-    openClients = [{ id: 'tab-old-c', url: `${origin}/` }];
+    // The FR tab received C in step 7. Its observed navigation survives the reinstall on D.
+    openClients = [{ id: 'tab-conc-fr', url: `${origin}/fr/` }];
     const swReinstallD = bootSw();
     await swReinstallD.runLifecycle('install');
     await swReinstallD.runLifecycle('activate');
@@ -2616,11 +2617,11 @@ describe('Service worker cache strategy', () => {
     expect(cacheStorage.get('tankwars-v9')?.has('/assets/index-C.js')).toBe(true);
     await assertOfflineVersion(swReinstallD, 'D');
 
-    // Moving to release E with tab-old-c still open must keep C protected (inherited at activate) while pruning D once unneeded
+    // Moving to release E keeps the observed C tab protected and reclaims D.
     enRelease = 'E';
     frRelease = 'E';
     openClients = [
-      { id: 'tab-old-c', url: `${origin}/` },
+      { id: 'tab-conc-fr', url: `${origin}/fr/` },
       { id: 'tab-e', url: `${origin}/` },
     ];
     await swReinstallD.dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-e' });
@@ -2957,6 +2958,7 @@ describe('Service worker cache strategy', () => {
     const sw1 = bootSw();
     await sw1.runLifecycle('install');
     await sw1.runLifecycle('activate');
+    await sw1.dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-a' });
     await sw1.dispatch({ url: '/assets/shotAdvisor.worker-A.js', mode: 'same-origin', destination: 'worker', clientId: 'tab-a-other' });
     await sw1.dispatch({ url: '/assets/advisorChunk-A.js', mode: 'cors', destination: 'script', clientId: 'tab-a-other' });
 
@@ -2975,7 +2977,7 @@ describe('Service worker cache strategy', () => {
     expect(cache.has('/assets/index-B.js')).toBe(true);
 
     // 3. Stop and restart SW (in-memory maps lost, CacheStorage and open tabs preserved),
-    // then trigger a navigation on B WITHOUT publishing any new version (supersededAssets is empty)
+    // then trigger a navigation on B without publishing a new version
     const sw2 = bootSw();
     openClients = [
       { id: 'tab-a', url: `${origin}/` },
@@ -3922,7 +3924,7 @@ describe('Service worker cache strategy', () => {
     await swA.dispatch({ url: '/assets/index-A.js', mode: 'cors', destination: 'script' }).done;
     await swA.dispatch({ url: '/assets/index-A.css', mode: 'no-cors', destination: 'style' }).done;
 
-    // Install release B over playable A so activate has inheritedAssets = [A]
+    // Install release B over playable A so activation will attempt a prune.
     activeRelease = 'B';
     const swB = bootSw();
     await swB.triggerLifecycle('install');

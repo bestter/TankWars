@@ -662,13 +662,20 @@ describe('static client documents', () => {
     expect(notFound.querySelector('a[href="/fr/guide/"]')).not.toBeNull();
   }, 45_000);
 
-  it('links to online play from both guides in the hotseat-only staging production build', async () => {
+  it('links to official Contact and multiplayer while keeping local play on the hotseat-only staging build', async () => {
     vi.stubEnv('VITE_HOTSEAT_ONLY', 'true');
     vi.stubEnv('VITE_API_BASE', '');
     const { docs } = await buildDocuments('production', '/TankWars/');
     const staging = 'https://staging.example/TankWars/';
     expectGuidePlayLinks(docs.get('guide/index.html')!, 'en', staging);
     expectGuidePlayLinks(docs.get('fr/guide/index.html')!, 'fr', staging);
+    for (const lang of ['en', 'fr']) {
+      for (const slug of ['guide', 'weapons', 'faq']) {
+        const doc = docs.get(`${lang === 'fr' ? 'fr/' : ''}${slug}/index.html`)!;
+        const contact = doc.querySelector('.doc-footer a[href*="contact/"]');
+        expect(contact?.getAttribute('href')).toBe(`${root}contact/?lng=${lang}`);
+      }
+    }
   }, 45_000);
 
   it('builds non-indexable mirror documents with project-scoped shared assets and official canonicals', async () => {

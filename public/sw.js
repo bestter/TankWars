@@ -22,6 +22,7 @@ const ASSETS = [
   "/icon-512.png",
 ];
 const CLIENT_STATE_PATH = "/__sw_client_assets__";
+const CLIENT_STATE_VERSION = 2;
 const JAVASCRIPT_MIME_ESSENCES = new Set([
   "application/ecmascript",
   "application/javascript",
@@ -50,7 +51,7 @@ let clientStateLoaded = false;
 let clientStateSavePending = false;
 let clientStatePersistedNonEmpty = false;
 let clientStateSaveChain = Promise.resolve();
-let installSupersededAssets = null;
+let installChangedRelease = false;
 
 function retainPendingNavigationClient(clientId) {
   if (!clientId) return;
@@ -103,7 +104,8 @@ async function loadPersistedClientState() {
   clientStatePersistedNonEmpty = true;
   const parsed = JSON.parse(await stored.clone().text());
   if (!parsed || typeof parsed !== "object") return;
-  const entries = parsed.entries;
+  // Les anciennes entrées pouvaient être déduites du cache plutôt qu'observées.
+  const entries = parsed.version === CLIENT_STATE_VERSION ? parsed.entries : null;
   if (entries && typeof entries === "object") {
     for (const [id, list] of Object.entries(entries)) {
       if (
@@ -137,18 +139,12 @@ async function loadPersistedClientState() {
   }
 }
 
-async function writeClientStateSnapshot(existingCache = null) {
+async function writeClientStateSnapshot() {
   if (clientEntryAssets.size === 0 && clientUsedAssets.size === 0) {
     if (!clientStatePersistedNonEmpty) return;
-    try {
-      const cache = existingCache ?? (await caches.open(CACHE_NAME));
-      if (typeof cache?.delete === "function") {
-        await cache.delete(CLIENT_STATE_PATH);
-      }
-      clientStatePersistedNonEmpty = false;
-    } catch (err) {
-      logWarn("[sw] Persisted client state cleanup skipped", err);
-    }
+    const cache = await caches.open(CACHE_NAME);
+    await cache.delete(CLIENT_STATE_PATH);
+    clientStatePersistedNonEmpty = false;
     return;
   }
   const entries = {};
@@ -159,22 +155,17 @@ async function writeClientStateSnapshot(existingCache = null) {
   for (const [id, assets] of clientUsedAssets.entries()) {
     if (id && assets.size > 0) used[id] = [...assets];
   }
-  try {
-    const cache = existingCache ?? (await caches.open(CACHE_NAME));
-    if (typeof cache?.put !== "function") return;
-    await cache.put(
-      CLIENT_STATE_PATH,
-      new Response(JSON.stringify({ entries, used }), {
-        headers: { "Content-Type": "application/json; charset=utf-8" },
-      })
-    );
-    clientStatePersistedNonEmpty = true;
-  } catch (err) {
-    logWarn("[sw] Persisted client state save skipped", err);
-  }
+  const cache = await caches.open(CACHE_NAME);
+  await cache.put(
+    CLIENT_STATE_PATH,
+    new Response(JSON.stringify({ version: CLIENT_STATE_VERSION, entries, used }), {
+      headers: { "Content-Type": "application/json; charset=utf-8" },
+    })
+  );
+  clientStatePersistedNonEmpty = true;
 }
 
-function syncClientState({ save = false, cache = null } = {}) {
+function syncClientState({ save = false } = {}) {
   const task = async () => {
     clientStateSavePending ||= save;
     if (!clientStateLoaded) {
@@ -187,7 +178,12 @@ function syncClientState({ save = false, cache = null } = {}) {
       }
     }
     if (clientStateSavePending) {
-      await writeClientStateSnapshot(cache);
+      try {
+        await writeClientStateSnapshot();
+      } catch (err) {
+        logWarn("[sw] Client tracking deferred: persisted state could not be saved", err);
+        return false;
+      }
       clientStateSavePending = false;
     }
     return true;
@@ -679,10 +675,9 @@ async function precacheAppEntries(cache) {
   }
   const existingEnAssets = existingEn?.assets ?? [];
   const existingFrAssets = existingFr?.assets ?? [];
-  const previousAssets = [...new Set([...existingEnAssets, ...existingFrAssets])];
   const isReleaseChange =
     enEntry.assets.length > 0 &&
-    previousAssets.length > 0 &&
+    (existingEnAssets.length > 0 || existingFrAssets.length > 0) &&
     (!sameAssetList(existingEnAssets, enEntry.assets) ||
       !sameAssetList(existingFrAssets, enEntry.assets));
   const hadPlayablePreviousRelease =
@@ -706,7 +701,7 @@ async function precacheAppEntries(cache) {
   if (!committed) {
     throw new Error("[sw] App document precache commit failed");
   }
-  installSupersededAssets = isReleaseChange ? previousAssets : null;
+  installChangedRelease = isReleaseChange;
 }
 
 async function withRefreshTimeout(refresh) {
@@ -873,7 +868,6 @@ async function fetchVerifiedAppEntry(sourcePath, cacheKey, expectedAssets) {
 }
 
 async function collectKeepAssetSet(
-  supersededAssets,
   candidateAssetPaths = null,
   protectedClientIds = []
 ) {
@@ -901,7 +895,6 @@ async function collectKeepAssetSet(
     for (const asset of clientUsedAssets.get(id) ?? []) roots.add(asset);
     for (const asset of clientEntryAssets.get(id) ?? []) roots.add(asset);
   }
-  const untrackedAppClientIds = [];
   let hasUntrackedAppClient = false;
 
   for (const client of windowClients) {
@@ -928,7 +921,6 @@ async function collectKeepAssetSet(
       for (const asset of entryAssets) roots.add(asset);
     } else {
       hasUntrackedAppClient = true;
-      if (id) untrackedAppClientIds.push(id);
     }
   }
 
@@ -948,27 +940,9 @@ async function collectKeepAssetSet(
     }
   }
 
-  if (hasUntrackedAppClient) {
-    if (supersededAssets.length > 0) {
-      for (const id of untrackedAppClientIds) {
-        if (trackClientEntry(id, supersededAssets)) {
-          stateMutated = true;
-        }
-      }
-      for (const asset of supersededAssets) roots.add(asset);
-    } else {
-      if (stateMutated) {
-        await syncClientState({ save: true });
-      }
-      return null;
-    }
-  }
-
-  if (stateMutated) {
-    await syncClientState({ save: true });
-  }
-
-  if (roots.size === 0) return null;
+  if (stateMutated && !(await syncClientState({ save: true }))) return null;
+  // Une page réseau peut déjà exécuter une autre version que les deux HTML en cache.
+  if (hasUntrackedAppClient || roots.size === 0) return null;
 
   // Si chaque ressource /assets/* présente en cache est déjà protégée, éviter la lecture des bundles JS.
   if (
@@ -1011,7 +985,6 @@ async function collectKeepAssetSet(
 
 async function pruneObsoleteAssets(
   cache,
-  supersededAssets = [],
   protectedClientIds = []
 ) {
   if (
@@ -1045,7 +1018,6 @@ async function pruneObsoleteAssets(
     if (candidateAssets.length === 0) return;
 
     const keep = await collectKeepAssetSet(
-      supersededAssets,
       candidateAssets.map((entry) => entry.pathname),
       protectedClientIds
     );
@@ -1087,12 +1059,8 @@ async function syncAppNavigation(appCacheKey, responseCopy, resultingClientId) {
       ]);
       const existingAssets = existingPrimary?.assets ?? [];
       const existingSiblingAssets = existingSibling?.assets ?? [];
-      const previousKnownAssets = [
-        ...new Set([...existingAssets, ...existingSiblingAssets]),
-      ];
-
       const isReleaseChange =
-        previousKnownAssets.length > 0 &&
+        (existingAssets.length > 0 || existingSiblingAssets.length > 0) &&
         (!sameAssetList(existingAssets, newAssets) ||
           !sameAssetList(existingSiblingAssets, newAssets));
 
@@ -1134,11 +1102,7 @@ async function syncAppNavigation(appCacheKey, responseCopy, resultingClientId) {
 
       const committed = await commitAppEntryWrites(cache, writes);
       if (committed) {
-        await pruneObsoleteAssets(
-          cache,
-          isReleaseChange ? previousKnownAssets : [],
-          protectedClients
-        );
+        await pruneObsoleteAssets(cache, protectedClients);
       }
     });
   } finally {
@@ -1169,7 +1133,7 @@ async function syncAppEntriesFromUnstoredHtml(responseCopy, resultingClientId) {
       const frNeedsSync = !existingFr || !sameAssetList(existingFrAssets, newAssets);
 
       if (!enNeedsSync && !frNeedsSync) {
-        await pruneObsoleteAssets(cache, [], protectedClients);
+        await pruneObsoleteAssets(cache, protectedClients);
         return;
       }
 
@@ -1206,8 +1170,7 @@ async function syncAppEntriesFromUnstoredHtml(responseCopy, resultingClientId) {
 
       const committed = await commitAppEntryWrites(cache, writes);
       if (committed) {
-        const superseded = [...new Set([...existingEnAssets, ...existingFrAssets])];
-        await pruneObsoleteAssets(cache, superseded, protectedClients);
+        await pruneObsoleteAssets(cache, protectedClients);
       }
     });
   } finally {
@@ -1215,15 +1178,9 @@ async function syncAppEntriesFromUnstoredHtml(responseCopy, resultingClientId) {
   }
 }
 
-async function cacheActiveAppStartupAssets(
-  cache,
-  appKeys,
-  appClients = [],
-  inheritedAssets = null
-) {
+async function cacheActiveAppStartupAssets(cache, appKeys) {
   if (appKeys.size === 0) return;
   const assetPaths = new Set();
-  const assetsByAppKey = new Map();
   await Promise.all(
     [...appKeys].map(async (appKey) => {
       try {
@@ -1233,7 +1190,6 @@ async function cacheActiveAppStartupAssets(
         }
         const html = await page.clone().text();
         const startup = extractStartupAssets(html);
-        assetsByAppKey.set(appKey, startup);
         for (const assetPath of startup) {
           assetPaths.add(assetPath);
         }
@@ -1243,19 +1199,6 @@ async function cacheActiveAppStartupAssets(
     })
   );
   await Promise.all([...assetPaths].map((assetPath) => cacheStartupAsset(cache, assetPath)));
-  if (!(await syncClientState())) return;
-  let trackedAny = false;
-  for (const { id, appKey } of appClients) {
-    if (!id || clientEntryAssets.has(id)) continue;
-    // Si install vient de remplacer une release antérieure dans le même cache,
-    // les onglets déjà ouverts non encore persistés exécutent l'ancienne génération.
-    if (trackClientEntry(id, inheritedAssets ?? assetsByAppKey.get(appKey))) {
-      trackedAny = true;
-    }
-  }
-  if (trackedAny) {
-    await syncClientState({ save: true, cache });
-  }
 }
 
 function parseCacheVersion(cacheName) {
@@ -1350,9 +1293,8 @@ async function findCachedDocumentation(docKey) {
 async function collectActiveClientKeys() {
   const docKeys = new Set();
   const appKeys = new Set();
-  const appClients = [];
   if (typeof self.clients?.matchAll !== "function") {
-    return { docKeys, appKeys, appClients };
+    return { docKeys, appKeys };
   }
   const windowClients = await self.clients.matchAll({ type: "window" });
   for (const client of windowClients) {
@@ -1367,20 +1309,18 @@ async function collectActiveClientKeys() {
     const appKey = canonicalAppCacheKey(clientUrl.pathname);
     if (appKey) {
       appKeys.add(appKey);
-      if (client.id) appClients.push({ id: client.id, appKey });
       continue;
     }
     if (isContactPath(clientUrl.pathname)) {
       // La coquille Contact partage les ressources de démarrage du jeu déjà précaché.
       appKeys.add(APP_PATH_EN);
-      if (client.id) appClients.push({ id: client.id, appKey: APP_PATH_EN });
       continue;
     }
     if (hasInvitationToken(client.url)) continue;
     const docKey = normalizeDocPath(clientUrl.pathname);
     if (docKey) docKeys.add(docKey);
   }
-  return { docKeys, appKeys, appClients };
+  return { docKeys, appKeys };
 }
 
 async function seedPreservedDocumentationEntries(cache, preservedDocs, retainedCaches) {
@@ -1443,17 +1383,16 @@ self.addEventListener("activate", (e) => {
         ...[...retainedCaches].map((key) => pruneRetainedCache(key)),
         self.clients.claim(),
       ]);
-      const { docKeys: activeDocKeys, appKeys: activeAppKeys, appClients } =
+      const { docKeys: activeDocKeys, appKeys: activeAppKeys } =
         await collectActiveClientKeys();
       const docKeys = new Set([...preservedDocs.keys(), ...activeDocKeys]);
-      const inheritedAssets = installSupersededAssets;
-      installSupersededAssets = null;
       await Promise.all([
         ...[...docKeys].map((docKey) => cacheDocKey(cache, docKey)),
         enqueueAppEntrySync(async () => {
-          await cacheActiveAppStartupAssets(cache, activeAppKeys, appClients, inheritedAssets);
-          if (inheritedAssets) {
-            await pruneObsoleteAssets(cache, inheritedAssets);
+          await cacheActiveAppStartupAssets(cache, activeAppKeys);
+          if (installChangedRelease) {
+            installChangedRelease = false;
+            await pruneObsoleteAssets(cache);
           }
         }),
       ]);

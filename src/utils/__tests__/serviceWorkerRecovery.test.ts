@@ -7,6 +7,10 @@ const appKeys = ['/index.html', '/fr/index.html'];
 const origin = 'https://tankwars.example';
 const game = (version: string) => `/assets/game-${version}.js`;
 const profile = (version: string) => `/assets/profile-${version}.js`;
+const jsModule = (path: string) => new Response(
+  path.startsWith('/assets/game-') ? `import "${path.replace('/assets/game-', './profile-')}";` : 'export default 1;',
+  { headers: { 'Content-Type': 'text/javascript' } },
+);
 const html = (lang: string, version: string) => new Response(
   `<html lang="${lang}"><script type="module" src="${game(version)}"></script></html>`,
   { headers: { 'Content-Type': 'text/html' } },
@@ -17,21 +21,26 @@ function cachedGame() {
     [appKeys[0], html('en', 'B')],
     [appKeys[1], html('fr', 'B')],
   ]);
-  const js = { headers: { 'Content-Type': 'text/javascript' } };
-  for (const version of ['A', 'B', 'C']) {
-    entries.set(game(version), new Response(`import "./profile-${version}.js";`, js));
-    entries.set(profile(version), new Response('', js));
+  for (const version of ['A', 'B', 'C', 'D']) {
+    entries.set(game(version), jsModule(game(version)));
+    entries.set(profile(version), jsModule(profile(version)));
   }
   const faults = { lookup: '', body: '', write: '' };
+  const site = { release: 'C', online: true };
   const cache = {
+    addAll: async () => {},
     keys: async () => [...entries.keys()],
     put: vi.fn(async (key: string, response: Response) => {
       if (key === faults.write) throw new Error('Cache write failed');
       entries.set(key, response.clone());
     }),
-    delete: vi.fn(async (key: string) => entries.delete(key)),
+    delete: vi.fn(async (key: string) => {
+      if (key === faults.write) throw new Error('Cache deletion failed');
+      return entries.delete(key);
+    }),
   };
   const caches = {
+    keys: async () => ['tankwars-v9'],
     open: async () => cache,
     match: async (key: string) => {
       if (key === faults.lookup) throw new Error('Cache lookup failed');
@@ -42,40 +51,155 @@ function cachedGame() {
       return entries.get(key)?.clone();
     },
   };
-  const clients = [{ id: 'old', url: origin + '/' }, { id: 'new', url: origin + '/' }];
+  const clients = new Set(['old', 'new']);
   function startWorker() {
     const listeners = new Map<string, (event: unknown) => void>();
     const context = vm.createContext({
       self: {
-        location: { origin }, clients: { matchAll: async () => clients },
+        location: { origin }, skipWaiting: async () => {},
+        clients: { claim: async () => {}, matchAll: async () => Array.from(clients, id => ({ id, url: origin + '/' })) },
         addEventListener: (name: string, listener: (event: unknown) => void) => listeners.set(name, listener),
       },
       caches, URL, Response, Request, console: { warn: vi.fn() },
-      fetch: async (request: Request) => html(new URL(request.url).pathname === '/fr/' ? 'fr' : 'en', 'C'),
+      fetch: async (request: Request | string) => {
+        if (!site.online) throw new Error('Offline');
+        const pathname = new URL(typeof request === 'string' ? request : request.url).pathname;
+        if (pathname === '/docs.css') return new Response('', { headers: { 'Content-Type': 'text/css' } });
+        if (pathname.startsWith('/assets/')) return jsModule(pathname);
+        return html(pathname === '/fr/' ? 'fr' : 'en', site.release);
+      },
     });
     vm.runInContext(readFileSync('public/sw.js', 'utf8'), context);
-    return async (resultingClientId?: string) => {
+    async function dispatch(requestPath: string, mode: string, ids: { clientId?: string; resultingClientId?: string }) {
       const background: Promise<unknown>[] = [];
       const respondWith = vi.fn<(response: Promise<Response>) => void>();
       listeners.get('fetch')!({
-        request: { url: origin + '/', mode: 'navigate', method: 'GET' },
-        resultingClientId, respondWith, waitUntil: (task: Promise<unknown>) => background.push(task),
+        request: { url: origin + requestPath, mode, method: 'GET' },
+        ...ids, respondWith, waitUntil: (task: Promise<unknown>) => background.push(task),
       });
       const response = await respondWith.mock.calls[0][0];
-      expect(await response.text()).toContain(game('C'));
       await Promise.all(background);
+      return response;
+    }
+    return {
+      async navigate(resultingClientId?: string) {
+        const response = await dispatch('/', 'navigate', { resultingClientId });
+        expect(await response.text()).toContain(game(site.release));
+      },
+      asset: (path: string, clientId: string) => dispatch(path, 'cors', { clientId }),
+      async lifecycle(name: 'install' | 'activate') {
+        const tasks: Promise<unknown>[] = [];
+        listeners.get(name)!({ waitUntil: (task: Promise<unknown>) => tasks.push(task) });
+        await Promise.all(tasks);
+      },
     };
   }
-  return { entries, faults, cache, startWorker };
+  return { entries, faults, cache, clients, site, startWorker };
 }
 
 describe('service worker cache recovery', () => {
+  it.each(['lookup', 'write'] as const)('protects a tab after a tracking %s failure and a restart before recovery', async (fault) => {
+    const { clients, entries, faults, site, startWorker } = cachedGame();
+    clients.delete('old');
+    const first = startWorker();
+    faults[fault] = stateKey;
+    await first.navigate('new'); // The tab receives C from the network.
+    expect(entries.has(profile('C'))).toBe(true);
+    faults[fault] = '';
+
+    const restarted = startWorker();
+    site.release = 'D';
+    clients.add('latest');
+    await restarted.navigate('latest');
+    expect(entries.has(game('C'))).toBe(true);
+    site.online = false;
+    expect((await restarted.asset(profile('C'), 'new')).status).toBe(200);
+
+    site.online = true;
+    clients.delete('new');
+    await restarted.navigate('latest');
+    expect(entries.has(game('C'))).toBe(false);
+    expect(entries.has(profile('C'))).toBe(false);
+    expect(entries.has(game('D'))).toBe(true);
+  });
+
+  it('retries a rejected tracking write on the next synchronization without a new client or asset', async () => {
+    const { clients, entries, faults, startWorker } = cachedGame();
+    clients.delete('old');
+    const { navigate } = startWorker();
+    faults.write = stateKey;
+    await navigate('new');
+    expect(entries.has(stateKey)).toBe(false);
+    const cachedWhilePending = await entries.get(appKeys[0])!.clone().text();
+
+    faults.write = '';
+    await navigate();
+    expect(await entries.get(stateKey)?.clone().json()).toMatchObject({ entries: { new: [game('C')] } });
+    expect(cachedWhilePending).toContain(game('B'));
+    expect(await entries.get(appKeys[0])!.clone().text()).toContain(game('C'));
+  });
+
+  it('retries removal of the last closed tab before pruning its resources', async () => {
+    const { clients, entries, faults, startWorker } = cachedGame();
+    clients.delete('old');
+    const { navigate } = startWorker();
+    await navigate('new');
+    clients.clear();
+    const obsolete = '/assets/obsolete.js';
+    entries.set(obsolete, jsModule(obsolete));
+    faults.write = stateKey;
+    await navigate();
+    expect(entries.has(stateKey)).toBe(true);
+    expect(entries.has(obsolete)).toBe(true);
+
+    faults.write = '';
+    await navigate();
+    expect(entries.has(stateKey)).toBe(false);
+    expect(entries.has(obsolete)).toBe(false);
+  });
+
+  it.each(['lookup', 'write'] as const)('protects an existing tab across activation, a tracking %s failure and a new release', async (fault) => {
+    const { clients, entries, faults, site, startWorker } = cachedGame();
+    clients.delete('new'); // The old tab is still running B when C installs.
+    const installing = startWorker();
+    await installing.lifecycle('install');
+    faults[fault] = stateKey;
+    await installing.lifecycle('activate');
+    faults[fault] = '';
+    const next = fault === 'write' ? startWorker() : installing;
+    site.release = 'D';
+    clients.add('latest');
+    await next.navigate('latest');
+    expect(entries.has(game('B'))).toBe(true);
+    site.online = false;
+    expect((await next.asset(profile('B'), 'old')).status).toBe(200);
+    site.online = true;
+    clients.delete('old');
+    await next.navigate('latest');
+    expect(entries.has(game('B'))).toBe(false);
+    expect(entries.has(profile('B'))).toBe(false);
+  });
+
+  it('does not treat a generation inferred by an older worker as an observed navigation', async () => {
+    const { clients, entries, site, startWorker } = cachedGame();
+    entries.set(stateKey, Response.json({ entries: { old: [game('B')] }, used: {} }));
+    // The old worker guessed B from the HTML cache, but the open tab actually received A.
+    const { navigate, asset } = startWorker();
+    await navigate('new');
+    site.online = false;
+    expect((await asset(profile('A'), 'old')).status).toBe(200);
+    site.online = true;
+    clients.delete('old');
+    await navigate('new');
+    expect(entries.has(profile('A'))).toBe(false);
+  });
+
   it.each(['lookup', 'body'] as const)('defers pruning and saving until the client state %s can be read', async (fault) => {
     const { entries, faults, cache, startWorker } = cachedGame();
-    const stored = { entries: { old: [game('A')] }, used: { old: ['/assets/extra.js'] } };
+    const stored = { version: 2, entries: { old: [game('A')] }, used: { old: ['/assets/extra.js'] } };
     entries.set(stateKey, Response.json(stored));
     entries.set('/assets/extra.js', new Response('', { headers: { 'Content-Type': 'text/javascript' } }));
-    const navigate = startWorker();
+    const { navigate } = startWorker();
     faults[fault] = stateKey;
     await navigate('new');
     expect(cache.delete).not.toHaveBeenCalled();
@@ -85,9 +209,9 @@ describe('service worker cache recovery', () => {
     faults[fault] = '';
     await navigate('new');
     expect(await entries.get(stateKey)!.clone().json()).toEqual({
-      entries: { old: [game('A')], new: [game('C')] }, used: stored.used,
+      version: 2, entries: { old: [game('A')], new: [game('C')] }, used: stored.used,
     });
-    await startWorker()();
+    await startWorker().navigate();
     for (const version of ['A', 'C']) {
       expect(entries.has(game(version))).toBe(true);
       expect(entries.has(profile(version))).toBe(true);
@@ -99,7 +223,7 @@ describe('service worker cache recovery', () => {
 
   it.each(['lookup', 'body'] as const)('preserves both pages on an EN %s failure and rolls back on an FR write failure', async (fault) => {
     const { entries, faults, cache, startWorker } = cachedGame();
-    const navigate = startWorker();
+    const { navigate } = startWorker();
     const previous = await Promise.all(appKeys.map(key => entries.get(key)!.clone().text()));
     faults[fault] = appKeys[0];
     faults.write = appKeys[1];

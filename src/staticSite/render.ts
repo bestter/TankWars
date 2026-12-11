@@ -32,6 +32,7 @@ const DOCS_CSP_META =
 interface BuildRenderOptions {
   readonly base: string;
   readonly isMirror: boolean;
+  readonly hotseatOnly?: boolean;
   readonly registerSw?: boolean;
 }
 
@@ -309,9 +310,9 @@ function renderDocBreadcrumb(lang: AppLanguage, pageLabel: string, base: string)
         </nav>`;
 }
 
-function renderDocFooter(lang: AppLanguage, base: string, isMirror: boolean): string {
+function renderDocFooter(lang: AppLanguage, base: string, useOfficialContact: boolean): string {
   const homeHref = explicitMenuPathForLanguage(lang, base);
-  const contactBase = isMirror ? officialHomeUrl('en') : base;
+  const contactBase = useOfficialContact ? officialHomeUrl('en') : base;
   const contactHref = `${contactBase}contact/?${EXPLICIT_LANGUAGE_QUERY_PARAM}=${lang}`;
   const playText = lang === 'fr' ? 'Jouer maintenant' : 'Play now';
   const sourceText = lang === 'fr' ? 'Code source (GitHub)' : 'Source code (GitHub)';
@@ -485,7 +486,7 @@ ${head}
   <body>
 ${renderDocBodyHeader(slug, lang, base)}
 ${bodyMain}
-${renderDocFooter(lang, base, options.isMirror)}
+${renderDocFooter(lang, base, options.isMirror || options.hotseatOnly === true)}
   </body>
 </html>
 `;
