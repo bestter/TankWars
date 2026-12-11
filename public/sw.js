@@ -44,7 +44,9 @@ const JAVASCRIPT_MIME_ESSENCES = new Set([
 const HTTP_TOKEN_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const clientEntryAssets = new Map();
 const clientUsedAssets = new Map();
-const documentUrls = new Map();
+// URL blob du document, ou inventaire du cache à sa prise en charge si l'ancien
+// client ne fournit pas d'URL. null indique un inventaire encore à prendre.
+const documentLifetimes = new Map();
 const freshClientEntries = new Set();
 const pendingNavigationClients = new Map();
 const parsedAssetDependencies = new Map();
@@ -53,6 +55,11 @@ let clientStateSavePending = false;
 let clientStatePersistedNonEmpty = false;
 let clientStateSaveChain = Promise.resolve();
 let installChangedRelease = false;
+let pruneWaitingForDocument = true;
+
+function hasPendingClaimSnapshot() {
+  return [...documentLifetimes.values()].includes(null);
+}
 
 function retainPendingNavigationClient(clientId) {
   if (!clientId) return;
@@ -103,6 +110,32 @@ function isDocumentUrl(value) {
   return typeof value === "string" && value.startsWith(`blob:${self.location.origin}/`);
 }
 
+// Le HTML à la prise en charge peut déjà appartenir à une autre publication.
+// Même un module mis en cache par un autre onglet peut alors servir à Précédent.
+async function rememberAssetForLegacyWindows(pathname, requestingClientId) {
+  if (!clientStateLoaded && !(await syncClientState())) return;
+  const entry = clientEntryAssets.get(requestingClientId);
+  const legacyIds = [];
+  for (const [id, inventory] of documentLifetimes) {
+    if (id === requestingClientId || isDocumentUrl(inventory)) continue;
+    // Une entrée observée dont les modules sont tous plus récents a son propre suivi.
+    if (entry && inventory && !entry.some(path => path.endsWith(".js") && inventory.includes(path))) continue;
+    legacyIds.push(id);
+  }
+  if (legacyIds.length === 0 || typeof self.clients?.matchAll !== "function") return;
+  let visible;
+  try {
+    visible = new Set((await self.clients.matchAll({ type: "window" })).map(client => client.id));
+  } catch (err) {
+    logWarn("[sw] Could not identify visible legacy windows; retaining asset", err);
+  }
+  let changed = false;
+  for (const id of legacyIds) {
+    if ((!visible || visible.has(id)) && trackClientAsset(id, pathname)) changed = true;
+  }
+  if (changed) await syncClientState({ save: true });
+}
+
 async function canReadDocumentUrl(url) {
   try {
     return (await fetch(url)).ok;
@@ -119,9 +152,12 @@ async function loadPersistedClientState() {
   const parsed = JSON.parse(await stored.clone().text());
   if (!parsed || typeof parsed !== "object") return;
   if (parsed.version === CLIENT_STATE_VERSION && parsed.documents && typeof parsed.documents === "object") {
-    for (const [id, url] of Object.entries(parsed.documents)) {
-      if (id && !documentUrls.get(id) && (url === null || isDocumentUrl(url))) {
-        documentUrls.set(id, url);
+    for (const [id, lifetime] of Object.entries(parsed.documents)) {
+      if (!id || documentLifetimes.get(id)) continue;
+      if (lifetime === null || isDocumentUrl(lifetime)) documentLifetimes.set(id, lifetime);
+      if (Array.isArray(lifetime)) {
+        const valid = lifetime.every(path => typeof path === "string" && isCacheableStaticAsset(path));
+        documentLifetimes.set(id, valid ? lifetime : null);
       }
     }
   }
@@ -161,7 +197,7 @@ async function loadPersistedClientState() {
 }
 
 async function writeClientStateSnapshot() {
-  if (clientEntryAssets.size === 0 && clientUsedAssets.size === 0 && documentUrls.size === 0) {
+  if (clientEntryAssets.size === 0 && clientUsedAssets.size === 0 && documentLifetimes.size === 0) {
     if (!clientStatePersistedNonEmpty) return;
     const cache = await caches.open(CACHE_NAME);
     await cache.delete(CLIENT_STATE_PATH);
@@ -177,7 +213,7 @@ async function writeClientStateSnapshot() {
     if (id && assets.size > 0) used[id] = [...assets];
   }
   const cache = await caches.open(CACHE_NAME);
-  const documents = documentUrls.size ? Object.fromEntries(documentUrls) : undefined;
+  const documents = documentLifetimes.size ? Object.fromEntries(documentLifetimes) : undefined;
   await cache.put(
     CLIENT_STATE_PATH,
     new Response(JSON.stringify({ version: CLIENT_STATE_VERSION, entries, used, documents }), {
@@ -891,11 +927,11 @@ async function fetchVerifiedAppEntry(sourcePath, cacheKey, expectedAssets) {
 
 // matchAll omet les documents suspendus dans le cache Précédent/Suivant.
 async function includeRestorableDocuments(activeIds, windowClients) {
-  const control = windowClients.map(client => documentUrls.get(client.id)).find(Boolean);
+  const control = windowClients.map(client => documentLifetimes.get(client.id)).find(isDocumentUrl);
   let controlReadable;
-  for (const [id, url] of documentUrls) {
-    if (activeIds.has(id)) continue;
-    if (url === null || await canReadDocumentUrl(url)) {
+  for (const [id, url] of documentLifetimes) {
+    if (activeIds.has(id) || !isDocumentUrl(url)) continue;
+    if (await canReadDocumentUrl(url)) {
       activeIds.add(id);
       continue;
     }
@@ -906,7 +942,7 @@ async function includeRestorableDocuments(activeIds, windowClients) {
 }
 
 async function collectKeepAssetSet(
-  candidateAssetPaths = null,
+  candidateAssetPaths,
   protectedClientIds = []
 ) {
   const roots = new Set();
@@ -922,6 +958,14 @@ async function collectKeepAssetSet(
   }
 
   if (!(await syncClientState())) return null;
+
+  if (hasPendingClaimSnapshot()) {
+    const atClaim = [...new Set([...roots, ...candidateAssetPaths])];
+    for (const [id, lifetime] of documentLifetimes) {
+      if (lifetime === null) documentLifetimes.set(id, atClaim);
+    }
+    if (!(await syncClientState({ save: true }))) return null;
+  }
 
   const windowClients = await self.clients.matchAll({ type: "window" });
   const activeIds = new Set();
@@ -944,7 +988,8 @@ async function collectKeepAssetSet(
     if (client.id) activeIds.add(client.id);
     else hasUntrackedAppClient = true;
   }
-  if (!(await includeRestorableDocuments(activeIds, windowClients))) return null;
+  pruneWaitingForDocument = !(await includeRestorableDocuments(activeIds, windowClients));
+  if (pruneWaitingForDocument) return null;
   // Une navigation peut commencer pendant la lecture des URL des documents.
   for (const id of [...protectedClientIds, ...pendingNavigationClients.keys()]) {
     if (id) activeIds.add(id);
@@ -959,10 +1004,19 @@ async function collectKeepAssetSet(
     }
   }
 
+  // Une fenêtre historique absente peut toujours revenir avec Précédent.
+  // Son inventaire et ses requêtes restent protégés sans bloquer les versions suivantes.
   let stateMutated = false;
-  for (const id of documentUrls.keys()) {
-    if (!activeIds.has(id)) {
-      documentUrls.delete(id);
+  const historical = new Set();
+  for (const [id, lifetime] of documentLifetimes) {
+    if (activeIds.has(id)) continue;
+    if (Array.isArray(lifetime)) {
+      activeIds.add(id);
+      for (const path of lifetime) historical.add(path);
+      for (const path of clientEntryAssets.get(id) ?? []) historical.add(path);
+      for (const path of clientUsedAssets.get(id) ?? []) historical.add(path);
+    } else {
+      documentLifetimes.delete(id);
       stateMutated = true;
     }
   }
@@ -985,15 +1039,9 @@ async function collectKeepAssetSet(
   if (hasUntrackedAppClient || roots.size === 0) return null;
 
   // Si chaque ressource /assets/* présente en cache est déjà protégée, éviter la lecture des bundles JS.
-  if (
-    Array.isArray(candidateAssetPaths) &&
-    candidateAssetPaths.every((pathname) => roots.has(pathname))
-  ) {
-    return new Set(roots);
-  }
-
-  const keep = new Set(roots);
-  const queue = [...roots];
+  const keep = new Set([...roots, ...historical]);
+  if (candidateAssetPaths.every(path => keep.has(path))) return keep;
+  const queue = [...keep];
   const visited = new Set();
   while (queue.length > 0) {
     const assetPath = queue.pop();
@@ -1060,7 +1108,7 @@ async function pruneObsoleteAssets(
       }
       candidateAssets.push({ request, pathname: url.pathname });
     }
-    if (candidateAssets.length === 0) return;
+    if (candidateAssets.length === 0 && !hasPendingClaimSnapshot()) return;
 
     const keep = await collectKeepAssetSet(
       candidateAssets.map((entry) => entry.pathname),
@@ -1368,15 +1416,15 @@ async function collectActiveClientKeys() {
   // d'un simple redémarrage. Un remplacement du contrôleur invalide son bfcache.
   await syncClientState();
   let changed = false;
-  for (const [id, url] of documentUrls) {
-    if (url === null && !appIds.has(id)) {
-      documentUrls.delete(id);
+  for (const [id, lifetime] of documentLifetimes) {
+    if (!isDocumentUrl(lifetime) && !appIds.has(id)) {
+      documentLifetimes.delete(id);
       changed = true;
     }
   }
   for (const id of appIds) {
-    if (!documentUrls.has(id)) {
-      documentUrls.set(id, null);
+    if (!documentLifetimes.has(id)) {
+      documentLifetimes.set(id, null);
       changed = true;
     }
   }
@@ -1451,7 +1499,7 @@ self.addEventListener("activate", (e) => {
         ...[...docKeys].map((docKey) => cacheDocKey(cache, docKey)),
         enqueueAppEntrySync(async () => {
           await cacheActiveAppStartupAssets(cache, activeAppKeys);
-          if (installChangedRelease) {
+          if (installChangedRelease || hasPendingClaimSnapshot()) {
             installChangedRelease = false;
             await pruneObsoleteAssets(cache);
           }
@@ -1468,8 +1516,19 @@ self.addEventListener("message", (e) => {
   ) return;
   const { origin, pathname } = new URL(e.source.url);
   if (origin !== self.location.origin || !(canonicalAppCacheKey(pathname) || isContactPath(pathname))) return;
-  documentUrls.set(e.source.id, e.data.url);
-  e.waitUntil(syncClientState({ save: true }));
+  if (e.data.url === null && Array.isArray(documentLifetimes.get(e.source.id))) return;
+  documentLifetimes.set(e.source.id, e.data.url);
+  const saved = syncClientState({ save: true });
+  if (e.data.url === null) {
+    e.waitUntil(saved);
+    return;
+  }
+  // Le témoin du seul onglet visible peut arriver après la synchronisation HTML.
+  e.waitUntil(enqueueAppEntrySync(async () => {
+    if ((await saved) && pruneWaitingForDocument) {
+      await pruneObsoleteAssets(await caches.open(CACHE_NAME), [e.source.id]);
+    }
+  }).catch(err => logWarn("[sw] Document-triggered asset pruning skipped", err)));
 });
 
 self.addEventListener("fetch", (e) => {
@@ -1709,8 +1768,9 @@ self.addEventListener("fetch", (e) => {
             const copy = response.clone();
             const cacheWrite = caches
               .open(CACHE_NAME)
-              .then((cache) => {
+              .then(async (cache) => {
                 parsedAssetDependencies.delete(pathname);
+                await rememberAssetForLegacyWindows(pathname, e.clientId);
                 return cache.put(pathname, copy);
               })
               .catch((err) => {

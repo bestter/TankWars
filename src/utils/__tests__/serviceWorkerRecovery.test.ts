@@ -205,6 +205,55 @@ describe('service worker cache recovery', () => {
     expect(entries.has(profile('A'))).toBe(false);
   });
 
+  it.each([
+    { disposition: 'closed', releaseAtClaim: 'A' },
+    { disposition: 'in back/forward cache', releaseAtClaim: 'A' },
+    { disposition: 'in back/forward cache', releaseAtClaim: 'A2' },
+  ])('reclaims later releases with the same v9 worker when the v8 tab is $disposition (served $releaseAtClaim at migration)', async ({ disposition, releaseAtClaim }) => {
+    const { clients, entries, liveDocuments, site, startWorker } = cachedGame();
+    // v8 never sent a document marker or recorded the entry served to this tab.
+    clients.delete('new');
+    entries.clear();
+    site.release = releaseAtClaim;
+    let worker = startWorker();
+    await worker.lifecycle('install');
+    await worker.lifecycle('activate');
+    // A sibling warms the lazy module after migration. The old tab has yet to import it.
+    await worker.asset(profile('A'), 'sibling');
+    const extra = '/assets/extra-A.js';
+    await worker.asset(extra, 'old');
+    const overlapsFirstRelease = releaseAtClaim === 'A2';
+    if (!overlapsFirstRelease) clients.delete('old'); // matchAll cannot distinguish closed from frozen.
+
+    for (const release of ['B', 'C', 'D']) {
+      // A suspended worker can restart without installing a new script.
+      if (release === 'C' && disposition === 'in back/forward cache') worker = startWorker();
+      site.release = release;
+      clients.add(release);
+      await worker.navigate(release);
+      const marker = await worker.registerDocument(release);
+      await worker.asset(profile(release), release);
+      expect(entries.has(game(release))).toBe(true);
+      expect(entries.has(profile(release))).toBe(true);
+      if (overlapsFirstRelease && release === 'B') clients.delete('old');
+      if (release !== 'D') {
+        clients.delete(release);
+        liveDocuments.delete(marker);
+      }
+    }
+    for (const obsolete of ['B', 'C']) {
+      expect(entries.has(game(obsolete))).toBe(false);
+      expect(entries.has(profile(obsolete))).toBe(false);
+    }
+    site.online = false;
+    expect((await worker.asset(profile('D'), 'D')).ok).toBe(true);
+    if (disposition === 'in back/forward cache') {
+      clients.add('old');
+      expect((await worker.asset(profile('A'), 'old')).ok).toBe(true);
+      expect((await worker.asset(extra, 'old')).ok).toBe(true);
+    }
+  });
+
   it.each(['lookup', 'write'] as const)('protects a tab after a tracking %s failure and a restart before recovery', async (fault) => {
     const { clients, entries, faults, site, startWorker } = cachedGame();
     clients.delete('old');
