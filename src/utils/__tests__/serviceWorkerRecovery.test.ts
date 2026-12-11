@@ -7,14 +7,16 @@ const appKeys = ['/index.html', '/fr/index.html'];
 const origin = 'https://tankwars.example';
 const game = (version: string) => `/assets/game-${version}.js`;
 const profile = (version: string) => `/assets/profile-${version}.js`;
-const jsModule = (path: string) => new Response(
-  path.startsWith('/assets/game-') ? `export const profile = () => import("${path.replace('/assets/game-', './profile-')}");` : 'export default 1;',
+const jsModule = (path: string, source?: string) => new Response(
+  source ?? (path.startsWith('/assets/game-') ? `export const profile = () => import("${path.replace('/assets/game-', './profile-')}");` : 'export default 1;'),
   { headers: { 'Content-Type': 'text/javascript' } },
 );
-const html = (lang: string, version: string) => new Response(
-  `<html lang="${lang}"><script type="module" src="${game(version)}"></script></html>`,
-  { headers: { 'Content-Type': 'text/html' } },
-);
+function html(lang: string, version: string, preload = '') {
+  const link = preload ? `<link rel="modulepreload" href="${preload}">` : '';
+  return new Response(`<html lang="${lang}">${link}<script type="module" src="${game(version)}"></script></html>`, {
+    headers: { 'Content-Type': 'text/html' },
+  });
+}
 
 function cachedGame() {
   const entries = new Map<string, Response>([
@@ -25,13 +27,15 @@ function cachedGame() {
     entries.set(game(version), jsModule(game(version)));
     entries.set(profile(version), jsModule(profile(version)));
   }
-  const faults = { lookup: '', body: '', write: '', blockBlob: false };
-  const site = { release: 'C', online: true };
+  const faults = { lookup: '', body: '', write: '', blockClaimCheckpoint: false, blockBlob: false };
+  const site = { release: 'C', online: true, preload: '', modules: new Map<string, string>() };
   const cache = {
     addAll: async () => {},
     keys: async () => [...entries.keys()],
     put: vi.fn(async (key: string, response: Response) => {
-      if (key === faults.write) throw new Error('Cache write failed');
+      if (key === faults.write || (faults.blockClaimCheckpoint && key === '/__sw_claim_checkpoint__')) {
+        throw new Error('Cache write failed');
+      }
       entries.set(key, response.clone());
     }),
     delete: vi.fn(async (key: string) => {
@@ -71,8 +75,8 @@ function cachedGame() {
         if (!site.online) throw new Error('Offline');
         const pathname = new URL(typeof request === 'string' ? request : request.url).pathname;
         if (pathname === '/docs.css') return new Response('', { headers: { 'Content-Type': 'text/css' } });
-        if (pathname.startsWith('/assets/')) return jsModule(pathname);
-        return html(pathname === '/fr/' ? 'fr' : 'en', site.release);
+        if (pathname.startsWith('/assets/')) return jsModule(pathname, site.modules.get(pathname));
+        return html(pathname === '/fr/' ? 'fr' : 'en', site.release, site.preload);
       },
     });
     vm.runInContext(readFileSync('public/sw.js', 'utf8'), context);
@@ -232,6 +236,7 @@ describe('service worker cache recovery', () => {
       clients.add(release);
       await worker.navigate(release);
       const marker = await worker.registerDocument(release);
+      await worker.asset(game(release), release);
       await worker.asset(profile(release), release);
       expect(entries.has(game(release))).toBe(true);
       expect(entries.has(profile(release))).toBe(true);
@@ -242,8 +247,10 @@ describe('service worker cache recovery', () => {
       }
     }
     for (const obsolete of ['B', 'C']) {
-      expect(entries.has(game(obsolete))).toBe(false);
-      expect(entries.has(profile(obsolete))).toBe(false);
+      // B overlaps the markerless page only in the A2 case. C always arrives after it leaves.
+      const possiblyShared = overlapsFirstRelease && obsolete === 'B';
+      expect(entries.has(game(obsolete))).toBe(possiblyShared);
+      expect(entries.has(profile(obsolete))).toBe(possiblyShared);
     }
     site.online = false;
     expect((await worker.asset(profile('D'), 'D')).ok).toBe(true);
@@ -252,6 +259,94 @@ describe('service worker cache recovery', () => {
       expect((await worker.asset(profile('A'), 'old')).ok).toBe(true);
       expect((await worker.asset(extra, 'old')).ok).toBe(true);
     }
+  });
+
+  it.each([false, true])('keeps a shared module used by a tracked later release while v8 is visible (preloaded: %s)', async (preloaded) => {
+    const { clients, entries, liveDocuments, site, startWorker } = cachedGame();
+    clients.delete('new');
+    entries.clear();
+    site.release = 'A2'; // The v8 page is still executing A.
+    const worker = startWorker();
+    await worker.lifecycle('install');
+    await worker.lifecycle('activate');
+    // A and B import the same immutable URL even though their startup modules differ.
+    const shared = profile('A');
+    site.modules.set(game('B'), `export const shared = () => import("${shared}");`);
+    if (preloaded) site.preload = shared;
+    site.release = 'B';
+    clients.add('B');
+    await worker.navigate('B');
+    const marker = await worker.registerDocument('B');
+    expect(entries.has(shared)).toBe(preloaded);
+    await worker.asset(shared, 'B');
+    expect(entries.has(shared)).toBe(true);
+    clients.delete('old'); // A goes into the back/forward cache.
+    await worker.asset(profile('B'), 'B');
+    clients.delete('B');
+    liveDocuments.delete(marker);
+    site.release = 'D';
+    site.preload = '';
+    clients.add('D');
+    const restarted = startWorker();
+    await restarted.navigate('D');
+    await restarted.registerDocument('D');
+    expect(entries.has(profile('B'))).toBe(false);
+    clients.add('old');
+    site.online = false;
+    expect((await restarted.asset(shared, 'old')).status).toBe(200);
+  });
+
+  it.each([false, true])('recovers a markerless tab after refused tracking writes (checkpoint write also refused: %s)', async (blockCheckpoint) => {
+    const { clients, entries, site, faults, cache, liveDocuments, startWorker } = cachedGame();
+    clients.delete('new');
+    entries.clear();
+    site.release = 'A2';
+    const installing = startWorker();
+    await installing.lifecycle('install');
+    faults.write = stateKey;
+    faults.blockClaimCheckpoint = blockCheckpoint;
+    await installing.lifecycle('activate');
+    const advisor = '/assets/shotAdvisor.worker-A.js';
+    await installing.asset(advisor, 'old');
+    expect(cache.put.mock.calls.some(([key]) => key === stateKey)).toBe(true);
+    expect(entries.has(stateKey)).toBe(false);
+    expect(entries.has(advisor)).toBe(true);
+    clients.delete('old');
+    const restarted = startWorker();
+    faults.write = '';
+    faults.blockClaimCheckpoint = false;
+    site.release = 'D';
+    clients.add('D');
+    await restarted.navigate('D');
+    const marker = await restarted.registerDocument('D');
+    await restarted.asset(profile('D'), 'D');
+    clients.delete('D');
+    liveDocuments.delete(marker);
+    const again = startWorker();
+    site.release = 'E';
+    clients.add('E');
+    await again.navigate('E');
+    const markerE = await again.registerDocument('E');
+    expect(entries.has(game('D'))).toBe(false);
+    expect(entries.has(profile('D'))).toBe(false);
+    clients.add('old');
+    site.online = false;
+    expect((await again.asset(advisor, 'old')).status).toBe(200);
+
+    // After Back, the old window can acquire another shared module before being frozen again.
+    const shared = '/assets/shared-after-back.js';
+    site.online = true;
+    await again.asset(shared, 'E');
+    clients.delete('old');
+    clients.delete('E');
+    liveDocuments.delete(markerE);
+    site.release = 'F';
+    clients.add('F');
+    await again.navigate('F');
+    await again.registerDocument('F');
+    clients.add('old');
+    site.online = false;
+    expect((await again.asset(shared, 'old')).status).toBe(200);
   });
 
   it.each(['lookup', 'write'] as const)('protects a tab after a tracking %s failure and a restart before recovery', async (fault) => {

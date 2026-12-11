@@ -22,6 +22,7 @@ const ASSETS = [
   "/icon-512.png",
 ];
 const CLIENT_STATE_PATH = "/__sw_client_assets__";
+const CLAIM_CHECKPOINT_PATH = "/__sw_claim_checkpoint__";
 const CLIENT_STATE_VERSION = 2;
 const JAVASCRIPT_MIME_ESSENCES = new Set([
   "application/ecmascript",
@@ -56,6 +57,9 @@ let clientStatePersistedNonEmpty = false;
 let clientStateSaveChain = Promise.resolve();
 let installChangedRelease = false;
 let pruneWaitingForDocument = true;
+let unattributedClaimAssets = null;
+let activating = false;
+let clearClaimCheckpointAfterSave = false;
 
 function hasPendingClaimSnapshot() {
   return [...documentLifetimes.values()].includes(null);
@@ -110,26 +114,44 @@ function isDocumentUrl(value) {
   return typeof value === "string" && value.startsWith(`blob:${self.location.origin}/`);
 }
 
+function isAppWindow(client) {
+  if (!client?.url) return false;
+  try {
+    const url = new URL(client.url, self.location.origin);
+    return url.origin === self.location.origin && (Boolean(canonicalAppCacheKey(url.pathname)) || isContactPath(url.pathname));
+  } catch {
+    return false;
+  }
+}
+
 // Le HTML à la prise en charge peut déjà appartenir à une autre publication.
 // Même un module mis en cache par un autre onglet peut alors servir à Précédent.
 async function rememberAssetForLegacyWindows(pathname, requestingClientId) {
   if (!clientStateLoaded && !(await syncClientState())) return;
-  const entry = clientEntryAssets.get(requestingClientId);
   const legacyIds = [];
   for (const [id, inventory] of documentLifetimes) {
     if (id === requestingClientId || isDocumentUrl(inventory)) continue;
-    // Une entrée observée dont les modules sont tous plus récents a son propre suivi.
-    if (entry && inventory && !entry.some(path => path.endsWith(".js") && inventory.includes(path))) continue;
     legacyIds.push(id);
   }
-  if (legacyIds.length === 0 || typeof self.clients?.matchAll !== "function") return;
+  if ((!unattributedClaimAssets && legacyIds.length === 0) || typeof self.clients?.matchAll !== "function") return;
   let visible;
+  let changed = false;
   try {
-    visible = new Set((await self.clients.matchAll({ type: "window" })).map(client => client.id));
+    const windows = await self.clients.matchAll({ type: "window" });
+    visible = new Set(windows.map(client => client.id));
+    // Après la perte des identifiants, Précédent peut faire réapparaître une fenêtre inconnue.
+    if (unattributedClaimAssets) {
+      for (const client of windows) {
+        if (client.id && isAppWindow(client) && !clientEntryAssets.has(client.id) && !documentLifetimes.has(client.id)) {
+          documentLifetimes.set(client.id, []);
+          legacyIds.push(client.id);
+          changed = true;
+        }
+      }
+    }
   } catch (err) {
     logWarn("[sw] Could not identify visible legacy windows; retaining asset", err);
   }
-  let changed = false;
   for (const id of legacyIds) {
     if ((!visible || visible.has(id)) && trackClientAsset(id, pathname)) changed = true;
   }
@@ -223,12 +245,14 @@ async function writeClientStateSnapshot() {
   clientStatePersistedNonEmpty = true;
 }
 
-function syncClientState({ save = false } = {}) {
+function syncClientState({ save = false, finishClaim = false } = {}) {
   const task = async () => {
     clientStateSavePending ||= save;
+    clearClaimCheckpointAfterSave ||= finishClaim;
     if (!clientStateLoaded) {
       try {
         await loadPersistedClientState();
+        if (!activating) await recoverClaimCheckpoint();
         clientStateLoaded = true;
       } catch (err) {
         logWarn("[sw] Client tracking deferred: persisted state could not be read", err);
@@ -243,6 +267,16 @@ function syncClientState({ save = false } = {}) {
         return false;
       }
       clientStateSavePending = false;
+    }
+    if (clearClaimCheckpointAfterSave) {
+      try {
+        const cache = await caches.open(CACHE_NAME);
+        await cache.delete?.(CLAIM_CHECKPOINT_PATH);
+        clearClaimCheckpointAfterSave = false;
+      } catch (err) {
+        logWarn("[sw] Claim checkpoint cleanup deferred", err);
+        return false;
+      }
     }
     return true;
   };
@@ -814,6 +848,9 @@ async function cacheStartupAsset(cache, assetPath) {
       }
       if (!isValidCachedAssetResponse(response, assetPath)) return false;
       parsedAssetDependencies.delete(assetPath);
+      // À l'installation, l'inventaire sera pris à l'activation. Lors d'une
+      // navigation, le préchargement peut réchauffer un import partagé avant le jeu.
+      if (clientStateLoaded) await rememberAssetForLegacyWindows(assetPath);
       await cache.put(assetPath, response);
       return true;
     });
@@ -941,6 +978,38 @@ async function includeRestorableDocuments(activeIds, windowClients) {
   return true;
 }
 
+// L'installation laisse un témoin durable avant de céder la place à v9. Si le
+// worker s'arrête entre clients.claim() et la sauvegarde des fenêtres, même
+// une fenêtre absente de matchAll peut encore avoir besoin du cache existant.
+async function recoverClaimCheckpoint() {
+  const checkpoint = await caches.match(CLAIM_CHECKPOINT_PATH, { cacheName: CACHE_NAME });
+  if (!checkpoint) return;
+  const record = await checkpoint.json();
+  if (Array.isArray(record) && record.every(path => typeof path === "string" && isCacheableStaticAsset(path))) {
+    unattributedClaimAssets = record;
+    return;
+  }
+  const cache = await caches.open(CACHE_NAME);
+  // Prendre l'inventaire avant que la navigation de reprise installe une autre version.
+  const paths = (await cachedAssetRequests(cache)).map(entry => entry.pathname);
+  if (record === null) {
+    // Même les identifiants des fenêtres n'ont pu être sauvegardés. Borner le
+    // repli aux fichiers déjà disponibles à la reprise, y compris après un autre arrêt.
+    await cache.put(CLAIM_CHECKPOINT_PATH, new Response(JSON.stringify(paths)));
+    unattributedClaimAssets = paths;
+    return;
+  }
+  if (!Array.isArray(record.clients) || !record.clients.every(id => typeof id === "string" && id)) {
+    throw new Error("[sw] Invalid claim checkpoint");
+  }
+  for (const id of record.clients) {
+    const previous = documentLifetimes.get(id);
+    if (!isDocumentUrl(previous)) documentLifetimes.set(id, [...new Set([...(previous ?? []), ...paths])]);
+  }
+  clientStateSavePending = true;
+  clearClaimCheckpointAfterSave = true;
+}
+
 async function collectKeepAssetSet(
   candidateAssetPaths,
   protectedClientIds = []
@@ -966,25 +1035,11 @@ async function collectKeepAssetSet(
     }
     if (!(await syncClientState({ save: true }))) return null;
   }
-
   const windowClients = await self.clients.matchAll({ type: "window" });
   const activeIds = new Set();
   let hasUntrackedAppClient = false;
-
   for (const client of windowClients) {
-    if (!client?.url) continue;
-    let clientUrl;
-    try {
-      clientUrl = new URL(client.url, self.location.origin);
-    } catch {
-      continue;
-    }
-    if (clientUrl.origin !== self.location.origin) continue;
-    const isAppClient =
-      Boolean(canonicalAppCacheKey(clientUrl.pathname)) ||
-      isContactPath(clientUrl.pathname);
-    if (!isAppClient) continue;
-
+    if (!isAppWindow(client)) continue;
     if (client.id) activeIds.add(client.id);
     else hasUntrackedAppClient = true;
   }
@@ -1007,7 +1062,7 @@ async function collectKeepAssetSet(
   // Une fenêtre historique absente peut toujours revenir avec Précédent.
   // Son inventaire et ses requêtes restent protégés sans bloquer les versions suivantes.
   let stateMutated = false;
-  const historical = new Set();
+  const historical = new Set(unattributedClaimAssets);
   for (const [id, lifetime] of documentLifetimes) {
     if (activeIds.has(id)) continue;
     if (Array.isArray(lifetime)) {
@@ -1076,6 +1131,31 @@ async function collectKeepAssetSet(
   return keep;
 }
 
+async function cachedAssetRequests(cache) {
+  const requests = await cache.keys();
+  const candidateAssets = [];
+  for (const request of requests) {
+    let url;
+    try {
+      url = new URL(
+        typeof request === "string" ? request : request.url,
+        self.location.origin
+      );
+    } catch {
+      continue;
+    }
+    if (
+      url.origin !== self.location.origin ||
+      url.search ||
+      !isCacheableStaticAsset(url.pathname)
+    ) {
+      continue;
+    }
+    candidateAssets.push({ request, pathname: url.pathname });
+  }
+  return candidateAssets;
+}
+
 async function pruneObsoleteAssets(
   cache,
   protectedClientIds = []
@@ -1087,27 +1167,7 @@ async function pruneObsoleteAssets(
     return;
   }
   try {
-    const requests = await cache.keys();
-    const candidateAssets = [];
-    for (const request of requests) {
-      let url;
-      try {
-        url = new URL(
-          typeof request === "string" ? request : request.url,
-          self.location.origin
-        );
-      } catch {
-        continue;
-      }
-      if (
-        url.origin !== self.location.origin ||
-        url.search ||
-        !isCacheableStaticAsset(url.pathname)
-      ) {
-        continue;
-      }
-      candidateAssets.push({ request, pathname: url.pathname });
-    }
+    const candidateAssets = await cachedAssetRequests(cache);
     if (candidateAssets.length === 0 && !hasPendingClaimSnapshot()) return;
 
     const keep = await collectKeepAssetSet(
@@ -1423,12 +1483,21 @@ async function collectActiveClientKeys() {
     }
   }
   for (const id of appIds) {
-    if (!documentLifetimes.has(id)) {
+    if (!isDocumentUrl(documentLifetimes.get(id))) {
       documentLifetimes.set(id, null);
       changed = true;
     }
   }
-  if (changed) await syncClientState({ save: true });
+  if (appIds.size) {
+    try {
+      const cache = await caches.open(CACHE_NAME);
+      await cache.put(CLAIM_CHECKPOINT_PATH, new Response(JSON.stringify({ clients: [...appIds] })));
+    } catch (err) {
+      // Le témoin écrit à l'installation couvre aussi le refus de cette écriture.
+      logWarn("[sw] Claim checkpoint update deferred", err);
+    }
+  }
+  await syncClientState({ save: changed, finishClaim: true });
   return { docKeys, appKeys };
 }
 
@@ -1470,12 +1539,14 @@ self.addEventListener("install", (e) => {
         if (!isDocsStylesheet(stylesheet)) throw new Error("[sw] Stylesheet precache failed");
         await cache.put(DOCS_CSS_PATH, stylesheet);
         await precacheAppEntries(cache);
+        await cache.put(CLAIM_CHECKPOINT_PATH, new Response("null"));
       })
       .then(() => self.skipWaiting())
   );
 });
 
 self.addEventListener("activate", (e) => {
+  activating = true;
   e.waitUntil(
     (async () => {
       const allOtherKeys = otherVersionedCacheNames(await caches.keys());
@@ -1505,7 +1576,7 @@ self.addEventListener("activate", (e) => {
           }
         }),
       ]);
-    })()
+    })().finally(() => { activating = false; })
   );
 });
 
@@ -1743,6 +1814,9 @@ self.addEventListener("fetch", (e) => {
               !isHtmlResponse(cachedResponse)
           : false;
         if (hasValidCached) {
+          if (isBundle && typeof e.waitUntil === "function") {
+            e.waitUntil(rememberAssetForLegacyWindows(pathname, e.clientId));
+          }
           return cachedResponse;
         }
         const usedReload = Boolean(isBundle && cachedResponse);

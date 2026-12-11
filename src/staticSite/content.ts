@@ -289,7 +289,7 @@ export function getGuideContent(lang: AppLanguage): GuidePageContent {
       {
         title: 'Controls: keyboard, mouse, and touch',
         paragraphs: [
-          'Every round is last-man-standing turn-based artillery combat. No account is needed, and every action works with keyboard, mouse, or touch controls.',
+          'Every round is last-man-standing turn-based artillery combat. No account is needed. On a computer without a touchscreen, use the arrow keys to adjust angle and power.',
         ],
         bullets: [
           'Keyboard: ← / → adjust turret angle (0°–180°), ↑ / ↓ adjust firing power (0–100), A / E switch weapons, and Space fires.',

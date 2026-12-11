@@ -402,6 +402,8 @@ describe('static client documents', () => {
     const menuFr = docs.get('fr/index.html')!;
     const guideEn = docs.get('guide/index.html')!;
     const guideFr = docs.get('fr/guide/index.html')!;
+    expect(guideEn.body.textContent).toMatch(/without a touchscreen[^.]*arrow keys[^.]*angle and power/i);
+    expect(guideEn.body.textContent).not.toMatch(/every action works with keyboard, mouse, or touch/i);
     const weaponsEn = docs.get('weapons/index.html')!;
     const weaponsFr = docs.get('fr/weapons/index.html')!;
     const faqEn = docs.get('faq/index.html')!;
