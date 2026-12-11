@@ -22,6 +22,10 @@ function isContactPath(): boolean {
   return isContactPathname(window.location.pathname, getBasePath());
 }
 
+function getContactSearch(): string | null {
+  return isContactPath() ? window.location.search : null;
+}
+
 function subscribeToContactPath(onChange: () => void) {
   window.addEventListener('popstate', onChange);
   window.addEventListener(CONTACT_PATH_CHANGED, onChange);
@@ -59,7 +63,7 @@ export function useContactRoute(
 ) {
   const contactAvailable = !hotseatOnly && Boolean(getOnlineApiBase());
   const allowed = isMenu && contactAvailable;
-  const requested = useSyncExternalStore(subscribeToContactPath, isContactPath);
+  const contactSearch = useSyncExternalStore(subscribeToContactPath, getContactSearch);
   const [navigationFailed, setNavigationFailed] = useState(false);
   const menuOriginRef = useRef<string | null>(null);
   const previousLangRef = useRef(activeLang);
@@ -76,16 +80,17 @@ export function useContactRoute(
   }, [activeLang]);
 
   useEffect(() => {
-    if (!allowed && requested) {
+    if (contactSearch === null) return;
+    if (!allowed) {
       const base = getBasePath();
       const target = menuOriginRef.current ?? menuPathForLanguage(activeLang, base);
       if (writeContactPath(target, 'replaceState')) menuOriginRef.current = null;
       return;
     }
-    if (allowed && requested) {
+    if (readExplicitLanguageQuery(contactSearch) !== activeLang) {
       writeContactPath(window.location.pathname, 'replaceState', activeLang);
     }
-  }, [allowed, requested, activeLang]);
+  }, [allowed, contactSearch, activeLang]);
 
   useEffect(() => {
     const handlePopState = () => {
@@ -113,7 +118,7 @@ export function useContactRoute(
 
   return {
     contactAvailable,
-    showContact: allowed && requested,
+    showContact: allowed && contactSearch !== null,
     navigationFailed,
     openContact: allowed ? () => navigate(true) : undefined,
     closeContact: () => navigate(false),

@@ -662,6 +662,15 @@ describe('static client documents', () => {
     expect(notFound.querySelector('a[href="/fr/guide/"]')).not.toBeNull();
   }, 45_000);
 
+  it('links to online play from both guides in the hotseat-only staging production build', async () => {
+    vi.stubEnv('VITE_HOTSEAT_ONLY', 'true');
+    vi.stubEnv('VITE_API_BASE', '');
+    const { docs } = await buildDocuments('production', '/TankWars/');
+    const staging = 'https://staging.example/TankWars/';
+    expectGuidePlayLinks(docs.get('guide/index.html')!, 'en', staging);
+    expectGuidePlayLinks(docs.get('fr/guide/index.html')!, 'fr', staging);
+  }, 45_000);
+
   it('builds non-indexable mirror documents with project-scoped shared assets and official canonicals', async () => {
     vi.stubEnv('VITE_HOTSEAT_ONLY', 'true');
     vi.stubEnv('VITE_API_BASE', '');

@@ -46,7 +46,8 @@ const clientUsedAssets = new Map();
 const freshClientEntries = new Set();
 const pendingNavigationClients = new Map();
 const parsedAssetDependencies = new Map();
-let clientStateHydration = null;
+let clientStateLoaded = false;
+let clientStateSavePending = false;
 let clientStatePersistedNonEmpty = false;
 let clientStateSaveChain = Promise.resolve();
 let installSupersededAssets = null;
@@ -96,52 +97,44 @@ function trackClientAsset(clientId, pathname) {
   return true;
 }
 
-async function ensureClientStateLoaded() {
-  if (clientStateHydration) return clientStateHydration;
-  clientStateHydration = (async () => {
-    try {
-      const stored = await caches.match(CLIENT_STATE_PATH, { cacheName: CACHE_NAME });
-      if (!stored) return;
-      clientStatePersistedNonEmpty = true;
-      const parsed = JSON.parse(await stored.clone().text());
-      if (!parsed || typeof parsed !== "object") return;
-      const entries = parsed.entries;
-      if (entries && typeof entries === "object") {
-        for (const [id, list] of Object.entries(entries)) {
-          if (
-            !id ||
-            freshClientEntries.has(id) ||
-            clientEntryAssets.has(id) ||
-            !Array.isArray(list)
-          ) {
-            continue;
-          }
-          const validList = list.filter(
-            (item) => typeof item === "string" && isCacheableStaticAsset(item)
-          );
-          if (validList.length > 0) {
-            clientEntryAssets.set(id, validList);
-          }
-        }
+async function loadPersistedClientState() {
+  const stored = await caches.match(CLIENT_STATE_PATH, { cacheName: CACHE_NAME });
+  if (!stored) return;
+  clientStatePersistedNonEmpty = true;
+  const parsed = JSON.parse(await stored.clone().text());
+  if (!parsed || typeof parsed !== "object") return;
+  const entries = parsed.entries;
+  if (entries && typeof entries === "object") {
+    for (const [id, list] of Object.entries(entries)) {
+      if (
+        !id ||
+        freshClientEntries.has(id) ||
+        clientEntryAssets.has(id) ||
+        !Array.isArray(list)
+      ) {
+        continue;
       }
-      const used = parsed.used;
-      if (used && typeof used === "object") {
-        for (const [id, list] of Object.entries(used)) {
-          if (!id || freshClientEntries.has(id) || !Array.isArray(list)) {
-            continue;
-          }
-          for (const item of list) {
-            if (typeof item === "string" && isCacheableStaticAsset(item)) {
-              trackClientAsset(id, item);
-            }
-          }
-        }
+      const validList = list.filter(
+        (item) => typeof item === "string" && isCacheableStaticAsset(item)
+      );
+      if (validList.length > 0) {
+        clientEntryAssets.set(id, validList);
       }
-    } catch (err) {
-      logWarn("[sw] Persisted client state load skipped", err);
     }
-  })();
-  return clientStateHydration;
+  }
+  const used = parsed.used;
+  if (used && typeof used === "object") {
+    for (const [id, list] of Object.entries(used)) {
+      if (!id || freshClientEntries.has(id) || !Array.isArray(list)) {
+        continue;
+      }
+      for (const item of list) {
+        if (typeof item === "string" && isCacheableStaticAsset(item)) {
+          trackClientAsset(id, item);
+        }
+      }
+    }
+  }
 }
 
 async function writeClientStateSnapshot(existingCache = null) {
@@ -181,10 +174,23 @@ async function writeClientStateSnapshot(existingCache = null) {
   }
 }
 
-function persistClientState(existingCache = null) {
+function syncClientState({ save = false, cache = null } = {}) {
   const task = async () => {
-    await ensureClientStateLoaded();
-    await writeClientStateSnapshot(existingCache);
+    clientStateSavePending ||= save;
+    if (!clientStateLoaded) {
+      try {
+        await loadPersistedClientState();
+        clientStateLoaded = true;
+      } catch (err) {
+        logWarn("[sw] Client tracking deferred: persisted state could not be read", err);
+        return false;
+      }
+    }
+    if (clientStateSavePending) {
+      await writeClientStateSnapshot(cache);
+      clientStateSavePending = false;
+    }
+    return true;
   };
   const run = clientStateSaveChain.then(task, task);
   clientStateSaveChain = run.catch(() => undefined);
@@ -627,8 +633,8 @@ async function findCachedPlayableApp(appCacheKey, resultingClientId = undefined)
       )
     );
     if (!cached.every(Boolean)) return null;
-    if (trackClientEntry(resultingClientId, assets)) {
-      await persistClientState();
+    if (trackClientEntry(resultingClientId, assets) || clientStateSavePending) {
+      await syncClientState({ save: true });
     }
     return page;
   } catch (err) {
@@ -765,17 +771,13 @@ async function cacheStartupAsset(cache, assetPath) {
 }
 
 async function readCachedAppEntry(appKey) {
-  try {
-    const page = await caches.match(appKey, { cacheName: CACHE_NAME });
-    if (!canCacheDocumentResponse(page, false, (pathname) => isStrictAppFetchPath(pathname, appKey))) {
-      return null;
-    }
-    const html = await page.clone().text();
-    return { response: page, assets: extractStartupAssets(html) };
-  } catch (err) {
-    logWarn("[sw] Cached app startup inspection failed", err);
+  // Une erreur de lecture empêche de garantir le retour aux deux pages précédentes.
+  const page = await caches.match(appKey, { cacheName: CACHE_NAME });
+  if (!canCacheDocumentResponse(page, false, (pathname) => isStrictAppFetchPath(pathname, appKey))) {
     return null;
   }
+  const html = await page.clone().text();
+  return { response: page, assets: extractStartupAssets(html) };
 }
 
 async function readCachedAppStartupAssets(appKey) {
@@ -887,7 +889,7 @@ async function collectKeepAssetSet(
     return null;
   }
 
-  await ensureClientStateLoaded();
+  if (!(await syncClientState())) return null;
 
   const windowClients = await self.clients.matchAll({ type: "window" });
   const activeIds = new Set();
@@ -956,14 +958,14 @@ async function collectKeepAssetSet(
       for (const asset of supersededAssets) roots.add(asset);
     } else {
       if (stateMutated) {
-        await persistClientState();
+        await syncClientState({ save: true });
       }
       return null;
     }
   }
 
   if (stateMutated) {
-    await persistClientState();
+    await syncClientState({ save: true });
   }
 
   if (roots.size === 0) return null;
@@ -1070,15 +1072,13 @@ async function syncAppNavigation(appCacheKey, responseCopy, resultingClientId) {
     return;
   }
   const tracked = trackClientEntry(resultingClientId, newAssets);
-  const trackingSave = tracked ? persistClientState() : null;
+  const trackingReady = syncClientState({ save: tracked });
   const protectedClients = resultingClientId ? [resultingClientId] : [];
   retainPendingNavigationClient(resultingClientId);
 
   try {
     return await enqueueAppEntrySync(async () => {
-      if (trackingSave) {
-        await trackingSave;
-      }
+      if (!(await trackingReady)) return;
       const sibling = siblingAppEntry(appCacheKey);
       const [cache, existingPrimary, existingSibling] = await Promise.all([
         caches.open(CACHE_NAME),
@@ -1151,15 +1151,13 @@ async function syncAppEntriesFromUnstoredHtml(responseCopy, resultingClientId) {
   const newAssets = extractStartupAssets(newHtml);
   if (newAssets.length === 0) return;
   const tracked = trackClientEntry(resultingClientId, newAssets);
-  const trackingSave = tracked ? persistClientState() : null;
+  const trackingReady = syncClientState({ save: tracked });
   const protectedClients = resultingClientId ? [resultingClientId] : [];
   retainPendingNavigationClient(resultingClientId);
 
   try {
     return await enqueueAppEntrySync(async () => {
-      if (trackingSave) {
-        await trackingSave;
-      }
+      if (!(await trackingReady)) return;
       const [cache, existingEn, existingFr] = await Promise.all([
         caches.open(CACHE_NAME),
         readCachedAppEntry(APP_PATH_EN),
@@ -1224,7 +1222,6 @@ async function cacheActiveAppStartupAssets(
   inheritedAssets = null
 ) {
   if (appKeys.size === 0) return;
-  await ensureClientStateLoaded();
   const assetPaths = new Set();
   const assetsByAppKey = new Map();
   await Promise.all(
@@ -1245,6 +1242,8 @@ async function cacheActiveAppStartupAssets(
       }
     })
   );
+  await Promise.all([...assetPaths].map((assetPath) => cacheStartupAsset(cache, assetPath)));
+  if (!(await syncClientState())) return;
   let trackedAny = false;
   for (const { id, appKey } of appClients) {
     if (!id || clientEntryAssets.has(id)) continue;
@@ -1255,9 +1254,8 @@ async function cacheActiveAppStartupAssets(
     }
   }
   if (trackedAny) {
-    await persistClientState(cache);
+    await syncClientState({ save: true, cache });
   }
-  await Promise.all([...assetPaths].map((assetPath) => cacheStartupAsset(cache, assetPath)));
 }
 
 function parseCacheVersion(cacheName) {
@@ -1654,8 +1652,8 @@ self.addEventListener("fetch", (e) => {
   }
 
   if (isBundle && e.clientId) {
-    if (trackClientAsset(e.clientId, pathname)) {
-      const trackWrite = persistClientState();
+    if (trackClientAsset(e.clientId, pathname) || clientStateSavePending) {
+      const trackWrite = syncClientState({ save: true });
       if (typeof e.waitUntil === "function") {
         e.waitUntil(trackWrite);
       }

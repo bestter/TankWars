@@ -345,11 +345,9 @@ function renderDocCtaRow(slug: DocSlug, lang: AppLanguage, base: string): string
         </div>`;
 }
 
-function renderGuideBody(lang: AppLanguage, base: string, isMirror: boolean): string {
+function renderGuideBody(lang: AppLanguage, base: string): string {
   const content = getGuideContent(lang);
-  const onlineHref = isMirror
-    ? new URL(explicitMenuPathForLanguage(lang), officialHomeUrl('en')).href
-    : explicitMenuPathForLanguage(lang, base);
+  const onlineHref = new URL(explicitMenuPathForLanguage(lang), officialHomeUrl('en')).href;
   const steps = content.steps.map((step) => {
     const link = step.onlinePlayLabel ? ` <a href="${htmlText(onlineHref)}">${htmlText(step.onlinePlayLabel)}</a>` : '';
     return `            <li><strong>${htmlText(step.name)}.</strong> ${htmlText(step.text)}${link}</li>`;
@@ -474,7 +472,7 @@ export function renderDocPage(
   });
 
   const bodyMain = slug === 'guide'
-    ? renderGuideBody(lang, base, options.isMirror)
+    ? renderGuideBody(lang, base)
     : slug === 'weapons'
       ? renderWeaponsBody(lang, base)
       : renderFaqBody(lang, base);

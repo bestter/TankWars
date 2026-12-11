@@ -241,6 +241,32 @@ describe('useContactRoute', () => {
     expect(history.state).toEqual({ fromDoc: true });
   });
 
+  it.each(['en', 'fr'] as const)('keeps the new language after leaving the %s Contact entry and going back', async (initial) => {
+    const selected = initial === 'en' ? 'fr' : 'en';
+    const query = '?from=guide&tag=a&tag=b';
+    history.replaceState({ entry: 1 }, '', `/contact/${query}&lng=${initial}`);
+    const form = renderHook(({ lang }) => useContactRoute(true, false, lang), { initialProps: { lang: initial } });
+    history.pushState({ entry: 2 }, '', `${location.href}#main-content`);
+    const length = history.length;
+    form.rerender({ lang: selected });
+
+    for (const [direction, entry, hash] of [['back', 1, ''], ['forward', 2, '#main-content']] as const) {
+      await act(async () => {
+        const moved = new Promise<void>(resolve => window.addEventListener('popstate', () => resolve(), { once: true }));
+        history[direction]();
+        await moved;
+      });
+      expect(form.result.current.showContact).toBe(true);
+      expect(location.search).toBe(`${query}&lng=${selected}`);
+      expect(location.hash).toBe(hash);
+      expect(history.state).toEqual({ entry });
+      expect(history.length).toBe(length);
+      const reloaded = createInstance().use(createAppLanguageDetector());
+      await reloaded.init({ resources, fallbackLng: 'en', detection: APP_I18N_DETECTION });
+      expect(reloaded.resolvedLanguage).toBe(selected);
+    }
+  });
+
   it('rejects double-slash contact paths', () => {
     window.history.replaceState(null, '', `${window.location.origin}//contact`);
     const { result } = renderHook(() => useContactRoute(true, false, 'en'));
