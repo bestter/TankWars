@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.4
+#Requires -Version 7.4
 [CmdletBinding(DefaultParameterSetName = "Submit")]
 param(
   [Parameter(Mandatory, ParameterSetName = "Snapshot")]

@@ -1,4 +1,4 @@
-﻿# Tests autonomes de Scripts/notify-indexnow.ps1 avec un serveur HTTP/1.1 local contrôlé.
+# Tests autonomes de Scripts/notify-indexnow.ps1 avec un serveur HTTP/1.1 local contrôlé.
 #Requires -Version 7.4
 $ErrorActionPreference = "Stop"
 
