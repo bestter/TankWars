@@ -345,8 +345,15 @@ function renderDocCtaRow(slug: DocSlug, lang: AppLanguage, base: string): string
         </div>`;
 }
 
-function renderGuideBody(lang: AppLanguage, base: string): string {
+function renderGuideBody(lang: AppLanguage, base: string, isMirror: boolean): string {
   const content = getGuideContent(lang);
+  const onlineHref = isMirror
+    ? new URL(explicitMenuPathForLanguage(lang), officialHomeUrl('en')).href
+    : explicitMenuPathForLanguage(lang, base);
+  const steps = content.steps.map((step) => {
+    const link = step.onlinePlayLabel ? ` <a href="${htmlText(onlineHref)}">${htmlText(step.onlinePlayLabel)}</a>` : '';
+    return `            <li><strong>${htmlText(step.name)}.</strong> ${htmlText(step.text)}${link}</li>`;
+  });
   const pageLabel = lang === 'fr' ? fr.doc_nav_guide : en.doc_nav_guide;
   return `      <main id="main-content" tabindex="-1" class="doc-main">
         ${renderDocBreadcrumb(lang, pageLabel, base)}
@@ -355,7 +362,7 @@ function renderGuideBody(lang: AppLanguage, base: string): string {
         <section>
           <h2>${htmlText(content.stepsHeading)}</h2>
           <ol class="doc-steps">
-${content.steps.map((step) => `            <li><strong>${htmlText(step.name)}.</strong> ${htmlText(step.text)}</li>`).join('\n')}
+${steps.join('\n')}
           </ol>
         </section>
 ${content.sections.map((section) => `        <section>
@@ -467,7 +474,7 @@ export function renderDocPage(
   });
 
   const bodyMain = slug === 'guide'
-    ? renderGuideBody(lang, base)
+    ? renderGuideBody(lang, base, options.isMirror)
     : slug === 'weapons'
       ? renderWeaponsBody(lang, base)
       : renderFaqBody(lang, base);

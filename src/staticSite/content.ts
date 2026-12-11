@@ -45,6 +45,7 @@ const ROCK_DAMAGE_BONUS_PERCENT = Math.round((ROCK_EXPLOSION_DAMAGE_MULTIPLIER -
 interface GuideStep {
   readonly name: string;
   readonly text: string;
+  readonly onlinePlayLabel?: string;
 }
 
 interface GuideSection {
@@ -140,10 +141,13 @@ function buildWeaponEffect(id: WeaponId, lang: AppLanguage): string {
       return lang === 'fr'
         ? `${desc}. Munition illimitée toujours disponible.`
         : `${desc}. Unlimited ammunition always available.`;
-    case 'GRENADE':
+    case 'GRENADE': {
+      // The contact that triggers detonation does not reverse the grenade's velocity.
+      const maxRebounds = GRENADE_MAX_BOUNCES - 1;
       return lang === 'fr'
-        ? `${desc} (jusqu’à ${GRENADE_MAX_BOUNCES} rebonds sur ${TERRAIN_MATERIAL.DIRT}/${TERRAIN_MATERIAL.ROCK}).`
-        : `${desc} (up to ${GRENADE_MAX_BOUNCES} bounces on ${TERRAIN_MATERIAL.DIRT}/${TERRAIN_MATERIAL.ROCK}).`;
+        ? `${desc} (jusqu’à ${maxRebounds} rebonds sur ${TERRAIN_MATERIAL.DIRT}/${TERRAIN_MATERIAL.ROCK}).`
+        : `${desc} (up to ${maxRebounds} bounces on ${TERRAIN_MATERIAL.DIRT}/${TERRAIN_MATERIAL.ROCK}).`;
+    }
     case 'CLUSTER':
       return lang === 'fr'
         ? `${desc} — se divise en ${CLUSTER_SUBMUNITION_COUNT} sous-munitions.`
@@ -182,7 +186,8 @@ export function getGuideContent(lang: AppLanguage): GuidePageContent {
       steps: [
         {
           name: 'Choisir un mode et configurer les joueurs',
-          text: 'Ouvrez le menu principal pour configurer 2 à 4 joueurs (humains ou IA Simple, OK, Sniper ou Expert) en partie locale sur un appareil, ou sélectionnez le jeu en ligne pour créer une salle privée et partager les liens d’invitation.',
+          text: 'Pour jouer sur un même appareil, configurez 2 à 4 joueurs dans le menu principal (humains ou IA Simple, OK, Sniper ou Expert). Pour créer une salle privée et partager les liens d’invitation, choisissez le jeu en ligne dans le menu du site officiel.',
+          onlinePlayLabel: 'Jouer en ligne sur le site officiel',
         },
         {
           name: 'Viser, régler la puissance et choisir une arme',
@@ -256,7 +261,8 @@ export function getGuideContent(lang: AppLanguage): GuidePageContent {
     steps: [
       {
         name: 'Choose a mode and configure players',
-        text: 'Open the main menu to set up 2 to 4 human or AI players (Simple, OK, Sniper, or Expert) on one device, or open online multiplayer to create a private room and share invitation URLs.',
+        text: 'To play on one device, set up 2 to 4 human or AI players (Simple, OK, Sniper, or Expert) in the main menu. To create a private room and share invitation links, choose online multiplayer from the menu on the official site.',
+        onlinePlayLabel: 'Play online on the official site',
       },
       {
         name: 'Aim, adjust power, and select a weapon',

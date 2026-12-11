@@ -135,7 +135,7 @@ describe('App component (State and Lifecycle integration)', () => {
     };
 
     fireEvent.click(screen.getByRole('button', { name: 'contact_title' }));
-    expect(window.location.pathname + window.location.search + window.location.hash).toBe(`/contact${suffix}`);
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe('/contact?lang=fr&lng=en#anchor');
     expect(window.history.state).toEqual({ keep: true });
     expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'contact_title' }));
     expect(screen.queryByRole('button', { name: 'start_battle_button' })).toBeNull();
@@ -807,8 +807,9 @@ describe('App component (State and Lifecycle integration)', () => {
     replaceSpy.mockClear();
     translationState.language = 'en';
     rerender(<App />);
-    expect(replaceSpy).not.toHaveBeenCalled();
-    expect(window.location.pathname).toBe('/contact');
+    expect(replaceSpy).toHaveBeenCalledOnce();
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe('/contact?utm=1&lng=en#top');
+    replaceSpy.mockClear();
     fireEvent.click(screen.getByRole('button', { name: 'contact_back' }));
     expect(window.location.pathname + window.location.search + window.location.hash).toBe('/?utm=1#top');
     expect(replaceSpy).not.toHaveBeenCalled();

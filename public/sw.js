@@ -1000,7 +1000,8 @@ async function collectKeepAssetSet(
         }
       }
     } catch (err) {
-      logWarn("[sw] Asset dependency scan skipped", err);
+      logWarn("[sw] Asset pruning deferred: cached module dependencies could not be read", err);
+      return null;
     }
   }
   return keep;

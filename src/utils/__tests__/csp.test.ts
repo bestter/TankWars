@@ -3973,6 +3973,48 @@ describe('Service worker cache strategy', () => {
     expect(persisted.entries['tab-c']).toEqual(['/assets/index-C.js', '/assets/index-C.css']);
   });
 
+  it('defers the entire prune until the cached game module can be read', async () => {
+    const game = '/assets/game.js';
+    const profile = '/assets/profile.js';
+    const obsolete = '/assets/obsolete.js';
+    const js = { headers: { 'Content-Type': 'text/javascript' } };
+    const entries = new Map([
+      ['/index.html', new Response(`<script type="module" src="${game}"></script>`, { headers: { 'Content-Type': 'text/html' } })],
+      [game, new Response('import "./profile.js";', js)],
+      [profile, new Response('export default 1;', js)],
+      [obsolete, new Response('', js)],
+    ]);
+    const cache = {
+      keys: async () => [...entries.keys()],
+      delete: vi.fn(async (key: string) => entries.delete(key)),
+    };
+    const readFailure = vi.fn().mockRejectedValue(new Error('Cached body unavailable'));
+    let failRead = true;
+    const context = vm.createContext({
+      self: { location: { origin: 'https://tankwars.example' }, clients: { matchAll: async () => [] }, addEventListener: vi.fn() },
+      caches: {
+        async match(key: string) {
+          const response = entries.get(key)?.clone();
+          if (key === game && failRead && response) response.text = readFailure;
+          return response;
+        },
+      },
+      cache, URL, console: { warn: vi.fn() },
+    });
+    vm.runInContext(fs.readFileSync('public/sw.js', 'utf8'), context);
+
+    await vm.runInContext('pruneObsoleteAssets(cache)', context);
+    expect(readFailure).toHaveBeenCalledOnce();
+    expect(cache.delete).not.toHaveBeenCalled();
+
+    failRead = false;
+    await vm.runInContext('pruneObsoleteAssets(cache)', context);
+    expect(entries.has(game)).toBe(true);
+    expect(entries.has(profile)).toBe(true);
+    expect(cache.delete.mock.calls).toEqual([[obsolete]]);
+    expect(entries.has(obsolete)).toBe(false);
+  });
+
   it('memoizes parsed JS bundle dependencies across repeated prunes and invalidates them on asset deletion', async () => {
     const origin = 'https://tankwars.example';
     const swSource = fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8');

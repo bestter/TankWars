@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react';
+import { createInstance } from 'i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { APP_I18N_DETECTION, createAppLanguageDetector, resources } from '../../i18n';
 import { useContactRoute } from '../useContactRoute';
 
 describe('useContactRoute', () => {
@@ -217,23 +219,26 @@ describe('useContactRoute', () => {
     expect(result.current.showContact).toBe(false);
   });
 
-  it('strips explicit ?lng= on direct /contact/ entry while preserving other params, hash, and history.state', () => {
-    window.history.replaceState({ fromDoc: true }, '', '/contact/?lng=fr&from=docs#form');
-    const pushStateSpy = vi.spyOn(window.history, 'pushState');
-    const { result } = renderHook(() => useContactRoute(true, false, 'fr'));
-    expect(result.current.showContact).toBe(true);
-    expect(window.location.pathname).toBe('/contact/');
-    expect(window.location.search).toBe('?from=docs');
-    expect(window.location.hash).toBe('#form');
-    expect(window.history.state).toEqual({ fromDoc: true });
-    expect(pushStateSpy).not.toHaveBeenCalled();
+  it.each(['fr', 'en'] as const)('retains the explicit %s Contact language across a fresh initialization', async (lang) => {
+    const browserLang = lang === 'fr' ? 'en' : 'fr';
+    vi.spyOn(navigator, 'languages', 'get').mockReturnValue([browserLang]);
+    vi.spyOn(navigator, 'language', 'get').mockReturnValue(browserLang);
+    history.replaceState({ fromDoc: true }, '', `/contact/?lng=${lang}&from=docs#form`);
+    const push = vi.spyOn(history, 'pushState');
+    const form = renderHook(() => useContactRoute(true, false, lang));
+    expect(form.result.current.showContact).toBe(true);
+    form.unmount();
 
-    act(() => {
-      result.current.closeContact();
-    });
-    expect(window.location.pathname).toBe('/fr/');
-    expect(window.location.search).toBe('?from=docs');
-    expect(window.location.hash).toBe('#form');
+    const fresh = createInstance().use(createAppLanguageDetector());
+    await fresh.init({ resources, fallbackLng: 'en', detection: APP_I18N_DETECTION });
+    expect(fresh.resolvedLanguage).toBe(lang);
+    const reloaded = renderHook(() => useContactRoute(true, false, lang));
+    expect(push).not.toHaveBeenCalled();
+    act(() => reloaded.result.current.closeContact());
+    expect(location.pathname + location.search + location.hash).toBe(
+      lang === 'fr' ? '/fr/?from=docs#form' : '/?from=docs#form',
+    );
+    expect(history.state).toEqual({ fromDoc: true });
   });
 
   it('rejects double-slash contact paths', () => {

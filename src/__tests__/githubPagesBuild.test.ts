@@ -17,7 +17,7 @@ import {
 } from '../game/shop/shopTransaction';
 import en from '../locales/en.json';
 import fr from '../locales/fr.json';
-import { TERRAIN_MATERIAL } from '../types/terrain';
+import { GRENADE_MAX_BOUNCES, TERRAIN_MATERIAL } from '../types/terrain';
 import { SHOP_WEAPON_IDS, WEAPON_REGISTRY } from '../types/weapon';
 
 const root = 'https://tankwars-game.com/';
@@ -171,6 +171,19 @@ function expectDocAssets(doc: Document, base: string, expectSwRegister: boolean)
     expect(swScript?.hasAttribute('defer')).toBe(true);
   } else {
     expect(swScript).toBeNull();
+  }
+}
+
+function expectGuidePlayLinks(doc: Document, lang: 'fr' | 'en', siteRoot: string) {
+  const menuEntry = lang === 'fr' ? 'fr/' : '?lng=en';
+  const guideUrl = siteRoot + (lang === 'fr' ? 'fr/guide/' : 'guide/');
+  const online = doc.querySelector('ol.doc-steps li:first-child a');
+  expect(online, 'Expected a multiplayer link in the first guide step').not.toBeNull();
+  expect(online!.textContent).toMatch(lang === 'fr' ? /en ligne/i : /online/i);
+  expect(new URL(online!.getAttribute('href')!, guideUrl).href).toBe(root + menuEntry);
+  for (const selector of ['.doc-nav-link--play', '.doc-cta']) {
+    const local = doc.querySelector(selector)!;
+    expect(new URL(local.getAttribute('href')!, guideUrl).href).toBe(siteRoot + menuEntry);
   }
 }
 
@@ -583,6 +596,12 @@ describe('static client documents', () => {
       const elements = (itemList?.itemListElement as Record<string, unknown>[]) ?? [];
       expect(elements).toHaveLength(10);
       expect(elements[0]?.name).toBe(locale.weapons.MISSILE);
+      const reboundLimit = lang === 'fr'
+        ? `jusqu’à ${GRENADE_MAX_BOUNCES - 1} rebonds`
+        : `up to ${GRENADE_MAX_BOUNCES - 1} bounces`;
+      const grenade = rows.find(row => row.querySelector('th')?.textContent === locale.weapons.GRENADE);
+      expect(grenade?.lastElementChild?.textContent).toContain(reboundLimit);
+      expect(elements.find(item => item.name === locale.weapons.GRENADE)?.description).toContain(reboundLimit);
       expect(elements[8]?.name).toBe(locale.shop_shield_name);
       expect(elements[9]?.name).toBe(locale.shop_advisor_token_name);
       expect(nodes.find((n) => n['@type'] === 'BreadcrumbList')).toBeDefined();
@@ -625,6 +644,9 @@ describe('static client documents', () => {
     expect(menuFr.querySelectorAll('main nav span[aria-hidden="true"]')).toHaveLength(3);
     expect(menuEn.querySelector('main nav')?.innerHTML).not.toMatch(/<\/a>\s*·\s*<a/);
     expect(menuFr.querySelector('main nav')?.innerHTML).not.toMatch(/<\/a>\s*·\s*<a/);
+
+    expectGuidePlayLinks(guideFr, 'fr', root);
+    expectGuidePlayLinks(guideEn, 'en', root);
 
     // Contact & 404
     expectBilingualSkipLink(notFound);
@@ -671,6 +693,8 @@ describe('static client documents', () => {
     expectAppAssets(menuFr, menuEn, '/TankWars/');
     expectAppAssets(contact, menuEn, '/TankWars/');
     const mirrorRoot = 'https://bestter.github.io/TankWars/';
+    expectGuidePlayLinks(guideFr, 'fr', mirrorRoot);
+    expectGuidePlayLinks(guideEn, 'en', mirrorRoot);
     expectResolvedManifest(`${mirrorRoot}manifest.json`, mirrorRoot);
     for (const doc of [guideEn, guideFr, weaponsEn, weaponsFr, faqEn, faqFr, notFound]) {
       expectDocAssets(doc, '/TankWars/', false);

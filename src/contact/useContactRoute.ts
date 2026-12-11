@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { getOnlineApiBase } from '../utils/onlineApi';
 import {
+  EXPLICIT_LANGUAGE_QUERY_PARAM,
   contactPath,
   isContactPathname,
   isFrenchEntryPath,
   menuPathForLanguage,
   normalizeBasePath,
+  readExplicitLanguageQuery,
   stripExplicitLanguageQuery,
   type AppLanguage,
 } from '../utils/siteRoutes';
@@ -29,11 +31,19 @@ function subscribeToContactPath(onChange: () => void) {
   };
 }
 
-function writeContactPath(path: string, mode: 'pushState' | 'replaceState') {
-  const { search, hash } = window.location;
-  const nextSearch = stripExplicitLanguageQuery(search);
+function writeContactPath(path: string, mode: 'pushState' | 'replaceState', contactLang?: AppLanguage) {
+  const url = new URL(window.location.href);
+  url.pathname = path;
+  if (contactLang) {
+    if (readExplicitLanguageQuery(url.search) !== contactLang) {
+      url.searchParams.set(EXPLICIT_LANGUAGE_QUERY_PARAM, contactLang);
+    }
+  } else {
+    url.search = stripExplicitLanguageQuery(url.search);
+  }
+  if (url.href === window.location.href) return true;
   try {
-    window.history[mode](window.history.state, '', `${path}${nextSearch}${hash}`);
+    window.history[mode](window.history.state, '', url);
   } catch {
     console.error('[TankWars] Contact history update failed', mode);
     return false;
@@ -73,14 +83,7 @@ export function useContactRoute(
       return;
     }
     if (allowed && requested) {
-      const { pathname, search, hash } = window.location;
-      const nextSearch = stripExplicitLanguageQuery(search);
-      if (nextSearch === search) return;
-      try {
-        window.history.replaceState(window.history.state, '', `${pathname}${nextSearch}${hash}`);
-      } catch {
-        console.error('[TankWars] Contact language query cleanup failed');
-      }
+      writeContactPath(window.location.pathname, 'replaceState', activeLang);
     }
   }, [allowed, requested, activeLang]);
 
@@ -103,7 +106,7 @@ export function useContactRoute(
       ? menuPathForLanguage(isFrenchEntryPath(window.location.pathname, base) ? 'fr' : 'en', base)
       : null;
     const target = open ? contactPath(base) : menuOriginRef.current ?? menuPathForLanguage(activeLang, base);
-    const success = writeContactPath(target, 'pushState');
+    const success = writeContactPath(target, 'pushState', open ? activeLang : undefined);
     if (success) menuOriginRef.current = nextOrigin;
     setNavigationFailed(!success);
   };
