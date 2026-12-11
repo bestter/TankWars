@@ -22,6 +22,7 @@ const ASSETS = [
   "/icon-512.png",
 ];
 const CLIENT_STATE_PATH = "/__sw_client_assets__";
+const PENDING_DOCUMENTS_PATH = "/__sw_pending_documents__";
 const CLAIM_CHECKPOINT_PATH = "/__sw_claim_checkpoint__";
 const CLIENT_STATE_VERSION = 2;
 const JAVASCRIPT_MIME_ESSENCES = new Set([
@@ -48,6 +49,7 @@ const clientUsedAssets = new Map();
 // URL blob du document, ou inventaire du cache à sa prise en charge si l'ancien
 // client ne fournit pas d'URL. null indique un inventaire encore à prendre.
 const documentLifetimes = new Map();
+const pendingDocumentUrls = new Map();
 const freshClientEntries = new Set();
 const pendingNavigationClients = new Map();
 const parsedAssetDependencies = new Map();
@@ -218,6 +220,35 @@ async function loadPersistedClientState() {
   }
 }
 
+// Un onglet suspendu ne peut pas renvoyer son URL. Après deux refus du registre,
+// conserver seulement les marqueurs manquants, sans recopier l'inventaire.
+async function checkpointDocument(id) {
+  const url = documentLifetimes.get(id);
+  if (!isDocumentUrl(url)) return;
+  pendingDocumentUrls.set(id, url);
+  try {
+    const cache = await caches.open(CACHE_NAME);
+    const markers = Object.fromEntries(pendingDocumentUrls);
+    await cache.put(PENDING_DOCUMENTS_PATH, new Response(JSON.stringify(markers)));
+  } catch (err) {
+    logWarn("[sw] Pending document markers could not be saved", err);
+  }
+}
+
+async function recoverPendingDocuments() {
+  const stored = await caches.match(PENDING_DOCUMENTS_PATH, { cacheName: CACHE_NAME });
+  if (!stored) return;
+  const markers = await stored.json();
+  if (!markers || typeof markers !== "object" || Array.isArray(markers)) return;
+  for (const [id, url] of Object.entries(markers)) {
+    if (!id || !isDocumentUrl(url)) continue;
+    pendingDocumentUrls.set(id, url);
+    // Une sauvegarde a pu réussir juste avant un arrêt ou un refus de suppression.
+    if (!isDocumentUrl(documentLifetimes.get(id))) documentLifetimes.set(id, url);
+  }
+  clientStateSavePending ||= pendingDocumentUrls.size > 0;
+}
+
 async function writeClientStateSnapshot() {
   if (clientEntryAssets.size === 0 && clientUsedAssets.size === 0 && documentLifetimes.size === 0) {
     if (!clientStatePersistedNonEmpty) return;
@@ -243,15 +274,26 @@ async function writeClientStateSnapshot() {
     })
   );
   clientStatePersistedNonEmpty = true;
+  if (pendingDocumentUrls.size) {
+    // Le registre fait de nouveau autorité. Un refus de suppression ne doit
+    // pas bloquer les mises à jour. La suppression sera reprise au redémarrage.
+    pendingDocumentUrls.clear();
+    try {
+      await cache.delete(PENDING_DOCUMENTS_PATH);
+    } catch (err) {
+      logWarn("[sw] Pending document cleanup deferred", err);
+    }
+  }
 }
 
-function syncClientState({ save = false, finishClaim = false } = {}) {
+function syncClientState({ save = false, finishClaim = false, backupDocumentId } = {}) {
   const task = async () => {
     clientStateSavePending ||= save;
     clearClaimCheckpointAfterSave ||= finishClaim;
     if (!clientStateLoaded) {
       try {
         await loadPersistedClientState();
+        await recoverPendingDocuments();
         if (!activating) await recoverClaimCheckpoint();
         clientStateLoaded = true;
       } catch (err) {
@@ -264,6 +306,7 @@ function syncClientState({ save = false, finishClaim = false } = {}) {
         await writeClientStateSnapshot();
       } catch (err) {
         logWarn("[sw] Client tracking deferred: persisted state could not be saved", err);
+        if (backupDocumentId) await checkpointDocument(backupDocumentId);
         return false;
       }
       clientStateSavePending = false;
@@ -1602,7 +1645,11 @@ self.addEventListener("message", (e) => {
   if (origin !== self.location.origin || !(canonicalAppCacheKey(pathname) || isContactPath(pathname))) return;
   if (e.data.url === null && Array.isArray(documentLifetimes.get(e.source.id))) return;
   documentLifetimes.set(e.source.id, e.data.url);
-  const saved = syncClientState({ save: true });
+  // Réessayer une fois dans la durée de vie du message, même sans autre requête.
+  // La file relit l'état courant si une autre synchronisation s'est intercalée.
+  const saved = syncClientState({ save: true }).then(ok =>
+    ok || syncClientState({ backupDocumentId: e.source.id })
+  );
   if (e.data.url === null) {
     e.waitUntil(saved);
     return;

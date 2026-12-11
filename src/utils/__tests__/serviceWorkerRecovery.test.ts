@@ -3,6 +3,7 @@ import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 
 const stateKey = '/__sw_client_assets__';
+const pendingKey = '/__sw_pending_documents__';
 const appKeys = ['/index.html', '/fr/index.html'];
 const origin = 'https://tankwars.example';
 const game = (version: string) => `/assets/game-${version}.js`;
@@ -123,6 +124,147 @@ function cachedGame() {
 }
 
 describe('service worker cache recovery', () => {
+  it.each([
+    { freeze: true, restart: true },
+    { freeze: false, restart: true },
+    { freeze: true, restart: false },
+  ])('serves the first offline import after one failed marker write (frozen: $freeze, restarted: $restart)', async ({ freeze, restart }) => {
+    const { clients, liveDocuments, cache, entries, site, startWorker } = cachedGame();
+    clients.delete('old');
+    site.release = 'B';
+    const first = startWorker();
+    await first.navigate('new');
+    await first.asset(game('B'), 'new');
+    // The profile is warm in Cache Storage, but this document has never imported it.
+    expect(entries.has(profile('B'))).toBe(true);
+    expect(await entries.get(stateKey)!.clone().json()).toMatchObject({
+      entries: { new: [game('B')] }, used: { new: [game('B')] },
+    });
+    cache.put.mockClear().mockRejectedValueOnce(new Error('Transient write failure'));
+    const marker = await first.registerDocument('new');
+    const markerWrites = cache.put.mock.calls.map(([key]) => key);
+    const saved: unknown = await entries.get(stateKey)!.clone().json();
+    if (freeze) clients.delete('new');
+
+    const next = restart ? startWorker() : first;
+    site.release = 'D';
+    clients.add('latest');
+    await next.navigate('latest');
+    await next.registerDocument('latest');
+    clients.add('new');
+    site.online = false;
+    expect((await next.asset(profile('B'), 'new')).status).toBe(200);
+    expect(entries.has(game('B'))).toBe(true);
+    expect(markerWrites).toEqual([stateKey, stateKey]);
+    expect(saved).toMatchObject({ documents: { new: marker } });
+
+    site.online = true;
+    clients.delete('new');
+    liveDocuments.delete(marker);
+    await next.navigate('latest');
+    expect(entries.has(profile('B'))).toBe(false);
+    expect(entries.has(game('B'))).toBe(false);
+    expect(entries.has(game('D'))).toBe(true);
+  });
+
+  it('resumes tracking on a cache hit when both the registry and the fallback were unavailable', async () => {
+    const { clients, cache, entries, site, startWorker } = cachedGame();
+    clients.delete('old');
+    const worker = startWorker();
+    await worker.navigate('new');
+    await worker.asset(game('C'), 'new');
+    cache.put.mockClear();
+    for (let i = 0; i < 3; i++) cache.put.mockRejectedValueOnce(new Error('Storage unavailable'));
+    const marker = await worker.registerDocument('new');
+    expect(cache.put.mock.calls.map(([key]) => key)).toEqual([stateKey, stateKey, pendingKey]);
+    expect(entries.has(pendingKey)).toBe(false);
+    site.online = false;
+    expect((await worker.asset(game('C'), 'new')).status).toBe(200);
+    expect(await entries.get(stateKey)!.clone().json()).toMatchObject({ documents: { new: marker } });
+  });
+
+  it('replays a pending marker safely after a failed read and an interrupted cleanup', async () => {
+    const { clients, liveDocuments, entries, faults, site, startWorker } = cachedGame();
+    clients.delete('old');
+    const old = `blob:${origin}/first`;
+    entries.set(stateKey, Response.json({ version: 2, entries: { old: [game('B')] }, used: {} }));
+    entries.set(pendingKey, Response.json({ old }));
+    faults.lookup = pendingKey;
+    const worker = startWorker();
+    await worker.navigate('new');
+    expect(entries.has(game('B'))).toBe(true);
+    expect(await entries.get(stateKey)!.clone().json()).not.toHaveProperty('documents');
+
+    faults.lookup = '';
+    faults.write = pendingKey; // Only deletion fails. The registry and both HTML pages can advance.
+    liveDocuments.add(old);
+    await worker.navigate('new');
+    expect(await entries.get(stateKey)!.clone().json()).toMatchObject({ documents: { old } });
+    for (const key of appKeys) expect(await entries.get(key)!.clone().text()).toContain(game('C'));
+    clients.add('old');
+    const fresh = await worker.registerDocument('old');
+    liveDocuments.delete(old);
+    clients.delete('old');
+    expect(entries.has(pendingKey)).toBe(true);
+
+    faults.write = '';
+    const restarted = startWorker();
+    await restarted.registerDocument('new');
+    await restarted.navigate('new');
+    expect(entries.has(pendingKey)).toBe(false);
+    expect(await entries.get(stateKey)!.clone().json()).toMatchObject({ documents: { old: fresh } });
+    site.online = false;
+    expect((await restarted.asset(profile('B'), 'old')).status).toBe(200);
+  });
+
+  it('recovers concurrent markers after repeated write failures and releases only abandoned assets', async () => {
+    const { clients, liveDocuments, cache, entries, faults, site, startWorker } = cachedGame();
+    site.release = 'B';
+    const first = startWorker();
+    await first.navigate('old');
+    site.release = 'C';
+    await first.navigate('new');
+    const shared = '/assets/shared.js';
+    await first.asset(shared, 'old');
+    await first.asset(shared, 'new');
+
+    faults.write = stateKey;
+    cache.put.mockClear();
+    const [old, current] = await Promise.all([first.registerDocument('old'), first.registerDocument('new')]);
+    expect(cache.put.mock.calls.filter(([key]) => key === stateKey)).toHaveLength(4);
+    expect(await entries.get(pendingKey)!.clone().json()).toEqual({ old, new: current });
+    clients.clear();
+    clients.add('latest');
+    site.release = 'D';
+    await startWorker().navigate('latest'); // The registry is still unavailable.
+    expect(entries.has(pendingKey)).toBe(true);
+
+    faults.write = '';
+    const next = startWorker();
+    await next.navigate('latest');
+    await next.registerDocument('latest');
+    expect(entries.has(pendingKey)).toBe(false);
+    expect(await entries.get(stateKey)!.clone().json()).toMatchObject({
+      documents: { old, new: current }, used: { old: [shared], new: [shared] },
+    });
+    liveDocuments.delete(old);
+    await next.navigate('latest');
+    expect(entries.has(game('B'))).toBe(false);
+    expect(entries.has(profile('B'))).toBe(false);
+    clients.add('new');
+    site.online = false;
+    expect((await next.asset(profile('C'), 'new')).status).toBe(200);
+    expect((await next.asset(shared, 'new')).status).toBe(200);
+
+    site.online = true;
+    clients.delete('new');
+    liveDocuments.delete(current);
+    await next.navigate('latest');
+    expect(entries.has(shared)).toBe(false);
+    expect(entries.has(profile('C'))).toBe(false);
+    expect(entries.has(game('D'))).toBe(true);
+  });
+
   it('keeps a frozen document across a restart and reclaims its generation after the document is discarded', async () => {
     const { clients, liveDocuments, entries, site, startWorker } = cachedGame();
     clients.delete('old');
