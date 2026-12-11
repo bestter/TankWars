@@ -384,6 +384,7 @@ describe('Service worker cache strategy', () => {
     const origin = 'https://tankwars.example';
     const stored = new Map<string, Response>();
     const open = vi.fn(async () => ({
+      keys: async () => [...stored.keys()],
       put: vi.fn(async (key: string | Request, value: Response) => {
         stored.set(typeof key === 'string' ? key : key.url, value);
       }),
@@ -1331,7 +1332,7 @@ describe('Service worker cache strategy', () => {
       self: { location: { origin }, addEventListener: listeners.set.bind(listeners),
         clients: { claim: async () => {}, matchAll: async () => clients } },
       caches: {
-        keys: async () => [], open: async () => ({ put }),
+        keys: async () => [], open: async () => ({ put, keys: async () => [...stored.keys()] }),
         match: async (key: string) => key === '/index.html' ? new Response(appHtml, { headers: { 'Content-Type': 'text/html' } }) : undefined,
       },
       fetch, URL, AbortController, AbortSignal: {}, console: { warn },
@@ -4017,6 +4018,7 @@ describe('Service worker cache strategy', () => {
     const context = vm.createContext({
       self: { location: { origin: 'https://tankwars.example' }, clients: { matchAll: async () => [] }, addEventListener: vi.fn() },
       caches: {
+        open: async () => cache,
         async match(key: string) {
           const response = entries.get(key)?.clone();
           if (key === game && failRead && response) response.text = readFailure;

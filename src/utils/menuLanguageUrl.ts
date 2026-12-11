@@ -28,22 +28,46 @@ export function alignMenuLanguageEntry(currentLang: AppLanguage, base: string, f
   try {
     window.history.replaceState(nextState, '', `${targetPath}${nextSearch}${hash}`);
   } catch (error) {
-    // Le message du navigateur peut contenir l’URL complète, y compris une invitation.
-    const reason = error instanceof DOMException && (error.name === 'SecurityError' || error.name === 'DataCloneError')
-      ? error.name : 'Unexpected error';
-    console.error('[TankWars] Menu language history update failed', reason);
+    reportHistoryFailure('[TankWars] Menu language history update failed', error);
   }
 }
 
-/** Une ancre native peut créer une entrée sans état. Seul un changement de fragment
- * du même menu hérite du choix, que le navigateur émette popstate ou hashchange en premier. */
-export function syncMenuLanguageUrl(currentLang: AppLanguage, base: string): () => void {
+function reportHistoryFailure(message: string, error: unknown): void {
+  // Le message du navigateur peut contenir l’URL complète, y compris une invitation.
+  const reason = error instanceof DOMException && (error.name === 'SecurityError' || error.name === 'DataCloneError')
+    ? error.name : 'Unexpected error';
+  console.error(message, reason);
+}
+
+/**
+ * Hors du menu (lobby, combat, Contact), seule l’entrée créée par une ancre native reçoit le
+ * choix de l’entrée précédente; l’adresse reste exactement celle que le navigateur affiche.
+ */
+function keepFragmentLanguageChoice(currentLang: AppLanguage, fragmentSource: unknown): void {
+  if (readHistoryLanguageChoice(fragmentSource) === undefined) return;
+  const state: unknown = window.history.state;
+  const nextState = withHistoryLanguageChoice(state ?? fragmentSource, currentLang);
+  if (nextState === state) return;
+  try {
+    window.history.replaceState(nextState, '');
+  } catch (error) {
+    reportHistoryFailure('[TankWars] Fragment language history update failed', error);
+  }
+}
+
+/**
+ * Une ancre native (lien d’évitement) crée une entrée sans état, sur tous les écrans. Seul un
+ * changement de fragment de la même adresse hérite du choix, que le navigateur émette popstate
+ * ou hashchange en premier. Le chemin `/` ou `/fr/` n’est aligné que sur le menu visible.
+ */
+export function syncLanguageHistory(currentLang: AppLanguage, base: string, menuVisible: boolean): () => void {
   let previous: { path: string; hash: string; state: unknown } | undefined;
   const align = () => {
     const location = window.location;
     const source = previous && previous.path === location.pathname + location.search && previous.hash !== location.hash
       ? previous.state : undefined;
-    alignMenuLanguageEntry(currentLang, base, source);
+    if (menuVisible) alignMenuLanguageEntry(currentLang, base, source);
+    else keepFragmentLanguageChoice(currentLang, source);
     previous = { path: location.pathname + location.search, hash: location.hash, state: window.history.state };
   };
   align();

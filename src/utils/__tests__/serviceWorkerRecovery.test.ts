@@ -19,6 +19,15 @@ function html(lang: string, version: string, preload = '') {
   });
 }
 
+// One fallback entry per document: a marker can be added without reading the others.
+async function pendingMarkers(entries: Map<string, Response>) {
+  const markers: Record<string, unknown> = {};
+  for (const [key, response] of entries) {
+    if (key.startsWith(`${pendingKey}/`)) markers[decodeURIComponent(key.slice(pendingKey.length + 1))] = await response.clone().text();
+  }
+  return markers;
+}
+
 function cachedGame() {
   const entries = new Map<string, Response>([
     [appKeys[0], html('en', 'B')],
@@ -167,6 +176,94 @@ describe('service worker cache recovery', () => {
     expect(entries.has(game('D'))).toBe(true);
   });
 
+  it.each([
+    { restart: true, fallbackFails: false },
+    { restart: false, fallbackFails: false },
+    // Without any storage the marker only lives in memory: it is saved once reads recover.
+    { restart: false, fallbackFails: true },
+  ])('serves the first offline import of a frozen tab after registry read failures (restarted: $restart, fallback fails: $fallbackFails)', async ({ restart, fallbackFails }) => {
+    const { clients, liveDocuments, cache, entries, faults, site, startWorker } = cachedGame();
+    clients.delete('old');
+    site.release = 'B';
+    const first = startWorker(); // Cold memory: the registry has to be read first.
+    faults.lookup = stateKey;
+    if (fallbackFails) faults.write = `${pendingKey}/new`;
+    await first.navigate('new');
+    await first.asset(game('B'), 'new');
+    cache.put.mockClear();
+    const marker = await first.registerDocument('new');
+    // Two attempts read the registry, then only this document's marker is written, once.
+    expect(cache.put.mock.calls.map(([key]) => key)).toEqual([`${pendingKey}/new`]);
+    expect(await pendingMarkers(entries)).toEqual(fallbackFails ? {} : { new: marker });
+    expect(entries.has(stateKey)).toBe(false);
+    clients.delete('new'); // Back/forward cache: the tab leaves matchAll but keeps its object URL.
+    faults.lookup = '';
+    faults.write = '';
+
+    const restarted = restart ? startWorker() : first;
+    site.release = 'D';
+    clients.add('latest');
+    await restarted.navigate('latest');
+    await restarted.registerDocument('latest');
+    expect(entries.has(profile('B'))).toBe(true);
+    clients.add('new');
+    site.online = false;
+    const restored = await restarted.asset(profile('B'), 'new');
+    expect(restored.status).toBe(200);
+    expect(await restored.text()).toBe('export default 1;');
+
+    site.online = true;
+    clients.delete('new');
+    liveDocuments.delete(marker);
+    await restarted.navigate('latest');
+    expect(entries.has(game('B'))).toBe(false);
+    expect(entries.has(profile('B'))).toBe(false);
+    expect(entries.has(game('D'))).toBe(true);
+    expect(await pendingMarkers(entries)).toEqual({});
+  });
+
+  it('keeps markers of other documents when the registry read fails before their recovery', async () => {
+    const { clients, liveDocuments, entries, faults, site, startWorker } = cachedGame();
+    site.release = 'B';
+    const first = startWorker();
+    await first.navigate('old');
+    faults.write = stateKey;
+    const old = await first.registerDocument('old'); // Saved only in the fallback.
+    expect(await pendingMarkers(entries)).toEqual({ old });
+    faults.write = '';
+
+    const second = startWorker(); // The fallback is not recovered: the registry read fails first.
+    faults.lookup = stateKey;
+    site.release = 'C';
+    await second.navigate('new');
+    const current = await second.registerDocument('new');
+    expect(await pendingMarkers(entries)).toEqual({ old, new: current });
+    clients.clear();
+    faults.lookup = '';
+
+    const restarted = startWorker();
+    site.release = 'D';
+    clients.add('latest');
+    await restarted.navigate('latest');
+    await restarted.registerDocument('latest');
+    site.online = false;
+    for (const [id, version] of [['old', 'B'], ['new', 'C']]) {
+      clients.add(id);
+      expect((await restarted.asset(profile(version), id)).status).toBe(200);
+    }
+    expect(await entries.get(stateKey)!.clone().json()).toMatchObject({ documents: { old, new: current } });
+    expect(await pendingMarkers(entries)).toEqual({});
+
+    site.online = true;
+    clients.clear();
+    clients.add('latest');
+    liveDocuments.delete(old);
+    liveDocuments.delete(current);
+    await restarted.navigate('latest');
+    for (const version of ['B', 'C']) expect(entries.has(profile(version))).toBe(false);
+    expect(entries.has(game('D'))).toBe(true);
+  });
+
   it('resumes tracking on a cache hit when both the registry and the fallback were unavailable', async () => {
     const { clients, cache, entries, site, startWorker } = cachedGame();
     clients.delete('old');
@@ -176,8 +273,8 @@ describe('service worker cache recovery', () => {
     cache.put.mockClear();
     for (let i = 0; i < 3; i++) cache.put.mockRejectedValueOnce(new Error('Storage unavailable'));
     const marker = await worker.registerDocument('new');
-    expect(cache.put.mock.calls.map(([key]) => key)).toEqual([stateKey, stateKey, pendingKey]);
-    expect(entries.has(pendingKey)).toBe(false);
+    expect(cache.put.mock.calls.map(([key]) => key)).toEqual([stateKey, stateKey, `${pendingKey}/new`]);
+    expect(await pendingMarkers(entries)).toEqual({});
     site.online = false;
     expect((await worker.asset(game('C'), 'new')).status).toBe(200);
     expect(await entries.get(stateKey)!.clone().json()).toMatchObject({ documents: { new: marker } });
@@ -232,18 +329,18 @@ describe('service worker cache recovery', () => {
     cache.put.mockClear();
     const [old, current] = await Promise.all([first.registerDocument('old'), first.registerDocument('new')]);
     expect(cache.put.mock.calls.filter(([key]) => key === stateKey)).toHaveLength(4);
-    expect(await entries.get(pendingKey)!.clone().json()).toEqual({ old, new: current });
+    expect(await pendingMarkers(entries)).toEqual({ old, new: current });
     clients.clear();
     clients.add('latest');
     site.release = 'D';
     await startWorker().navigate('latest'); // The registry is still unavailable.
-    expect(entries.has(pendingKey)).toBe(true);
+    expect(await pendingMarkers(entries)).toEqual({ old, new: current });
 
     faults.write = '';
     const next = startWorker();
     await next.navigate('latest');
     await next.registerDocument('latest');
-    expect(entries.has(pendingKey)).toBe(false);
+    expect(await pendingMarkers(entries)).toEqual({});
     expect(await entries.get(stateKey)!.clone().json()).toMatchObject({
       documents: { old, new: current }, used: { old: [shared], new: [shared] },
     });

@@ -26,7 +26,7 @@ import {
   type AppLanguage,
   resolveAppLanguage,
 } from "./utils/siteRoutes";
-import { syncMenuLanguageUrl } from "./utils/menuLanguageUrl";
+import { syncLanguageHistory } from "./utils/menuLanguageUrl";
 // Vite replaces MODE at build time: outside endurance, the false branch removes
 // this dynamic import and its dedicated modules. Keep the import inside the gate.
 const EnduranceScreen = import.meta.env.MODE === "endurance"
@@ -167,11 +167,9 @@ function readActiveLanguage(i18nInstance?: { resolvedLanguage?: string; language
   return resolveAppLanguage(i18nInstance?.resolvedLanguage ?? i18nInstance?.language);
 }
 
-function useMenuLanguageUrlSync(menuVisible: boolean, currentLang: AppLanguage): void {
-  useEffect(() => {
-    if (!menuVisible) return;
-    return syncMenuLanguageUrl(currentLang, import.meta.env.BASE_URL);
-  }, [menuVisible, currentLang]);
+/** Garde le choix de langue dans l’historique sur tous les écrans; le chemin suit seulement le menu. */
+function useLanguageHistorySync(menuVisible: boolean, currentLang: AppLanguage): void {
+  useEffect(() => syncLanguageHistory(currentLang, import.meta.env.BASE_URL, menuVisible), [menuVisible, currentLang]);
 }
 
 function collectReturnToMenuMessages(): OnlineEntryMessage[] {
@@ -341,7 +339,7 @@ function App() {
   useScreenScroll(showContact ? 'contact' : gameScreen, mainRef);
 
   const menuVisible = gameScreen === 'menu' && !showContact;
-  useMenuLanguageUrlSync(menuVisible, currentLang);
+  useLanguageHistorySync(menuVisible, currentLang);
 
   const handleOnlineMenuToggle = (): void => {
     if (showOnlineLobby) {

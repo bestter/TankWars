@@ -74,6 +74,41 @@ async function navigateFragment(navigate: () => void) {
   });
 }
 
+/**
+ * Vrai détecteur i18next relancé sur l’entrée d’historique telle quelle (comme main.tsx au
+ * chargement), avec une langue de navigateur et un type de navigation contrôlés.
+ */
+function installReloadableLanguageDetection(browser: string) {
+  vi.spyOn(window.navigator, 'languages', 'get').mockReturnValue([browser]);
+  vi.spyOn(window.navigator, 'language', 'get').mockReturnValue(browser);
+  const storedPreferences = new Map<string, string>();
+  vi.spyOn(window, 'localStorage', 'get').mockReturnValue({
+    get length() { return storedPreferences.size; },
+    clear: () => storedPreferences.clear(),
+    getItem: (key) => storedPreferences.get(key) ?? null,
+    key: (index) => [...storedPreferences.keys()][index] ?? null,
+    removeItem: (key) => { storedPreferences.delete(key); },
+    setItem: (key, value) => { storedPreferences.set(key, value); },
+  });
+  let navigationType: NavigationTimingType = 'navigate';
+  vi.spyOn(window.performance, 'getEntriesByType').mockImplementation((entryType: string) => {
+    if (entryType !== 'navigation') return [];
+    const entry: Pick<PerformanceNavigationTiming, 'type'> = { type: navigationType };
+    return [entry as PerformanceNavigationTiming];
+  });
+  const detectLanguage = async () => {
+    const instance = i18next.createInstance();
+    await instance.use(createAppLanguageDetector('/')).init({
+      resources,
+      fallbackLng: 'en',
+      interpolation: { escapeValue: false },
+      detection: APP_I18N_DETECTION,
+    });
+    return instance.resolvedLanguage;
+  };
+  return { detectLanguage, setNavigationType: (type: NavigationTimingType) => { navigationType = type; } };
+}
+
 // Mock GameCanvas to test mounting/unmounting and props passed by App
 vi.mock('../components/GameCanvas', () => ({
   GameCanvas: (props: GameCanvasProps) => (
@@ -837,34 +872,7 @@ describe('App component (State and Lifecycle integration)', () => {
     ['fr', 'en-CA', 'play', '/fr/', '/fr/#main-content'],
   ] as const)('keeps %s with a %s browser after guide → %s → menu → reload', async (lang, browser, via, href, expectedUrl) => {
     vi.stubEnv('VITE_CONTACT_USE_LOCAL_WORKER', 'true');
-    vi.spyOn(window.navigator, 'languages', 'get').mockReturnValue([browser]);
-    vi.spyOn(window.navigator, 'language', 'get').mockReturnValue(browser);
-    const storedPreferences = new Map<string, string>();
-    vi.spyOn(window, 'localStorage', 'get').mockReturnValue({
-      get length() { return storedPreferences.size; },
-      clear: () => storedPreferences.clear(),
-      getItem: (key) => storedPreferences.get(key) ?? null,
-      key: (index) => [...storedPreferences.keys()][index] ?? null,
-      removeItem: (key) => { storedPreferences.delete(key); },
-      setItem: (key, value) => { storedPreferences.set(key, value); },
-    });
-    let navigationType: NavigationTimingType = 'navigate';
-    vi.spyOn(window.performance, 'getEntriesByType').mockImplementation((entryType: string) => {
-      if (entryType !== 'navigation') return [];
-      const entry: Pick<PerformanceNavigationTiming, 'type'> = { type: navigationType };
-      return [entry as PerformanceNavigationTiming];
-    });
-    // Démarre le vrai détecteur sur l’entrée d’historique telle quelle, comme main.tsx au chargement.
-    const detectLanguage = async () => {
-      const instance = i18next.createInstance();
-      await instance.use(createAppLanguageDetector('/')).init({
-        resources,
-        fallbackLng: 'en',
-        interpolation: { escapeValue: false },
-        detection: APP_I18N_DETECTION,
-      });
-      return instance.resolvedLanguage;
-    };
+    const { detectLanguage, setNavigationType } = installReloadableLanguageDetection(browser);
 
     const guide = new DOMParser().parseFromString(renderDocPage('guide', lang, { base: '/', isMirror: false }), 'text/html');
     const selector = via === 'contact' ? '.doc-footer a[href*="contact/"]' : '.doc-nav-link--play';
@@ -892,7 +900,7 @@ describe('App component (State and Lifecycle integration)', () => {
     visit.unmount();
 
     // Rechargement : le navigateur garde l’adresse affichée et l’état de son entrée, sans `?lng=en`.
-    navigationType = 'reload';
+    setNavigationType('reload');
     const reloaded = await detectLanguage();
     expect(window.location.pathname + window.location.search + window.location.hash).toBe(displayedUrl);
     expect(reloaded).toBe(lang);
@@ -901,9 +909,74 @@ describe('App component (State and Lifecycle integration)', () => {
     expect(window.location.pathname + window.location.search + window.location.hash).toBe(displayedUrl);
 
     // Une visite indépendante de `/` suit encore la langue du navigateur.
-    navigationType = 'navigate';
+    setNavigationType('navigate');
     window.history.replaceState(null, '', '/');
     expect(await detectLanguage()).toBe(browser.slice(0, 2));
+  });
+
+  it.each([
+    ['en', 'fr-CA', '/?lng=en', '/', 'lobby'],
+    ['en', 'fr-CA', '/?lng=en', '/', 'combat'],
+    ['fr', 'en-CA', '/fr/', '/fr/', 'lobby'],
+    ['fr', 'en-CA', '/fr/', '/fr/', 'combat'],
+  ] as const)('keeps %s with a %s browser after guide → play %s → menu %s → %s skip link → reload', async (lang, browser, href, menuUrl, screenName) => {
+    const { detectLanguage, setNavigationType } = installReloadableLanguageDetection(browser);
+    const guide = new DOMParser().parseFromString(renderDocPage('guide', lang, { base: '/', isMirror: false }), 'text/html');
+    expect(guide.querySelector('.doc-nav-link--play')?.getAttribute('href')).toBe(href);
+    window.history.replaceState(null, '', href);
+    expect(await detectLanguage()).toBe(lang);
+    translationState.language = lang;
+    const visit = render(<App />);
+    expect(location.pathname + location.search + location.hash).toBe(menuUrl);
+
+    if (screenName === 'lobby') {
+      fireEvent.click(screen.getByRole('button', { name: 'online_multiplayer_button' }));
+      expect(screen.getByRole('button', { name: 'online_back_to_local' })).toBeDefined();
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: 'start_battle_button' }));
+      expect(screen.getByTestId('game-canvas-mock')).toBeDefined();
+    }
+    const length = history.length;
+    await navigateFragment(() => fireEvent.click(screen.getByRole('link', { name: 'skip_to_content' })));
+    expect(document.activeElement).toBe(screen.getByRole('main'));
+    expect(history.length).toBe(length + 1);
+    const displayedUrl = location.pathname + location.search + location.hash;
+    expect(displayedUrl).toBe(`${menuUrl}#main-content`);
+    visit.unmount();
+
+    // Rechargement de l’adresse et de l’état réellement obtenus après la navigation par fragment.
+    setNavigationType('reload');
+    expect(await detectLanguage()).toBe(lang);
+    expect(location.pathname + location.search + location.hash).toBe(displayedUrl);
+
+    setNavigationType('navigate');
+    window.history.replaceState(null, '', '/');
+    expect(await detectLanguage()).toBe(browser.slice(0, 2));
+  });
+
+  it.each(['lobby', 'combat'] as const)('keeps history state fields, the path and back/forward through the %s skip link and a language switch', async (screenName) => {
+    history.replaceState({ keep: 7 }, '', '/?lng=en&from=guide');
+    const { rerender } = render(<App />);
+    expect(history.state).toEqual({ keep: 7, tankwarsLanguage: 'en' });
+    fireEvent.click(screen.getByRole('button', { name: screenName === 'lobby' ? 'online_multiplayer_button' : 'start_battle_button' }));
+    // Hors du menu, le chemin linguistique ne change pas.
+    fireEvent.click(screen.getByRole('button', { name: 'FR' }));
+    rerender(<App />);
+    expect(location.pathname + location.search + location.hash).toBe('/?from=guide');
+    const replace = vi.spyOn(history, 'replaceState');
+    await navigateFragment(() => fireEvent.click(screen.getByRole('link', { name: 'skip_to_content' })));
+    expect(location.pathname + location.search + location.hash).toBe('/?from=guide#main-content');
+    expect(history.state).toEqual({ keep: 7, tankwarsLanguage: 'fr' });
+    expect(replace).toHaveBeenCalledOnce();
+    const length = history.length;
+    // Comme au menu, l’entrée parcourue garde la langue affichée, sans nouvelle entrée ni autre adresse.
+    for (const [direction, hash] of [['back', ''], ['forward', '#main-content']] as const) {
+      await navigateFragment(() => history[direction]());
+      expect(location.pathname + location.search + location.hash).toBe(`/?from=guide${hash}`);
+      expect(history.state).toEqual({ keep: 7, tankwarsLanguage: 'fr' });
+      expect(history.length).toBe(length);
+    }
+    expect(replace.mock.calls.every(([, , url]) => url === undefined)).toBe(true);
   });
 
   it('preserves menu state through the skip link, a language switch and back/forward', async () => {

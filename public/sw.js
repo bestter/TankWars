@@ -220,27 +220,54 @@ async function loadPersistedClientState() {
   }
 }
 
-// Un onglet suspendu ne peut pas renvoyer son URL. Après deux refus du registre,
-// conserver seulement les marqueurs manquants, sans recopier l'inventaire.
+function pendingDocumentKey(id) {
+  return `${PENDING_DOCUMENTS_PATH}/${encodeURIComponent(id)}`;
+}
+
+// Un onglet suspendu ne peut pas renvoyer son URL. Après deux échecs du registre,
+// en lecture comme en écriture, conserver seulement son marqueur, sans recopier
+// l'inventaire. Une entrée par document : l'ajout ne relit ni n'écrase les autres.
 async function checkpointDocument(id) {
   const url = documentLifetimes.get(id);
   if (!isDocumentUrl(url)) return;
   pendingDocumentUrls.set(id, url);
   try {
     const cache = await caches.open(CACHE_NAME);
-    const markers = Object.fromEntries(pendingDocumentUrls);
-    await cache.put(PENDING_DOCUMENTS_PATH, new Response(JSON.stringify(markers)));
+    await cache.put(pendingDocumentKey(id), new Response(url));
   } catch (err) {
-    logWarn("[sw] Pending document markers could not be saved", err);
+    logWarn("[sw] Pending document marker could not be saved", err);
   }
 }
 
+async function readPendingDocumentMarkers() {
+  const markers = [];
+  // Les builds précédents de v9 gardaient tous les marqueurs dans une seule entrée.
+  const legacy = await caches.match(PENDING_DOCUMENTS_PATH, { cacheName: CACHE_NAME });
+  if (legacy) {
+    const parsed = await legacy.json();
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) markers.push(...Object.entries(parsed));
+  }
+  const cache = await caches.open(CACHE_NAME);
+  const prefix = `${PENDING_DOCUMENTS_PATH}/`;
+  const pending = [];
+  for (const request of await cache.keys()) {
+    const { pathname } = new URL(typeof request === "string" ? request : request.url, self.location.origin);
+    if (!pathname.startsWith(prefix)) continue;
+    try {
+      pending.push([decodeURIComponent(pathname.slice(prefix.length)), pathname]);
+    } catch {
+      // Clé illisible : ce n'est pas un marqueur écrit par ce service worker.
+    }
+  }
+  const read = await Promise.all(pending.map(async ([id, pathname]) => {
+    const stored = await caches.match(pathname, { cacheName: CACHE_NAME });
+    return stored ? [id, await stored.text()] : null;
+  }));
+  return [...markers, ...read.filter(Boolean)];
+}
+
 async function recoverPendingDocuments() {
-  const stored = await caches.match(PENDING_DOCUMENTS_PATH, { cacheName: CACHE_NAME });
-  if (!stored) return;
-  const markers = await stored.json();
-  if (!markers || typeof markers !== "object" || Array.isArray(markers)) return;
-  for (const [id, url] of Object.entries(markers)) {
+  for (const [id, url] of await readPendingDocumentMarkers()) {
     if (!id || !isDocumentUrl(url)) continue;
     pendingDocumentUrls.set(id, url);
     // Une sauvegarde a pu réussir juste avant un arrêt ou un refus de suppression.
@@ -277,12 +304,11 @@ async function writeClientStateSnapshot() {
   if (pendingDocumentUrls.size) {
     // Le registre fait de nouveau autorité. Un refus de suppression ne doit
     // pas bloquer les mises à jour. La suppression sera reprise au redémarrage.
+    const keys = [PENDING_DOCUMENTS_PATH, ...[...pendingDocumentUrls.keys()].map(pendingDocumentKey)];
     pendingDocumentUrls.clear();
-    try {
-      await cache.delete(PENDING_DOCUMENTS_PATH);
-    } catch (err) {
-      logWarn("[sw] Pending document cleanup deferred", err);
-    }
+    const results = await Promise.allSettled(keys.map(key => cache.delete(key)));
+    const failure = results.find(result => result.status === "rejected");
+    if (failure) logWarn("[sw] Pending document cleanup deferred", failure.reason);
   }
 }
 
@@ -298,6 +324,8 @@ function syncClientState({ save = false, finishClaim = false, backupDocumentId }
         clientStateLoaded = true;
       } catch (err) {
         logWarn("[sw] Client tracking deferred: persisted state could not be read", err);
+        // Sans lecture, le marqueur serait perdu au prochain arrêt du service worker.
+        if (backupDocumentId) await checkpointDocument(backupDocumentId);
         return false;
       }
     }

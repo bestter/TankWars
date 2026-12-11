@@ -30,7 +30,7 @@ import {
   rememberLanguageChoice,
   withHistoryLanguageChoice,
 } from '../utils/languageChoice';
-import { alignMenuLanguageEntry } from '../utils/menuLanguageUrl';
+import { alignMenuLanguageEntry, syncLanguageHistory } from '../utils/menuLanguageUrl';
 import { APP_I18N_DETECTION, createAppLanguageDetector, resources } from '../i18n';
 import { renderDocPage, renderNotFoundPage } from '../staticSite/render';
 import {
@@ -373,5 +373,66 @@ describe('explicit entry language detection (real i18next + LanguageDetector)', 
     }
     expect(isFrenchEntryPath('/TankWars//fr/', '/TankWars/')).toBe(false);
     expect(isContactPathname('/TankWars//contact/', '/TankWars/')).toBe(false);
+  });
+});
+
+describe('language choice kept by fragment entries outside the menu', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    window.history.replaceState(null, '', '/');
+  });
+
+  // Simule l’entrée sans état qu’une ancre native ajoute, puis les événements dans l’ordre donné.
+  function nativeFragment(hash: string, events: readonly ('popstate' | 'hashchange')[]): void {
+    window.history.pushState(null, '', hash);
+    for (const type of events) {
+      window.dispatchEvent(type === 'popstate' ? new PopStateEvent('popstate') : new HashChangeEvent('hashchange'));
+    }
+  }
+
+  it.each([
+    [['popstate', 'hashchange']],
+    [['hashchange', 'popstate']],
+    [['hashchange']],
+    [['popstate']],
+  ] as const)('copies the choice once to the new entry, without touching the URL, for events %j', (events) => {
+    window.history.replaceState({ keep: 1, [HISTORY_LANGUAGE_CHOICE_FIELD]: 'en' }, '', '/fr/?room=R1');
+    const stop = syncLanguageHistory('en', '/', false);
+    const replace = vi.spyOn(window.history, 'replaceState');
+    nativeFragment('#main-content', events);
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe('/fr/?room=R1#main-content');
+    expect(window.history.state).toEqual({ keep: 1, [HISTORY_LANGUAGE_CHOICE_FIELD]: 'en' });
+    expect(replace).toHaveBeenCalledOnce();
+    stop();
+  });
+
+  it('writes nothing for an independent visit and ignores entries of another address', () => {
+    window.history.replaceState(null, '', '/');
+    const stop = syncLanguageHistory('fr', '/', false);
+    const replace = vi.spyOn(window.history, 'replaceState');
+    nativeFragment('#main-content', ['hashchange']);
+    expect(window.history.state).toBeNull();
+
+    window.history.replaceState({ [HISTORY_LANGUAGE_CHOICE_FIELD]: 'fr' }, '', '/#main-content');
+    replace.mockClear();
+    window.history.pushState(null, '', '/contact/?lng=fr#top');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    expect(window.history.state).toBeNull();
+    expect(replace).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it('stops listening on cleanup and reports a refused update without the URL', () => {
+    window.history.replaceState({ [HISTORY_LANGUAGE_CHOICE_FIELD]: 'en' }, '', '/?token=SECRET');
+    const stop = syncLanguageHistory('en', '/', false);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(window.history, 'replaceState').mockImplementationOnce(() => {
+      throw new DOMException('History rejected /?token=SECRET', 'SecurityError');
+    });
+    nativeFragment('#a', ['hashchange']);
+    expect(log.mock.calls).toEqual([['[TankWars] Fragment language history update failed', 'SecurityError']]);
+    stop();
+    nativeFragment('#b', ['hashchange']);
+    expect(window.history.state).toBeNull();
   });
 });
