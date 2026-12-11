@@ -44,6 +44,7 @@ const JAVASCRIPT_MIME_ESSENCES = new Set([
 const HTTP_TOKEN_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const clientEntryAssets = new Map();
 const clientUsedAssets = new Map();
+const documentUrls = new Map();
 const freshClientEntries = new Set();
 const pendingNavigationClients = new Map();
 const parsedAssetDependencies = new Map();
@@ -98,12 +99,32 @@ function trackClientAsset(clientId, pathname) {
   return true;
 }
 
+function isDocumentUrl(value) {
+  return typeof value === "string" && value.startsWith(`blob:${self.location.origin}/`);
+}
+
+async function canReadDocumentUrl(url) {
+  try {
+    return (await fetch(url)).ok;
+  } catch {
+    // Le navigateur révoque cette URL lorsqu'il détruit le document.
+    return false;
+  }
+}
+
 async function loadPersistedClientState() {
   const stored = await caches.match(CLIENT_STATE_PATH, { cacheName: CACHE_NAME });
   if (!stored) return;
   clientStatePersistedNonEmpty = true;
   const parsed = JSON.parse(await stored.clone().text());
   if (!parsed || typeof parsed !== "object") return;
+  if (parsed.version === CLIENT_STATE_VERSION && parsed.documents && typeof parsed.documents === "object") {
+    for (const [id, url] of Object.entries(parsed.documents)) {
+      if (id && !documentUrls.get(id) && (url === null || isDocumentUrl(url))) {
+        documentUrls.set(id, url);
+      }
+    }
+  }
   // Les anciennes entrées pouvaient être déduites du cache plutôt qu'observées.
   const entries = parsed.version === CLIENT_STATE_VERSION ? parsed.entries : null;
   if (entries && typeof entries === "object") {
@@ -140,7 +161,7 @@ async function loadPersistedClientState() {
 }
 
 async function writeClientStateSnapshot() {
-  if (clientEntryAssets.size === 0 && clientUsedAssets.size === 0) {
+  if (clientEntryAssets.size === 0 && clientUsedAssets.size === 0 && documentUrls.size === 0) {
     if (!clientStatePersistedNonEmpty) return;
     const cache = await caches.open(CACHE_NAME);
     await cache.delete(CLIENT_STATE_PATH);
@@ -156,9 +177,10 @@ async function writeClientStateSnapshot() {
     if (id && assets.size > 0) used[id] = [...assets];
   }
   const cache = await caches.open(CACHE_NAME);
+  const documents = documentUrls.size ? Object.fromEntries(documentUrls) : undefined;
   await cache.put(
     CLIENT_STATE_PATH,
-    new Response(JSON.stringify({ version: CLIENT_STATE_VERSION, entries, used }), {
+    new Response(JSON.stringify({ version: CLIENT_STATE_VERSION, entries, used, documents }), {
       headers: { "Content-Type": "application/json; charset=utf-8" },
     })
   );
@@ -867,6 +889,22 @@ async function fetchVerifiedAppEntry(sourcePath, cacheKey, expectedAssets) {
   }
 }
 
+// matchAll omet les documents suspendus dans le cache Précédent/Suivant.
+async function includeRestorableDocuments(activeIds, windowClients) {
+  const control = windowClients.map(client => documentUrls.get(client.id)).find(Boolean);
+  let controlReadable;
+  for (const [id, url] of documentUrls) {
+    if (activeIds.has(id)) continue;
+    if (url === null || await canReadDocumentUrl(url)) {
+      activeIds.add(id);
+      continue;
+    }
+    // Distinguer une URL révoquée d'un hébergeur qui bloque toutes les lectures de blob.
+    if (!control || !(controlReadable ??= await canReadDocumentUrl(control))) return false;
+  }
+  return true;
+}
+
 async function collectKeepAssetSet(
   candidateAssetPaths = null,
   protectedClientIds = []
@@ -887,14 +925,6 @@ async function collectKeepAssetSet(
 
   const windowClients = await self.clients.matchAll({ type: "window" });
   const activeIds = new Set();
-  // Un client issu d'une navigation en cours (e.resultingClientId) est réservé et
-  // peut ne pas encore figurer dans clients.matchAll({ type: "window" }).
-  for (const id of [...protectedClientIds, ...pendingNavigationClients.keys()]) {
-    if (!id) continue;
-    activeIds.add(id);
-    for (const asset of clientUsedAssets.get(id) ?? []) roots.add(asset);
-    for (const asset of clientEntryAssets.get(id) ?? []) roots.add(asset);
-  }
   let hasUntrackedAppClient = false;
 
   for (const client of windowClients) {
@@ -911,12 +941,17 @@ async function collectKeepAssetSet(
       isContactPath(clientUrl.pathname);
     if (!isAppClient) continue;
 
-    const id = client.id;
+    if (client.id) activeIds.add(client.id);
+    else hasUntrackedAppClient = true;
+  }
+  if (!(await includeRestorableDocuments(activeIds, windowClients))) return null;
+  // Une navigation peut commencer pendant la lecture des URL des documents.
+  for (const id of [...protectedClientIds, ...pendingNavigationClients.keys()]) {
     if (id) activeIds.add(id);
-
-    const entryAssets = id ? clientEntryAssets.get(id) : undefined;
-    const usedAssets = id ? clientUsedAssets.get(id) : undefined;
-    for (const asset of usedAssets ?? []) roots.add(asset);
+  }
+  for (const id of activeIds) {
+    const entryAssets = clientEntryAssets.get(id);
+    for (const asset of clientUsedAssets.get(id) ?? []) roots.add(asset);
     if (entryAssets) {
       for (const asset of entryAssets) roots.add(asset);
     } else {
@@ -924,8 +959,13 @@ async function collectKeepAssetSet(
     }
   }
 
-  // Libérer les références mémoire et persistées des onglets fermés.
   let stateMutated = false;
+  for (const id of documentUrls.keys()) {
+    if (!activeIds.has(id)) {
+      documentUrls.delete(id);
+      stateMutated = true;
+    }
+  }
   for (const id of [...clientEntryAssets.keys()]) {
     if (!activeIds.has(id)) {
       clientEntryAssets.delete(id);
@@ -964,7 +1004,12 @@ async function collectKeepAssetSet(
       let refs = parsedAssetDependencies.get(assetPath);
       if (!refs) {
         const cached = await caches.match(assetPath, { cacheName: CACHE_NAME });
-        if (!isValidCachedAssetResponse(cached, assetPath)) continue;
+        if (!isValidCachedAssetResponse(cached, assetPath)) {
+          // Une racine peut déjà s'exécuter malgré un échec de cache.put.
+          // Un import à la demande jamais chargé peut être absent du cache.
+          if (roots.has(assetPath)) return null;
+          continue;
+        }
         const text = await cached.text();
         refs = extractReferencedAssets(text);
         parsedAssetDependencies.set(assetPath, refs);
@@ -1297,6 +1342,7 @@ async function collectActiveClientKeys() {
     return { docKeys, appKeys };
   }
   const windowClients = await self.clients.matchAll({ type: "window" });
+  const appIds = new Set();
   for (const client of windowClients) {
     if (!client?.url) continue;
     let clientUrl;
@@ -1307,19 +1353,34 @@ async function collectActiveClientKeys() {
     }
     if (clientUrl.origin !== self.location.origin) continue;
     const appKey = canonicalAppCacheKey(clientUrl.pathname);
-    if (appKey) {
-      appKeys.add(appKey);
-      continue;
-    }
-    if (isContactPath(clientUrl.pathname)) {
+    if (appKey || isContactPath(clientUrl.pathname)) {
       // La coquille Contact partage les ressources de démarrage du jeu déjà précaché.
-      appKeys.add(APP_PATH_EN);
+      appKeys.add(appKey ?? APP_PATH_EN);
+      if (client.id) appIds.add(client.id);
       continue;
     }
     if (hasInvitationToken(client.url)) continue;
     const docKey = normalizeDocPath(clientUrl.pathname);
     if (docKey) docKeys.add(docKey);
   }
+  // Les pages revendiquées à l'activation peuvent encore exécuter l'ancien client
+  // sans URL de document. Protéger ces pages, même absentes de matchAll lors
+  // d'un simple redémarrage. Un remplacement du contrôleur invalide son bfcache.
+  await syncClientState();
+  let changed = false;
+  for (const [id, url] of documentUrls) {
+    if (url === null && !appIds.has(id)) {
+      documentUrls.delete(id);
+      changed = true;
+    }
+  }
+  for (const id of appIds) {
+    if (!documentUrls.has(id)) {
+      documentUrls.set(id, null);
+      changed = true;
+    }
+  }
+  if (changed) await syncClientState({ save: true });
   return { docKeys, appKeys };
 }
 
@@ -1398,6 +1459,17 @@ self.addEventListener("activate", (e) => {
       ]);
     })()
   );
+});
+
+self.addEventListener("message", (e) => {
+  if (
+    e.source?.type !== "window" || !e.source.id ||
+    e.data?.type !== "game-document" || !(e.data.url === null || isDocumentUrl(e.data.url))
+  ) return;
+  const { origin, pathname } = new URL(e.source.url);
+  if (origin !== self.location.origin || !(canonicalAppCacheKey(pathname) || isContactPath(pathname))) return;
+  documentUrls.set(e.source.id, e.data.url);
+  e.waitUntil(syncClientState({ save: true }));
 });
 
 self.addEventListener("fetch", (e) => {

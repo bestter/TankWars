@@ -8,7 +8,7 @@ const origin = 'https://tankwars.example';
 const game = (version: string) => `/assets/game-${version}.js`;
 const profile = (version: string) => `/assets/profile-${version}.js`;
 const jsModule = (path: string) => new Response(
-  path.startsWith('/assets/game-') ? `import "${path.replace('/assets/game-', './profile-')}";` : 'export default 1;',
+  path.startsWith('/assets/game-') ? `export const profile = () => import("${path.replace('/assets/game-', './profile-')}");` : 'export default 1;',
   { headers: { 'Content-Type': 'text/javascript' } },
 );
 const html = (lang: string, version: string) => new Response(
@@ -25,7 +25,7 @@ function cachedGame() {
     entries.set(game(version), jsModule(game(version)));
     entries.set(profile(version), jsModule(profile(version)));
   }
-  const faults = { lookup: '', body: '', write: '' };
+  const faults = { lookup: '', body: '', write: '', blockBlob: false };
   const site = { release: 'C', online: true };
   const cache = {
     addAll: async () => {},
@@ -52,6 +52,8 @@ function cachedGame() {
     },
   };
   const clients = new Set(['old', 'new']);
+  // A document owns its object URLs until it is discarded, including time spent in bfcache.
+  const liveDocuments = new Set<string>();
   function startWorker() {
     const listeners = new Map<string, (event: unknown) => void>();
     const context = vm.createContext({
@@ -62,6 +64,10 @@ function cachedGame() {
       },
       caches, URL, Response, Request, console: { warn: vi.fn() },
       fetch: async (request: Request | string) => {
+        if (typeof request === 'string' && request.startsWith('blob:')) {
+          if (faults.blockBlob || !liveDocuments.has(request)) throw new TypeError('Blob unavailable');
+          return new Response('');
+        }
         if (!site.online) throw new Error('Offline');
         const pathname = new URL(typeof request === 'string' ? request : request.url).pathname;
         if (pathname === '/docs.css') return new Response('', { headers: { 'Content-Type': 'text/css' } });
@@ -82,6 +88,18 @@ function cachedGame() {
       return response;
     }
     return {
+      async registerDocument(id: string) {
+        const url = `blob:${origin}/${id}`;
+        liveDocuments.add(url);
+        const tasks: Promise<unknown>[] = [];
+        listeners.get('message')?.({
+          source: { id, type: 'window', url: origin + '/' },
+          data: { type: 'game-document', url },
+          waitUntil: (task: Promise<unknown>) => tasks.push(task),
+        });
+        await Promise.all(tasks);
+        return url;
+      },
       async navigate(resultingClientId?: string) {
         const response = await dispatch('/', 'navigate', { resultingClientId });
         expect(await response.text()).toContain(game(site.release));
@@ -94,10 +112,99 @@ function cachedGame() {
       },
     };
   }
-  return { entries, faults, cache, clients, site, startWorker };
+  return { entries, faults, cache, clients, liveDocuments, site, startWorker };
 }
 
 describe('service worker cache recovery', () => {
+  it('keeps a frozen document across a restart and reclaims its generation after the document is discarded', async () => {
+    const { clients, liveDocuments, entries, site, startWorker } = cachedGame();
+    clients.delete('old');
+    const first = startWorker();
+    await first.navigate('new');
+    const marker = await first.registerDocument('new');
+    clients.delete('new'); // The guide is visible; the game is absent from clients.matchAll().
+    site.release = 'D';
+    clients.add('latest');
+    const next = startWorker();
+    await next.registerDocument('latest');
+    await next.navigate('latest');
+    clients.add('new'); // Back restores the original document.
+    site.online = false;
+    expect((await next.asset(profile('C'), 'new')).ok).toBe(true);
+
+    site.online = true;
+    clients.delete('new');
+    liveDocuments.delete(marker);
+    await next.navigate('latest');
+    expect(entries.has(profile('C'))).toBe(false);
+    expect(entries.has(game('D'))).toBe(true);
+  });
+
+  it('defers deletion after a served entry module cannot be cached, until its tab closes', async () => {
+    const { clients, entries, cache, faults, site, startWorker } = cachedGame();
+    clients.delete('old');
+    entries.delete(game('C'));
+    faults.write = game('C');
+    const first = startWorker();
+    await first.navigate('new');
+    expect((await first.asset(game('C'), 'new')).ok).toBe(true);
+    expect(cache.put.mock.calls.map(([key]) => key)).toContain(game('C'));
+    expect(entries.has(game('C'))).toBe(false);
+    expect(entries.has(profile('C'))).toBe(true);
+
+    faults.write = '';
+    site.release = 'D';
+    clients.add('latest');
+    const next = startWorker();
+    await next.navigate('latest');
+    expect(cache.delete).not.toHaveBeenCalled();
+    site.online = false;
+    expect((await next.asset(profile('C'), 'new')).ok).toBe(true);
+    clients.delete('new');
+    site.online = true;
+    await next.navigate('latest');
+    expect(entries.has(profile('C'))).toBe(false);
+    expect(entries.has(game('D'))).toBe(true);
+  });
+
+  it('defers cleanup when even a visible document URL cannot be read', async () => {
+    const { clients, entries, faults, cache, site, startWorker } = cachedGame();
+    clients.delete('old');
+    const worker = startWorker();
+    await worker.navigate('new');
+    await worker.registerDocument('new');
+    clients.delete('new');
+    clients.add('latest');
+    site.release = 'D';
+    await worker.registerDocument('latest');
+    faults.blockBlob = true;
+    cache.delete.mockClear();
+    await worker.navigate('latest');
+    expect(cache.delete).not.toHaveBeenCalled();
+    faults.blockBlob = false;
+    site.online = false;
+    expect((await worker.asset(profile('C'), 'new')).ok).toBe(true);
+    expect(entries.has(game('C'))).toBe(true);
+  });
+
+  it('preserves an older claimed document without a marker until its controller is replaced', async () => {
+    const { clients, entries, site, startWorker } = cachedGame();
+    clients.delete('new');
+    entries.set(stateKey, Response.json({ version: 2, entries: { old: [game('A')] }, used: {} }));
+    await startWorker().lifecycle('activate');
+    clients.delete('old');
+    clients.add('latest');
+    const restarted = startWorker();
+    await restarted.navigate('latest');
+    site.online = false;
+    expect((await restarted.asset(profile('A'), 'old')).ok).toBe(true);
+    site.online = true;
+    const replacement = startWorker();
+    await replacement.lifecycle('activate');
+    await replacement.navigate('latest');
+    expect(entries.has(profile('A'))).toBe(false);
+  });
+
   it.each(['lookup', 'write'] as const)('protects a tab after a tracking %s failure and a restart before recovery', async (fault) => {
     const { clients, entries, faults, site, startWorker } = cachedGame();
     clients.delete('old');
@@ -159,7 +266,7 @@ describe('service worker cache recovery', () => {
   });
 
   it.each(['lookup', 'write'] as const)('protects an existing tab across activation, a tracking %s failure and a new release', async (fault) => {
-    const { clients, entries, faults, site, startWorker } = cachedGame();
+    const { clients, entries, faults, liveDocuments, site, startWorker } = cachedGame();
     clients.delete('new'); // The old tab is still running B when C installs.
     const installing = startWorker();
     await installing.lifecycle('install');
@@ -167,14 +274,17 @@ describe('service worker cache recovery', () => {
     await installing.lifecycle('activate');
     faults[fault] = '';
     const next = fault === 'write' ? startWorker() : installing;
+    const marker = await next.registerDocument('old');
     site.release = 'D';
     clients.add('latest');
+    await next.registerDocument('latest');
     await next.navigate('latest');
     expect(entries.has(game('B'))).toBe(true);
     site.online = false;
     expect((await next.asset(profile('B'), 'old')).status).toBe(200);
     site.online = true;
     clients.delete('old');
+    liveDocuments.delete(marker);
     await next.navigate('latest');
     expect(entries.has(game('B'))).toBe(false);
     expect(entries.has(profile('B'))).toBe(false);

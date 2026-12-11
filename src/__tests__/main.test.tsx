@@ -66,6 +66,8 @@ describe('main.tsx', () => {
     Object.defineProperty(navigator, 'serviceWorker', {
       value: {
         register: vi.fn().mockResolvedValue({}),
+        controller: { postMessage: vi.fn() },
+        addEventListener: vi.fn(),
       },
       writable: true,
       configurable: true,
@@ -77,10 +79,15 @@ describe('main.tsx', () => {
       }
     });
     vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL() { return 'blob:https://tankwars.example/document'; }
+      static revokeObjectURL = vi.fn();
+    });
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     vi.unstubAllEnvs();
     (import.meta.env as Record<string, unknown>).PROD = originalEnvProd;
     Object.assign(console, originalConsoleMethods);
@@ -95,13 +102,35 @@ describe('main.tsx', () => {
   it('handles service worker registration success', async () => {
     await import('../main');
 
-    expect(window.addEventListener).toHaveBeenCalledTimes(1);
     expect(window.addEventListener).toHaveBeenCalledWith('load', expect.any(Function));
 
     await dispatchCapturedLoad();
 
     expect(navigator.serviceWorker.register).toHaveBeenCalledTimes(1);
     expect(navigator.serviceWorker.register).toHaveBeenCalledWith('/sw.js');
+  });
+
+  it('sends the same document URL to the initial and replacement controllers', async () => {
+    await import('../main');
+    const message = { type: 'game-document', url: 'blob:https://tankwars.example/document' };
+    expect(navigator.serviceWorker.controller?.postMessage).toHaveBeenCalledWith(message);
+    const postMessage = vi.fn();
+    Object.defineProperty(navigator.serviceWorker, 'controller', { value: { postMessage } });
+    const [type, listener] = vi.mocked(navigator.serviceWorker.addEventListener).mock.calls[0];
+    expect(type).toBe('controllerchange');
+    if (typeof listener !== 'function') throw new Error('Missing controllerchange listener');
+    listener.call(navigator.serviceWorker, new Event(type));
+    expect(postMessage).toHaveBeenCalledWith(message);
+  });
+
+  it('revokes the document URL only when pagehide discards the page', async () => {
+    await import('../main');
+    const listener = vi.mocked(window.addEventListener).mock.calls.find(([name]) => name === 'pagehide')?.[1];
+    if (typeof listener !== 'function') throw new Error('Missing pagehide listener');
+    listener.call(window, new PageTransitionEvent('pagehide', { persisted: true }));
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+    listener.call(window, new PageTransitionEvent('pagehide', { persisted: false }));
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:https://tankwars.example/document');
   });
 
   it('keeps the root-scoped service worker out of GitHub Pages project builds', async () => {

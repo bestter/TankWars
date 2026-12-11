@@ -82,6 +82,11 @@ function readHeaderRules() {
     }
 
     // Les notes doivent commencer par #, même si leur libellé imite un en-tête.
+    const detached = line.match(/^[ \t]+! ([A-Za-z][A-Za-z-]*)$/);
+    if (current && detached) {
+      current.delete(detached[1]);
+      continue;
+    }
     const header = line.match(/^[ \t]+([A-Za-z][A-Za-z-]*):[ \t]+(.+)$/);
     if (!current || !header || /^note$/i.test(header[1])) {
       throw new Error(`Invalid Pages header rule: ${line}`);
@@ -120,6 +125,14 @@ describe('Content Security Policy (CSP) Safety Checks', () => {
       ['/contact', 'noindex, nofollow'],
       ['/contact/*', 'noindex, nofollow'],
     ]);
+  });
+
+  it('allows local blob fetches only in the service worker CSP', () => {
+    const rules = readHeaderRules();
+    expect(readCspDirectives(rules.get('/*')?.get('Content-Security-Policy')).get('connect-src')).not.toContain('blob:');
+    expect(readCspDirectives(rules.get('/sw.js')?.get('Content-Security-Policy')).get('connect-src')).toEqual(["'self'", 'blob:']);
+    const headers = fs.readFileSync('public/_headers', 'utf8');
+    expect(headers).toMatch(/\/sw\.js\r?\n +! Content-Security-Policy\r?\n +Content-Security-Policy:/);
   });
 
   it('requires HTTP revalidation of the unversioned documentation stylesheet', () => {
@@ -2078,7 +2091,7 @@ describe('Service worker cache strategy', () => {
     let activeRelease = 'A';
     let networkAvailable = true;
     let failPutKey: string | null = null;
-    let openClients: Array<{ id: string; url: string }> = [{ id: 'tab-1', url: `${origin}/` }];
+    let openClients: Array<{ id: string; url: string }> = [];
 
     const attachUrl = (response: Response, url: string): Response => {
       Object.defineProperty(response, 'url', { value: url });
@@ -2234,6 +2247,9 @@ describe('Service worker cache strategy', () => {
     const sw = bootSw();
     await sw.runLifecycle('install');
     await sw.runLifecycle('activate');
+    openClients = [{ id: 'tab-1', url: `${origin}/` }];
+    await sw.dispatch({ url: '/assets/index-A.js', mode: 'cors', destination: 'script', clientId: 'tab-1' });
+    await sw.dispatch({ url: '/assets/index-A.css', mode: 'cors', destination: 'style', clientId: 'tab-1' });
 
     // Observe the HTML served to Tab 1 before testing selective pruning across releases.
     await sw.dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-1' });
@@ -2812,7 +2828,7 @@ describe('Service worker cache strategy', () => {
     const cacheStorage = new Map<string, Map<string, Response>>();
     let activeRelease = 'A';
     let networkAvailable = true;
-    let openClients: Array<{ id: string; url: string }> = [{ id: 'tab-a', url: `${origin}/` }];
+    let openClients: Array<{ id: string; url: string }> = [];
 
     const attachUrl = (response: Response, url: string): Response => {
       Object.defineProperty(response, 'url', { value: url });
@@ -2958,6 +2974,9 @@ describe('Service worker cache strategy', () => {
     const sw1 = bootSw();
     await sw1.runLifecycle('install');
     await sw1.runLifecycle('activate');
+    openClients = [{ id: 'tab-a', url: `${origin}/` }];
+    await sw1.dispatch({ url: '/assets/index-A.js', mode: 'cors', destination: 'script', clientId: 'tab-a' });
+    await sw1.dispatch({ url: '/assets/index-A.css', mode: 'cors', destination: 'style', clientId: 'tab-a' });
     await sw1.dispatch({ url: '/', mode: 'navigate', destination: 'document', resultingClientId: 'tab-a' });
     await sw1.dispatch({ url: '/assets/shotAdvisor.worker-A.js', mode: 'same-origin', destination: 'worker', clientId: 'tab-a-other' });
     await sw1.dispatch({ url: '/assets/advisorChunk-A.js', mode: 'cors', destination: 'script', clientId: 'tab-a-other' });
@@ -3573,7 +3592,7 @@ describe('Service worker cache strategy', () => {
     const swSource = fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8');
     const cacheStorage = new Map<string, Map<string, Response>>();
     let activeRelease = 'A';
-    let openClients: Array<{ id: string; url: string }> = [{ id: 'tab-1', url: `${origin}/` }];
+    let openClients: Array<{ id: string; url: string }> = [];
 
     const attachUrl = (response: Response, url: string): Response => {
       Object.defineProperty(response, 'url', { value: url });
@@ -3705,6 +3724,9 @@ describe('Service worker cache strategy', () => {
 
     await runLifecycle('install');
     await runLifecycle('activate');
+    openClients = [{ id: 'tab-1', url: `${origin}/` }];
+    await dispatch({ url: '/assets/index-A.js', mode: 'cors', destination: 'script', clientId: 'tab-1' });
+    await dispatch({ url: '/assets/index-A.css', mode: 'cors', destination: 'style', clientId: 'tab-1' });
 
     // Release B navigation: per W3C spec, clients.matchAll() omits reserved tab-2 during the navigation fetch
     activeRelease = 'B';
@@ -4024,7 +4046,7 @@ describe('Service worker cache strategy', () => {
     const assetMatchCalls: string[] = [];
     let activeRelease = 'A';
     let indexABody = 'import("./lazy-A.js");';
-    let openClients: Array<{ id: string; url: string }> = [{ id: 'tab-1', url: `${origin}/` }];
+    let openClients: Array<{ id: string; url: string }> = [];
 
     const attachUrl = (response: Response, url: string): Response => {
       Object.defineProperty(response, 'url', { value: url });
@@ -4157,6 +4179,8 @@ describe('Service worker cache strategy', () => {
 
     await runLifecycle('install');
     await runLifecycle('activate');
+    openClients = [{ id: 'tab-1', url: `${origin}/` }];
+    await dispatch({ url: '/assets/index-A.js', mode: 'cors', destination: 'script', clientId: 'tab-1' });
 
     // Cache a lazy chunk without clientId so candidateAssetPaths contains a non-root asset (forces dependency walk)
     await dispatch({ url: '/assets/lazy-A.js', mode: 'cors', destination: 'script' });
