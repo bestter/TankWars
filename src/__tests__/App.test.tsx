@@ -9,6 +9,9 @@ import { createEmptyShopSession } from '../components/gameCanvasReducer';
 import type { PersistedOnlineSession } from '../utils/onlineSession';
 import { StrictMode } from 'react';
 import { persistParticipation, readParticipation } from '../utils/onlineParticipation';
+import i18next from 'i18next';
+import { APP_I18N_DETECTION, createAppLanguageDetector, resources } from '../i18n';
+import { renderDocPage } from '../staticSite/render';
 
 const sessionStorageData = new Map<string, string>();
 const deploymentMode = vi.hoisted(() => ({ hotseatOnly: false }));
@@ -26,6 +29,8 @@ const sessionStorageMock: Storage = {
 
 // Mock react-i18next
 vi.mock('react-i18next', () => ({
+  // Le module réel `../i18n` s’enregistre auprès de react-i18next à l’import.
+  initReactI18next: { type: '3rdParty', init: () => {} },
   useTranslation: () => ({
     t: (key: string, options?: Record<string, unknown>) => {
       if (options && options.num !== undefined) return `${key}_${options.num}`;
@@ -152,7 +157,8 @@ describe('App component (State and Lifecycle integration)', () => {
     expectMetadata('contact_seo_title', 'contact_description', 'noindex, nofollow');
     fireEvent.click(screen.getByRole('button', { name: 'contact_back' }));
     expect(window.location.pathname + window.location.search + window.location.hash).toBe(`/${suffix}`);
-    expect(window.history.state).toEqual({ keep: true });
+    // Contact retire `lng=en` de l’adresse du menu : l’entrée garde ce choix pour le rechargement.
+    expect(window.history.state).toEqual({ keep: true, tankwarsLanguage: 'en' });
     expect(document.activeElement).toBe(screen.getByRole('main'));
     expectMenuSetup();
     expectMetadata('seo_title', 'seo_description');
@@ -702,7 +708,7 @@ describe('App component (State and Lifecycle integration)', () => {
     expect(screen.getByText('Mode: local')).toBeDefined();
   });
 
-  it('provides semantic landmarks, skip link before language switcher, and targets main content with focus', () => {
+  it('provides semantic landmarks, skip link before language switcher, and targets main content with focus', async () => {
     render(<App />);
 
     // Unique header and main landmarks
@@ -725,6 +731,12 @@ describe('App component (State and Lifecycle integration)', () => {
     // Activating skip link focuses main content
     fireEvent.click(skipLink);
     expect(document.activeElement).toBe(main);
+    // jsdom applique la navigation vers `#main-content` dans une tâche ultérieure : la terminer ici
+    // évite qu’elle modifie l’adresse pendant un test suivant.
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    expect(window.location.hash).toBe('#main-content');
 
     // Landmarks persist on view transitions
     const startBtn = screen.getByRole('button', { name: 'start_battle_button' });
@@ -813,6 +825,70 @@ describe('App component (State and Lifecycle integration)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'contact_back' }));
     expect(window.location.pathname + window.location.search + window.location.hash).toBe('/?utm=1#top');
     expect(replaceSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps English after reloading the menu reached from the English guide through Contact, without ?lng=en', async () => {
+    vi.stubEnv('VITE_CONTACT_USE_LOCAL_WORKER', 'true');
+    vi.spyOn(window.navigator, 'languages', 'get').mockReturnValue(['fr-CA']);
+    vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('fr-CA');
+    const storedPreferences = new Map<string, string>();
+    vi.spyOn(window, 'localStorage', 'get').mockReturnValue({
+      get length() { return storedPreferences.size; },
+      clear: () => storedPreferences.clear(),
+      getItem: (key) => storedPreferences.get(key) ?? null,
+      key: (index) => [...storedPreferences.keys()][index] ?? null,
+      removeItem: (key) => { storedPreferences.delete(key); },
+      setItem: (key, value) => { storedPreferences.set(key, value); },
+    });
+    let navigationType: NavigationTimingType = 'navigate';
+    vi.spyOn(window.performance, 'getEntriesByType').mockImplementation((entryType: string) => {
+      if (entryType !== 'navigation') return [];
+      const entry: Pick<PerformanceNavigationTiming, 'type'> = { type: navigationType };
+      return [entry as PerformanceNavigationTiming];
+    });
+    // Démarre le vrai détecteur sur l’entrée d’historique telle quelle, comme main.tsx au chargement.
+    const detectLanguage = async () => {
+      const instance = i18next.createInstance();
+      await instance.use(createAppLanguageDetector('/')).init({
+        resources,
+        fallbackLng: 'en',
+        interpolation: { escapeValue: false },
+        detection: APP_I18N_DETECTION,
+      });
+      return instance.resolvedLanguage;
+    };
+
+    const englishGuide = new DOMParser().parseFromString(renderDocPage('guide', 'en', { base: '/', isMirror: false }), 'text/html');
+    const contactHref = englishGuide.querySelector('.doc-footer a[href*="contact/"]')?.getAttribute('href');
+    expect(contactHref).toBe('/contact/?lng=en');
+    window.history.replaceState(null, '', contactHref!);
+    const arrival = await detectLanguage();
+    expect(arrival).toBe('en');
+    translationState.language = arrival as 'en';
+    const contactVisit = render(<App />);
+    expect(screen.getByRole('heading', { name: 'contact_title' })).toBeDefined();
+
+    fireEvent.click(screen.getByRole('button', { name: 'contact_back' }));
+    await screen.findByRole('button', { name: 'start_battle_button' });
+    const displayedUrl = window.location.pathname + window.location.search + window.location.hash;
+    expect(displayedUrl).toBe('/');
+    contactVisit.unmount();
+
+    // Rechargement : le navigateur garde l’adresse affichée et l’état de son entrée, sans `?lng=en`.
+    navigationType = 'reload';
+    const reloaded = await detectLanguage();
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe(displayedUrl);
+    expect(reloaded).toBe('en');
+    translationState.language = reloaded as 'en';
+    render(<App />);
+    expect(screen.getByRole('button', { name: 'start_battle_button' })).toBeDefined();
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe('/');
+
+    // Une visite indépendante de `/` suit encore la langue du navigateur.
+    navigationType = 'navigate';
+    storedPreferences.clear();
+    window.history.replaceState(null, '', '/');
+    expect(await detectLanguage()).toBe('fr');
   });
 
   it.each([

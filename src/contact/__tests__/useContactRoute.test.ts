@@ -170,7 +170,7 @@ describe('useContactRoute', () => {
     expect(result.current.showContact).toBe(true);
     act(() => result.current.closeContact());
     expect(location.pathname + location.search + location.hash).toBe('/?from=docs#form');
-    expect(history.state).toEqual({ keep: 1 });
+    expect(history.state).toEqual({ keep: 1, tankwarsLanguage: 'en' });
   });
 
   it('clears remembered menu origin when navigating back from contact via popstate', async () => {
@@ -238,7 +238,13 @@ describe('useContactRoute', () => {
     expect(location.pathname + location.search + location.hash).toBe(
       lang === 'fr' ? '/fr/?from=docs#form' : '/?from=docs#form',
     );
-    expect(history.state).toEqual({ fromDoc: true });
+    expect(history.state).toEqual({ fromDoc: true, tankwarsLanguage: lang });
+    reloaded.unmount();
+
+    // Recharger l’adresse du menu, désormais sans `lng`, garde la langue de Contact.
+    const afterReload = createInstance().use(createAppLanguageDetector());
+    await afterReload.init({ resources, fallbackLng: 'en', detection: APP_I18N_DETECTION });
+    expect(afterReload.resolvedLanguage).toBe(lang);
   });
 
   it.each(['en', 'fr'] as const)('keeps the new language after leaving the %s Contact entry and going back', async (initial) => {

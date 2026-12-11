@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { withHistoryLanguageChoice } from '../utils/languageChoice';
 import { getOnlineApiBase } from '../utils/onlineApi';
 import {
   EXPLICIT_LANGUAGE_QUERY_PARAM,
@@ -38,16 +39,20 @@ function subscribeToContactPath(onChange: () => void) {
 function writeContactPath(path: string, mode: 'pushState' | 'replaceState', contactLang?: AppLanguage) {
   const url = new URL(window.location.href);
   url.pathname = path;
+  let state: unknown = window.history.state;
   if (contactLang) {
     if (readExplicitLanguageQuery(url.search) !== contactLang) {
       url.searchParams.set(EXPLICIT_LANGUAGE_QUERY_PARAM, contactLang);
     }
   } else {
+    // Le menu ne verra plus `lng` : l’entrée qui le remplace garde ce choix pour le rechargement.
+    const leavingLang = readExplicitLanguageQuery(url.search);
+    if (leavingLang) state = withHistoryLanguageChoice(state, leavingLang);
     url.search = stripExplicitLanguageQuery(url.search);
   }
   if (url.href === window.location.href) return true;
   try {
-    window.history[mode](window.history.state, '', url);
+    window.history[mode](state, '', url);
   } catch {
     console.error('[TankWars] Contact history update failed', mode);
     return false;
