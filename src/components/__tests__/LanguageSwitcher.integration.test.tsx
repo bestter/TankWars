@@ -6,6 +6,7 @@ import "@testing-library/jest-dom/vitest";
 import i18next from "i18next";
 import { I18nextProvider, initReactI18next, useTranslation } from "react-i18next";
 import { LanguageSwitcher } from "../LanguageSwitcher";
+import { LANGUAGE_CHOICE_KEY } from "../../utils/languageChoice";
 import { VGA_PALETTE } from "../../types/game";
 import en from "../../locales/en.json";
 import fr from "../../locales/fr.json";
@@ -65,8 +66,10 @@ describe("LanguageSwitcher (Real i18next integration)", () => {
     expect(title.textContent).toBe("CONFIGURATION DE LA BATAILLE");
 
     // Switch back to English
+    expect(window.sessionStorage.getItem(LANGUAGE_CHOICE_KEY)).toBe("fr");
     await user.click(enButton);
     expect(realI18n.language).toBe("en");
+    expect(window.sessionStorage.getItem(LANGUAGE_CHOICE_KEY)).toBe("en");
     expect(enButton).toHaveStyle(`background: ${VGA_PALETTE.GREEN}`);
     expect(title.textContent).toBe("BATTLE CONFIGURATION");
   });

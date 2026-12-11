@@ -9,6 +9,7 @@ import {
   readExplicitLanguageQuery,
   type AppLanguage,
 } from './utils/siteRoutes';
+import { restoreLanguageChoice } from './utils/languageChoice';
 
 export const defaultNS = 'translation';
 export const resources = {
@@ -17,7 +18,7 @@ export const resources = {
 } as const;
 
 export const APP_I18N_DETECTION = {
-  order: ['routeFrPath', 'explicitLanguageQuery', 'navigator', 'localStorage', 'htmlTag'],
+  order: ['restoredChoice', 'routeFrPath', 'explicitLanguageQuery', 'navigator', 'localStorage', 'htmlTag'],
   caches: ['localStorage'],
 };
 
@@ -34,6 +35,13 @@ export function detectRouteLanguage(
 
 export function createAppLanguageDetector(base = import.meta.env.BASE_URL): LanguageDetector {
   const detector = new LanguageDetector();
+  detector.addDetector({
+    name: 'restoredChoice',
+    lookup() {
+      if (typeof window === 'undefined') return undefined;
+      return restoreLanguageChoice();
+    },
+  });
   detector.addDetector({
     name: 'routeFrPath',
     lookup() {

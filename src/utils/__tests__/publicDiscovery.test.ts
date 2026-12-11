@@ -128,3 +128,12 @@ describe('Public exploration and discovery', () => {
     expect(readFileSync('LICENSE', 'utf8')).toContain('MIT License');
   });
 });
+
+describe('Release artifacts', () => {
+  it('publishes the site as one archive so same-named index.html files cannot collide', () => {
+    const workflow = readFileSync('.github/workflows/release-and-deploy.yml', 'utf8');
+    expect(workflow).toContain('run: zip -r ../tankwars-dist.zip .');
+    expect(workflow).toMatch(/files: tankwars-dist\.zip\r?\n\s+fail_on_unmatched_files: true/);
+    expect(workflow).not.toContain('dist/**');
+  });
+});

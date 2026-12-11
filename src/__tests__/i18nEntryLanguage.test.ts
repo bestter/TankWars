@@ -24,6 +24,7 @@ const localStorageData = vi.hoisted(() => {
   return data;
 });
 
+import { LANGUAGE_CHOICE_KEY, rememberLanguageChoice } from '../utils/languageChoice';
 import { APP_I18N_DETECTION, createAppLanguageDetector, resources } from '../i18n';
 import { renderDocPage, renderNotFoundPage } from '../staticSite/render';
 import {
@@ -46,6 +47,14 @@ async function initRealDetectorAt(urlPath: string, base = '/') {
       detection: APP_I18N_DETECTION,
     });
   return instance;
+}
+
+function mockNavigationType(type: NavigationTimingType) {
+  // jsdom n’expose pas toujours la Navigation Timing API.
+  Object.defineProperty(window.performance, 'getEntriesByType', {
+    configurable: true,
+    value: (entryType: string) => (entryType === 'navigation' ? [{ type }] : []),
+  });
 }
 
 async function renderOfflineDocNoticeHtml(pathname: string): Promise<string> {
@@ -88,13 +97,17 @@ async function renderOfflineDocNoticeHtml(pathname: string): Promise<string> {
 describe('explicit entry language detection (real i18next + LanguageDetector)', () => {
   beforeEach(() => {
     localStorageData.clear();
+    window.sessionStorage.clear();
+    mockNavigationType('navigate');
     window.history.replaceState({}, '', '/');
   });
 
   afterEach(() => {
-    localStorageData.clear();
-    window.history.replaceState({}, '', '/');
     vi.restoreAllMocks();
+    localStorageData.clear();
+    window.sessionStorage.clear();
+    Reflect.deleteProperty(window.performance, 'getEntriesByType');
+    window.history.replaceState({}, '', '/');
   });
 
   it('uses the browser language before a conflicting stored preference at the root', async () => {
@@ -246,6 +259,46 @@ describe('explicit entry language detection (real i18next + LanguageDetector)', 
     window.localStorage.setItem('i18nextLng', 'fr');
     const duplicateLng = await initRealDetectorAt('/?lng=en&lng=fr');
     expect(duplicateLng.resolvedLanguage).toBe('en');
+  });
+
+  it.each([
+    ['/fr/', 'en', 'en-US', 'reload'],
+    ['/', 'en', 'fr-CA', 'reload'],
+    ['/', 'fr', 'en-US', 'back_forward'],
+    ['/?room=ROOM77&lng=en', 'fr', 'en-US', 'reload'],
+    ['/TankWars/fr/', 'en', 'en-US', 'reload'],
+  ] as const)('restores at %s the %s choice made with the switcher (browser %s, %s)', async (url, choice, browser, type) => {
+    vi.spyOn(window.navigator, 'languages', 'get').mockReturnValue([browser]);
+    vi.spyOn(window.navigator, 'language', 'get').mockReturnValue(browser);
+    rememberLanguageChoice(choice);
+    mockNavigationType(type);
+    const base = url.startsWith('/TankWars/') ? '/TankWars/' : '/';
+    expect((await initRealDetectorAt(url, base)).resolvedLanguage).toBe(choice);
+    expect((await initRealDetectorAt(url, base)).resolvedLanguage).toBe(choice);
+  });
+
+  it.each([
+    ['/fr/', 'en', 'fr'],
+    ['/?lng=en', 'fr', 'en'],
+  ] as const)('lets a new visit to %s override and forget the %s choice', async (url, choice, expected) => {
+    rememberLanguageChoice(choice);
+    expect((await initRealDetectorAt(url)).resolvedLanguage).toBe(expected);
+    mockNavigationType('reload');
+    expect((await initRealDetectorAt(url)).resolvedLanguage).toBe(expected);
+  });
+
+  it('ignores an invalid stored choice and survives unavailable session storage', async () => {
+    mockNavigationType('reload');
+    window.sessionStorage.setItem(LANGUAGE_CHOICE_KEY, 'de');
+    expect((await initRealDetectorAt('/fr/')).resolvedLanguage).toBe('fr');
+
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(window, 'sessionStorage', 'get').mockImplementation(() => {
+      throw new DOMException('denied', 'SecurityError');
+    });
+    expect(() => rememberLanguageChoice('en')).not.toThrow();
+    expect((await initRealDetectorAt('/fr/')).resolvedLanguage).toBe('fr');
+    expect(error).toHaveBeenCalledTimes(2);
   });
 
   it('rejects malformed double-slash and non-leading-slash paths in site route helpers', () => {
