@@ -38,3 +38,28 @@ export function restoreLanguageChoice(): AppLanguage | undefined {
     return undefined;
   }
 }
+
+/** Champ de `history.state` qui garde le choix explicite d’une entrée d’historique. */
+export const HISTORY_LANGUAGE_CHOICE_FIELD = 'tankwarsLanguage';
+
+function isStateRecord(state: unknown): state is Record<string, unknown> {
+  return typeof state === 'object' && state !== null && !Array.isArray(state);
+}
+
+/** Lit le choix gardé par cette entrée d’historique (il survit au rechargement et à Précédent/Suivant). */
+export function readHistoryLanguageChoice(state: unknown): AppLanguage | undefined {
+  if (!isStateRecord(state)) return undefined;
+  const value = state[HISTORY_LANGUAGE_CHOICE_FIELD];
+  return value === 'en' || value === 'fr' ? value : undefined;
+}
+
+/**
+ * Retourne l’état d’historique avec le choix explicite, en conservant ses autres champs.
+ * Un état qui n’est pas un objet simple appartient à un autre code : il est rendu tel quel.
+ */
+export function withHistoryLanguageChoice(state: unknown, lang: AppLanguage): unknown {
+  if (state === null || state === undefined) return { [HISTORY_LANGUAGE_CHOICE_FIELD]: lang };
+  if (!isStateRecord(state)) return state;
+  if (state[HISTORY_LANGUAGE_CHOICE_FIELD] === lang) return state;
+  return { ...state, [HISTORY_LANGUAGE_CHOICE_FIELD]: lang };
+}

@@ -9,7 +9,7 @@ import {
   readExplicitLanguageQuery,
   type AppLanguage,
 } from './utils/siteRoutes';
-import { restoreLanguageChoice } from './utils/languageChoice';
+import { readHistoryLanguageChoice, restoreLanguageChoice } from './utils/languageChoice';
 
 export const defaultNS = 'translation';
 export const resources = {
@@ -18,7 +18,7 @@ export const resources = {
 } as const;
 
 export const APP_I18N_DETECTION = {
-  order: ['restoredChoice', 'routeFrPath', 'explicitLanguageQuery', 'navigator', 'localStorage', 'htmlTag'],
+  order: ['restoredChoice', 'routeFrPath', 'explicitLanguageQuery', 'historyLanguageChoice', 'navigator', 'localStorage', 'htmlTag'],
   caches: ['localStorage'],
 };
 
@@ -54,6 +54,14 @@ export function createAppLanguageDetector(base = import.meta.env.BASE_URL): Lang
     lookup() {
       if (typeof window === 'undefined') return undefined;
       return readExplicitLanguageQuery(window.location.search);
+    },
+  });
+  // Le menu retire `?lng=` de l’adresse et garde ce choix dans l’entrée d’historique.
+  detector.addDetector({
+    name: 'historyLanguageChoice',
+    lookup() {
+      if (typeof window === 'undefined') return undefined;
+      return readHistoryLanguageChoice(window.history.state);
     },
   });
   return detector;

@@ -772,13 +772,16 @@ async function precacheAppEntries(cache) {
     (existingEnAssets.length > 0 || existingFrAssets.length > 0) &&
     (!sameAssetList(existingEnAssets, enEntry.assets) ||
       !sameAssetList(existingFrAssets, enEntry.assets));
-  const hadPlayablePreviousRelease =
+  // Seule une absence confirmée autorise à remplacer les pages sans préparer leurs modules.
+  const mayBePlayable = async (entry, assets) =>
+    Boolean(entry) && (await readCachedAssetsState(assets)) !== "missing";
+  const mayHavePlayablePreviousRelease =
     isReleaseChange &&
-    ((existingEn ? await hasCachedAssets(existingEnAssets) : false) ||
-      (existingFr ? await hasCachedAssets(existingFrAssets) : false));
+    ((await mayBePlayable(existingEn, existingEnAssets)) ||
+      (await mayBePlayable(existingFr, existingFrAssets)));
 
-  if (hadPlayablePreviousRelease) {
-    // Préserver la jouabilité hors ligne déjà acquise avant de remplacer les entrées HTML.
+  if (mayHavePlayablePreviousRelease) {
+    // Préserver la jouabilité hors ligne déjà acquise (ou incertaine) avant de remplacer les entrées HTML.
     await Promise.all(
       enEntry.assets.map((assetPath) => cacheStartupAsset(cache, assetPath))
     );
@@ -916,16 +919,26 @@ function enqueueAppEntrySync(task) {
   return run;
 }
 
-async function hasCachedAssets(assets) {
-  if (assets.length === 0) return false;
+// "missing" exige une lecture réussie qui confirme l'absence. Une lecture rejetée
+// laisse l'état "unknown" : la ressource peut encore servir la version jouable.
+async function readCachedAssetsState(assets) {
+  if (assets.length === 0) return "missing";
   const checks = await Promise.all(
     assets.map((asset) =>
       caches.match(asset, { cacheName: CACHE_NAME })
-        .then((res) => isValidCachedAssetResponse(res, asset))
-        .catch(() => false)
+        .then((res) => (isValidCachedAssetResponse(res, asset) ? "present" : "missing"))
+        .catch((err) => {
+          logWarn("[sw] Cached startup asset lookup failed", err);
+          return "unknown";
+        })
     )
   );
-  return checks.every(Boolean);
+  if (checks.includes("missing")) return "missing";
+  return checks.includes("unknown") ? "unknown" : "present";
+}
+
+async function hasCachedAssets(assets) {
+  return (await readCachedAssetsState(assets)) === "present";
 }
 
 function siblingAppEntry(appCacheKey) {

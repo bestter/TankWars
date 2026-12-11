@@ -56,6 +56,8 @@ function cachedGame() {
     },
   };
   const clients = new Set(['old', 'new']);
+  // Clients absent from this map show the English game page.
+  const clientUrls = new Map<string, string>();
   // A document owns its object URLs until it is discarded, including time spent in bfcache.
   const liveDocuments = new Set<string>();
   function startWorker() {
@@ -63,7 +65,7 @@ function cachedGame() {
     const context = vm.createContext({
       self: {
         location: { origin }, skipWaiting: async () => {},
-        clients: { claim: async () => {}, matchAll: async () => Array.from(clients, id => ({ id, url: origin + '/' })) },
+        clients: { claim: async () => {}, matchAll: async () => Array.from(clients, id => ({ id, url: origin + (clientUrls.get(id) ?? '/') })) },
         addEventListener: (name: string, listener: (event: unknown) => void) => listeners.set(name, listener),
       },
       caches, URL, Response, Request, console: { warn: vi.fn() },
@@ -108,6 +110,7 @@ function cachedGame() {
         const response = await dispatch('/', 'navigate', { resultingClientId });
         expect(await response.text()).toContain(game(site.release));
       },
+      page: (requestPath: string) => dispatch(requestPath, 'navigate', {}),
       asset: (path: string, clientId: string) => dispatch(path, 'cors', { clientId }),
       async lifecycle(name: 'install' | 'activate') {
         const tasks: Promise<unknown>[] = [];
@@ -116,7 +119,7 @@ function cachedGame() {
       },
     };
   }
-  return { entries, faults, cache, clients, liveDocuments, site, startWorker };
+  return { entries, faults, cache, clients, clientUrls, liveDocuments, site, startWorker };
 }
 
 describe('service worker cache recovery', () => {
@@ -494,5 +497,44 @@ describe('service worker cache recovery', () => {
     faults.write = '';
     await navigate();
     for (const key of appKeys) expect(await entries.get(key)!.clone().text()).toContain(game('C'));
+  });
+
+  it('keeps the playable release when reading its shared module fails during a v9 reinstall with only a guide open', async () => {
+    const { clients, clientUrls, entries, faults, site, startWorker } = cachedGame();
+    // B is playable offline in both languages; release C has not been downloaded yet.
+    entries.delete(game('C'));
+    entries.delete(profile('C'));
+    clients.clear();
+    clients.add('guide');
+    clientUrls.set('guide', '/guide/');
+    site.release = 'C';
+    const worker = startWorker();
+    faults.lookup = game('B'); // Shared by the EN and FR pages of B; its state is unknown, not absent.
+    await worker.lifecycle('install');
+    faults.lookup = '';
+    await worker.lifecycle('activate');
+
+    site.online = false;
+    for (const [requestPath, lang] of [['/', 'en'], ['/fr/', 'fr']] as const) {
+      const response = await worker.page(requestPath);
+      expect(response.status).toBe(200);
+      const pageHtml = await response.text();
+      expect(pageHtml).toContain(`lang="${lang}"`);
+      const modules = [...pageHtml.matchAll(/src="([^"]+\.js)"/g)].map(([, src]) => src);
+      expect(modules.length).toBeGreaterThan(0);
+      for (const module of modules) expect((await worker.asset(module, 'guide')).status).toBe(200);
+    }
+
+    // Once reads work again, a normal reinstall moves both pages and their modules to C.
+    site.online = true;
+    await worker.lifecycle('install');
+    await worker.lifecycle('activate');
+    site.online = false;
+    for (const requestPath of ['/', '/fr/']) {
+      const response = await worker.page(requestPath);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain(game('C'));
+    }
+    expect((await worker.asset(game('C'), 'guide')).status).toBe(200);
   });
 });

@@ -24,7 +24,13 @@ const localStorageData = vi.hoisted(() => {
   return data;
 });
 
-import { LANGUAGE_CHOICE_KEY, rememberLanguageChoice } from '../utils/languageChoice';
+import {
+  HISTORY_LANGUAGE_CHOICE_FIELD,
+  LANGUAGE_CHOICE_KEY,
+  rememberLanguageChoice,
+  withHistoryLanguageChoice,
+} from '../utils/languageChoice';
+import { alignMenuLanguageEntry } from '../utils/menuLanguageUrl';
 import { APP_I18N_DETECTION, createAppLanguageDetector, resources } from '../i18n';
 import { renderDocPage, renderNotFoundPage } from '../staticSite/render';
 import {
@@ -37,6 +43,11 @@ import {
 
 async function initRealDetectorAt(urlPath: string, base = '/') {
   window.history.replaceState({}, '', urlPath);
+  return await initRealDetectorOnCurrentEntry(base);
+}
+
+/** Démarre i18next sur l’entrée d’historique telle quelle, comme après un rechargement réel. */
+async function initRealDetectorOnCurrentEntry(base = '/') {
   const instance = i18next.createInstance();
   await instance
     .use(createAppLanguageDetector(base))
@@ -285,6 +296,58 @@ describe('explicit entry language detection (real i18next + LanguageDetector)', 
     expect((await initRealDetectorAt(url)).resolvedLanguage).toBe(expected);
     mockNavigationType('reload');
     expect((await initRealDetectorAt(url)).resolvedLanguage).toBe(expected);
+  });
+
+  it.each(['/', '/TankWars/'])('keeps English after reloading the cleaned menu URL opened from the English guide under %s', async (base) => {
+    vi.spyOn(window.navigator, 'languages', 'get').mockReturnValue(['fr-CA']);
+    vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('fr-CA');
+    const englishGuide = new DOMParser().parseFromString(
+      renderDocPage('guide', 'en', { base, isMirror: base !== '/' }),
+      'text/html',
+    );
+    const playHref = englishGuide.querySelector('.doc-nav-link--play')?.getAttribute('href');
+    expect(playHref).toBe(`${base}?lng=en`);
+
+    // Navigation depuis le guide : nouvelle entrée d’historique, sans état.
+    window.history.replaceState(null, '', playHref!);
+    const arrival = await initRealDetectorOnCurrentEntry(base);
+    expect(arrival.resolvedLanguage).toBe('en');
+    alignMenuLanguageEntry('en', base);
+    const displayedUrl = window.location.pathname + window.location.search + window.location.hash;
+    expect(displayedUrl).toBe(base);
+
+    // Rechargement : le navigateur garde l’URL affichée et l’état de cette entrée, pas `?lng=en`.
+    mockNavigationType('reload');
+    for (let reload = 0; reload < 2; reload += 1) {
+      expect(window.location.pathname + window.location.search).toBe(displayedUrl);
+      const reloaded = await initRealDetectorOnCurrentEntry(base);
+      expect(reloaded.resolvedLanguage).toBe('en');
+      alignMenuLanguageEntry('en', base);
+      expect(window.location.pathname + window.location.search + window.location.hash).toBe(base);
+    }
+
+    // Une visite indépendante de la même adresse suit encore la préférence du navigateur.
+    mockNavigationType('navigate');
+    window.history.replaceState(null, '', base);
+    expect((await initRealDetectorOnCurrentEntry(base)).resolvedLanguage).toBe('fr');
+  });
+
+  it('moves ?lng= into history.state without losing existing fields and keeps it aligned with the active language', () => {
+    window.history.replaceState({ keep: 1 }, '', '/?room=ROOM77&lng=en#anchor');
+    alignMenuLanguageEntry('en', '/');
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe('/?room=ROOM77#anchor');
+    expect(window.history.state).toEqual({ keep: 1, [HISTORY_LANGUAGE_CHOICE_FIELD]: 'en' });
+
+    alignMenuLanguageEntry('fr', '/');
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe('/fr/?room=ROOM77#anchor');
+    expect(window.history.state).toEqual({ keep: 1, [HISTORY_LANGUAGE_CHOICE_FIELD]: 'fr' });
+
+    window.history.replaceState({ keep: 2 }, '', '/');
+    alignMenuLanguageEntry('en', '/');
+    expect(window.history.state).toEqual({ keep: 2 });
+
+    expect(withHistoryLanguageChoice('foreign', 'en')).toBe('foreign');
+    expect(withHistoryLanguageChoice(undefined, 'fr')).toEqual({ [HISTORY_LANGUAGE_CHOICE_FIELD]: 'fr' });
   });
 
   it('ignores an invalid stored choice and survives unavailable session storage', async () => {

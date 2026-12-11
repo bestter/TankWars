@@ -24,11 +24,9 @@ import { ContactScreen } from "./contact/ContactScreen";
 import { useContactRoute } from "./contact/useContactRoute";
 import {
   type AppLanguage,
-  isMenuEntryPath,
-  menuPathForLanguage,
   resolveAppLanguage,
-  stripExplicitLanguageQuery,
 } from "./utils/siteRoutes";
+import { alignMenuLanguageEntry } from "./utils/menuLanguageUrl";
 // Vite replaces MODE at build time: outside endurance, the false branch removes
 // this dynamic import and its dedicated modules. Keep the import inside the gate.
 const EnduranceScreen = import.meta.env.MODE === "endurance"
@@ -173,22 +171,7 @@ function useMenuLanguageUrlSync(menuVisible: boolean, currentLang: AppLanguage):
   useEffect(() => {
     if (!menuVisible) return;
     const base = import.meta.env.BASE_URL;
-    const targetPath = menuPathForLanguage(currentLang, base);
-    const alignMenuEntry = () => {
-      const { pathname, search, hash } = window.location;
-      // A popstate may already point at Contact before React switches screens.
-      if (!isMenuEntryPath(pathname, base)) return;
-      const nextSearch = stripExplicitLanguageQuery(search);
-      if (pathname === targetPath && search === nextSearch) return;
-      try {
-        window.history.replaceState(window.history.state, '', `${targetPath}${nextSearch}${hash}`);
-      } catch (error) {
-        // Le message du navigateur peut contenir l’URL complète, y compris une invitation.
-        const reason = error instanceof DOMException && (error.name === 'SecurityError' || error.name === 'DataCloneError')
-          ? error.name : 'Unexpected error';
-        console.error('[TankWars] Menu language history update failed', reason);
-      }
-    };
+    const alignMenuEntry = () => alignMenuLanguageEntry(currentLang, base);
     alignMenuEntry();
     window.addEventListener('popstate', alignMenuEntry);
     return () => window.removeEventListener('popstate', alignMenuEntry);

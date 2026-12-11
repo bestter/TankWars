@@ -878,13 +878,13 @@ describe('App component (State and Lifecycle integration)', () => {
     expectMetadata('seo_title', 'seo_mirror_description', 'noindex, follow', 'https://tankwars-game.com/fr/');
   });
 
-  it('strips explicit ?lng=en on the visible menu while keeping other params, hash, state, and mirror base', () => {
+  it('strips explicit ?lng=en on the visible menu, keeps other params, hash, state fields and mirror base, and remembers the choice in history.state', () => {
     translationState.language = 'en';
     window.history.replaceState({ keep: 7 }, '', '/?utm=1&lng=en#top');
     const first = render(<App />);
 
     expect(window.location.pathname + window.location.search + window.location.hash).toBe('/?utm=1#top');
-    expect(window.history.state).toEqual({ keep: 7 });
+    expect(window.history.state).toEqual({ keep: 7, tankwarsLanguage: 'en' });
     expectMetadata('seo_title', 'seo_description', undefined, 'https://tankwars-game.com/');
     first.unmount();
 
@@ -895,7 +895,7 @@ describe('App component (State and Lifecycle integration)', () => {
     render(<App />);
 
     expect(window.location.pathname + window.location.search + window.location.hash).toBe('/TankWars/#m');
-    expect(window.history.state).toEqual({ keep: 8 });
+    expect(window.history.state).toEqual({ keep: 8, tankwarsLanguage: 'en' });
   });
 
   it('keeps ?lng=en untouched during online lobby invitation capture and cleans only invitation params', () => {
