@@ -17,8 +17,11 @@ export const resources = {
   fr: { translation: fr },
 } as const;
 
+// Une nouvelle entrée d’historique part sans état : le choix qu’elle garde ne revient qu’au
+// rechargement ou par Précédent/Suivant, comme `restoredChoice`, et passe donc avant l’URL,
+// que le salon et le combat ne réécrivent pas. Un lien suivi garde ainsi sa langue.
 export const APP_I18N_DETECTION = {
-  order: ['restoredChoice', 'routeFrPath', 'explicitLanguageQuery', 'historyLanguageChoice', 'navigator', 'localStorage', 'htmlTag'],
+  order: ['restoredChoice', 'historyLanguageChoice', 'routeFrPath', 'explicitLanguageQuery', 'navigator', 'localStorage', 'htmlTag'],
   caches: ['localStorage'],
 };
 
@@ -56,7 +59,8 @@ export function createAppLanguageDetector(base = import.meta.env.BASE_URL): Lang
       return readExplicitLanguageQuery(window.location.search);
     },
   });
-  // Le menu retire `?lng=` de l’adresse et garde ce choix dans l’entrée d’historique.
+  // Le menu retire `?lng=` de l’adresse et garde ce choix dans l’entrée d’historique; le
+  // sélecteur l’y garde aussi lorsque `sessionStorage` refuse l’écriture.
   detector.addDetector({
     name: 'historyLanguageChoice',
     lookup() {

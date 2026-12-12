@@ -129,11 +129,13 @@ function isAppWindow(client) {
 
 // Le HTML à la prise en charge peut déjà appartenir à une autre publication.
 // Même un module mis en cache par un autre onglet peut alors servir à Précédent.
+// Une entrée servie et observée suffit, comme pour un document marqué : ses imports
+// se retrouvent depuis ses modules en cache, sans adopter ceux des autres onglets.
 async function rememberAssetForLegacyWindows(pathname, requestingClientId) {
   if (!clientStateLoaded && !(await syncClientState())) return;
   const legacyIds = [];
   for (const [id, inventory] of documentLifetimes) {
-    if (id === requestingClientId || isDocumentUrl(inventory)) continue;
+    if (id === requestingClientId || isDocumentUrl(inventory) || clientEntryAssets.has(id)) continue;
     legacyIds.push(id);
   }
   if ((!unattributedClaimAssets && legacyIds.length === 0) || typeof self.clients?.matchAll !== "function") return;
@@ -1146,15 +1148,20 @@ async function collectKeepAssetSet(
 
   // Une fenêtre historique absente peut toujours revenir avec Précédent.
   // Son inventaire et ses requêtes restent protégés sans bloquer les versions suivantes.
+  // Les modules servis à un document conservé, visible ou non, peuvent déjà s'exécuter :
+  // leurs imports à la demande ne se déduisent que de leur copie en cache.
   let stateMutated = false;
+  const served = new Set(roots);
   const historical = new Set(unattributedClaimAssets);
   for (const [id, lifetime] of documentLifetimes) {
     if (activeIds.has(id)) continue;
     if (Array.isArray(lifetime)) {
       activeIds.add(id);
       for (const path of lifetime) historical.add(path);
-      for (const path of clientEntryAssets.get(id) ?? []) historical.add(path);
-      for (const path of clientUsedAssets.get(id) ?? []) historical.add(path);
+      for (const path of [...(clientEntryAssets.get(id) ?? []), ...(clientUsedAssets.get(id) ?? [])]) {
+        historical.add(path);
+        served.add(path);
+      }
     } else {
       documentLifetimes.delete(id);
       stateMutated = true;
@@ -1193,9 +1200,9 @@ async function collectKeepAssetSet(
       if (!refs) {
         const cached = await caches.match(assetPath, { cacheName: CACHE_NAME });
         if (!isValidCachedAssetResponse(cached, assetPath)) {
-          // Une racine peut déjà s'exécuter malgré un échec de cache.put.
+          // Un module servi peut déjà s'exécuter malgré un échec de cache.put.
           // Un import à la demande jamais chargé peut être absent du cache.
-          if (roots.has(assetPath)) return null;
+          if (served.has(assetPath)) return null;
           continue;
         }
         const text = await cached.text();

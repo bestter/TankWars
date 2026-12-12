@@ -993,6 +993,45 @@ describe('App component (State and Lifecycle integration)', () => {
     expect(await detectLanguage()).toBe(browser.slice(0, 2));
   });
 
+  it.each([
+    { screenName: 'lobby', pick: 'EN', lang: 'en', browser: 'fr-CA', entry: '/fr/' },
+    { screenName: 'combat', pick: 'EN', lang: 'en', browser: 'fr-CA', entry: '/fr/' },
+    { screenName: 'combat', pick: 'FR', lang: 'fr', browser: 'en-CA', entry: '/' },
+  ] as const)('keeps the $pick choice made in the $screenName at $entry on reload when sessionStorage refuses writes', async ({ screenName, pick, lang, browser, entry }) => {
+    const { detectLanguage, setNavigationType } = installReloadableLanguageDetection(browser);
+    window.history.replaceState(null, '', entry);
+    const arrival = await detectLanguage();
+    expect(arrival).toBe(lang === 'en' ? 'fr' : 'en');
+    vi.spyOn(sessionStorageMock, 'setItem').mockImplementation(() => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError');
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    translationState.language = arrival === 'fr' ? 'fr' : 'en';
+    const { rerender, unmount } = render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: screenName === 'lobby' ? 'online_multiplayer_button' : 'start_battle_button' }));
+    fireEvent.click(screen.getByRole('button', { name: pick }));
+    rerender(<App />);
+    expect(screen.getByRole('button', { name: pick, pressed: true })).toBeDefined();
+    // Hors du menu, l’adresse affichée garde son chemin linguistique.
+    const displayedUrl = location.pathname + location.search + location.hash;
+    expect(displayedUrl).toBe(entry);
+    expect(history.state).toEqual({ tankwarsLanguage: lang });
+    expect(sessionStorageData.has('tankwars-language-choice')).toBe(false);
+    unmount();
+
+    // Rechargement de l’adresse et de l’état réellement obtenus après la sélection.
+    setNavigationType('reload');
+    expect(await detectLanguage()).toBe(lang);
+    expect(location.pathname + location.search + location.hash).toBe(displayedUrl);
+    setNavigationType('back_forward');
+    expect(await detectLanguage()).toBe(lang);
+
+    // Une nouvelle visite de la même adresse crée une entrée sans état et suit ses règles habituelles.
+    setNavigationType('navigate');
+    window.history.replaceState(null, '', entry);
+    expect(await detectLanguage()).toBe(arrival);
+  });
+
   it('keeps the selector choice in the history entry with its other fields and fragment when sessionStorage works', async () => {
     const { detectLanguage, setNavigationType } = installReloadableLanguageDetection('fr-CA');
     window.history.replaceState({ keep: 3 }, '', '/fr/?from=docs#main-content');

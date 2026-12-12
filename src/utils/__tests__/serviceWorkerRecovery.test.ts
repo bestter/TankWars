@@ -823,6 +823,131 @@ describe('service worker cache recovery', () => {
     expect(entries.has(game('D'))).toBe(true);
   });
 
+  it.each([{ restart: false }, { restart: true }])('serves the first offline import of a frozen tab without a URL whose entry module could not be cached (restarted: $restart)', async ({ restart }) => {
+    const { clients, entries, faults, site, startWorker } = cachedGame();
+    clients.clear();
+    clients.add('tabA');
+    site.release = 'A';
+    entries.delete(game('A'));
+    faults.write = game('A'); // Réponse 200 du réseau, mais Cache Storage refuse l’écriture.
+    let worker = startWorker();
+    await worker.navigate('tabA');
+    await worker.registerUnmarkedDocument('tabA');
+    expect((await worker.asset(game('A'), 'tabA')).ok).toBe(true);
+    expect(entries.has(game('A'))).toBe(false);
+    // Le profil est déjà en cache, mais cette page ne l’a jamais importé.
+    expect(entries.has(profile('A'))).toBe(true);
+    faults.write = '';
+    clients.delete('tabA'); // Cache Précédent/Suivant : absente de matchAll.
+
+    if (restart) worker = startWorker();
+    site.release = 'D';
+    clients.add('latest');
+    await worker.navigate('latest');
+    await worker.registerUnmarkedDocument('latest');
+    await worker.navigate('latest');
+    site.online = false;
+    clients.add('tabA'); // Précédent restaure la page, hors ligne.
+    const restored = await worker.asset(profile('A'), 'tabA');
+    expect(restored.status).toBe(200);
+    expect(await restored.text()).toBe('export default 1;');
+
+    // La fermeture définitive libère la publication, sans autre mise à jour de sw.js.
+    site.online = true;
+    await worker.closeUnmarkedDocument('tabA');
+    clients.delete('tabA');
+    await worker.navigate('latest');
+    expect(entries.has(profile('A'))).toBe(false);
+    expect(entries.has(game('D'))).toBe(true);
+    expect(entries.has(profile('D'))).toBe(true);
+  });
+
+  it.each([{ restart: false }, { restart: true }])('lends no module of another tab to a tab without a URL whose entry is known, across releases (restarted: $restart)', async ({ restart }) => {
+    const { clients, entries, site, startWorker } = cachedGame();
+    const usedAssets = async () => ((await entries.get(stateKey)!.clone().json()) as { used: Record<string, string[]> }).used;
+    clients.clear();
+    let worker = startWorker();
+    site.release = 'A';
+    clients.add('tabA');
+    await worker.navigate('tabA');
+    await worker.registerUnmarkedDocument('tabA');
+    await worker.asset(game('A'), 'tabA');
+    site.release = 'B';
+    clients.add('tabB');
+    await worker.navigate('tabB');
+    await worker.registerUnmarkedDocument('tabB');
+    await worker.asset(game('B'), 'tabB');
+    await worker.asset(profile('B'), 'tabB');
+    expect(await usedAssets()).toEqual({ tabA: [game('A')], tabB: [game('B'), profile('B')] });
+
+    await worker.closeUnmarkedDocument('tabB');
+    clients.delete('tabB');
+    clients.delete('tabA'); // Suspendue : son entrée connue suffit à retrouver ses imports.
+    const shared = '/assets/shared.js';
+    for (const release of ['C', 'E', 'F']) {
+      if (restart) worker = startWorker();
+      site.release = release;
+      site.modules.set(game(release), `import "./shared.js"; export const profile = () => import("./profile-${release}.js");`);
+      clients.add(release);
+      await worker.navigate(release);
+      await worker.registerUnmarkedDocument(release);
+      await worker.asset(game(release), release);
+      await worker.asset(shared, release);
+      const previous = release === 'C' ? undefined : release === 'E' ? 'C' : 'E';
+      if (previous) {
+        await worker.closeUnmarkedDocument(previous);
+        clients.delete(previous);
+      }
+      await worker.navigate(release);
+      // Chaque document ne garde que les modules qu’il a lui-même demandés.
+      expect(await usedAssets()).toEqual({ tabA: [game('A')], [release]: [game(release), shared] });
+      for (const gone of ['B', 'D', ...(previous ? [previous] : [])]) {
+        expect(entries.has(game(gone)), gone).toBe(false);
+        expect(entries.has(profile(gone)), gone).toBe(false);
+      }
+      expect(entries.has(shared)).toBe(true);
+    }
+    // Le cache reste borné : la page suspendue, la publication courante et le module partagé.
+    expect([...entries.keys()].filter(key => key.startsWith('/assets/')).sort()).toEqual(
+      [game('A'), game('F'), profile('A'), shared].sort(),
+    );
+
+    site.online = false;
+    clients.add('tabA');
+    expect((await worker.asset(profile('A'), 'tabA')).status).toBe(200);
+  });
+
+  it('still lends modules cached by another tab to a visible legacy tab whose release is unknown', async () => {
+    const { clients, entries, site, startWorker } = cachedGame();
+    clients.clear();
+    clients.add('legacy'); // Page v8 revendiquée à l’activation : elle n’annonce jamais son document.
+    const worker = startWorker();
+    await worker.lifecycle('install');
+    await worker.lifecycle('activate');
+    site.release = 'E';
+    clients.add('tabE');
+    await worker.navigate('tabE');
+    await worker.registerUnmarkedDocument('tabE');
+    await worker.asset(game('E'), 'tabE');
+    await worker.asset(profile('E'), 'tabE');
+    const { used } = (await entries.get(stateKey)!.clone().json()) as { used: Record<string, string[]> };
+    expect(used.legacy).toEqual(expect.arrayContaining([game('E'), profile('E')]));
+    expect(used.tabE).toEqual([game('E'), profile('E')]);
+
+    await worker.closeUnmarkedDocument('tabE');
+    clients.delete('tabE');
+    clients.delete('legacy');
+    site.release = 'F';
+    clients.add('tabF');
+    await worker.navigate('tabF');
+    await worker.registerUnmarkedDocument('tabF');
+    await worker.navigate('tabF');
+    expect(entries.has(profile('E'))).toBe(true);
+    site.online = false;
+    clients.add('legacy');
+    expect((await worker.asset(profile('E'), 'legacy')).status).toBe(200);
+  });
+
   it('ignores a close notice for a document that owns a URL, and from pages outside the game', async () => {
     const { clients, clientUrls, entries, liveDocuments, site, startWorker } = cachedGame();
     clients.clear();

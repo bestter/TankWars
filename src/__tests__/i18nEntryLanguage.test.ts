@@ -291,6 +291,38 @@ describe('explicit entry language detection (real i18next + LanguageDetector)', 
   });
 
   it.each([
+    ['/fr/?room=R1', 'en', 'reload'],
+    ['/?room=R1&lng=en', 'fr', 'reload'],
+    ['/?room=R1&lng=en', 'fr', 'back_forward'],
+  ] as const)('restores at %s the %s choice kept only by the history entry when sessionStorage refuses writes (%s)', async (url, choice, type) => {
+    vi.spyOn(window.navigator, 'languages', 'get').mockReturnValue(['en-US']);
+    vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('en-US');
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const session = new Map<string, string>();
+    const quotaReached: Storage = {
+      get length() { return session.size; },
+      clear: () => session.clear(),
+      getItem: (key) => session.get(key) ?? null,
+      key: (index) => [...session.keys()][index] ?? null,
+      removeItem: (key) => { session.delete(key); },
+      setItem: () => { throw new DOMException('Quota exceeded', 'QuotaExceededError'); },
+    };
+    vi.spyOn(window, 'sessionStorage', 'get').mockReturnValue(quotaReached);
+    // Salon : ni le chemin ni `lng` ne changent hors du menu.
+    window.history.replaceState(null, '', url);
+    rememberLanguageChoice(choice);
+    expect(window.sessionStorage.getItem(LANGUAGE_CHOICE_KEY)).toBeNull();
+    expect(window.history.state).toEqual({ [HISTORY_LANGUAGE_CHOICE_FIELD]: choice });
+    mockNavigationType(type);
+    expect((await initRealDetectorOnCurrentEntry()).resolvedLanguage).toBe(choice);
+
+    // Le même lien ouvert de nouveau : nouvelle entrée, sans état.
+    mockNavigationType('navigate');
+    window.history.replaceState(null, '', url);
+    expect((await initRealDetectorOnCurrentEntry()).resolvedLanguage).toBe(choice === 'en' ? 'fr' : 'en');
+  });
+
+  it.each([
     ['/fr/', 'en', 'fr'],
     ['/?lng=en', 'fr', 'en'],
   ] as const)('lets a new visit to %s override and forget the %s choice', async (url, choice, expected) => {
