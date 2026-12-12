@@ -874,7 +874,9 @@ describe('App component (State and Lifecycle integration)', () => {
     vi.stubEnv('VITE_CONTACT_USE_LOCAL_WORKER', 'true');
     const { detectLanguage, setNavigationType } = installReloadableLanguageDetection(browser);
 
-    const guide = new DOMParser().parseFromString(renderDocPage('guide', lang, { base: '/', isMirror: false }), 'text/html');
+    // Site officiel : son API rend le formulaire Contact local disponible.
+    const docOptions = { base: '/', isMirror: false, localContactForm: true };
+    const guide = new DOMParser().parseFromString(renderDocPage('guide', lang, docOptions), 'text/html');
     const selector = via === 'contact' ? '.doc-footer a[href*="contact/"]' : '.doc-nav-link--play';
     const link = guide.querySelector(selector)?.getAttribute('href');
     expect(link).toBe(href);

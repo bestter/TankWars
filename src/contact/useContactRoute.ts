@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { withHistoryLanguageChoice } from '../utils/languageChoice';
 import { getOnlineApiBase } from '../utils/onlineApi';
+import { isContactFormAvailable } from '../utils/onlineApiConfig';
 import {
   EXPLICIT_LANGUAGE_QUERY_PARAM,
   contactPath,
@@ -66,7 +67,7 @@ export function useContactRoute(
   hotseatOnly: boolean,
   activeLang: AppLanguage = 'en',
 ) {
-  const contactAvailable = !hotseatOnly && Boolean(getOnlineApiBase());
+  const contactAvailable = isContactFormAvailable(hotseatOnly, getOnlineApiBase());
   const allowed = isMenu && contactAvailable;
   const contactSearch = useSyncExternalStore(subscribeToContactPath, getContactSearch);
   const [navigationFailed, setNavigationFailed] = useState(false);

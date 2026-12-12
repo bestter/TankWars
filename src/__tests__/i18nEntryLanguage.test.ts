@@ -164,7 +164,9 @@ describe('explicit entry language detection (real i18next + LanguageDetector)', 
     for (const base of ['/', '/TankWars/']) {
       const isMirror = base !== '/';
       for (const slug of DOC_SLUGS) {
-        const doc = new DOMParser().parseFromString(renderDocPage(slug, lang, { base, isMirror }), 'text/html');
+        // L’officiel a son API; le miroir garde le formulaire officiel même si l’option est vraie.
+        const options = { base, isMirror, localContactForm: true };
+        const doc = new DOMParser().parseFromString(renderDocPage(slug, lang, options), 'text/html');
         const href = doc.querySelector('.doc-footer a[href*="contact/"]')?.getAttribute('href');
         expect(href).toBe(`${isMirror ? 'https://tankwars-game.com' : ''}/contact/?lng=${lang}`);
         const target = new URL(href!, window.location.origin);
