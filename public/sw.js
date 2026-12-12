@@ -825,7 +825,7 @@ async function fetchPrecacheAppEntry(sourcePath, cacheKey) {
   return { page, assets };
 }
 
-async function precacheAppEntries(cache) {
+async function precacheAppEntries(cache, appWasOpen) {
   const [enEntry, frEntry, existingEn, existingFr] = await Promise.all([
     fetchPrecacheAppEntry("/", APP_PATH_EN),
     fetchPrecacheAppEntry("/fr/", APP_PATH_FR),
@@ -854,12 +854,13 @@ async function precacheAppEntries(cache) {
     ((await mayBePlayable(existingEn, existingEnAssets)) ||
       (await mayBePlayable(existingFr, existingFrAssets)));
 
-  if (mayHavePlayablePreviousRelease) {
-    // Préserver la jouabilité hors ligne déjà acquise (ou incertaine) avant de remplacer les entrées HTML.
+  if (appWasOpen || mayHavePlayablePreviousRelease) {
+    // Les deux pages utilisent les mêmes fichiers. Les préparer avant l’activation, même
+    // si le joueur est déjà passé au guide. Un échec ne doit pas remplacer un jeu utilisable.
     await Promise.all(
       enEntry.assets.map((assetPath) => cacheStartupAsset(cache, assetPath))
     );
-    if (!(await hasCachedAssets(enEntry.assets))) {
+    if (mayHavePlayablePreviousRelease && !(await hasCachedAssets(enEntry.assets))) {
       throw new Error("[sw] App release startup assets precache failed");
     }
   }
@@ -1604,7 +1605,20 @@ async function seedPreservedDocumentationEntries(cache, preservedDocs, retainedC
   );
 }
 
+async function hasAppWindowAtInstall() {
+  if (typeof self.clients?.matchAll !== "function") return false;
+  try {
+    const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    return windows.some(isAppWindow);
+  } catch (err) {
+    logWarn("[sw] Initial game window lookup skipped", err);
+    return false;
+  }
+}
+
 self.addEventListener("install", (e) => {
+  // Observer les fenêtres avant les requêtes réseau, sans conserver leur URL ni leur identifiant.
+  const appWasOpen = hasAppWindowAtInstall();
   e.waitUntil(
     caches
       .open(CACHE_NAME)
@@ -1626,7 +1640,7 @@ self.addEventListener("install", (e) => {
         }));
         if (!isDocsStylesheet(stylesheet)) throw new Error("[sw] Stylesheet precache failed");
         await cache.put(DOCS_CSS_PATH, stylesheet);
-        await precacheAppEntries(cache);
+        await precacheAppEntries(cache, await appWasOpen);
         await cache.put(CLAIM_CHECKPOINT_PATH, new Response("null"));
       })
       .then(() => self.skipWaiting())

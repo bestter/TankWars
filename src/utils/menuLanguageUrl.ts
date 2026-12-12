@@ -58,13 +58,14 @@ function keepFragmentLanguageChoice(currentLang: AppLanguage, fragmentSource: un
 /**
  * Une ancre native crée une entrée sans état. Au menu, le sélecteur peut ensuite remplacer
  * `/fr/` par `/` ou l’inverse sur cette seule entrée. Précédent et Suivant doivent encore
- * reconnaître le même menu si le fragment change et que les paramètres restent identiques.
+ * reconnaître ces deux chemins du jeu même après le passage au salon ou au combat. Seule
+ * la comparaison les assimile, et seulement si le fragment change à paramètres identiques.
  */
 export function syncLanguageHistory(currentLang: AppLanguage, base: string, menuVisible: boolean): () => void {
   let previous: { path: string; hash: string; state: unknown } | undefined;
   const fragmentPath = () => {
     const { pathname, search } = window.location;
-    const path = menuVisible && isMenuEntryPath(pathname, base) ? menuPathForLanguage(currentLang, base) : pathname;
+    const path = isMenuEntryPath(pathname, base) ? menuPathForLanguage(currentLang, base) : pathname;
     return path + search;
   };
   const align = () => {

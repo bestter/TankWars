@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { rememberHistoryLanguageChoice, withHistoryLanguageChoice } from '../utils/languageChoice';
+import { readHistoryLanguageChoice, rememberHistoryLanguageChoice, withHistoryLanguageChoice } from '../utils/languageChoice';
 import { getOnlineApiBase } from '../utils/onlineApi';
 import { isContactFormAvailable } from '../utils/onlineApiConfig';
 import {
@@ -38,22 +38,20 @@ function subscribeToContactPath(onChange: () => void) {
   };
 }
 
-function writeContactPath(path: string, mode: 'pushState' | 'replaceState', contactLang?: AppLanguage) {
+function writeContactPath(path: string, mode: 'pushState' | 'replaceState', activeLang: AppLanguage) {
   const url = new URL(window.location.href);
   url.pathname = path;
   const currentState: unknown = window.history.state;
-  let state = currentState;
-  if (contactLang) {
-    if (readExplicitLanguageQuery(url.search) !== contactLang) {
-      url.searchParams.set(EXPLICIT_LANGUAGE_QUERY_PARAM, contactLang);
-    }
-    // Au rechargement, le choix de l’entrée passe avant `lng` : les deux doivent concorder.
-    state = withHistoryLanguageChoice(state, contactLang);
-  } else {
-    // Le menu ne verra plus `lng` : l’entrée qui le remplace garde ce choix pour le rechargement.
-    const leavingLang = readExplicitLanguageQuery(url.search);
-    if (leavingLang) state = withHistoryLanguageChoice(state, leavingLang);
+  const toContact = isContactPathname(path, getBasePath());
+  const queryLang = readExplicitLanguageQuery(url.search);
+  // Précédent peut retrouver une ancienne entrée de Contact en pleine partie. La langue
+  // affichée remplace alors son ancien choix, même si le menu reste masqué.
+  const state = toContact || queryLang || readHistoryLanguageChoice(currentState)
+    ? withHistoryLanguageChoice(currentState, activeLang) : currentState;
+  if (!toContact) {
     url.search = stripExplicitLanguageQuery(url.search);
+  } else if (queryLang !== activeLang) {
+    url.searchParams.set(EXPLICIT_LANGUAGE_QUERY_PARAM, activeLang);
   }
   if (url.href === window.location.href && state === currentState) return true;
   try {
@@ -96,7 +94,7 @@ export function useContactRoute(
     if (!allowed) {
       const base = getBasePath();
       const target = menuOriginRef.current ?? menuPathForLanguage(activeLang, base);
-      if (writeContactPath(target, 'replaceState')) menuOriginRef.current = null;
+      if (writeContactPath(target, 'replaceState', activeLang)) menuOriginRef.current = null;
       return;
     }
     if (readExplicitLanguageQuery(contactSearch) !== activeLang) {
@@ -130,7 +128,7 @@ export function useContactRoute(
       ? menuPathForLanguage(isFrenchEntryPath(window.location.pathname, base) ? 'fr' : 'en', base)
       : null;
     const target = open ? contactPath(base) : menuOriginRef.current ?? menuPathForLanguage(activeLang, base);
-    const success = writeContactPath(target, 'pushState', open ? activeLang : undefined);
+    const success = writeContactPath(target, 'pushState', activeLang);
     if (success) menuOriginRef.current = nextOrigin;
     setNavigationFailed(!success);
   };

@@ -1300,10 +1300,14 @@ describe('Service worker cache strategy', () => {
     expect(await (await swV13.navigate('/guide/'))?.text()).toBe(documentationHtml('/guide/', 'guide-v10'));
   });
 
-  it('keeps the first guide offline after leaving it during a slow first install, without blocking on an unavailable page', async () => {
+  it.each([
+    { first: '/guide/', next: '/weapons/', gameVisited: false },
+    { first: '/', next: '/guide/', gameVisited: true },
+    { first: '/fr/?room=R1&token=private', next: '/fr/guide/', gameVisited: true },
+  ])('keeps $first available offline after leaving for $next during a slow first install', async ({ first, next, gameVisited }) => {
     const origin = 'https://tankwars.example';
     const docRoutes = ['/guide/', '/fr/guide/', '/weapons/', '/fr/weapons/', '/faq/', '/fr/faq/'];
-    const appHtml = (lang: string) => `<html lang="${lang}"><script type="module" src="/assets/app.js"></script></html>`;
+    const appHtml = (lang: string) => `<html lang="${lang}"><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></html>`;
     const keyOf = (input: string | URL | Request) => {
       const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, origin);
       return url.pathname + url.search;
@@ -1328,7 +1332,7 @@ describe('Service worker cache strategy', () => {
         return new Response('<html>Service unavailable</html>', { status: 503, headers: { 'Content-Type': 'text/html' } });
       }
       if (docRoutes.includes(key)) return reply(documentationHtml(key, `doc:${key}`), 'text/html; charset=UTF-8');
-      if (key === '/docs.css') return reply('body{}', 'text/css');
+      if (key === '/docs.css' || key === '/assets/app.css') return reply('body{}', 'text/css');
       if (key === '/manifest.json') return reply('{}', 'application/manifest+json');
       if (key === '/assets/app.js') return reply('export {};', 'text/javascript');
       if (key === '/contact/') return reply('<html>contact</html>', 'text/html');
@@ -1361,7 +1365,8 @@ describe('Service worker cache strategy', () => {
         return undefined;
       },
     };
-    let windows = [{ id: 'guide-tab', type: 'window', url: `${origin}/guide/` }];
+    let claimed = false;
+    let windows = [{ id: 'first-tab', type: 'window', url: origin + first }];
     const listeners = new Map<string, (event: Record<string, unknown>) => void>();
     const warn = vi.fn();
     vm.runInNewContext(fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8'), {
@@ -1369,7 +1374,10 @@ describe('Service worker cache strategy', () => {
         location: { origin },
         addEventListener: listeners.set.bind(listeners),
         skipWaiting: async () => {},
-        clients: { claim: async () => {}, matchAll: async () => windows },
+        clients: {
+          claim: async () => { claimed = true; },
+          matchAll: async (options?: { includeUncontrolled?: boolean }) => (claimed || options?.includeUncontrolled) ? windows : [],
+        },
       },
       caches: cacheStorage,
       fetch: fetchMock,
@@ -1392,17 +1400,23 @@ describe('Service worker cache strategy', () => {
       return response;
     };
 
-    // Première visite de /guide/ : sw-register.js lance l’installation après `load`.
     await runLifecycle('install', async () => {
       await vi.waitFor(() => expect(requested).toContain('/fr/'));
-      // Le lecteur suit un lien pendant l’installation; le guide quitte la liste des fenêtres.
-      windows = [{ id: 'weapons-tab', type: 'window', url: `${origin}/weapons/` }];
+      // La première page a disparu de la liste des fenêtres avant la prise de contrôle.
+      windows = [{ id: 'next-tab', type: 'window', url: origin + next }];
       releaseFrenchEntry();
     });
     await runLifecycle('activate');
 
     online = false;
     const current = stores.get('tankwars-v9')!;
+    for (const path of ['/?lng=en', '/fr/']) {
+      expect((await navigate(path))?.status, path).toBe(gameVisited ? 200 : 503);
+    }
+    for (const asset of ['/assets/app.js', '/assets/app.css']) {
+      expect(current.has(asset), asset).toBe(gameVisited);
+      expect(requested.includes(asset), asset).toBe(gameVisited);
+    }
     for (const route of docRoutes.filter((route) => route !== '/fr/faq/')) {
       const response = await navigate(route);
       expect(response, route).toBeDefined();
@@ -1498,7 +1512,7 @@ describe('Service worker cache strategy', () => {
       return response;
     };
 
-    const runCase = async (openClientUrls: string[]) => {
+    const runCase = async (openClientUrls: string[], denyInitialLookup = false) => {
       const cacheStorage = new Map<string, Map<string, Response>>();
       const fetchCalls: Array<{ path: string; cache: RequestCache | undefined; signal: unknown }> = [];
       let networkAvailable = true;
@@ -1617,7 +1631,8 @@ describe('Service worker cache strategy', () => {
           async skipWaiting() {},
           clients: {
             async claim() {},
-            async matchAll() {
+            async matchAll(options?: { includeUncontrolled?: boolean }) {
+              if (denyInitialLookup && options?.includeUncontrolled) throw new Error('Initial lookup unavailable');
               return openClientUrls.map((url) => ({ url }));
             },
           },
@@ -1750,6 +1765,10 @@ describe('Service worker cache strategy', () => {
       expect((await contactOnly.navigateOffline('/?lng=en'))?.status).toBe(200);
       await expect(contactOnly.navigateOffline('/contact/')).rejects.toThrow('Offline');
     }
+
+    // Cas D : si la lecture initiale échoue, l’activation retrouve encore une page de jeu ouverte.
+    const claimedGame = await runCase([`${origin}/fr/`], true);
+    expect((await claimedGame.navigateOffline('/fr/'))?.status).toBe(200);
   });
 
   it('preserves guides across rollback, prunes non-doc entries from retained caches, and localizes the offline notice', async () => {

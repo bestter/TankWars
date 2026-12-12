@@ -371,14 +371,19 @@ describe('App component (State and Lifecycle integration)', () => {
     expectMetadata('seo_title', 'seo_description');
   });
 
-  it('does not open contact through browser history during a battle', () => {
+  it.each([
+    { path: '/contact', state: { keep: 3 }, expected: { keep: 3 } },
+    { path: '/contact', state: { keep: 3, tankwarsLanguage: 'fr' }, expected: { keep: 3, tankwarsLanguage: 'en' } },
+    { path: '/contact?lng=fr', state: { keep: 3 }, expected: { keep: 3, tankwarsLanguage: 'en' } },
+  ])('does not open $path or restore its old language through history during a battle (state $state)', ({ path, state, expected }) => {
     render(<App />);
     fireEvent.click(screen.getByRole('button', { name: 'start_battle_button' }));
-    window.history.pushState({}, '', '/contact');
+    window.history.pushState(state, '', path);
     fireEvent.popState(window);
     expect(screen.getByTestId('game-canvas-mock')).toBeDefined();
     expect(screen.queryByRole('heading', { name: 'contact_title' })).toBeNull();
-    expect(location.pathname).toBe('/');
+    expect(location.pathname + location.search).toBe('/');
+    expect(history.state).toEqual(expected);
   });
   it('mounts one atomic live region inside main landmark before any warning occurs', () => {
     render(<App />);
@@ -1194,28 +1199,48 @@ describe('App component (State and Lifecycle integration)', () => {
     expect(replace.mock.calls.every(([, , url]) => url === undefined)).toBe(true);
   });
 
-  it.each([
+  const menuLanguageChanges = [
     { browser: 'fr-CA', entry: '/fr/', state: null, pick: 'EN', lang: 'en', target: '/' },
     { browser: 'en-CA', entry: '/?from=guide#top', state: { keep: 7 }, pick: 'FR', lang: 'fr', target: '/fr/?from=guide#top' },
-  ] as const)('keeps $pick after the menu skip link, Back and reload without session writes or an initial choice', async ({ browser, entry, state, pick, lang, target }) => {
-    const { detectLanguage, setNavigationType } = installReloadableLanguageDetection(browser);
+  ] as const;
+  const awayFromMenu = (['lobby', 'combat'] as const).flatMap(screenName =>
+    menuLanguageChanges.map(choice => ({ ...choice, screenName })),
+  );
+
+  async function renderMenuWithoutSessionWrites({ browser, entry, state }: typeof menuLanguageChanges[number]) {
+    const detection = installReloadableLanguageDetection(browser);
     history.replaceState(state, '', entry);
-    translationState.language = await detectLanguage() === 'fr' ? 'fr' : 'en';
+    translationState.language = await detection.detectLanguage() === 'fr' ? 'fr' : 'en';
     vi.spyOn(sessionStorageMock, 'setItem').mockImplementation(() => {
       throw new DOMException('Quota exceeded', 'QuotaExceededError');
     });
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const { rerender, unmount } = render(<App />);
     expect(history.state).toEqual(state);
+    return { ...detection, rerender, unmount };
+  }
+
+  it.each([
+    ...menuLanguageChanges.map(choice => ({ ...choice, screenName: 'menu' as const })),
+    ...awayFromMenu,
+  ])('keeps $pick after the menu skip link, Back in $screenName and reload without session writes or an initial choice', async scenario => {
+    const { browser, entry, state, pick, lang, target, screenName } = scenario;
+    const { detectLanguage, setNavigationType, rerender, unmount } = await renderMenuWithoutSessionWrites(scenario);
     await navigateFragment(() => fireEvent.click(screen.getByRole('link', { name: 'skip_to_content' })));
     fireEvent.click(screen.getByRole('button', { name: pick }));
     rerender(<App />);
     const length = history.length;
     expect(location.hash).toBe('#main-content');
+    expect(location.pathname + location.search).toBe(target.split('#')[0]);
     expect(history.state).toMatchObject({ tankwarsLanguage: lang });
+    const replace = vi.spyOn(history, 'replaceState');
+    if (screenName !== 'menu') {
+      fireEvent.click(screen.getByRole('button', { name: screenName === 'lobby' ? 'online_multiplayer_button' : 'start_battle_button' }));
+    }
 
     await navigateFragment(() => history.back());
-    expect(location.pathname + location.search + location.hash).toBe(target);
+    expect(location.pathname + location.search + location.hash).toBe(screenName === 'menu' ? target : entry);
+    if (screenName !== 'menu') expect(replace.mock.calls.every(([, , url]) => url === undefined)).toBe(true);
     expect(history.length).toBe(length);
     unmount();
     setNavigationType('reload');
@@ -1225,6 +1250,34 @@ describe('App component (State and Lifecycle integration)', () => {
     setNavigationType('navigate');
     history.replaceState(null, '', '/');
     expect(await detectLanguage()).toBe(browser.slice(0, 2));
+  });
+
+  it.each(awayFromMenu)('keeps $pick when Back reaches an older Contact entry in $screenName without session writes', async scenario => {
+    const { browser, state, pick, lang, target, screenName } = scenario;
+    const { detectLanguage, setNavigationType, rerender, unmount } = await renderMenuWithoutSessionWrites(scenario);
+    fireEvent.click(screen.getByRole('button', { name: 'contact_title' }));
+    expect(new URLSearchParams(location.search).get('lng')).toBe(browser.slice(0, 2));
+    fireEvent.click(screen.getByRole('button', { name: 'contact_back' }));
+    fireEvent.click(screen.getByRole('button', { name: pick }));
+    rerender(<App />);
+    expect(location.pathname + location.search + location.hash).toBe(target);
+    fireEvent.click(screen.getByRole('button', { name: screenName === 'lobby' ? 'online_multiplayer_button' : 'start_battle_button' }));
+    const length = history.length;
+    await act(async () => {
+      const moved = new Promise<void>(resolve => window.addEventListener('popstate', () => resolve(), { once: true }));
+      history.back();
+      await moved;
+    });
+    expect(screen.queryByRole('heading', { name: 'contact_title' })).toBeNull();
+    if (screenName === 'lobby') expect(screen.getByRole('button', { name: 'online_back_to_local' })).toBeDefined();
+    else expect(screen.getByTestId('game-canvas-mock')).toBeDefined();
+    expect(location.pathname + location.search + location.hash).toBe(target);
+    expect(history.length).toBe(length);
+    expect(sessionStorageData.has('tankwars-language-choice')).toBe(false);
+    unmount();
+    setNavigationType('reload');
+    expect(await detectLanguage()).toBe(lang);
+    expect(history.state).toEqual({ ...state, tankwarsLanguage: lang });
   });
 
   it('preserves menu state through the skip link, a language switch and back/forward', async () => {
