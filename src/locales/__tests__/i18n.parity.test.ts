@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import en from "../en.json";
 import fr from "../fr.json";
+import i18n, { detectRouteLanguage } from "../../i18n";
 
 function flattenKeys(value: unknown, prefix = ""): string[] {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
@@ -48,5 +49,34 @@ describe("i18n locale parity", () => {
         }
       }
     }
+  });
+
+  it("detects French route paths and explicit lng queries while leaving root detection to browser/storage order", () => {
+    expect(detectRouteLanguage("/fr")).toBe("fr");
+    expect(detectRouteLanguage("/fr/")).toBe("fr");
+    expect(detectRouteLanguage("/fr/index.html")).toBe("fr");
+    expect(detectRouteLanguage("/TankWars/fr/", "/TankWars/")).toBe("fr");
+    expect(detectRouteLanguage("/")).toBeUndefined();
+    expect(detectRouteLanguage("/guide/")).toBeUndefined();
+    expect(detectRouteLanguage("/TankWars/", "/TankWars/")).toBeUndefined();
+    expect(detectRouteLanguage("/", "/", "?lng=en")).toBe("en");
+    expect(detectRouteLanguage("/TankWars/", "/TankWars/", "?lng=en")).toBe("en");
+    expect(detectRouteLanguage("/", "/", "?lng=fr")).toBe("fr");
+    expect(detectRouteLanguage("/fr/", "/", "?lng=en")).toBe("fr");
+    expect(detectRouteLanguage("/", "/", "?lng=de")).toBeUndefined();
+    expect(detectRouteLanguage("/", "/", "?lng=en&lng=fr")).toBeUndefined();
+    expect(detectRouteLanguage("/", "/", "?lang=fr")).toBeUndefined();
+  });
+
+  it("prioritizes the restored choices of the tab and history entry, then the explicit route and query, the browser language and stored preference", () => {
+    expect(i18n.options.detection?.order).toEqual([
+      "restoredChoice",
+      "historyLanguageChoice",
+      "routeFrPath",
+      "explicitLanguageQuery",
+      "navigator",
+      "localStorage",
+      "htmlTag",
+    ]);
   });
 });

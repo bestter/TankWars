@@ -34,6 +34,15 @@ describe('online participation', () => {
     expect(readOnlineEntry(true).participation).toEqual(guest);
     expect(captureOnlineEntry(entry, true)).toEqual([]);
   });
+  it('captures invitations on /fr/ before cleaning only room, slot, and token', () => {
+    history.replaceState({ useful: 9 }, '', '/fr/?other=yes&room=synthetic-room&slot=1&token=synthetic-token#anchor');
+    const entry = readOnlineEntry(true);
+    expect(captureOnlineEntry(entry, true)).toEqual([]);
+    expect(location.pathname + location.search + location.hash).toBe('/fr/?other=yes#anchor');
+    expect(history.state).toEqual({ useful: 9 });
+    expect(readOnlineEntry(true).participation).toEqual(guest);
+  });
+
   it('prefers valid combat over lobby, and permits the identical invitation', () => {
     saveCombat();
     expect(readOnlineSession()).not.toBeNull();

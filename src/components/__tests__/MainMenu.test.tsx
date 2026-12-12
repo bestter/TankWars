@@ -16,8 +16,19 @@ const translationState = vi.hoisted(() => ({
 // Mock react-i18next
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
+    i18n: {
+      language: translationState.language,
+      resolvedLanguage: translationState.language,
+    },
     t: (key: string, options?: Record<string, unknown>) => {
-      if (key === 'menu_support_paypal' || key === 'menu_opens_new_tab') {
+      if (
+        key === 'menu_support_paypal' ||
+        key === 'menu_opens_new_tab' ||
+        key === 'menu_docs_nav_label' ||
+        key === 'doc_nav_guide' ||
+        key === 'doc_nav_weapons' ||
+        key === 'doc_nav_faq'
+      ) {
         return locales[translationState.language][key];
       }
       const aiName = translationState.aiNames[key];
@@ -47,14 +58,24 @@ describe('MainMenu (Hotseat configuration)', () => {
   });
 
   it.each([
-    ['en', 'Support TankWars via PayPal (opens in a new tab)'],
-    ['fr', 'Soutenir TankWars avec PayPal (ouvre dans un nouvel onglet)'],
-  ] as const)('renders one support link in %s without optional actions', (language, label) => {
+    ['en', 'Support TankWars via PayPal (opens in a new tab)', ['/guide/', '/weapons/', '/faq/'], ['Guide', 'Weapons', 'FAQ']],
+    ['fr', 'Soutenir TankWars avec PayPal (ouvre dans un nouvel onglet)', ['/fr/guide/', '/fr/weapons/', '/fr/faq/'], ['Guide', 'Armes', 'FAQ']],
+  ] as const)('renders one support link and docs nav above .retro-legal in %s', (language, label, hrefs, labels) => {
     translationState.language = language;
-    render(<MainMenu onStartGame={vi.fn()} />);
+    const { container } = render(<MainMenu onStartGame={vi.fn()} />);
 
     const link = screen.getByRole('link', { name: label });
-    expect(screen.getAllByRole('link')).toEqual([link]);
+    const docsNav = screen.getByRole('navigation', { name: 'Documentation' });
+    const docLinks = [
+      screen.getByRole('link', { name: labels[0] }),
+      screen.getByRole('link', { name: labels[1] }),
+      screen.getByRole('link', { name: labels[2] }),
+    ];
+    expect(screen.getAllByRole('link')).toEqual([link, ...docLinks]);
+    expect(docLinks.map(el => el.getAttribute('href'))).toEqual(hrefs);
+    expect(docsNav.contains(docLinks[0])).toBe(true);
+    const legal = container.querySelector('.retro-legal')!;
+    expect(docsNav.compareDocumentPosition(legal) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(link.getAttribute('href')).toBe('https://paypal.me/MartinLabelle');
     expect(link.getAttribute('target')).toBe('_blank');
     expect(link.getAttribute('rel')).toBe('noopener noreferrer');

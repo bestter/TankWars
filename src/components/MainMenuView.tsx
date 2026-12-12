@@ -6,6 +6,7 @@ import type { PlayerConfig } from "./MainMenu";
 import { GameLogo } from "./GameLogo";
 import { PlayerConfigList } from "./PlayerConfigList";
 import type { PlayerController } from "./playerControllerUi";
+import { docPathForLanguage, resolveAppLanguage } from "../utils/siteRoutes";
 
 interface MainMenuViewProps {
   onEndurance?: () => void;
@@ -58,7 +59,9 @@ export function MainMenuView({
   onEndurance,
   onContact,
 }: MainMenuViewProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const currentLang = resolveAppLanguage(i18n?.resolvedLanguage ?? i18n?.language);
+  const baseUrl = import.meta.env.BASE_URL;
   const numPlayersLabelId = useId();
   const freeWeaponsId = useId();
   const freeWeaponsDescId = useId();
@@ -201,6 +204,20 @@ export function MainMenuView({
               </a>
             </div>
           </div>
+
+          <nav className="retro-docs-nav" aria-label={t("menu_docs_nav_label")}>
+            <a className="retro-docs-link" href={docPathForLanguage("guide", currentLang, baseUrl)}>
+              {t("doc_nav_guide")}
+            </a>
+            <span aria-hidden="true" className="retro-docs-sep">·</span>
+            <a className="retro-docs-link" href={docPathForLanguage("weapons", currentLang, baseUrl)}>
+              {t("doc_nav_weapons")}
+            </a>
+            <span aria-hidden="true" className="retro-docs-sep">·</span>
+            <a className="retro-docs-link" href={docPathForLanguage("faq", currentLang, baseUrl)}>
+              {t("doc_nav_faq")}
+            </a>
+          </nav>
 
           <div className="retro-legal">
             {t("legal_footer")} | v{version}

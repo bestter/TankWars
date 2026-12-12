@@ -1,5 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { VGA_PALETTE } from "../types/game";
+import { rememberLanguageChoice } from "../utils/languageChoice";
+import type { AppLanguage } from "../utils/siteRoutes";
 
 export function LanguageSwitcher() {
   const { t, i18n } = useTranslation();
@@ -7,7 +9,8 @@ export function LanguageSwitcher() {
   const isFr = currentLang.startsWith("fr");
   const isEn = currentLang.startsWith("en");
 
-  const toggleLang = (lang: string) => {
+  const toggleLang = (lang: AppLanguage) => {
+    rememberLanguageChoice(lang);
     i18n.changeLanguage(lang);
   };
 

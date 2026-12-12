@@ -123,4 +123,4 @@ export interface RoundResult {
   survivors: string[];
 }
 
-export * from "./terrain";
+export * from "./terrain.ts";

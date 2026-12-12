@@ -1,7 +1,59 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
   <url>
     <loc>https://tankwars-game.com/</loc>
-    <lastmod>2026-12-07</lastmod>
+    <lastmod>2026-12-09</lastmod>
+    <xhtml:link rel="alternate" hreflang="en" href="https://tankwars-game.com/" />
+    <xhtml:link rel="alternate" hreflang="fr" href="https://tankwars-game.com/fr/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://tankwars-game.com/" />
+  </url>
+  <url>
+    <loc>https://tankwars-game.com/fr/</loc>
+    <lastmod>2026-12-09</lastmod>
+    <xhtml:link rel="alternate" hreflang="en" href="https://tankwars-game.com/" />
+    <xhtml:link rel="alternate" hreflang="fr" href="https://tankwars-game.com/fr/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://tankwars-game.com/" />
+  </url>
+  <url>
+    <loc>https://tankwars-game.com/guide/</loc>
+    <lastmod>2026-12-09</lastmod>
+    <xhtml:link rel="alternate" hreflang="en" href="https://tankwars-game.com/guide/" />
+    <xhtml:link rel="alternate" hreflang="fr" href="https://tankwars-game.com/fr/guide/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://tankwars-game.com/guide/" />
+  </url>
+  <url>
+    <loc>https://tankwars-game.com/fr/guide/</loc>
+    <lastmod>2026-12-09</lastmod>
+    <xhtml:link rel="alternate" hreflang="en" href="https://tankwars-game.com/guide/" />
+    <xhtml:link rel="alternate" hreflang="fr" href="https://tankwars-game.com/fr/guide/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://tankwars-game.com/guide/" />
+  </url>
+  <url>
+    <loc>https://tankwars-game.com/weapons/</loc>
+    <lastmod>2026-12-09</lastmod>
+    <xhtml:link rel="alternate" hreflang="en" href="https://tankwars-game.com/weapons/" />
+    <xhtml:link rel="alternate" hreflang="fr" href="https://tankwars-game.com/fr/weapons/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://tankwars-game.com/weapons/" />
+  </url>
+  <url>
+    <loc>https://tankwars-game.com/fr/weapons/</loc>
+    <lastmod>2026-12-09</lastmod>
+    <xhtml:link rel="alternate" hreflang="en" href="https://tankwars-game.com/weapons/" />
+    <xhtml:link rel="alternate" hreflang="fr" href="https://tankwars-game.com/fr/weapons/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://tankwars-game.com/weapons/" />
+  </url>
+  <url>
+    <loc>https://tankwars-game.com/faq/</loc>
+    <lastmod>2026-12-09</lastmod>
+    <xhtml:link rel="alternate" hreflang="en" href="https://tankwars-game.com/faq/" />
+    <xhtml:link rel="alternate" hreflang="fr" href="https://tankwars-game.com/fr/faq/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://tankwars-game.com/faq/" />
+  </url>
+  <url>
+    <loc>https://tankwars-game.com/fr/faq/</loc>
+    <lastmod>2026-12-09</lastmod>
+    <xhtml:link rel="alternate" hreflang="en" href="https://tankwars-game.com/faq/" />
+    <xhtml:link rel="alternate" hreflang="fr" href="https://tankwars-game.com/fr/faq/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://tankwars-game.com/faq/" />
   </url>
 </urlset>

@@ -67,9 +67,17 @@ describe("fichiers de marque", () => {
     expect(index).toContain('href="/favicon-32.png"');
     expect(index).toContain('href="/apple-touch-icon.png"');
 
-    const manifest = fs.readFileSync(path.resolve(process.cwd(), "public/manifest.json"), "utf8");
-    expect(manifest).toContain('"theme_color": "#55FFFF"');
-    expect(manifest).toContain('"/icon-512.png"');
-    expect(manifest).toContain('"purpose": "maskable"');
+    const manifest = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), "public/manifest.json"), "utf8"),
+    ) as { theme_color: string; icons: Array<{ src: string; purpose?: string }> };
+    expect(manifest.theme_color).toBe("#55FFFF");
+    const maskableIcon = manifest.icons.find((icon) => icon.purpose === "maskable");
+    expect(maskableIcon).toBeDefined();
+    expect(new URL(maskableIcon!.src, "https://tankwars-game.com/manifest.json").href).toBe(
+      "https://tankwars-game.com/icon-512.png",
+    );
+    expect(new URL(maskableIcon!.src, "https://bestter.github.io/TankWars/manifest.json").href).toBe(
+      "https://bestter.github.io/TankWars/icon-512.png",
+    );
   });
 });

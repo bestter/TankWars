@@ -4,7 +4,8 @@
  * Prod (option B): VITE_API_BASE → workers.dev worker URL (cross-origin from Pages).
  */
 
-const DEV_API_BASE = 'http://localhost:8787';
+import { resolveOnlineApiBase } from './onlineApiConfig';
+
 const DEV_WS_BASE = 'ws://localhost:8787';
 
 /** Converts an HTTP(S) API base to the matching WS(S) base. */
@@ -14,11 +15,7 @@ export function apiBaseToWsBase(apiBase: string): string {
 
 /** REST base for room creation (no trailing slash). */
 export function getOnlineApiBase(): string {
-  if (import.meta.env.DEV) {
-    return DEV_API_BASE;
-  }
-  const configured = import.meta.env.VITE_API_BASE?.trim().replace(/\/$/, '') ?? '';
-  return configured;
+  return resolveOnlineApiBase(import.meta.env.DEV, import.meta.env.VITE_API_BASE);
 }
 
 /** WebSocket base for lobby + combat (no trailing slash). */
