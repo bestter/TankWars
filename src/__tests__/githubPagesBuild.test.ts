@@ -616,12 +616,19 @@ describe('static client documents', () => {
     ] as const) {
       const items = [...doc.querySelectorAll('article.doc-faq-item')];
       const offlineItem = items.find((item) => /hors ligne|offline/i.test(item.querySelector('h2')?.textContent ?? ''));
-      expect(offlineItem?.querySelector('p')?.textContent).toContain(lang === 'fr'
+      const offlineAnswer = offlineItem?.querySelector('p')?.textContent;
+      expect(offlineAnswer).toContain(lang === 'fr'
         ? 'faites aussi jouer un tour au profil OK'
         : 'also let the OK profile take a turn');
-      expect(offlineItem?.querySelector('p')?.textContent).toMatch(lang === 'fr'
+      expect(offlineAnswer).toMatch(lang === 'fr'
         ? /conseiller de tir.*suggestion.*en ligne/i
         : /Shot Advisor.*suggestion.*while online/i);
+      expect(offlineAnswer).toMatch(lang === 'fr'
+        ? /version en cache.*jamais ouverte/i
+        : /cached version offline.*never opened/i);
+      expect(offlineAnswer).toMatch(lang === 'fr'
+        ? /pages absentes du cache.*nécessitent une connexion/i
+        : /uncached pages.*require a connection/i);
       expect(items.length).toBeGreaterThanOrEqual(8);
       expect(items.length).toBeLessThanOrEqual(12);
       expect(doc.querySelector('main')?.textContent).toContain('Kenneth Morse');

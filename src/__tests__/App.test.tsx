@@ -1051,6 +1051,39 @@ describe('App component (State and Lifecycle integration)', () => {
   });
 
   it.each([
+    { browser: 'fr-CA', entry: '/fr/', state: null, pick: 'EN', lang: 'en', target: '/' },
+    { browser: 'en-CA', entry: '/?from=docs#top', state: { keep: 3 }, pick: 'FR', lang: 'fr', target: '/fr/?from=docs#top' },
+  ] as const)('keeps $pick chosen on Contact after browser Back and reload when session storage refuses writes', async ({ browser, entry, state, pick, lang, target }) => {
+    const { detectLanguage, setNavigationType } = installReloadableLanguageDetection(browser);
+    history.replaceState(state, '', entry);
+    translationState.language = await detectLanguage() === 'fr' ? 'fr' : 'en';
+    vi.spyOn(sessionStorageMock, 'setItem').mockImplementation(() => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError');
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { rerender, unmount } = render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'contact_title' }));
+    fireEvent.click(screen.getByRole('button', { name: pick }));
+    rerender(<App />);
+    expect(new URLSearchParams(location.search).get('lng')).toBe(lang);
+    const length = history.length;
+
+    history.back();
+    await screen.findByRole('button', { name: 'start_battle_button' });
+    expect(screen.getByRole('button', { name: pick, pressed: true })).toBeDefined();
+    expect(location.pathname + location.search + location.hash).toBe(target);
+    expect(history.length).toBe(length);
+    unmount();
+    setNavigationType('reload');
+    expect(await detectLanguage()).toBe(lang);
+    expect(history.state).toEqual({ ...state, tankwarsLanguage: lang });
+
+    setNavigationType('navigate');
+    history.replaceState(null, '', '/');
+    expect(await detectLanguage()).toBe(browser.slice(0, 2));
+  });
+
+  it.each([
     { from: 'en', pick: 'FR', to: 'fr', browser: 'fr-CA', menuFrom: '/', menuTo: '/fr/', sessionWrites: false },
     { from: 'fr', pick: 'EN', to: 'en', browser: 'en-CA', menuFrom: '/fr/', menuTo: '/', sessionWrites: false },
     { from: 'en', pick: 'FR', to: 'fr', browser: 'fr-CA', menuFrom: '/', menuTo: '/fr/', sessionWrites: true },

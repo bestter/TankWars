@@ -442,7 +442,7 @@ export function getFaqContent(lang: AppLanguage): FaqPageContent {
         },
         {
           question: 'Le jeu fonctionne-t-il hors ligne?',
-          answer: 'Oui, lorsque les ressources nécessaires sont en cache. Sur tankwars-game.com, ouvrez le jeu avec une connexion. Avant de vous déconnecter, laissez chaque profil d’IA que vous voulez utiliser jouer un tour en partie locale. Pour jouer avec SIMPLE, faites aussi jouer un tour au profil OK pendant que vous êtes en ligne. OK charge le module de visée que SIMPLE peut sauter si son premier tir est une gaffe. Pour utiliser le conseiller de tir hors ligne, demandez aussi une suggestion pendant que vous êtes en ligne afin de mettre en cache son module de calcul. Les pages documentaires déjà visitées restent lisibles hors ligne. Les salles en ligne, le formulaire de contact et les pages ou traductions jamais visitées nécessitent une connexion.',
+          answer: 'Oui, lorsque les ressources nécessaires sont en cache. Sur tankwars-game.com, ouvrez le jeu avec une connexion. Avant de vous déconnecter, laissez chaque profil d’IA que vous voulez utiliser jouer un tour en partie locale. Pour jouer avec SIMPLE, faites aussi jouer un tour au profil OK pendant que vous êtes en ligne. OK charge le module de visée que SIMPLE peut sauter si son premier tir est une gaffe. Pour utiliser le conseiller de tir hors ligne, demandez aussi une suggestion pendant que vous êtes en ligne afin de mettre en cache son module de calcul. Le site tente de mettre en cache le guide, le catalogue d’armes et la FAQ en français et en anglais. Vous pouvez lire hors ligne toute version en cache, même si vous ne l’avez jamais ouverte. Les pages absentes du cache, les salles en ligne et le formulaire de contact nécessitent une connexion.',
         },
         {
           question: 'Les profils IA et le conseiller de tir fonctionnent-ils aussi en ligne?',
@@ -492,7 +492,7 @@ export function getFaqContent(lang: AppLanguage): FaqPageContent {
       },
       {
         question: 'Does TankWars work offline?',
-        answer: 'Yes, once the required resources are cached. On tankwars-game.com, open the game while connected. Before disconnecting, let each AI profile you plan to use take a turn in a local match. To play with SIMPLE, also let the OK profile take a turn while online. OK loads the aiming module that SIMPLE can skip if its first shot is a blunder. To use the Shot Advisor offline, also request one shot suggestion while online so its calculation worker is cached. Previously visited documentation stays readable offline. Online rooms, contact submissions, and unvisited pages or translations require a connection.',
+        answer: 'Yes, once the required resources are cached. On tankwars-game.com, open the game while connected. Before disconnecting, let each AI profile you plan to use take a turn in a local match. To play with SIMPLE, also let the OK profile take a turn while online. OK loads the aiming module that SIMPLE can skip if its first shot is a blunder. To use the Shot Advisor offline, also request one shot suggestion while online so its calculation worker is cached. The site tries to cache the guide, weapons catalog, and FAQ in English and French. You can read any cached version offline, even if you’ve never opened it. Uncached pages, online rooms, and the contact form require a connection.',
       },
       {
         question: 'Are AI profiles and the Shot Advisor available online too?',

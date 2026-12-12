@@ -27,6 +27,10 @@ export function rememberLanguageChoice(lang: AppLanguage): void {
       logStorageFailure('reset', removeError);
     }
   }
+  rememberHistoryLanguageChoice(lang);
+}
+
+export function rememberHistoryLanguageChoice(lang: AppLanguage): void {
   const state: unknown = window.history.state;
   const nextState = withHistoryLanguageChoice(state, lang);
   if (nextState === state) return;

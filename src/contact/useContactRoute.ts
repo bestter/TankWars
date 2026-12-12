@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { withHistoryLanguageChoice } from '../utils/languageChoice';
+import { rememberHistoryLanguageChoice, withHistoryLanguageChoice } from '../utils/languageChoice';
 import { getOnlineApiBase } from '../utils/onlineApi';
 import { isContactFormAvailable } from '../utils/onlineApiConfig';
 import {
@@ -7,6 +7,7 @@ import {
   contactPath,
   isContactPathname,
   isFrenchEntryPath,
+  isMenuEntryPath,
   menuPathForLanguage,
   normalizeBasePath,
   readExplicitLanguageQuery,
@@ -73,6 +74,8 @@ export function useContactRoute(
   const contactAvailable = isContactFormAvailable(hotseatOnly, getOnlineApiBase());
   const allowed = isMenu && contactAvailable;
   const contactSearch = useSyncExternalStore(subscribeToContactPath, getContactSearch);
+  const showContact = allowed && contactSearch !== null;
+  const wasOnContact = useRef(false);
   const [navigationFailed, setNavigationFailed] = useState(false);
   const menuOriginRef = useRef<string | null>(null);
   const previousLangRef = useRef(activeLang);
@@ -102,6 +105,13 @@ export function useContactRoute(
   }, [allowed, contactSearch, activeLang]);
 
   useEffect(() => {
+    if (wasOnContact.current && !showContact && isMenu && isMenuEntryPath(window.location.pathname, getBasePath())) {
+      rememberHistoryLanguageChoice(activeLang);
+    }
+    wasOnContact.current = showContact;
+  }, [activeLang, isMenu, showContact]);
+
+  useEffect(() => {
     const handlePopState = () => {
       setNavigationFailed(false);
       if (!isContactPath()) menuOriginRef.current = null;
@@ -127,7 +137,7 @@ export function useContactRoute(
 
   return {
     contactAvailable,
-    showContact: allowed && contactSearch !== null,
+    showContact,
     navigationFailed,
     openContact: allowed ? () => navigate(true) : undefined,
     closeContact: () => navigate(false),
