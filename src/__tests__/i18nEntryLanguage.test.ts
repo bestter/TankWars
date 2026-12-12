@@ -410,7 +410,7 @@ describe('explicit entry language detection (real i18next + LanguageDetector)', 
   });
 });
 
-describe('language choice kept by fragment entries outside the menu', () => {
+describe('language choice kept by fragment entries', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     window.history.replaceState(null, '', '/');
@@ -423,6 +423,24 @@ describe('language choice kept by fragment entries outside the menu', () => {
       window.dispatchEvent(type === 'popstate' ? new PopStateEvent('popstate') : new HashChangeEvent('hashchange'));
     }
   }
+
+  it.each([
+    { menuVisible: true, path: '/TankWars/fr/?from=guide', inherits: true },
+    { menuVisible: true, path: '/TankWars/fr/?from=faq', inherits: false },
+    { menuVisible: true, path: '/TankWars/fr/?from=guide#main-content', inherits: false },
+    { menuVisible: true, path: '/TankWars/contact?from=guide', inherits: false },
+    { menuVisible: false, path: '/TankWars/fr/?from=guide', inherits: false },
+  ])('limits cross-path fragment inheritance at $path (menu visible: $menuVisible)', ({ menuVisible, path, inherits }) => {
+    history.replaceState({ tankwarsLanguage: 'en' }, '', '/TankWars/?from=guide#main-content');
+    const stop = syncLanguageHistory('en', '/TankWars/', menuVisible);
+    try {
+      history.pushState(null, '', path);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      expect(history.state).toEqual(inherits ? { tankwarsLanguage: 'en' } : null);
+    } finally {
+      stop();
+    }
+  });
 
   it.each([
     [['popstate', 'hashchange']],

@@ -56,19 +56,23 @@ function keepFragmentLanguageChoice(currentLang: AppLanguage, fragmentSource: un
 }
 
 /**
- * Une ancre native (lien d’évitement) crée une entrée sans état, sur tous les écrans. Seul un
- * changement de fragment de la même adresse hérite du choix, que le navigateur émette popstate
- * ou hashchange en premier. Le chemin `/` ou `/fr/` n’est aligné que sur le menu visible.
+ * Une ancre native crée une entrée sans état. Au menu, le sélecteur peut ensuite remplacer
+ * `/fr/` par `/` ou l’inverse sur cette seule entrée. Précédent et Suivant doivent encore
+ * reconnaître le même menu si le fragment change et que les paramètres restent identiques.
  */
 export function syncLanguageHistory(currentLang: AppLanguage, base: string, menuVisible: boolean): () => void {
   let previous: { path: string; hash: string; state: unknown } | undefined;
+  const fragmentPath = () => {
+    const { pathname, search } = window.location;
+    const path = menuVisible && isMenuEntryPath(pathname, base) ? menuPathForLanguage(currentLang, base) : pathname;
+    return path + search;
+  };
   const align = () => {
-    const location = window.location;
-    const source = previous && previous.path === location.pathname + location.search && previous.hash !== location.hash
+    const source = previous && previous.hash !== window.location.hash && previous.path === fragmentPath()
       ? previous.state : undefined;
     if (menuVisible) alignMenuLanguageEntry(currentLang, base, source);
     else keepFragmentLanguageChoice(currentLang, source);
-    previous = { path: location.pathname + location.search, hash: location.hash, state: window.history.state };
+    previous = { path: fragmentPath(), hash: window.location.hash, state: window.history.state };
   };
   align();
   window.addEventListener('popstate', align);

@@ -1194,6 +1194,39 @@ describe('App component (State and Lifecycle integration)', () => {
     expect(replace.mock.calls.every(([, , url]) => url === undefined)).toBe(true);
   });
 
+  it.each([
+    { browser: 'fr-CA', entry: '/fr/', state: null, pick: 'EN', lang: 'en', target: '/' },
+    { browser: 'en-CA', entry: '/?from=guide#top', state: { keep: 7 }, pick: 'FR', lang: 'fr', target: '/fr/?from=guide#top' },
+  ] as const)('keeps $pick after the menu skip link, Back and reload without session writes or an initial choice', async ({ browser, entry, state, pick, lang, target }) => {
+    const { detectLanguage, setNavigationType } = installReloadableLanguageDetection(browser);
+    history.replaceState(state, '', entry);
+    translationState.language = await detectLanguage() === 'fr' ? 'fr' : 'en';
+    vi.spyOn(sessionStorageMock, 'setItem').mockImplementation(() => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError');
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { rerender, unmount } = render(<App />);
+    expect(history.state).toEqual(state);
+    await navigateFragment(() => fireEvent.click(screen.getByRole('link', { name: 'skip_to_content' })));
+    fireEvent.click(screen.getByRole('button', { name: pick }));
+    rerender(<App />);
+    const length = history.length;
+    expect(location.hash).toBe('#main-content');
+    expect(history.state).toMatchObject({ tankwarsLanguage: lang });
+
+    await navigateFragment(() => history.back());
+    expect(location.pathname + location.search + location.hash).toBe(target);
+    expect(history.length).toBe(length);
+    unmount();
+    setNavigationType('reload');
+    expect(await detectLanguage()).toBe(lang);
+    expect(history.state).toEqual({ ...state, tankwarsLanguage: lang });
+
+    setNavigationType('navigate');
+    history.replaceState(null, '', '/');
+    expect(await detectLanguage()).toBe(browser.slice(0, 2));
+  });
+
   it('preserves menu state through the skip link, a language switch and back/forward', async () => {
     history.replaceState({ keep: 7 }, '', '/?lng=en&from=guide');
     const { rerender } = render(<App />);

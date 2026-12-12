@@ -158,8 +158,8 @@ function buildWeaponEffect(id: WeaponId, lang: AppLanguage): string {
         : `${desc} — carves a ${DRILLER_SHAFT_DEPTH} px oriented shaft through ${TERRAIN_MATERIAL.DIRT}/${TERRAIN_MATERIAL.SOFT}; blocked by ${TERRAIN_MATERIAL.ROCK}.`;
     case 'BULLET':
       return lang === 'fr'
-        ? `${desc} (${WEAPON_REGISTRY.BULLET.damage * 3} dégâts sur impact direct au tank).`
-        : `${desc} (${WEAPON_REGISTRY.BULLET.damage * 3} damage on a direct tank hit).`;
+        ? `${desc}. Sur la roche, le jeu applique le bonus de terrain avant de tripler les dégâts.`
+        : `${desc}. On rock, the game applies the terrain bonus before tripling the damage.`;
     case 'BULLDOZER':
       return lang === 'fr'
         ? `${desc} (poussée jusqu’à ${MAX_BULLDOZER_PUSH} px, 0 dégât d’explosion).`
@@ -350,7 +350,7 @@ export function getWeaponsContent(lang: AppLanguage): WeaponsPageContent {
       tableCaption: 'Tableau comparatif des huit armes de TankWars',
       columns: {
         weapon: 'Arme',
-        damage: 'Dégâts',
+        damage: 'Dégâts de base',
         radius: 'Rayon',
         shop: 'Prix et disponibilité',
         effect: 'Effet et règles',
@@ -383,7 +383,7 @@ export function getWeaponsContent(lang: AppLanguage): WeaponsPageContent {
     tableCaption: 'Comparison table of the eight TankWars weapons',
     columns: {
       weapon: 'Weapon',
-      damage: 'Damage',
+      damage: 'Base damage',
       radius: 'Blast radius',
       shop: 'Price & availability',
       effect: 'Effect & rules',

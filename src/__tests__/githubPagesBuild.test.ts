@@ -604,6 +604,21 @@ describe('static client documents', () => {
       const grenade = rows.find(row => row.querySelector('th')?.textContent === locale.weapons.GRENADE);
       expect(grenade?.lastElementChild?.textContent).toContain(reboundLimit);
       expect(elements.find(item => item.name === locale.weapons.GRENADE)?.description).toContain(reboundLimit);
+
+      const bullet = rows.find(row => row.querySelector('th')?.textContent === locale.weapons.BULLET);
+      const bulletDescription = elements.find(item => item.name === locale.weapons.BULLET)?.description;
+      const damageLabel = lang === 'fr' ? 'Dégâts de base' : 'Base damage';
+      const baseDamage = WEAPON_REGISTRY.BULLET.damage;
+      const damageValues = `${baseDamage} (${baseDamage * 3} direct)`;
+      const terrainRule = lang === 'fr'
+        ? 'Sur la roche, le jeu applique le bonus de terrain avant de tripler les dégâts.'
+        : 'On rock, the game applies the terrain bonus before tripling the damage.';
+      expect(table.querySelectorAll('thead th')[1]?.textContent).toBe(damageLabel);
+      expect(bullet?.querySelector('td')?.textContent).toBe(damageValues);
+      expect(bullet?.lastElementChild?.textContent).toContain(terrainRule);
+      expect(bulletDescription).toContain(`${damageLabel}: ${damageValues}`);
+      expect(bulletDescription).toContain(terrainRule);
+
       expect(elements[8]?.name).toBe(locale.shop_shield_name);
       expect(elements[9]?.name).toBe(locale.shop_advisor_token_name);
       expect(nodes.find((n) => n['@type'] === 'BreadcrumbList')).toBeDefined();
