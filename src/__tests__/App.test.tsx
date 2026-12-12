@@ -956,6 +956,85 @@ describe('App component (State and Lifecycle integration)', () => {
     expect(await detectLanguage()).toBe(browser.slice(0, 2));
   });
 
+  it.each([
+    { pick: 'EN', lang: 'en', browser: 'fr-CA', entry: '/fr/', menuUrl: '/', stale: undefined },
+    { pick: 'FR', lang: 'fr', browser: 'en-CA', entry: '/', menuUrl: '/fr/', stale: undefined },
+    // Lecture permise, écriture refusée (quota) : l’ancien choix ne doit pas annuler le nouveau.
+    { pick: 'EN', lang: 'en', browser: 'fr-CA', entry: '/fr/', menuUrl: '/', stale: 'fr' },
+  ] as const)('keeps the $pick selector choice of a $browser browser on reload when sessionStorage refuses writes (stale: $stale)', async ({ pick, lang, browser, entry, menuUrl, stale }) => {
+    const { detectLanguage, setNavigationType } = installReloadableLanguageDetection(browser);
+    window.history.replaceState(null, '', entry);
+    const arrival = await detectLanguage();
+    expect(arrival).toBe(browser.slice(0, 2));
+    expect(history.state).toBeNull();
+    if (stale) sessionStorageData.set('tankwars-language-choice', stale);
+    vi.spyOn(sessionStorageMock, 'setItem').mockImplementation(() => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError');
+    });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    translationState.language = arrival === 'fr' ? 'fr' : 'en';
+    const { rerender, unmount } = render(<App />);
+
+    fireEvent.click(screen.getByRole('button', { name: pick }));
+    rerender(<App />);
+    expect(screen.getByRole('button', { name: pick, pressed: true })).toBeDefined();
+    const displayedUrl = location.pathname + location.search + location.hash;
+    expect(displayedUrl).toBe(menuUrl);
+    expect(log).toHaveBeenCalledWith('[TankWars] Language choice save failed', 'QuotaExceededError');
+    unmount();
+
+    // Rechargement de l’adresse et de l’état réellement obtenus après la sélection.
+    setNavigationType('reload');
+    expect(await detectLanguage()).toBe(lang);
+    expect(location.pathname + location.search + location.hash).toBe(displayedUrl);
+
+    setNavigationType('navigate');
+    window.history.replaceState(null, '', '/');
+    expect(await detectLanguage()).toBe(browser.slice(0, 2));
+  });
+
+  it('keeps the selector choice in the history entry with its other fields and fragment when sessionStorage works', async () => {
+    const { detectLanguage, setNavigationType } = installReloadableLanguageDetection('fr-CA');
+    window.history.replaceState({ keep: 3 }, '', '/fr/?from=docs#main-content');
+    translationState.language = 'fr';
+    const length = history.length;
+    const { rerender, unmount } = render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'EN' }));
+    rerender(<App />);
+    expect(location.pathname + location.search + location.hash).toBe('/?from=docs#main-content');
+    expect(history.state).toEqual({ keep: 3, tankwarsLanguage: 'en' });
+    expect(history.length).toBe(length);
+    expect(sessionStorageData.get('tankwars-language-choice')).toBe('en');
+    unmount();
+    setNavigationType('reload');
+    expect(await detectLanguage()).toBe('en');
+  });
+
+  it.each([
+    { session: false, history: true },
+    { session: true, history: false },
+    { session: false, history: false },
+  ])('keeps the language switch usable when persistence fails (sessionStorage ok: $session, history ok: $history)', ({ session, history: historyWorks }) => {
+    window.history.replaceState(null, '', '/fr/');
+    translationState.language = 'fr';
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    if (!session) {
+      vi.spyOn(sessionStorageMock, 'setItem').mockImplementation(() => { throw new DOMException('Denied', 'SecurityError'); });
+      vi.spyOn(sessionStorageMock, 'removeItem').mockImplementation(() => { throw new DOMException('Denied', 'SecurityError'); });
+    }
+    const { rerender } = render(<App />);
+    if (!historyWorks) {
+      vi.spyOn(history, 'replaceState').mockImplementation(() => { throw new DOMException('Denied', 'SecurityError'); });
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'EN' }));
+    rerender(<App />);
+    expect(screen.getByRole('button', { name: 'EN', pressed: true })).toBeDefined();
+    expect(screen.getByRole('button', { name: 'start_battle_button' })).toBeDefined();
+    for (const [, reason] of log.mock.calls) expect(reason).toBe('SecurityError');
+    if (historyWorks) expect(location.pathname).toBe('/');
+    else expect(location.pathname).toBe('/fr/');
+  });
+
   it.each(['lobby', 'combat'] as const)('keeps history state fields, the path and back/forward through the %s skip link and a language switch', async (screenName) => {
     history.replaceState({ keep: 7 }, '', '/?lng=en&from=guide');
     const { rerender } = render(<App />);

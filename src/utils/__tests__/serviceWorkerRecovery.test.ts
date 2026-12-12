@@ -103,19 +103,26 @@ function cachedGame() {
       await Promise.all(background);
       return response;
     }
+    async function post(id: string, data: unknown) {
+      const tasks: Promise<unknown>[] = [];
+      listeners.get('message')?.({
+        source: { id, type: 'window', url: origin + (clientUrls.get(id) ?? '/') },
+        data,
+        waitUntil: (task: Promise<unknown>) => tasks.push(task),
+      });
+      await Promise.all(tasks);
+    }
     return {
       async registerDocument(id: string) {
         const url = `blob:${origin}/${id}`;
         liveDocuments.add(url);
-        const tasks: Promise<unknown>[] = [];
-        listeners.get('message')?.({
-          source: { id, type: 'window', url: origin + '/' },
-          data: { type: 'game-document', url },
-          waitUntil: (task: Promise<unknown>) => tasks.push(task),
-        });
-        await Promise.all(tasks);
+        await post(id, { type: 'game-document', url });
         return url;
       },
+      // main.tsx sans URL blob : createObjectURL absent ou en échec.
+      registerUnmarkedDocument: (id: string) => post(id, { type: 'game-document', url: null }),
+      // pagehide non persistant d’un document sans URL blob : il ne sera jamais restauré.
+      closeUnmarkedDocument: (id: string) => post(id, { type: 'game-document-closed' }),
       async navigate(resultingClientId?: string) {
         const response = await dispatch('/', 'navigate', { resultingClientId });
         expect(await response.text()).toContain(game(site.release));
@@ -736,6 +743,107 @@ describe('service worker cache recovery', () => {
     faults.write = '';
     await navigate();
     for (const key of appKeys) expect(await entries.get(key)!.clone().text()).toContain(game('C'));
+  });
+
+  it.each([
+    { closes: true, restart: false },
+    { closes: true, restart: true },
+    // pagehide perdu (arrêt brutal) ou page évincée du cache Précédent/Suivant : rien n’arrive.
+    { closes: false, restart: false },
+  ])('bounds what reloads without a document URL keep across releases of the same worker (close notified: $closes, restarted: $restart)', async ({ closes, restart }) => {
+    const { clients, entries, site, startWorker } = cachedGame();
+    clients.clear();
+    let worker = startWorker();
+    const releases = ['E', 'F', 'G', 'H', 'I'];
+    let previous: string | undefined;
+    for (const release of releases) {
+      if (restart && release === 'G') worker = startWorker();
+      site.release = release;
+      clients.add(release);
+      // Rechargement : la navigation part avant que l’ancien document ne soit déchargé.
+      await worker.navigate(release);
+      if (previous) {
+        clients.delete(previous);
+        if (closes) await worker.closeUnmarkedDocument(previous);
+      }
+      await worker.registerUnmarkedDocument(release);
+      await worker.asset(game(release), release);
+      await worker.asset(profile(release), release);
+      previous = release;
+    }
+    // Un autre onglet sur la dernière publication déclenche le nettoyage suivant.
+    clients.add('sibling');
+    await worker.navigate('sibling');
+
+    const state = await entries.get(stateKey)!.clone().json() as { documents?: Record<string, unknown> };
+    const documents = state.documents ?? {};
+    // Aucune version préchargée inutilisée ne reste rattachée à un document sans URL.
+    for (const version of ['A', 'C', 'D']) expect(entries.has(game(version)), version).toBe(false);
+    for (const value of Object.values(documents)) expect(value).toEqual([]);
+    expect(entries.has(game('I'))).toBe(true);
+    expect(entries.has(profile('I'))).toBe(true);
+    if (closes) {
+      // Seul le document encore ouvert reste suivi; les publications abandonnées sont libérées.
+      expect(Object.keys(documents)).toEqual(['I']);
+      for (const version of ['E', 'F', 'G', 'H']) {
+        expect(entries.has(game(version)), version).toBe(false);
+        expect(entries.has(profile(version)), version).toBe(false);
+      }
+    } else {
+      // Fermé ou suspendu : impossible à distinguer. Chaque document garde sa seule publication.
+      expect(Object.keys(documents).sort()).toEqual(releases);
+      site.online = false;
+      clients.add('E');
+      expect((await worker.asset(profile('E'), 'E')).ok).toBe(true);
+      expect((await worker.asset(game('E'), 'E')).ok).toBe(true);
+    }
+  });
+
+  it('keeps the inventory snapshot for a document without URL whose served entry is unknown, until it closes', async () => {
+    const { clients, entries, site, startWorker } = cachedGame();
+    clients.clear();
+    clients.add('claimed'); // Première visite : la page n’était pas contrôlée à sa navigation.
+    const worker = startWorker();
+    await worker.registerUnmarkedDocument('claimed');
+    site.release = 'D';
+    clients.add('latest');
+    await worker.navigate('latest');
+    clients.delete('claimed');
+    await worker.navigate('latest');
+    expect(entries.has(profile('B'))).toBe(true);
+    site.online = false;
+    clients.add('claimed');
+    expect((await worker.asset(profile('B'), 'claimed')).ok).toBe(true);
+
+    site.online = true;
+    await worker.closeUnmarkedDocument('claimed');
+    clients.delete('claimed');
+    await worker.navigate('latest');
+    expect(entries.has(profile('B'))).toBe(false);
+    expect(entries.has(game('D'))).toBe(true);
+  });
+
+  it('ignores a close notice for a document that owns a URL, and from pages outside the game', async () => {
+    const { clients, clientUrls, entries, liveDocuments, site, startWorker } = cachedGame();
+    clients.clear();
+    clients.add('new');
+    const worker = startWorker();
+    await worker.navigate('new');
+    const marker = await worker.registerDocument('new');
+    clientUrls.set('guide', '/guide/');
+    clients.add('guide');
+    await worker.closeUnmarkedDocument('new'); // Une URL vivante fait foi : l’onglet est peut-être suspendu.
+    await worker.closeUnmarkedDocument('guide');
+    clients.delete('new');
+    site.release = 'D';
+    clients.add('latest');
+    await worker.navigate('latest');
+    await worker.registerDocument('latest');
+    expect(await entries.get(stateKey)!.clone().json()).toMatchObject({ documents: { new: marker } });
+    expect(entries.has(profile('C'))).toBe(true);
+    liveDocuments.delete(marker);
+    await worker.navigate('latest');
+    expect(entries.has(profile('C'))).toBe(false);
   });
 
   it('keeps the playable release when reading its shared module fails during a v9 reinstall with only a guide open', async () => {

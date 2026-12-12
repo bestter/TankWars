@@ -47,7 +47,8 @@ const HTTP_TOKEN_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const clientEntryAssets = new Map();
 const clientUsedAssets = new Map();
 // URL blob du document, ou inventaire du cache à sa prise en charge si l'ancien
-// client ne fournit pas d'URL. null indique un inventaire encore à prendre.
+// client ne fournit pas d'URL. null indique un inventaire encore à prendre; [] un
+// document sans URL dont l'entrée servie et les modules demandés sont déjà suivis.
 const documentLifetimes = new Map();
 const pendingDocumentUrls = new Map();
 const freshClientEntries = new Set();
@@ -1664,15 +1665,30 @@ self.addEventListener("activate", (e) => {
   );
 });
 
+// Sans URL blob, la fermeture définitive (pagehide non persistant) est le seul signal
+// de fin. Perdu (arrêt brutal, éviction du cache Précédent/Suivant), l'entrée reste
+// protégée : le repli prudent ne garde alors que la publication de ce document.
+async function forgetUnmarkedDocument(id) {
+  if (!(await syncClientState())) return;
+  const lifetime = documentLifetimes.get(id);
+  // Une URL vivante fait foi : sa révocation suffit à libérer le document.
+  if (lifetime === undefined || isDocumentUrl(lifetime)) return;
+  documentLifetimes.delete(id);
+  await syncClientState({ save: true });
+}
+
 self.addEventListener("message", (e) => {
-  if (
-    e.source?.type !== "window" || !e.source.id ||
-    e.data?.type !== "game-document" || !(e.data.url === null || isDocumentUrl(e.data.url))
-  ) return;
-  const { origin, pathname } = new URL(e.source.url);
-  if (origin !== self.location.origin || !(canonicalAppCacheKey(pathname) || isContactPath(pathname))) return;
+  if (e.source?.type !== "window" || !e.source.id || !isAppWindow(e.source)) return;
+  if (e.data?.type === "game-document-closed") {
+    e.waitUntil(forgetUnmarkedDocument(e.source.id).catch(err => logWarn("[sw] Closed document release deferred", err)));
+    return;
+  }
+  if (e.data?.type !== "game-document" || !(e.data.url === null || isDocumentUrl(e.data.url))) return;
   if (e.data.url === null && Array.isArray(documentLifetimes.get(e.source.id))) return;
-  documentLifetimes.set(e.source.id, e.data.url);
+  // Une navigation observée donne déjà l'entrée servie; les modules demandés ensuite
+  // sont suivis. Sans elle (prise en charge), l'inventaire du cache sera conservé.
+  const unmarked = clientEntryAssets.has(e.source.id) ? [] : null;
+  documentLifetimes.set(e.source.id, e.data.url ?? unmarked);
   // Réessayer une fois dans la durée de vie du message, même sans autre requête.
   // La file relit l'état courant si une autre synchronisation s'est intercalée.
   const saved = syncClientState({ save: true }).then(ok =>

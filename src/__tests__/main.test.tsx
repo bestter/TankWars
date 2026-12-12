@@ -150,15 +150,43 @@ describe('main.tsx', () => {
     expect(postMessage).toHaveBeenLastCalledWith({ type: 'game-document', url: 'blob:https://tankwars.example/document' });
   });
 
-  it('announces an unavailable marker when creating the document URL fails', async () => {
-    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => { throw new DOMException('denied', 'SecurityError'); });
+  it.each(['throws', 'is missing'] as const)('announces an unavailable marker, then the discard of the page, when createObjectURL %s', async (failure) => {
+    if (failure === 'throws') {
+      vi.spyOn(URL, 'createObjectURL').mockImplementation(() => { throw new DOMException('denied', 'SecurityError'); });
+    } else {
+      vi.stubGlobal('URL', class extends URL {});
+      Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: undefined });
+    }
     await import('../main');
     expect(render).toHaveBeenCalledOnce();
-    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('Service Worker'), 'SecurityError');
-    expect(navigator.serviceWorker.controller?.postMessage).toHaveBeenCalledWith({ type: 'game-document', url: null });
-    expect(window.addEventListener).not.toHaveBeenCalledWith('pagehide', expect.any(Function));
+    if (failure === 'throws') {
+      expect(console.error).toHaveBeenCalledWith(expect.stringContaining('Service Worker'), 'SecurityError');
+    }
+    const postMessage = vi.mocked(navigator.serviceWorker.controller!.postMessage);
+    expect(postMessage.mock.calls).toEqual([[{ type: 'game-document', url: null }]]);
+    const listeners = vi.mocked(window.addEventListener).mock.calls.filter(([name]) => name === 'pagehide');
+    expect(listeners).toHaveLength(1);
+    const listener = listeners[0][1];
+    if (typeof listener !== 'function') throw new Error('Missing pagehide listener');
+    // Back/forward cache: the page may return and still needs its release.
+    listener.call(window, new PageTransitionEvent('pagehide', { persisted: true }));
+    expect(postMessage).toHaveBeenCalledTimes(1);
+    listener.call(window, new PageTransitionEvent('pagehide', { persisted: false }));
+    expect(postMessage).toHaveBeenLastCalledWith({ type: 'game-document-closed' });
     await dispatchCapturedLoad();
     expect(navigator.serviceWorker.register).toHaveBeenCalledWith('/sw.js');
+  });
+
+  it('keeps unloading when the discard notice is rejected by the controller', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => { throw new DOMException('denied', 'SecurityError'); });
+    await import('../main');
+    const listener = vi.mocked(window.addEventListener).mock.calls.find(([name]) => name === 'pagehide')?.[1];
+    if (typeof listener !== 'function') throw new Error('Missing pagehide listener');
+    vi.mocked(navigator.serviceWorker.controller!.postMessage).mockImplementationOnce(() => {
+      throw new DOMException('redundant', 'InvalidStateError');
+    });
+    expect(() => listener.call(window, new PageTransitionEvent('pagehide', { persisted: false }))).not.toThrow();
+    expect(console.error).toHaveBeenLastCalledWith('Service Worker document discard notice failed', 'InvalidStateError');
   });
 
   it('releases the marker immediately if pagehide cleanup cannot be installed', async () => {
@@ -189,6 +217,8 @@ describe('main.tsx', () => {
 
   it('revokes the document URL only when pagehide discards the page', async () => {
     await import('../main');
+    // The revocable URL is the signal: no separate discard notice is sent.
+    expect(vi.mocked(window.addEventListener).mock.calls.filter(([name]) => name === 'pagehide')).toHaveLength(1);
     const listener = vi.mocked(window.addEventListener).mock.calls.find(([name]) => name === 'pagehide')?.[1];
     if (typeof listener !== 'function') throw new Error('Missing pagehide listener');
     listener.call(window, new PageTransitionEvent('pagehide', { persisted: true }));

@@ -6,12 +6,34 @@ function logStorageFailure(action: string, error: unknown): void {
   console.error(`[TankWars] Language choice ${action} failed`, error instanceof DOMException ? error.name : 'Unexpected error');
 }
 
-/** Mémorise le choix fait avec le sélecteur, pour cet onglet seulement. */
+/**
+ * Mémorise le choix fait avec le sélecteur, pour cet onglet (`sessionStorage`) et pour l’entrée
+ * d’historique courante (`history.state`, sans changer l’adresse ni créer d’entrée). L’entrée
+ * reste le repli lorsque le stockage refuse l’écriture : sans elle, le menu retirerait `/fr/`
+ * de l’adresse et la langue du navigateur reprendrait le dessus au rechargement.
+ */
 export function rememberLanguageChoice(lang: AppLanguage): void {
+  let storage: Storage | undefined;
   try {
-    window.sessionStorage.setItem(LANGUAGE_CHOICE_KEY, lang);
+    storage = window.sessionStorage;
+    storage.setItem(LANGUAGE_CHOICE_KEY, lang);
   } catch (error) {
     logStorageFailure('save', error);
+    // Lu en premier au rechargement, un choix antérieur encore lisible annulerait celui-ci
+    // (quota atteint). Un stockage inaccessible n’a, lui, aucun choix à retirer.
+    try {
+      storage?.removeItem(LANGUAGE_CHOICE_KEY);
+    } catch (removeError) {
+      logStorageFailure('reset', removeError);
+    }
+  }
+  const state: unknown = window.history.state;
+  const nextState = withHistoryLanguageChoice(state, lang);
+  if (nextState === state) return;
+  try {
+    window.history.replaceState(nextState, '');
+  } catch (error) {
+    logStorageFailure('history save', error);
   }
 }
 

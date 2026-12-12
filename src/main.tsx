@@ -36,24 +36,40 @@ function announceGameDocument(worker: ServiceWorkerContainer, url: string | null
   announce();
 }
 
-function trackGameDocument(worker: ServiceWorkerContainer) {
-  if (typeof URL.createObjectURL !== "function") {
-    announceGameDocument(worker, null);
-    return;
-  }
-  let marker: string | null = null;
+// Without a marker, the worker cannot tell a discarded page from one in the back/forward
+// cache. A discarded page says so; if the notice is lost, the worker keeps only this release.
+function noticeDocumentDiscard(worker: ServiceWorkerContainer) {
   try {
-    // Keep the marker alive while the document is in the back/forward cache.
-    const url = URL.createObjectURL(new Blob([]));
-    marker = url;
     window.addEventListener("pagehide", (event) => {
-      if (!event.persisted) URL.revokeObjectURL(url);
+      if (event.persisted) return;
+      try {
+        worker.controller?.postMessage({ type: "game-document-closed" });
+      } catch (error) {
+        reportWorkerError("document discard notice", error);
+      }
     });
   } catch (error) {
-    if (marker) URL.revokeObjectURL(marker);
-    marker = null;
-    reportWorkerError("document marker creation", error);
+    reportWorkerError("document discard tracking", error);
   }
+}
+
+function trackGameDocument(worker: ServiceWorkerContainer) {
+  let marker: string | null = null;
+  if (typeof URL.createObjectURL === "function") {
+    try {
+      // Keep the marker alive while the document is in the back/forward cache.
+      const url = URL.createObjectURL(new Blob([]));
+      marker = url;
+      window.addEventListener("pagehide", (event) => {
+        if (!event.persisted) URL.revokeObjectURL(url);
+      });
+    } catch (error) {
+      if (marker) URL.revokeObjectURL(marker);
+      marker = null;
+      reportWorkerError("document marker creation", error);
+    }
+  }
+  if (marker === null) noticeDocumentDiscard(worker);
   announceGameDocument(worker, marker);
 }
 
