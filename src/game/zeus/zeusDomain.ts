@@ -1,5 +1,5 @@
 import type { Player, PlayerId } from "../../types/player";
-import { playerProfileScore } from "../entities/ai/profileScore";
+import { playerProfileScore } from "../entities/ai/profileScore.ts";
 
 export const ZEUS_ROTATIONS_WITHOUT_EARNINGS = 5;
 

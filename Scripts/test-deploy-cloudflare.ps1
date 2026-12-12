@@ -198,12 +198,15 @@ public sealed class IndexNowTestHandler : HttpMessageHandler {
   public static string ReorderedOldHtml;
   public static string IndexNowKey;
 
-  protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) {
-    if (AllowAutoRedirect || MaxResponseDrainSize != 0 || request.Method != HttpMethod.Get) {
+  protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) {
+    if (AllowAutoRedirect || MaxResponseDrainSize != 0) {
       throw new InvalidOperationException("Options HTTP IndexNow incorrectes.");
     }
     string uri = request.RequestUri.AbsoluteUri;
     if (uri == "https://tankwars-game.com/") {
+      if (request.Method != HttpMethod.Get) {
+        throw new InvalidOperationException("Méthode GET attendue pour la page publique.");
+      }
       string cacheControl = request.Headers.CacheControl != null ? request.Headers.CacheControl.ToString() : "";
       if (!cacheControl.Contains("no-cache")) {
         throw new InvalidOperationException("La vérification publique doit demander une revalidation.");
@@ -217,55 +220,60 @@ public sealed class IndexNowTestHandler : HttpMessageHandler {
       if (AfterPages) {
         PublicAfterCalls++;
         if (EmptyPublicAfterBody) {
-          return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) {
+          return new HttpResponseMessage(HttpStatusCode.OK) {
             Content = new ByteArrayContent(Array.Empty<byte>())
-          });
+          };
         }
         if (OversizedPublicAfterBody) {
-          return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) {
+          return new HttpResponseMessage(HttpStatusCode.OK) {
             Content = new NonSeekableStreamingContent(() => new OversizedChunkStream(2 * 1024 * 1024, () => { OversizedCompleted = true; }))
-          });
+          };
         }
         if (SlowPublicAfterBody) {
-          return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) {
+          return new HttpResponseMessage(HttpStatusCode.OK) {
             Content = new NonSeekableStreamingContent(() => new SlowChunkStream(100, 40))
-          });
+          };
         }
         if (PublicAfterSuccessAttempt > 0 && PublicAfterCalls < PublicAfterSuccessAttempt) {
-          return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) {
+          return new HttpResponseMessage(HttpStatusCode.OK) {
             Content = new StringContent(OldHtml, Encoding.UTF8, "text/html")
-          });
+          };
         }
         if (ReorderedAttributes) {
-          return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) {
+          return new HttpResponseMessage(HttpStatusCode.OK) {
             Content = new StringContent(ReorderedPublishedHtml.Replace("bruit-nouveau", "bruit-public"), Encoding.UTF8, "text/html")
-          });
+          };
         }
         string afterHtml = !StalePage ? PublishedHtml : OldHtml;
-        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) {
+        return new HttpResponseMessage(HttpStatusCode.OK) {
           Content = new StringContent(afterHtml, Encoding.UTF8, "text/html")
-        });
+        };
       }
 
       if (ReorderedAttributes) {
-        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) {
+        return new HttpResponseMessage(HttpStatusCode.OK) {
           Content = new StringContent(ReorderedOldHtml, Encoding.UTF8, "text/html")
-        });
+        };
       }
       string beforeHtml = Unchanged ? PublishedHtml.Replace("index-new.js", "index-old.js") : OldHtml;
-      return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) {
+      return new HttpResponseMessage(HttpStatusCode.OK) {
         Content = new StringContent(beforeHtml, Encoding.UTF8, "text/html")
-      });
+      };
     }
 
-    string expectedIndexNow = "https://api.indexnow.org/indexnow?url=https%3A%2F%2Ftankwars-game.com%2F&key=" + IndexNowKey;
-    if (uri != expectedIndexNow) {
-      throw new InvalidOperationException("Destination IndexNow incorrecte.");
+    if (uri != "https://api.indexnow.org/indexnow" || request.Method != HttpMethod.Post) {
+      throw new InvalidOperationException("Destination ou méthode IndexNow incorrecte.");
+    }
+    string payload = request.Content != null ? await request.Content.ReadAsStringAsync(cancellationToken) : "";
+    if (!payload.Contains("\"host\":\"tankwars-game.com\"") ||
+        !payload.Contains("\"key\":\"" + IndexNowKey + "\"") ||
+        !payload.Contains("\"urlList\":[\"https://tankwars-game.com/\"]")) {
+      throw new InvalidOperationException("Corps JSON IndexNow incorrect : " + payload);
     }
     CommandLog.Add(new IndexNowRecordedCommand { Label = "indexnow", Location = ExpectedLocation });
-    return Task.FromResult(new HttpResponseMessage((HttpStatusCode)IndexNowStatus) {
+    return new HttpResponseMessage((HttpStatusCode)IndexNowStatus) {
       Content = new StringContent("SECRET_MARKER", Encoding.UTF8, "text/plain")
-    });
+    };
   }
 }
 '@
@@ -345,6 +353,7 @@ try {
     [System.IO.File]::WriteAllText((Join-Path $fixtureRoot $file), "fixture")
   }
   [System.IO.File]::WriteAllText((Join-Path $fixtureRoot "dist/index.html"), $publishedHtml)
+  [System.IO.File]::WriteAllText((Join-Path $fixtureRoot "dist/sitemap.xml"), '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://tankwars-game.com/</loc></url></urlset>')
   [System.IO.File]::WriteAllText((Join-Path $fixtureRoot "dist/$indexNowKey.txt"), $indexNowKey)
   $indexNowSource = Get-Content -LiteralPath (Join-Path $PSScriptRoot "notify-indexnow.ps1") -Raw
   $testIndexNowSource = $indexNowSource.
@@ -367,9 +376,9 @@ try {
     @{ Name = "attributs HTML inversés et data-name ignoré"; Success = $true; ReorderedAttributes = $true },
     @{ Name = "échec du snapshot initial avant publication"; Success = $true; SnapshotFailure = $true; ExpectedIndexNowWarning = 'IndexNow : comparaison avant publication indisponible\.' },
     @{ Name = "fichier de clé IndexNow vide"; Success = $true; EmptyKeyFile = $true; NoIndexNow = $true; ExpectedIndexNowWarning = 'IndexNow : Le contenu du fichier de clé IndexNow ne correspond pas à son nom\.' },
-    @{ Name = "réponse publique vide"; Success = $true; EmptyPublicAfterBody = $true; NoIndexNow = $true; PublicAfterRetries = 3; ExpectedIndexNowWarning = "IndexNow : La réponse de l’accueil public est vide ou anormalement volumineuse\." },
-    @{ Name = "réponse publique anormalement volumineuse"; Success = $true; OversizedPublicAfterBody = $true; NoIndexNow = $true; PublicAfterRetries = 3; ExpectedIndexNowWarning = "IndexNow : La réponse de l’accueil public est vide ou anormalement volumineuse\." },
-    @{ Name = "réponse publique lente"; Success = $true; SlowPublicAfterBody = $true; NoIndexNow = $true; PublicAfterRetries = 3; ExpectedIndexNowWarning = "IndexNow : Délai dépassé lors de l’accès à l’accueil public\." },
+    @{ Name = "réponse publique vide"; Success = $true; EmptyPublicAfterBody = $true; NoIndexNow = $true; PublicAfterRetries = 3; ExpectedIndexNowWarning = "IndexNow : La réponse de la page publique est vide ou anormalement volumineuse\." },
+    @{ Name = "réponse publique anormalement volumineuse"; Success = $true; OversizedPublicAfterBody = $true; NoIndexNow = $true; PublicAfterRetries = 3; ExpectedIndexNowWarning = "IndexNow : La réponse de la page publique est vide ou anormalement volumineuse\." },
+    @{ Name = "réponse publique lente"; Success = $true; SlowPublicAfterBody = $true; NoIndexNow = $true; PublicAfterRetries = 3; ExpectedIndexNowWarning = "IndexNow : Délai dépassé lors de l’accès à https://tankwars-game\.com/\." },
     @{ Name = "IndexNow reçu avec validation de clé en attente"; Success = $true; IndexNowStatus = 202 },
     @{ Name = "échec IndexNow après publication"; Success = $true; IndexNowStatus = 429; IndexNowWarning = $true },
     @{ Name = "avertissement React Doctor visible et non bloquant"; Success = $true; DoctorWarning = $true },
@@ -454,7 +463,7 @@ try {
       Assert-True ($output -match $case.ExpectedIndexNowWarning) "Avertissement IndexNow attendu absent ($($case.Name)). $output"
     }
     else {
-      Assert-True (($output -match "IndexNow : (Le nouveau build|IndexNow a répondu|comparaison avant publication|Le contenu du fichier|La réponse de l’accueil|L’accueil public|Délai dépassé|Impossible de joindre)") -eq ($case.IndexNowWarning -eq $true)) "Avertissement IndexNow inattendu : $($case.Name). $output"
+      Assert-True (($output -match "IndexNow : (Aucune page candidate|IndexNow a répondu|comparaison avant publication|Le contenu du fichier|La réponse de la page|La page publique|Délai dépassé|Impossible de joindre)") -eq ($case.IndexNowWarning -eq $true)) "Avertissement IndexNow inattendu : $($case.Name). $output"
     }
     if ($case.OversizedPublicAfterBody) {
       Assert-True (-not [IndexNowTestHandler]::OversizedCompleted) "Le flux volumineux sans Content-Length aurait dû être interrompu avant la fin."

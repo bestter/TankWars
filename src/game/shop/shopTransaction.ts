@@ -4,9 +4,9 @@ import {
   SHOP_WEAPON_IDS,
   WEAPON_REGISTRY,
   type WeaponId,
-} from "../../types/weapon";
-import { getShopPolicy } from "./shopPolicy";
-import { hasReinforcedShield, standardShieldCapacity } from "../round/shield";
+} from "../../types/weapon.ts";
+import { getShopPolicy } from "./shopPolicy.ts";
+import { hasReinforcedShield, standardShieldCapacity } from "../round/shield.ts";
 
 export const REINFORCED_SHIELD = "REINFORCED_SHIELD" as const;
 export const REINFORCED_SHIELD_PRICE = 420;

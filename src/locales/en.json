@@ -375,5 +375,9 @@
   "endurance_scenario_invalid": "Invalid scenario; correct or remove the file",
   "endurance_scenario_wind": "Wind",
   "endurance_scenario_spawns": "Spawns (X, Y)",
-  "endurance_scenario_preview_unavailable": "Preview unavailable"
+  "endurance_scenario_preview_unavailable": "Preview unavailable",
+  "menu_docs_nav_label": "Documentation",
+  "doc_nav_guide": "Guide",
+  "doc_nav_weapons": "Weapons",
+  "doc_nav_faq": "FAQ"
 }

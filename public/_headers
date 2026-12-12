@@ -7,6 +7,13 @@
   Permissions-Policy: camera=(), geolocation=(), microphone=()
   Cross-Origin-Opener-Policy: same-origin-allow-popups
 
+/sw.js
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; connect-src 'self' blob:; frame-ancestors 'none'
+
+/docs.css
+  Cache-Control: no-cache
+
 /contact
   X-Robots-Tag: noindex, nofollow
 

@@ -375,5 +375,9 @@
   "endurance_scenario_invalid": "Scénario invalide; corrigez le fichier ou retirez-le",
   "endurance_scenario_wind": "Vent",
   "endurance_scenario_spawns": "Départs (X, Y)",
-  "endurance_scenario_preview_unavailable": "Aperçu non disponible"
+  "endurance_scenario_preview_unavailable": "Aperçu non disponible",
+  "menu_docs_nav_label": "Documentation",
+  "doc_nav_guide": "Guide",
+  "doc_nav_weapons": "Armes",
+  "doc_nav_faq": "FAQ"
 }

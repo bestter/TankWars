@@ -41,10 +41,15 @@ jobs:
       - name: React Doctor
         run: npm run doctor -- --verbose --scope full --blocking error
 
+      # Release assets are flat: several pages share the name index.html.
+      - name: Package Site
+        working-directory: dist
+        run: zip -r ../tankwars-dist.zip .
+
       - name: Create Release
         uses: softprops/action-gh-release@v3
         with:
-          files: |
-            dist/**
+          files: tankwars-dist.zip
+          fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

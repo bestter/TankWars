@@ -9,7 +9,7 @@
  * Other weapons have limited inventory that drops after each use (see TurnManager.consumeAmmo).
  */
 
-import { VGA_PALETTE, type Color } from "./game";
+import { VGA_PALETTE, type Color } from "./game.ts";
 
 export type WeaponId =
   | 'MISSILE'

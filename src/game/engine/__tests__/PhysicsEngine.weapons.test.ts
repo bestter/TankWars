@@ -4,7 +4,7 @@ import { TankManager } from "../../entities/TankManager";
 import { TerrainManager } from "../Terrain";
 import { makePlayer, makeTank } from "../../__tests__/helpers";
 import { DRILLER_SHAFT_DEPTH } from "../../../types/weapon";
-import { TERRAIN_MATERIAL } from "../../../types/terrain";
+import { GRENADE_MAX_BOUNCES, TERRAIN_MATERIAL } from "../../../types/terrain";
 import * as random from "../../../utils/random";
 
 function mockTerrain(overrides: Partial<TerrainManager> = {}): TerrainManager {
@@ -92,7 +92,7 @@ describe("PhysicsEngine weapon behavior", () => {
     expect(destroy).toHaveBeenCalled();
   });
 
-  it("bounces a grenade on terrain then detonates after max bounces", () => {
+  it("reverses a grenade's vertical velocity only on contacts before the detonation threshold", () => {
     const destroy = vi.fn();
     const terrain = mockTerrain({
       checkCollision: () => true,
@@ -102,11 +102,21 @@ describe("PhysicsEngine weapon behavior", () => {
     const physics = new PhysicsEngine();
     physics.launchProjectile(100, 290, 45, 80, "GRENADE", "owner");
 
-    for (let i = 0; i < 12 && physics.hasActiveProjectiles(); i++) {
+    const shell = physics.getProjectiles()[0];
+    for (let contact = 1; contact < GRENADE_MAX_BOUNCES; contact++) {
+      shell.vy = 10; // Descending with enough energy to rule out early detonation.
       physics.updateProjectiles(1 / 60, 260, 0, terrain);
+      expect(shell.vy).toBeLessThan(0);
+      expect(physics.count).toBe(1);
+      expect(destroy).not.toHaveBeenCalled();
     }
 
-    expect(destroy).toHaveBeenCalled();
+    shell.vy = 10;
+    destroy.mockImplementationOnce(() => {
+      expect(shell.vy).toBeGreaterThan(0);
+    });
+    physics.updateProjectiles(1 / 60, 260, 0, terrain);
+    expect(destroy).toHaveBeenCalledOnce();
     expect(physics.count).toBe(0);
   });
 

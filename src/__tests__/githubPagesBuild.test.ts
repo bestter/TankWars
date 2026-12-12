@@ -1,12 +1,43 @@
 // @vitest-environment jsdom
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import { build } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { version } from '../../package.json';
+import {
+  CLUSTER_SUBMUNITION_COUNT,
+  THERMONUCLEAR_INSTANT_KILL_RADIUS,
+} from '../game/combatConstants';
+import { reinforcedShieldCapacity, shieldAtRoundStart, standardShieldCapacity } from '../game/round/shield';
+import { getShopPolicy } from '../game/shop/shopPolicy';
+import {
+  ADVISOR_TOKEN_MAX_STOCK,
+  ADVISOR_TOKEN_PRICE,
+  REINFORCED_SHIELD_PRICE,
+} from '../game/shop/shopTransaction';
 import en from '../locales/en.json';
+import fr from '../locales/fr.json';
+import { GRENADE_MAX_BOUNCES, TERRAIN_MATERIAL } from '../types/terrain';
+import { SHOP_WEAPON_IDS, WEAPON_REGISTRY } from '../types/weapon';
 
 const root = 'https://tankwars-game.com/';
 const repoUrl = 'https://github.com/bestter/TankWars';
 const gameId = `${root}#game`;
+
+const DOC_FILES = [
+  'index.html',
+  'fr/index.html',
+  'guide/index.html',
+  'fr/guide/index.html',
+  'weapons/index.html',
+  'fr/weapons/index.html',
+  'faq/index.html',
+  'fr/faq/index.html',
+  'contact/index.html',
+  '404.html',
+] as const;
+
+type BuiltFileMap = Map<string, Document>;
 
 async function buildDocuments(mode: string, base: string) {
   const result = await build({
@@ -17,26 +48,62 @@ async function buildDocuments(mode: string, base: string) {
   });
   if (!('output' in result)) throw new Error('Expected one Vite build output');
   const { output } = result;
+  const assetNames = new Set(output.map((entry) => entry.fileName));
 
-  function readHtml(path: string) {
-    const file = output.find(asset => asset.fileName === path);
+  function readHtml(path: string): Document {
+    const file = output.find((asset) => asset.fileName === path);
     if (file?.type !== 'asset' || typeof file.source !== 'string') {
       throw new Error(`Missing HTML in build: ${path}`);
     }
     return new DOMParser().parseFromString(file.source, 'text/html');
   }
 
-  return { menu: readHtml('index.html'), contact: readHtml('contact/index.html') };
+  const docs: BuiltFileMap = new Map();
+  for (const fileName of DOC_FILES) {
+    docs.set(fileName, readHtml(fileName));
+  }
+  return { docs, assetNames, chunks: output.filter(entry => entry.type === 'chunk'), assets: output.filter(entry => entry.type === 'asset') };
+}
+
+// The offline FAQ recommends running the Shot Advisor once online so its worker is cached.
+// Verify the emitted worker bundle is self-contained with zero external chunk imports.
+function expectAdvisorWorkerSelfContained(
+  chunks: Awaited<ReturnType<typeof buildDocuments>>['chunks'],
+  assets: Awaited<ReturnType<typeof buildDocuments>>['assets'],
+) {
+  const entry = chunks.find(chunk => chunk.isEntry);
+  const workerAsset = assets.find(asset => /^assets\/shotAdvisor\.worker-[\w-]+\.js$/.test(asset.fileName));
+  if (!entry || !workerAsset || typeof workerAsset.source !== 'string') {
+    throw new Error('Expected entry chunk and emitted shotAdvisor worker bundle in the build');
+  }
+  expect(entry.code).toContain(`/${workerAsset.fileName}`);
+  expect(workerAsset.source).not.toMatch(/\bimport\s*(?:[\s\S]*?\s+from\s*)?["']\.\/[^"']+\.js["']/);
+}
+
+// The offline FAQ recommends an OK turn to load SIMPLE's solver. Check the
+// emitted static dependency graph so changing a source import to lazy breaks the test.
+function expectOkTurnLoadsSimpleSolver(chunks: Awaited<ReturnType<typeof buildDocuments>>['chunks']) {
+  const ok = chunks.find(chunk => chunk.moduleIds.some(id => id.endsWith('/AIHeuristicStrategy.ts')));
+  const solver = chunks.find(chunk => chunk.moduleIds.some(id => id.endsWith('/heuristicShot.ts')));
+  if (!ok || !solver) throw new Error('Expected the OK strategy and shared aiming module in the build');
+  const loaded = new Set([ok.fileName]);
+  for (const name of loaded) {
+    for (const dependency of chunks.find(chunk => chunk.fileName === name)?.imports ?? []) {
+      loaded.add(dependency);
+    }
+  }
+  expect(loaded.has(solver.fileName)).toBe(true);
 }
 
 function expectHead(
   doc: Document,
+  lang: 'en' | 'fr',
   title: string,
   description: string,
   robots: string | null,
   canonical: string | null,
 ) {
-  expect(doc.documentElement.lang).toBe('en');
+  expect(doc.documentElement.lang).toBe(lang);
   expect(doc.querySelectorAll('head title')).toHaveLength(1);
   expect(doc.title).toBe(title);
   expect(doc.querySelectorAll('meta[name="description"]')).toHaveLength(1);
@@ -49,66 +116,354 @@ function expectHead(
   expect(doc.querySelectorAll('main h1')).toHaveLength(1);
 }
 
-function expectSharedAssets(menu: Document, contact: Document, base: string) {
-  const resources = (doc: Document) => [
-    doc.querySelector('script[type="module"][src]')?.getAttribute('src'),
-    doc.querySelector('link[rel="stylesheet"]')?.getAttribute('href'),
-    doc.querySelector('link[rel="icon"][type="image/svg+xml"]')?.getAttribute('href'),
-    doc.querySelector('link[rel="manifest"]')?.getAttribute('href'),
+function expectResolvedManifest(manifestUrl: string, expectedBaseUrl: string) {
+  const manifest = JSON.parse(readFileSync('public/manifest.json', 'utf8')) as {
+    start_url: string;
+    scope?: string;
+    icons: Array<{ src: string }>;
+  };
+  expect(new URL(manifest.start_url, manifestUrl).href).toBe(expectedBaseUrl);
+  expect(manifest.scope).toBeDefined();
+  expect(new URL(manifest.scope!, manifestUrl).href).toBe(expectedBaseUrl);
+  expect(manifest.icons.length).toBeGreaterThan(0);
+  for (const icon of manifest.icons) {
+    const resolvedIcon = new URL(icon.src, manifestUrl);
+    expect(resolvedIcon.href.startsWith(expectedBaseUrl), `${icon.src} -> ${resolvedIcon.href}`).toBe(true);
+    const relAsset = resolvedIcon.href.slice(expectedBaseUrl.length);
+    expect(existsSync(path.resolve('public', relAsset)), `Missing icon file public/${relAsset}`).toBe(true);
+  }
+}
+
+function expectAppAssets(doc: Document, referenceDoc: Document, base: string) {
+  const resources = (target: Document) => [
+    target.querySelector('script[type="module"][src]')?.getAttribute('src'),
+    target.querySelector('link[rel="stylesheet"]')?.getAttribute('href'),
+    target.querySelector('link[rel="icon"][type="image/svg+xml"]')?.getAttribute('href'),
+    target.querySelector('link[rel="manifest"]')?.getAttribute('href'),
   ];
-  expect(resources(menu)).toEqual([
+  expect(resources(doc)).toEqual([
     expect.stringMatching(new RegExp(`^${base}assets/[^/]+\\.js$`)),
     expect.stringMatching(new RegExp(`^${base}assets/[^/]+\\.css$`)),
     `${base}favicon.svg`,
     `${base}manifest.json`,
   ]);
-  expect(resources(contact)).toEqual(resources(menu));
+  expect(resources(doc)).toEqual(resources(referenceDoc));
+}
+
+function expectDocAssets(doc: Document, base: string, expectSwRegister: boolean) {
+  expect(doc.querySelector('script[type="module"]')).toBeNull();
+  expect(doc.querySelector('meta[name="color-scheme"]')?.getAttribute('content')).toBe('dark');
+  const csp = doc.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') ?? '';
+  expect(csp).toContain("style-src 'self'");
+  expect(csp).toContain("object-src 'none'");
+  expect(csp).toContain("base-uri 'none'");
+  expect(csp).toContain("form-action 'none'");
+  expect(csp).not.toContain("'unsafe-inline'");
+  expect(csp).not.toContain('localhost:8787');
+  expect(csp).not.toContain('ws:');
+  expect(csp).not.toContain('wss:');
+  expect(doc.querySelector('link[rel="stylesheet"]')?.getAttribute('href')).toBe(`${base}docs.css`);
+  expect(doc.querySelector('link[rel="icon"][type="image/svg+xml"]')?.getAttribute('href')).toBe(`${base}favicon.svg`);
+  expect(doc.querySelector('link[rel="manifest"]')?.getAttribute('href')).toBe(`${base}manifest.json`);
+  const swScript = doc.querySelector('script[src$="sw-register.js"]');
+  if (expectSwRegister) {
+    expect(swScript?.getAttribute('src')).toBe(`${base}sw-register.js`);
+    expect(swScript?.hasAttribute('defer')).toBe(true);
+  } else {
+    expect(swScript).toBeNull();
+  }
+}
+
+function expectGuidePlayLinks(doc: Document, lang: 'fr' | 'en', siteRoot: string) {
+  const menuEntry = lang === 'fr' ? 'fr/' : '?lng=en';
+  const guideUrl = siteRoot + (lang === 'fr' ? 'fr/guide/' : 'guide/');
+  const online = doc.querySelector('ol.doc-steps li:first-child a');
+  expect(online, 'Expected a multiplayer link in the first guide step').not.toBeNull();
+  expect(online!.textContent).toMatch(lang === 'fr' ? /en ligne/i : /online/i);
+  expect(new URL(online!.getAttribute('href')!, guideUrl).href).toBe(root + menuEntry);
+  for (const selector of ['.doc-nav-link--play', '.doc-cta']) {
+    const local = doc.querySelector(selector)!;
+    expect(new URL(local.getAttribute('href')!, guideUrl).href).toBe(siteRoot + menuEntry);
+  }
+}
+
+function* styleRules(rules: CSSRuleList): Generator<CSSStyleRule> {
+  for (const rule of Array.from(rules)) {
+    if (rule instanceof CSSStyleRule) {
+      yield rule;
+    } else if (rule instanceof CSSGroupingRule) {
+      yield* styleRules(rule.cssRules);
+    }
+  }
+}
+
+function expectScrollableNativeTable(table: HTMLTableElement) {
+  const wrapper = table.parentElement!;
+  expect(wrapper.getAttribute('role')).toBe('region');
+  expect(wrapper.tabIndex).toBe(0);
+  expect(wrapper.getAttribute('aria-labelledby')).toBe(table.caption?.id);
+
+  const docsCss = readFileSync('public/docs.css', 'utf8');
+  const stylesheet = document.createElement('style');
+  stylesheet.textContent = docsCss;
+  document.head.append(stylesheet);
+  try {
+    // jsdom does not lay out narrow viewports. Inspect conditional rules as well.
+    const tableElements = [table, ...table.querySelectorAll('caption, thead, tbody, tr, th, td')];
+    const rules = [...styleRules(stylesheet.sheet!.cssRules)];
+    expect(rules.some((rule) => wrapper.matches(rule.selectorText) && rule.style.getPropertyValue('overflow') === 'auto')).toBe(true);
+    expect(docsCss).toMatch(/\.table-wrapper\s*\{[^}]*max-block-size:\s*min\(75dvh,\s*34rem\)/);
+    expect(docsCss).toMatch(/@media\s*\(\s*max-width:\s*480px\s*\)\s*\{[^}]*\.doc-table\s+thead\s+th:first-child,\s*\.doc-table\s+tbody\s+th\s*\{[^}]*max-inline-size:\s*9\.5rem/);
+    expect(docsCss).toMatch(/\.doc-breadcrumb\s+li\s*\+\s*li::before\s*\{[^}]*content:\s*">";\s*content:\s*">"\s*\/\s*"";/);
+    for (const rule of rules) {
+      if (tableElements.some((element) => element.matches(rule.selectorText))) {
+        expect(rule.style.getPropertyValue('display'), rule.selectorText).not.toMatch(/\b(?:block|flex|grid|contents|none)\b/);
+        expect(rule.style.getPropertyValue('visibility'), rule.selectorText).not.toMatch(/^(?:hidden|collapse)$/);
+      }
+    }
+  } finally {
+    stylesheet.remove();
+  }
+}
+
+function expectCoarseTouchTargets(doc: Document) {
+  const docsCss = readFileSync('public/docs.css', 'utf8');
+  const stylesheet = document.createElement('style');
+  stylesheet.textContent = docsCss;
+  document.head.append(stylesheet);
+  try {
+    const rules = [...styleRules(stylesheet.sheet!.cssRules)];
+    for (const selector of ['.doc-brand', '.doc-nav-link', '.doc-lang-link', '.doc-breadcrumb a', '.doc-footer a']) {
+      const target = doc.querySelector(selector);
+      expect(target, `Expected ${selector} in rendered doc`).not.toBeNull();
+      const hasInlineFlex = rules.some(
+        (rule) => target!.matches(rule.selectorText) && rule.style.getPropertyValue('display') === 'inline-flex',
+      );
+      expect(hasInlineFlex, `${selector} must not stay display: inline so min-block-size applies`).toBe(true);
+    }
+    const coarseBlock = docsCss.match(/@media\s*\(\s*pointer:\s*coarse\s*\)\s*\{([\s\S]*?)\n\}/);
+    expect(coarseBlock?.[1]).toContain('.doc-footer a');
+    expect(coarseBlock?.[1]).toContain('min-block-size: 44px');
+    expect(coarseBlock?.[1]).toContain('min-inline-size: 44px');
+
+    const forcedColorsBlock = docsCss.match(/@media\s*\(\s*forced-colors:\s*active\s*\)\s*\{([\s\S]*?)\n\}/);
+    const forcedBorderRule = forcedColorsBlock?.[1].match(/([^{]+)\{\s*border-color:\s*CanvasText;\s*\}/);
+    expect(forcedBorderRule?.[1]).toContain('.doc-nav-link[aria-current="page"]');
+    expect(forcedBorderRule?.[1]).toContain('.doc-main .doc-cta');
+
+    const appCss = readFileSync('src/App.css', 'utf8');
+    const retroDocsRule = appCss.match(/\.retro-docs-link\s*\{([^}]*)\}/);
+    expect(retroDocsRule?.[1]).toContain('min-block-size: 24px');
+    expect(retroDocsRule?.[1]).toContain('min-inline-size: 24px');
+    expect(retroDocsRule?.[1]).toContain('justify-content: center');
+    const appCoarseBlock = appCss.match(/@media\s*\(\s*pointer:\s*coarse\s*\)\s*\{([\s\S]*?)\n\}/);
+    expect(appCoarseBlock?.[1]).toMatch(/\.retro-docs-link\s*\{[^}]*min-block-size:\s*44px[^}]*min-inline-size:\s*44px/);
+  } finally {
+    stylesheet.remove();
+  }
+}
+
+function resolveBuiltFileFromHref(href: string, base: string): string | null {
+  if (href.startsWith('https://') || href.startsWith('http://') || href.startsWith('#')) {
+    return null;
+  }
+  const pathOnly = href.split(/[?#]/, 1)[0] ?? '';
+  expect(pathOnly.startsWith(base), `Internal link ${href} must start with base ${base}`).toBe(true);
+  const rel = pathOnly.slice(base.length).replace(/^\/+/, '');
+  if (!rel) return 'index.html';
+  if (rel.endsWith('/')) return `${rel}index.html`;
+  return `${rel}/index.html`;
+}
+
+function expectAllInternalLinksExist(docs: BuiltFileMap, base: string) {
+  for (const [fileName, doc] of docs.entries()) {
+    const links = [...doc.querySelectorAll('a[href]')].map((a) => a.getAttribute('href') ?? '');
+    for (const href of links) {
+      const targetFile = resolveBuiltFileFromHref(href, base);
+      if (targetFile !== null) {
+        expect(docs.has(targetFile), `${fileName} links to missing built document ${targetFile} (href=${href})`).toBe(true);
+      }
+    }
+  }
+}
+
+function expectBilingualSkipLink(doc: Document) {
+  const firstLink = doc.body.querySelector('a[href]');
+  expect(firstLink?.getAttribute('href')).toBe('#main-content');
+  expect(firstLink?.classList.contains('skip-link')).toBe(true);
+  expect(firstLink?.textContent).toContain(en.skip_to_content);
+  expect(firstLink?.querySelector('[lang="fr"]')?.textContent).toBe(fr.skip_to_content);
+  expect(doc.querySelector('main#main-content')?.getAttribute('tabindex')).toBe('-1');
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
+function readJsonLdGraph(doc: Document): Record<string, unknown>[] {
+  const scripts = doc.querySelectorAll('script[type="application/ld+json"]');
+  expect(scripts).toHaveLength(1);
+  const schema: unknown = JSON.parse(scripts[0]?.textContent ?? '');
+  if (!isRecord(schema) || !Array.isArray(schema['@graph'])) {
+    throw new Error('Missing schema @graph');
+  }
+  expect(schema['@context']).toBe('https://schema.org');
+  return (schema['@graph'] as unknown[]).filter(isRecord);
+}
+
+function expectHreflangReciprocity(docs: BuiltFileMap) {
+  const pairs: ReadonlyArray<readonly [string, string, string, string]> = [
+    ['index.html', 'fr/index.html', root, `${root}fr/`],
+    ['guide/index.html', 'fr/guide/index.html', `${root}guide/`, `${root}fr/guide/`],
+    ['weapons/index.html', 'fr/weapons/index.html', `${root}weapons/`, `${root}fr/weapons/`],
+    ['faq/index.html', 'fr/faq/index.html', `${root}faq/`, `${root}fr/faq/`],
+  ];
+  for (const [enFile, frFile, enUrl, frUrl] of pairs) {
+    for (const file of [enFile, frFile]) {
+      const doc = docs.get(file)!;
+      const alts = [...doc.querySelectorAll('link[rel="alternate"][hreflang]')].map((el) => [
+        el.getAttribute('hreflang'),
+        el.getAttribute('href'),
+      ]);
+      expect(alts).toEqual([
+        ['en', enUrl],
+        ['fr', frUrl],
+        ['x-default', enUrl],
+      ]);
+    }
+  }
+}
+
 describe('static client documents', () => {
+  it('keeps the revealed skip link out of the page flow on focus and activation', () => {
+    const sheet = document.createElement('style');
+    // Simulate pointer activation and non-keyboard focus independently in jsdom.
+    sheet.textContent = readFileSync('public/docs.css', 'utf8')
+      .replaceAll(':focus-visible', '[data-focus-visible]')
+      .replaceAll(':focus-within', '[data-focus]')
+      .replaceAll(':focus', '[data-focus]')
+      .replaceAll(':active', '[data-active]');
+    const link = document.createElement('a');
+    link.href = '#main-content';
+    link.className = 'skip-link visually-hidden';
+    document.head.append(sheet);
+    document.body.append(link);
+    try {
+      expect(getComputedStyle(link).position).toBe('absolute');
+      link.setAttribute('data-focus', '');
+      expect(getComputedStyle(link).position).toBe('fixed');
+      link.removeAttribute('data-focus');
+      link.setAttribute('data-active', '');
+      expect(getComputedStyle(link).position).toBe('fixed');
+    } finally {
+      link.remove();
+      sheet.remove();
+    }
+  });
+
+  it('uses the button foreground on hover while keeping ordinary documentation links distinct', () => {
+    const sheet = document.createElement('style');
+    // jsdom has no pointer. An attribute stands in for :hover with identical specificity.
+    sheet.textContent = readFileSync('public/docs.css', 'utf8').replaceAll(':hover', '[data-hover]');
+    const main = document.createElement('main');
+    main.className = 'doc-main';
+    main.innerHTML = '<a class="doc-cta" href="/">Play</a><a href="/faq/">FAQ</a>';
+    document.head.append(sheet);
+    document.body.append(main);
+    try {
+      const [play, link] = main.querySelectorAll('a');
+      expect(getComputedStyle(play).color).toBe('var(--vga-green)');
+      play.setAttribute('data-hover', '');
+      link.setAttribute('data-hover', '');
+      expect(getComputedStyle(play).color).toBe('var(--vga-black)');
+      expect(getComputedStyle(link).color).toBe('var(--vga-yellow)');
+    } finally {
+      main.remove();
+      sheet.remove();
+    }
+  });
   afterEach(() => vi.unstubAllEnvs());
 
-  it('builds the official home and contact with separate content and indexing metadata', async () => {
+  it('builds all ten official documents with reciprocal hreflang, localized graphs, and source-derived facts', async () => {
     vi.stubEnv('VITE_HOTSEAT_ONLY', 'false');
     vi.stubEnv('VITE_API_BASE', 'https://api.example.test');
-    const { menu, contact } = await buildDocuments('production', '/');
-    expectHead(menu, en.seo_title, en.seo_description, null, root);
-    expectHead(contact, en.contact_seo_title, en.contact_description, 'noindex, nofollow', null);
-    expectSharedAssets(menu, contact, '/');
+    const { docs, assetNames, chunks, assets } = await buildDocuments('production', '/');
+    expectOkTurnLoadsSimpleSolver(chunks);
+    expectAdvisorWorkerSelfContained(chunks, assets);
+    for (const chunk of chunks) {
+      expect(chunk.code).not.toContain('devDependencies');
+      expect(chunk.code).not.toContain('allowScripts');
+    }
+    for (const fileName of DOC_FILES) {
+      expect(assetNames.has(fileName)).toBe(true);
+    }
 
-    const overview = menu.querySelector('main');
-    expect(overview?.querySelector('h1')?.textContent).toBe("Bestter's TankWars");
+    const menuEn = docs.get('index.html')!;
+    const menuFr = docs.get('fr/index.html')!;
+    const guideEn = docs.get('guide/index.html')!;
+    const guideFr = docs.get('fr/guide/index.html')!;
+    expect(guideEn.body.textContent).toMatch(/without a touchscreen[^.]*arrow keys[^.]*angle and power/i);
+    expect(guideEn.body.textContent).not.toMatch(/every action works with keyboard, mouse, or touch/i);
+    const weaponsEn = docs.get('weapons/index.html')!;
+    const weaponsFr = docs.get('fr/weapons/index.html')!;
+    const faqEn = docs.get('faq/index.html')!;
+    const faqFr = docs.get('fr/faq/index.html')!;
+    const contact = docs.get('contact/index.html')!;
+    const notFound = docs.get('404.html')!;
+
+    expectHead(menuEn, 'en', en.seo_title, en.seo_description, null, root);
+    expectHead(menuFr, 'fr', fr.seo_title, fr.seo_description, null, `${root}fr/`);
+    expectHead(guideEn, 'en', "Player Guide | Bestter's TankWars", guideEn.querySelector('meta[name="description"]')!.getAttribute('content')!, null, `${root}guide/`);
+    expectHead(guideFr, 'fr', "Guide du joueur | Bestter's TankWars", guideFr.querySelector('meta[name="description"]')!.getAttribute('content')!, null, `${root}fr/guide/`);
+    expectHead(weaponsEn, 'en', "Weapons & Shop | Bestter's TankWars", weaponsEn.querySelector('meta[name="description"]')!.getAttribute('content')!, null, `${root}weapons/`);
+    expectHead(weaponsFr, 'fr', "Armes et boutique | Bestter's TankWars", weaponsFr.querySelector('meta[name="description"]')!.getAttribute('content')!, null, `${root}fr/weapons/`);
+    expectHead(faqEn, 'en', "Frequently Asked Questions (FAQ) | Bestter's TankWars", faqEn.querySelector('meta[name="description"]')!.getAttribute('content')!, null, `${root}faq/`);
+    expectHead(faqFr, 'fr', "Foire aux questions (FAQ) | Bestter's TankWars", faqFr.querySelector('meta[name="description"]')!.getAttribute('content')!, null, `${root}fr/faq/`);
+    expectHead(contact, 'en', en.contact_seo_title, en.contact_description, 'noindex, nofollow', null);
+    expectHead(notFound, 'en', "404 — Page Not Found / Page introuvable | Bestter's TankWars", notFound.querySelector('meta[name="description"]')!.getAttribute('content')!, 'noindex, follow', null);
+
+    expectAppAssets(menuEn, menuEn, '/');
+    expectAppAssets(menuFr, menuEn, '/');
+    expectAppAssets(contact, menuEn, '/');
+    expectResolvedManifest(`${root}manifest.json`, root);
+    for (const doc of [guideEn, guideFr, weaponsEn, weaponsFr, faqEn, faqFr]) {
+      expectDocAssets(doc, '/', true);
+    }
+    expectCoarseTouchTargets(guideEn);
+    expectDocAssets(notFound, '/', false);
+
+    expectHreflangReciprocity(docs);
+    expectAllInternalLinksExist(docs, '/');
+    expect(contact.querySelectorAll('link[rel="alternate"][hreflang]')).toHaveLength(0);
+    expect(notFound.querySelectorAll('link[rel="alternate"][hreflang]')).toHaveLength(0);
+
+    // Home EN facts + #495 JSON-LD graph
+    const overviewEn = menuEn.querySelector('main')!;
+    expect(overviewEn.querySelector('h1')?.textContent).toBe("Bestter's TankWars");
     for (const fact of [
       'free, turn-based artillery game', 'No account is required', 'English or French', 'desktop or mobile',
       'progressive web app (PWA)', 'MIT license', 'two to four slots', 'solo against AI', 'share one device',
       'online room by invitation', 'Missile, Grenade, Cluster Bomb, Driller, Bullet, Bulldozer, Baby Nuke, and Thermonuclear Bomb',
       'DIRT, ROCK, and SOFT', 'Only Baby Nuke and Thermonuclear Bomb can dig through rock',
       'Simple, OK, Sniper, and Expert', 'Shot Advisor', 'JavaScript is required to play',
-    ]) expect(overview?.textContent).toContain(fact);
-    expect(overview?.querySelector('a')?.getAttribute('href')).toBe(`${repoUrl}#controls`);
-    expect(menu.querySelector('meta[property="og:title"]')?.getAttribute('content')).toBe(en.seo_title);
-    expect(menu.querySelector('meta[name="twitter:title"]')?.getAttribute('content')).toBe(en.seo_title);
-    for (const selector of ['meta[property="og:description"]', 'meta[name="twitter:description"]']) {
-      expect(menu.querySelector(selector)?.getAttribute('content')).toBe(en.seo_description);
-    }
-    for (const selector of ['meta[property="og:image"]', 'meta[name="twitter:image"]']) {
-      expect(menu.querySelector(selector)?.getAttribute('content')).toBe(`${root}icon-512.png`);
-    }
-    expect(contact.querySelector('main h1')?.textContent).toBe("Contact Bestter's TankWars");
-    expect(contact.querySelector('main')?.textContent).toContain('JavaScript is required to use the contact form');
-    expect(contact.querySelector('script[type="application/ld+json"]')).toBeNull();
+    ]) expect(overviewEn.textContent).toContain(fact);
+    expect(overviewEn.querySelector(`a[href="${repoUrl}#controls"]`)).not.toBeNull();
+    expect(overviewEn.querySelector('a[href="/guide/"]')).not.toBeNull();
+    expect(overviewEn.querySelector('a[href="/weapons/"]')).not.toBeNull();
+    expect(overviewEn.querySelector('a[href="/faq/"]')).not.toBeNull();
+    expect(overviewEn.querySelector('a[href="/fr/"]')).not.toBeNull();
 
-    const scripts = menu.querySelectorAll('script[type="application/ld+json"]');
-    expect(scripts).toHaveLength(1);
-    const schema: unknown = JSON.parse(scripts[0]?.textContent ?? '');
-    if (!isRecord(schema) || !Array.isArray(schema['@graph'])) throw new Error('Missing schema graph');
-    const nodes = (schema['@graph'] as unknown[]).filter(isRecord);
-    expect(schema['@context']).toBe('https://schema.org');
-    expect(nodes.find(node => node['@id'] === gameId)).toEqual({
+    // Home FR share cards + localized JSON-LD graph
+    expect(menuFr.querySelector('meta[property="og:url"]')?.getAttribute('content')).toBe(`${root}fr/`);
+    expect(menuFr.querySelector('meta[property="og:title"]')?.getAttribute('content')).toBe(fr.seo_title);
+    expect(menuFr.querySelector('meta[property="og:description"]')?.getAttribute('content')).toBe(fr.seo_description);
+    expect(menuFr.querySelector('main a[href="/fr/guide/"]')).not.toBeNull();
+    expect(menuFr.querySelector('main a[href="/fr/weapons/"]')).not.toBeNull();
+    expect(menuFr.querySelector('main a[href="/fr/faq/"]')).not.toBeNull();
+    expect(menuFr.querySelector('main nav a[hreflang="en"]')?.getAttribute('href')).toBe('/?lng=en');
+
+    const enHomeNodes = readJsonLdGraph(menuEn);
+    expect(enHomeNodes.find((node) => node['@id'] === gameId)).toEqual({
       '@id': gameId,
       '@type': ['VideoGame', 'WebApplication'],
       url: root,
@@ -134,26 +489,252 @@ describe('static client documents', () => {
       author: { '@type': 'Person', name: 'Martin Labelle', url: 'https://github.com/bestter' },
       sameAs: [repoUrl],
     });
-    expect(nodes.find(node => node['@type'] === 'SoftwareSourceCode')).toMatchObject({
+    expect(enHomeNodes.find((node) => node['@type'] === 'SoftwareSourceCode')).toMatchObject({
       codeRepository: { '@id': repoUrl },
       targetProduct: { '@id': gameId },
     });
-  }, 30_000);
 
-  it('builds non-indexable mirror documents with project-scoped shared assets', async () => {
+    const frHomeNodes = readJsonLdGraph(menuFr);
+    expect(frHomeNodes.find((node) => node['@id'] === gameId)).toMatchObject({
+      '@id': gameId,
+      '@type': ['VideoGame', 'WebApplication'],
+      url: `${root}fr/`,
+      name: "Bestter's TankWars",
+      description: fr.seo_description,
+      inLanguage: 'fr',
+      softwareVersion: version,
+    });
+    expect(frHomeNodes.find((node) => node['@type'] === 'SoftwareSourceCode')).toMatchObject({
+      codeRepository: { '@id': repoUrl },
+      targetProduct: { '@id': gameId },
+    });
+
+    // Guide EN & FR: HowTo + BreadcrumbList + visible constants
+    for (const [doc, lang, expectedObjectives] of [
+      [guideEn, 'en', [en.advisor_profit, en.advisor_survival]],
+      [guideFr, 'fr', [fr.advisor_profit, fr.advisor_survival]],
+    ] as const) {
+      const text = doc.querySelector('main')?.textContent ?? '';
+      expect(text).toContain(lang === 'fr' ? 'Espace pour tirer' : 'Space fires');
+      expect(text).not.toMatch(/Espace ou Entrée|Space or Enter/);
+      expect(text).toContain(lang === 'fr'
+        ? 'Appuyez une fois pour changer d’arme ou tirer.'
+        : 'Tap once to switch weapons or fire.');
+      for (const material of Object.values(TERRAIN_MATERIAL)) {
+        expect(text).toContain(material);
+      }
+      for (const obj of expectedObjectives) {
+        expect(text).toContain(obj);
+      }
+      for (const ai of [en.ai_name_simple, en.ai_name_ok, en.ai_name_sniper, en.ai_name_expert]) {
+        expect(text).toContain(ai);
+      }
+      const nodes = readJsonLdGraph(doc);
+      const howTo = nodes.find((n) => n['@type'] === 'HowTo');
+      expect(howTo?.inLanguage).toBe(lang);
+      const visibleSteps = [...doc.querySelectorAll('ol.doc-steps li')].map((li) => li.textContent ?? '');
+      const jsonSteps = (howTo?.step as Record<string, unknown>[]) ?? [];
+      expect(jsonSteps.length).toBe(visibleSteps.length);
+      jsonSteps.forEach((step, idx) => {
+        expect(visibleSteps[idx]).toContain(String(step.name));
+        expect(visibleSteps[idx]).toContain(String(step.text));
+      });
+      expect(nodes.find((n) => n['@type'] === 'BreadcrumbList')).toBeDefined();
+    }
+
+    // Weapons EN & FR: native table headers at every width, weapons, equipment and ItemList
+    for (const [doc, lang, locale] of [
+      [weaponsEn, 'en', en],
+      [weaponsFr, 'fr', fr],
+    ] as const) {
+      const table = doc.querySelector<HTMLTableElement>('table.doc-table')!;
+      expect(table.querySelector('caption')?.textContent).toBeTruthy();
+      expect(table.querySelectorAll('thead th[scope="col"]')).toHaveLength(5);
+      expectScrollableNativeTable(table);
+      const rows = [...table.querySelectorAll('tbody tr')];
+      expect(rows).toHaveLength(8);
+      for (const row of rows) {
+        expect(row.querySelector('th[scope="row"]')).not.toBeNull();
+        expect(row.querySelectorAll('td')).toHaveLength(4);
+      }
+      const text = doc.querySelector('main')?.textContent ?? '';
+      for (const id of SHOP_WEAPON_IDS) {
+        expect(text).toContain(locale.weapons[id]);
+        expect(text).toContain(String(WEAPON_REGISTRY[id].damage));
+        expect(text).toContain(String(WEAPON_REGISTRY[id].blastRadius));
+        expect(text).toContain(String(WEAPON_REGISTRY[id].price));
+        const policy = getShopPolicy(id);
+        if (Number.isFinite(policy.maxStock)) {
+          expect(text).toContain(String(policy.maxStock));
+        }
+      }
+      expect(text).toContain(String(CLUSTER_SUBMUNITION_COUNT));
+      expect(text).toContain(String(THERMONUCLEAR_INSTANT_KILL_RADIUS));
+      expect(text).toContain(String(REINFORCED_SHIELD_PRICE));
+      expect(text).toContain(String(ADVISOR_TOKEN_PRICE));
+      expect(text).toContain(String(ADVISOR_TOKEN_MAX_STOCK));
+
+      // Verify shield rules match engine logic (initial 40, reinforced 160, survivor carry-over > 40)
+      const standardShield = standardShieldCapacity({ maxHealth: 100, maxShield: 40 });
+      const reinforcedShield = reinforcedShieldCapacity(standardShield);
+      const survivorCarry = shieldAtRoundStart(
+        { id: 't', position: { x: 0, y: 0 }, angle: 45, power: 50, health: 100, maxHealth: 100, shield: 115, maxShield: 40, isDead: false, currentWeapon: 'MISSILE', color: '#FFFFFF' },
+        false,
+        true,
+      );
+      expect(survivorCarry).toBe(115);
+      expect(text).not.toContain(lang === 'fr'
+        ? `un bouclier standard de ${standardShield} points au début de chaque manche`
+        : `starts each round with 100 HP and a ${standardShield}-point standard shield`);
+      expect(text).toContain(String(standardShield));
+      expect(text).toContain(String(reinforcedShield));
+      expect(text).toMatch(lang === 'fr'
+        ? new RegExp(`survécu avec plus de ${standardShield} points`)
+        : new RegExp(`survived with more than ${standardShield} points`));
+
+      const nodes = readJsonLdGraph(doc);
+      const itemList = nodes.find((n) => n['@type'] === 'ItemList');
+      expect(itemList?.inLanguage).toBe(lang);
+      const elements = (itemList?.itemListElement as Record<string, unknown>[]) ?? [];
+      expect(elements).toHaveLength(10);
+      expect(elements[0]?.name).toBe(locale.weapons.MISSILE);
+      const reboundLimit = lang === 'fr'
+        ? `jusqu’à ${GRENADE_MAX_BOUNCES - 1} rebonds`
+        : `up to ${GRENADE_MAX_BOUNCES - 1} bounces`;
+      const grenade = rows.find(row => row.querySelector('th')?.textContent === locale.weapons.GRENADE);
+      expect(grenade?.lastElementChild?.textContent).toContain(reboundLimit);
+      expect(elements.find(item => item.name === locale.weapons.GRENADE)?.description).toContain(reboundLimit);
+      expect(elements[8]?.name).toBe(locale.shop_shield_name);
+      expect(elements[9]?.name).toBe(locale.shop_advisor_token_name);
+      expect(nodes.find((n) => n['@type'] === 'BreadcrumbList')).toBeDefined();
+    }
+
+    // FAQ EN & FR: 8-12 questions matching FAQPage JSON-LD + BreadcrumbList
+    for (const [doc, lang] of [
+      [faqEn, 'en'],
+      [faqFr, 'fr'],
+    ] as const) {
+      const items = [...doc.querySelectorAll('article.doc-faq-item')];
+      const offlineItem = items.find((item) => /hors ligne|offline/i.test(item.querySelector('h2')?.textContent ?? ''));
+      expect(offlineItem?.querySelector('p')?.textContent).toContain(lang === 'fr'
+        ? 'faites aussi jouer un tour au profil OK'
+        : 'also let the OK profile take a turn');
+      expect(offlineItem?.querySelector('p')?.textContent).toMatch(lang === 'fr'
+        ? /conseiller de tir.*suggestion.*en ligne/i
+        : /Shot Advisor.*suggestion.*while online/i);
+      expect(items.length).toBeGreaterThanOrEqual(8);
+      expect(items.length).toBeLessThanOrEqual(12);
+      expect(doc.querySelector('main')?.textContent).toContain('Kenneth Morse');
+      expect(doc.querySelector('main')?.textContent).toContain('Scorched Earth');
+
+      const nodes = readJsonLdGraph(doc);
+      const faqPage = nodes.find((n) => n['@type'] === 'FAQPage');
+      expect(faqPage?.inLanguage).toBe(lang);
+      const mainEntity = (faqPage?.mainEntity as Record<string, unknown>[]) ?? [];
+      expect(mainEntity).toHaveLength(items.length);
+      mainEntity.forEach((qa, idx) => {
+        expect(items[idx].querySelector('h2')?.textContent).toBe(qa.name);
+        const accepted = qa.acceptedAnswer as Record<string, unknown>;
+        expect(items[idx].querySelector('p')?.textContent).toBe(accepted.text);
+      });
+      expect(nodes.find((n) => n['@type'] === 'BreadcrumbList')).toBeDefined();
+      expect(doc.querySelectorAll('.doc-footer span[aria-hidden="true"]')).toHaveLength(3);
+      expect(doc.querySelector('.doc-footer')?.innerHTML).not.toMatch(/<\/a>\s*·\s*<a/);
+    }
+
+    expect(menuEn.querySelectorAll('main nav span[aria-hidden="true"]')).toHaveLength(3);
+    expect(menuFr.querySelectorAll('main nav span[aria-hidden="true"]')).toHaveLength(3);
+    expect(menuEn.querySelector('main nav')?.innerHTML).not.toMatch(/<\/a>\s*·\s*<a/);
+    expect(menuFr.querySelector('main nav')?.innerHTML).not.toMatch(/<\/a>\s*·\s*<a/);
+
+    expectGuidePlayLinks(guideFr, 'fr', root);
+    expectGuidePlayLinks(guideEn, 'en', root);
+
+    // Contact & 404
+    expectBilingualSkipLink(notFound);
+    expect(contact.querySelector('main h1')?.textContent).toBe("Contact Bestter's TankWars");
+    expect(contact.querySelector('main')?.textContent).toContain('JavaScript is required to use the contact form');
+    expect(contact.querySelector('script[type="application/ld+json"]')).toBeNull();
+    expect(notFound.querySelector('script[type="application/ld+json"]')).toBeNull();
+    expect(notFound.querySelector('a.doc-brand[href="/"]')).not.toBeNull();
+    expect(notFound.querySelector('a.doc-cta[href="/?lng=en"][hreflang="en"]')?.textContent).toBe('Play TankWars (English)');
+    expect(notFound.querySelector('a.doc-nav-link[href="/?lng=en"][hreflang="en"]')?.textContent).toBe('Play (EN)');
+    expect(notFound.querySelector('a.doc-cta[href="/fr/"][hreflang="fr"]')?.textContent).toBe('Jouer à TankWars (Français)');
+    expect(notFound.querySelector('a[href="/guide/"]')).not.toBeNull();
+    expect(notFound.querySelector('a[href="/fr/guide/"]')).not.toBeNull();
+  }, 45_000);
+
+  it('links to official Contact and multiplayer while keeping local play on the hotseat-only staging build', async () => {
     vi.stubEnv('VITE_HOTSEAT_ONLY', 'true');
     vi.stubEnv('VITE_API_BASE', '');
-    const { menu, contact } = await buildDocuments('github-pages', '/TankWars/');
-    expectHead(menu, en.seo_title, en.seo_mirror_description, 'noindex, follow', root);
-    expectHead(contact, en.contact_seo_title, en.contact_description, 'noindex, follow', root);
-    expectSharedAssets(menu, contact, '/TankWars/');
-    expect(menu.querySelector('main')?.textContent).toContain('Play locally on this mirror');
-    expect(menu.querySelector('main')?.textContent).toContain('play online by invitation');
-    expect(menu.querySelector(`main a[href="${root}"]`)).not.toBeNull();
+    const { docs } = await buildDocuments('production', '/TankWars/');
+    const staging = 'https://staging.example/TankWars/';
+    expectGuidePlayLinks(docs.get('guide/index.html')!, 'en', staging);
+    expectGuidePlayLinks(docs.get('fr/guide/index.html')!, 'fr', staging);
+    for (const lang of ['en', 'fr']) {
+      for (const slug of ['guide', 'weapons', 'faq']) {
+        const doc = docs.get(`${lang === 'fr' ? 'fr/' : ''}${slug}/index.html`)!;
+        const contact = doc.querySelector('.doc-footer a[href*="contact/"]');
+        expect(contact?.getAttribute('href')).toBe(`${root}contact/?lng=${lang}`);
+      }
+    }
+  }, 45_000);
+
+  it('builds non-indexable mirror documents with project-scoped shared assets and official canonicals', async () => {
+    vi.stubEnv('VITE_HOTSEAT_ONLY', 'true');
+    vi.stubEnv('VITE_API_BASE', '');
+    const { docs } = await buildDocuments('github-pages', '/TankWars/');
+
+    const menuEn = docs.get('index.html')!;
+    const menuFr = docs.get('fr/index.html')!;
+    const guideEn = docs.get('guide/index.html')!;
+    const guideFr = docs.get('fr/guide/index.html')!;
+    const weaponsEn = docs.get('weapons/index.html')!;
+    const weaponsFr = docs.get('fr/weapons/index.html')!;
+    const faqEn = docs.get('faq/index.html')!;
+    const faqFr = docs.get('fr/faq/index.html')!;
+    const contact = docs.get('contact/index.html')!;
+    const notFound = docs.get('404.html')!;
+
+    expectHead(menuEn, 'en', en.seo_title, en.seo_mirror_description, 'noindex, follow', root);
+    expectHead(menuFr, 'fr', fr.seo_title, fr.seo_mirror_description, 'noindex, follow', `${root}fr/`);
+    expectHead(guideEn, 'en', guideEn.title, guideEn.querySelector('meta[name="description"]')!.getAttribute('content')!, 'noindex, follow', `${root}guide/`);
+    expectHead(guideFr, 'fr', guideFr.title, guideFr.querySelector('meta[name="description"]')!.getAttribute('content')!, 'noindex, follow', `${root}fr/guide/`);
+    expectHead(weaponsEn, 'en', weaponsEn.title, weaponsEn.querySelector('meta[name="description"]')!.getAttribute('content')!, 'noindex, follow', `${root}weapons/`);
+    expectHead(weaponsFr, 'fr', weaponsFr.title, weaponsFr.querySelector('meta[name="description"]')!.getAttribute('content')!, 'noindex, follow', `${root}fr/weapons/`);
+    expectHead(faqEn, 'en', faqEn.title, faqEn.querySelector('meta[name="description"]')!.getAttribute('content')!, 'noindex, follow', `${root}faq/`);
+    expectHead(faqFr, 'fr', faqFr.title, faqFr.querySelector('meta[name="description"]')!.getAttribute('content')!, 'noindex, follow', `${root}fr/faq/`);
+    expectHead(contact, 'en', en.contact_seo_title, en.contact_description, 'noindex, follow', root);
+    expectHead(notFound, 'en', notFound.title, notFound.querySelector('meta[name="description"]')!.getAttribute('content')!, 'noindex, follow', null);
+
+    expectAppAssets(menuEn, menuEn, '/TankWars/');
+    expectAppAssets(menuFr, menuEn, '/TankWars/');
+    expectAppAssets(contact, menuEn, '/TankWars/');
+    const mirrorRoot = 'https://bestter.github.io/TankWars/';
+    expectGuidePlayLinks(guideFr, 'fr', mirrorRoot);
+    expectGuidePlayLinks(guideEn, 'en', mirrorRoot);
+    expectResolvedManifest(`${mirrorRoot}manifest.json`, mirrorRoot);
+    for (const doc of [guideEn, guideFr, weaponsEn, weaponsFr, faqEn, faqFr, notFound]) {
+      expectDocAssets(doc, '/TankWars/', false);
+    }
+
+    expectAllInternalLinksExist(docs, '/TankWars/');
+    expect(menuFr.querySelector('main nav a[hreflang="en"]')?.getAttribute('href')).toBe('/TankWars/?lng=en');
+    expectBilingualSkipLink(notFound);
+    expect(menuEn.querySelector('main')?.textContent).toContain('Play locally on this mirror');
+    expect(menuEn.querySelector(`main a[href="${root}"]`)).not.toBeNull();
     expect(contact.querySelector('main')?.textContent).toContain('The contact form is on the official site');
     expect(contact.querySelector('main a')?.getAttribute('href')).toBe(`${root}contact/`);
-    for (const doc of [menu, contact]) {
+    expect(notFound.querySelector('a.doc-brand[href="/TankWars/"]')).not.toBeNull();
+    expect(notFound.querySelector('a.doc-cta[href="/TankWars/?lng=en"][hreflang="en"]')?.textContent).toBe('Play TankWars (English)');
+    expect(notFound.querySelector('a.doc-nav-link[href="/TankWars/?lng=en"][hreflang="en"]')?.textContent).toBe('Play (EN)');
+    expect(notFound.querySelector('a.doc-cta[href="/TankWars/fr/"][hreflang="fr"]')?.textContent).toBe('Jouer à TankWars (Français)');
+    expect(notFound.querySelector('a[href="/TankWars/guide/"]')).not.toBeNull();
+    expect(notFound.querySelector('a[href="/TankWars/fr/guide/"]')).not.toBeNull();
+
+    for (const doc of docs.values()) {
       expect(doc.querySelector('script[type="application/ld+json"]')).toBeNull();
+      expect(doc.querySelectorAll('link[rel="alternate"][hreflang]')).toHaveLength(0);
     }
-  }, 30_000);
+  }, 45_000);
 });
