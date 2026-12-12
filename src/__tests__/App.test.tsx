@@ -184,7 +184,8 @@ describe('App component (State and Lifecycle integration)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'contact_title' }));
     expect(window.location.pathname + window.location.search + window.location.hash).toBe('/contact?lang=fr&lng=en#anchor');
-    expect(window.history.state).toEqual({ keep: true });
+    // L’entrée de Contact garde la même langue que son paramètre `lng`, avec les autres champs.
+    expect(window.history.state).toEqual({ keep: true, tankwarsLanguage: 'en' });
     expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'contact_title' }));
     expect(screen.queryByRole('button', { name: 'start_battle_button' })).toBeNull();
     expect(screen.queryByTestId('game-canvas-mock')).toBeNull();
@@ -1047,6 +1048,67 @@ describe('App component (State and Lifecycle integration)', () => {
     unmount();
     setNavigationType('reload');
     expect(await detectLanguage()).toBe('en');
+  });
+
+  it.each([
+    { from: 'en', pick: 'FR', to: 'fr', browser: 'fr-CA', menuFrom: '/', menuTo: '/fr/', sessionWrites: false },
+    { from: 'fr', pick: 'EN', to: 'en', browser: 'en-CA', menuFrom: '/fr/', menuTo: '/', sessionWrites: false },
+    { from: 'en', pick: 'FR', to: 'fr', browser: 'fr-CA', menuFrom: '/', menuTo: '/fr/', sessionWrites: true },
+  ] as const)('keeps $to in Contact after guide ($from) → play → contact → back → $pick → forward → reload (sessionStorage writes: $sessionWrites)', async ({ from, pick, to, browser, menuFrom, menuTo, sessionWrites }) => {
+    vi.stubEnv('VITE_CONTACT_USE_LOCAL_WORKER', 'true');
+    const { detectLanguage, setNavigationType } = installReloadableLanguageDetection(browser);
+    const guide = new DOMParser().parseFromString(renderDocPage('guide', from, { base: '/', isMirror: false }), 'text/html');
+    const play = guide.querySelector('.doc-nav-link--play')?.getAttribute('href');
+    expect(play).toBe(from === 'en' ? '/?lng=en' : '/fr/');
+    // Un champ d’un autre code dans l’entrée doit survivre à chaque réécriture.
+    window.history.replaceState({ keep: 3 }, '', play!);
+    expect(await detectLanguage()).toBe(from);
+    translationState.language = from;
+    if (!sessionWrites) {
+      vi.spyOn(sessionStorageMock, 'setItem').mockImplementation(() => {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      });
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+    }
+    const { rerender, unmount } = render(<App />);
+    expect(location.pathname + location.search).toBe(menuFrom);
+
+    const contactLanguage = () => new URLSearchParams(location.search).get('lng');
+    fireEvent.click(screen.getByRole('button', { name: 'contact_title' }));
+    expect(screen.getByRole('heading', { name: 'contact_title' })).toBeDefined();
+    expect(contactLanguage()).toBe(from);
+    expect(history.state).toMatchObject({ keep: 3 });
+
+    window.history.back();
+    await screen.findByRole('button', { name: 'start_battle_button' });
+    fireEvent.click(screen.getByRole('button', { name: pick }));
+    rerender(<App />);
+    expect(location.pathname + location.search).toBe(menuTo);
+
+    // Précédent/Suivant répétés : l’adresse et l’entrée de Contact suivent la langue affichée.
+    for (let round = 0; round < 2; round += 1) {
+      window.history.forward();
+      await screen.findByRole('heading', { name: 'contact_title' });
+      expect(screen.getByRole('button', { name: pick, pressed: true })).toBeDefined();
+      expect(contactLanguage()).toBe(to);
+      expect(history.state).toMatchObject({ keep: 3 });
+      if (round === 0) {
+        window.history.back();
+        await screen.findByRole('button', { name: 'start_battle_button' });
+        expect(location.pathname + location.search).toBe(menuTo);
+      }
+    }
+    const displayedUrl = location.pathname + location.search + location.hash;
+    unmount();
+
+    // Rechargement de l’adresse et de l’état réellement obtenus après Suivant.
+    setNavigationType('reload');
+    expect(await detectLanguage()).toBe(to);
+    expect(location.pathname + location.search + location.hash).toBe(displayedUrl);
+    setNavigationType('back_forward');
+    expect(await detectLanguage()).toBe(to);
+    // L’entrée prime sur `?lng=` au rechargement : elle doit dire la même langue que l’adresse.
+    expect(history.state).toEqual({ keep: 3, tankwarsLanguage: to });
   });
 
   it.each([

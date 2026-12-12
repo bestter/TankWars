@@ -1300,6 +1300,126 @@ describe('Service worker cache strategy', () => {
     expect(await (await swV13.navigate('/guide/'))?.text()).toBe(documentationHtml('/guide/', 'guide-v10'));
   });
 
+  it('keeps the first guide offline after leaving it during a slow first install, without blocking on an unavailable page', async () => {
+    const origin = 'https://tankwars.example';
+    const docRoutes = ['/guide/', '/fr/guide/', '/weapons/', '/fr/weapons/', '/faq/', '/fr/faq/'];
+    const appHtml = (lang: string) => `<html lang="${lang}"><script type="module" src="/assets/app.js"></script></html>`;
+    const keyOf = (input: string | URL | Request) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, origin);
+      return url.pathname + url.search;
+    };
+    let online = true;
+    let releaseFrenchEntry!: () => void;
+    const frenchEntryHeld = new Promise<void>((resolve) => { releaseFrenchEntry = resolve; });
+    const requested: string[] = [];
+    const fetchMock = async (input: string | URL | Request) => {
+      const key = keyOf(input);
+      requested.push(key);
+      if (!online) throw new TypeError('Failed to fetch');
+      const reply = (body: string, type: string) => new Response(body, { headers: { 'Content-Type': type } });
+      if (key === '/fr/') {
+        // Réseau lent : l’installation attend l’entrée française.
+        await frenchEntryHeld;
+        return reply(appHtml('fr'), 'text/html; charset=UTF-8');
+      }
+      if (key === '/') return reply(appHtml('en'), 'text/html; charset=UTF-8');
+      // Une page documentaire facultative indisponible ne doit pas bloquer le jeu.
+      if (key === '/fr/faq/') {
+        return new Response('<html>Service unavailable</html>', { status: 503, headers: { 'Content-Type': 'text/html' } });
+      }
+      if (docRoutes.includes(key)) return reply(documentationHtml(key, `doc:${key}`), 'text/html; charset=UTF-8');
+      if (key === '/docs.css') return reply('body{}', 'text/css');
+      if (key === '/manifest.json') return reply('{}', 'application/manifest+json');
+      if (key === '/assets/app.js') return reply('export {};', 'text/javascript');
+      if (key === '/contact/') return reply('<html>contact</html>', 'text/html');
+      return reply('icon', 'image/png');
+    };
+    const stores = new Map<string, Map<string, Response>>();
+    const openStore = (name: string) => {
+      const store = stores.get(name) ?? new Map<string, Response>();
+      stores.set(name, store);
+      return {
+        async addAll(requests: Request[]) {
+          for (const request of requests) store.set(keyOf(request), await fetchMock(request));
+        },
+        async put(request: string | Request, response: Response) { store.set(keyOf(request), response); },
+        async match(request: string | Request) { return store.get(keyOf(request))?.clone(); },
+        async keys() { return [...store.keys()].map((key) => new Request(origin + key)); },
+        async delete(request: string | Request) { return store.delete(keyOf(request)); },
+      };
+    };
+    const cacheStorage = {
+      open: async (name: string) => openStore(name),
+      keys: async () => [...stores.keys()],
+      delete: async (name: string) => stores.delete(name),
+      async match(request: string | Request, options?: { cacheName?: string }) {
+        const names = options?.cacheName ? [options.cacheName] : [...stores.keys()];
+        for (const name of names) {
+          const hit = stores.get(name)?.get(keyOf(request));
+          if (hit) return hit.clone();
+        }
+        return undefined;
+      },
+    };
+    let windows = [{ id: 'guide-tab', type: 'window', url: `${origin}/guide/` }];
+    const listeners = new Map<string, (event: Record<string, unknown>) => void>();
+    const warn = vi.fn();
+    vm.runInNewContext(fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8'), {
+      self: {
+        location: { origin },
+        addEventListener: listeners.set.bind(listeners),
+        skipWaiting: async () => {},
+        clients: { claim: async () => {}, matchAll: async () => windows },
+      },
+      caches: cacheStorage,
+      fetch: fetchMock,
+      URL, Request, Response, Headers, AbortController, AbortSignal, setTimeout, clearTimeout,
+      console: { warn, error: vi.fn() },
+    });
+    const runLifecycle = async (type: 'install' | 'activate', beforeSettled?: () => Promise<void>) => {
+      const waits: Promise<unknown>[] = [];
+      listeners.get(type)?.({ waitUntil: (pending: Promise<unknown>) => { waits.push(pending); } });
+      await beforeSettled?.();
+      await Promise.all(waits);
+    };
+    const navigate = async (route: string) => {
+      let response: Promise<Response> | undefined;
+      listeners.get('fetch')?.({
+        request: { url: origin + route, method: 'GET', mode: 'navigate', destination: 'document' },
+        waitUntil: () => {},
+        respondWith: (pending: Promise<Response>) => { response = pending; },
+      });
+      return response;
+    };
+
+    // Première visite de /guide/ : sw-register.js lance l’installation après `load`.
+    await runLifecycle('install', async () => {
+      await vi.waitFor(() => expect(requested).toContain('/fr/'));
+      // Le lecteur suit un lien pendant l’installation; le guide quitte la liste des fenêtres.
+      windows = [{ id: 'weapons-tab', type: 'window', url: `${origin}/weapons/` }];
+      releaseFrenchEntry();
+    });
+    await runLifecycle('activate');
+
+    online = false;
+    const current = stores.get('tankwars-v9')!;
+    for (const route of docRoutes.filter((route) => route !== '/fr/faq/')) {
+      const response = await navigate(route);
+      expect(response, route).toBeDefined();
+      const offline = await response!;
+      expect(offline.status, route).toBe(200);
+      expect(await offline.text()).toContain(`doc:${route}`);
+    }
+    expect((await (await navigate('/fr/faq/'))!).status).toBe(503);
+    // Les entrées du jeu restent précachées; Contact et les adresses à paramètres restent hors cache.
+    expect(current.has('/index.html')).toBe(true);
+    expect(current.has('/fr/index.html')).toBe(true);
+    expect([...current.keys()].filter((key) => key.includes('contact') || key.includes('?'))).toEqual([]);
+    expect([...current.keys()].filter((key) => docRoutes.includes(key)).sort()).toEqual(
+      docRoutes.filter((route) => route !== '/fr/faq/').sort(),
+    );
+  });
+
   it('aborts stalled guide and startup asset bodies during activation without AbortSignal.timeout', async () => {
     const origin = 'https://tankwars.example';
     const clients = ['/', '/guide/', '/faq/', '/weapons/'].map((route) => ({ url: origin + route }));
@@ -1346,7 +1466,8 @@ describe('Service worker cache strategy', () => {
       expect(stored.has('/faq/')).toBe(true);
       expect(timers.size).toBe(2);
     });
-    expect(startTimer).toHaveBeenCalledTimes(4);
+    // Les six pages documentaires et le module de démarrage, chacun avec son délai.
+    expect(startTimer).toHaveBeenCalledTimes(7);
     for (const abort of timers.values()) abort();
     await Promise.all(waits);
     expect(signals.get('/assets/app.js')?.aborted).toBe(true);

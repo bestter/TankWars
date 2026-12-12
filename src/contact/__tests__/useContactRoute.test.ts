@@ -265,7 +265,7 @@ describe('useContactRoute', () => {
       expect(form.result.current.showContact).toBe(true);
       expect(location.search).toBe(`${query}&lng=${selected}`);
       expect(location.hash).toBe(hash);
-      expect(history.state).toEqual({ entry });
+      expect(history.state).toEqual({ entry, tankwarsLanguage: selected });
       expect(history.length).toBe(length);
       const reloaded = createInstance().use(createAppLanguageDetector());
       await reloaded.init({ resources, fallbackLng: 'en', detection: APP_I18N_DETECTION });

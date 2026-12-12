@@ -898,7 +898,7 @@ async function cacheDocKey(cache, docKey) {
       if (validated) await cache.put(docKey, validated);
     });
   } catch (err) {
-    logWarn("[sw] Active document precache skipped", err);
+    logWarn("[sw] Document precache skipped", err);
   }
 }
 
@@ -1535,11 +1535,10 @@ async function findCachedDocumentation(docKey) {
   }
 }
 
-async function collectActiveClientKeys() {
-  const docKeys = new Set();
+async function collectActiveAppKeys() {
   const appKeys = new Set();
   if (typeof self.clients?.matchAll !== "function") {
-    return { docKeys, appKeys };
+    return appKeys;
   }
   const windowClients = await self.clients.matchAll({ type: "window" });
   const appIds = new Set();
@@ -1559,9 +1558,6 @@ async function collectActiveClientKeys() {
       if (client.id) appIds.add(client.id);
       continue;
     }
-    if (hasInvitationToken(client.url)) continue;
-    const docKey = normalizeDocPath(clientUrl.pathname);
-    if (docKey) docKeys.add(docKey);
   }
   // Les pages revendiquées à l'activation peuvent encore exécuter l'ancien client
   // sans URL de document. Protéger ces pages, même absentes de matchAll lors
@@ -1590,7 +1586,7 @@ async function collectActiveClientKeys() {
     }
   }
   await syncClientState({ save: changed, finishClaim: true });
-  return { docKeys, appKeys };
+  return appKeys;
 }
 
 async function seedPreservedDocumentationEntries(cache, preservedDocs, retainedCaches) {
@@ -1655,11 +1651,11 @@ self.addEventListener("activate", (e) => {
         ...[...retainedCaches].map((key) => pruneRetainedCache(key)),
         self.clients.claim(),
       ]);
-      const { docKeys: activeDocKeys, appKeys: activeAppKeys } =
-        await collectActiveClientKeys();
-      const docKeys = new Set([...preservedDocs.keys(), ...activeDocKeys]);
+      const activeAppKeys = await collectActiveAppKeys();
+      // Une page quittée avant la prise de contrôle n'est plus dans matchAll : précacher
+      // les six pages (~3,5 Kio gzip chacune), sans bloquer si l'une est indisponible.
       await Promise.all([
-        ...[...docKeys].map((docKey) => cacheDocKey(cache, docKey)),
+        ...[...DOC_PATHS].map((docKey) => cacheDocKey(cache, docKey)),
         enqueueAppEntrySync(async () => {
           await cacheActiveAppStartupAssets(cache, activeAppKeys);
           if (installChangedRelease || hasPendingClaimSnapshot()) {

@@ -40,18 +40,21 @@ function subscribeToContactPath(onChange: () => void) {
 function writeContactPath(path: string, mode: 'pushState' | 'replaceState', contactLang?: AppLanguage) {
   const url = new URL(window.location.href);
   url.pathname = path;
-  let state: unknown = window.history.state;
+  const currentState: unknown = window.history.state;
+  let state = currentState;
   if (contactLang) {
     if (readExplicitLanguageQuery(url.search) !== contactLang) {
       url.searchParams.set(EXPLICIT_LANGUAGE_QUERY_PARAM, contactLang);
     }
+    // Au rechargement, le choix de l’entrée passe avant `lng` : les deux doivent concorder.
+    state = withHistoryLanguageChoice(state, contactLang);
   } else {
     // Le menu ne verra plus `lng` : l’entrée qui le remplace garde ce choix pour le rechargement.
     const leavingLang = readExplicitLanguageQuery(url.search);
     if (leavingLang) state = withHistoryLanguageChoice(state, leavingLang);
     url.search = stripExplicitLanguageQuery(url.search);
   }
-  if (url.href === window.location.href) return true;
+  if (url.href === window.location.href && state === currentState) return true;
   try {
     window.history[mode](state, '', url);
   } catch {
