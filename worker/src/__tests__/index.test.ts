@@ -255,7 +255,27 @@ describe('Worker Entrypoint', () => {
       ]);
     });
 
-    it('preserves explicit AI profiles and omits profile on default AI slots', async () => {
+    it.each([
+      ['null slots', null],
+      ['non-array slots', { type: 'human' }],
+      ['wrong count', [{ type: 'human' }]],
+      ['duplicate colors', [{ type: 'human', color: '#5555FF' }, { type: 'ai', color: '#5555FF' }]],
+      ['non-palette color', [{ type: 'human' }, { type: 'ai', color: '#000000' }]],
+      ['non-exact spelling', [{ type: 'human' }, { type: 'ai', color: '#ff5555' }]],
+      ['null color', [{ type: 'human' }, { type: 'ai', color: null }]],
+      ['wrong color type', [{ type: 'human' }, { type: 'ai', color: 123 }]],
+    ])('rejects %s before resolving the Durable Object', async (_label, slots) => {
+      const { env, mockNamespace, mockStub } = createMockEnv();
+      const response = await worker.fetch(new Request('https://tankwars.pages.dev/api/rooms', {
+        method: 'POST',
+        body: JSON.stringify({ numPlayers: 2, slots }),
+      }), env);
+      expect(response.status).toBe(400);
+      expect(mockNamespace.idFromName).not.toHaveBeenCalled();
+      expect(mockStub.fetch).not.toHaveBeenCalled();
+    });
+
+    it('preserves explicit AI profiles and colors and omits profile on default AI slots', async () => {
       const explicitCase = createMockEnv();
       const defaultCase = createMockEnv();
       const explicit = new Request('https://tankwars.pages.dev/api/rooms', {
@@ -268,7 +288,7 @@ describe('Worker Entrypoint', () => {
           numPlayers: 2,
           slots: [
             { type: 'human' },
-            { type: 'ai', aiProfile: 'v4-smart' },
+            { type: 'ai', aiProfile: 'v4-smart', color: '#B300FF' },
           ],
         }),
       });
@@ -293,7 +313,7 @@ describe('Worker Entrypoint', () => {
 
       expect(explicitBody.slotConfigs).toEqual([
         { type: 'human' },
-        { type: 'ai', aiProfile: 'v4-smart' },
+        { type: 'ai', aiProfile: 'v4-smart', color: '#B300FF' },
       ]);
       expect(defaultBody.slotConfigs).toEqual([
         { type: 'human' },

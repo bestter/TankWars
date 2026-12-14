@@ -17,6 +17,8 @@ import { autoBuyForAI } from '../../../src/game/entities/ai/aiShopHelper';
 import * as shopTransactions from '../../../src/game/shop/shopTransaction';
 import { normalizeInventoryAtShopOpen } from '../../../src/game/shop/shopTransaction';
 import { getRNG, setRNG, type RNG } from '../../../src/utils/random';
+import { TANK_COLOR_POOL, type TankColor } from '../../../src/game/tankColors';
+import type { CreateRoomResponse, ServerRosterUpdate } from '../../../src/types/room';
 
 // Node adapter for Cloudflare's extension; the workerd smoke test uses the real API.
 beforeEach(() => {
@@ -1720,7 +1722,7 @@ describe('Authoritative free-weapon rounds', () => {
     vi.useRealTimers();
   });
 
-  type Seat = { type: 'human' | 'ai'; aiProfile?: string };
+  type Seat = { type: 'human' | 'ai'; aiProfile?: string; color?: TankColor };
   const humans: Seat[] = [{ type: 'human' }, { type: 'human' }];
   const ready = (roundNumber = 1) => ({ type: 'ROUND_READY', roundNumber });
   const request = (roundNumber = 1) => ({
@@ -1758,7 +1760,7 @@ describe('Authoritative free-weapon rounds', () => {
       return restored;
     };
 
-    return { ...setup, room, sockets, restart };
+    return { ...setup, room, sockets, restart, created: await response.json<CreateRoomResponse>() };
   }
 
   async function finishRound(room: GameRoom, winningSlot = 0) {
@@ -1774,6 +1776,59 @@ describe('Authoritative free-weapon rounds', () => {
   const rosterCases = ([2, 3, 4] as const).flatMap((count) =>
     profiles.map((aiProfile) => ({ count, aiProfile })),
   );
+
+  const [blue, red, cyan, green, pink, yellow, orange, purple] = TANK_COLOR_POOL;
+  it.each([
+    { kind: 'default', colors: [], expected: [blue, red, cyan, green] },
+    { kind: 'partial', colors: [undefined, undefined, blue], expected: [red, cyan, blue, green] },
+    { kind: 'complete', colors: [pink, yellow, orange, purple], expected: [pink, yellow, orange, purple] },
+    { kind: 'legacy', colors: [], expected: [blue, red, cyan, green] },
+  ])('preserves $kind lobby colors by seat on restart and in FREE_ROUND_START', async ({ kind, colors, expected }) => {
+    const configs: Seat[] = [
+      { type: 'human', color: colors[0] },
+      { type: 'ai', aiProfile: 'v1-random', color: colors[1] },
+      { type: 'human', color: colors[2] },
+      { type: 'ai', aiProfile: 'v1-random', color: colors[3] },
+    ];
+    const { created, mockStorage, restart } = await boot(configs, false);
+    expect(created.slots.map((slot) => slot.color)).toEqual(expected);
+    const saved = structuredClone(mockStorage.storageData.get('state')) as { slotConfigs: Seat[] };
+    expect(saved.slotConfigs.map((slot) => slot.color)).toEqual(expected);
+    if (kind === 'legacy') {
+      for (const slot of saved.slotConfigs) delete slot.color;
+      mockStorage.storageData.set('state', saved);
+    }
+
+    const restored = await restart();
+    const response = await restored.fetch(new Request('http://localhost/api/rooms/free-rounds/join', {
+      method: 'POST',
+      body: JSON.stringify({ slot: 2, token: restored.getRoster()!.tokens[2] }),
+    }));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ color: expected[2] });
+    expect(restored.getRoster()?.joinedHumans).toEqual({});
+
+    const guest = new MockWebSocket();
+    const host = new MockWebSocket();
+    const claim = Reflect.get(restored, 'claimHumanSlot') as (slot: number, name: string) => Promise<void>;
+    roomSocket(restored).set(2, guest);
+    await claim.call(restored, 2, 'Guest');
+    const update = guest.getAllMessages<ServerRosterUpdate>().find((message) => message.type === 'ROSTER_UPDATE')!;
+    expect(update.slotColors).toEqual(expected);
+    expect(update.roster.map(({ slot, color }) => [slot, color])).toEqual([[2, expected[2]], [1, expected[1]], [3, expected[3]]]);
+    roomSocket(restored).set(0, host);
+    await claim.call(restored, 0, 'Host');
+
+    await finishRound(restored);
+    await send(restored, 0, ready(), host);
+    await send(restored, 2, ready(), guest);
+    for (const socket of [host, guest]) {
+      const start = socket.getAllMessages<GameStartMessage>().find((message) => message.type === 'GAME_START');
+      const next = socket.getAllMessages<FreeRoundStartMessage>().find((message) => message.type === 'FREE_ROUND_START');
+      expect(start?.players.map((player) => player.tank.color)).toEqual(expected);
+      expect(next?.players.map((player) => player.tank.color)).toEqual(expected);
+    }
+  });
 
   it.each(rosterCases)('uses the shared supply for $count seats and AI profile $aiProfile in both rounds', async ({ count, aiProfile }) => {
     const bots: Seat[] = Array.from({ length: count - 1 }, () => ({ type: 'ai', aiProfile }));
@@ -2166,6 +2221,21 @@ describe('Authoritative free-weapon rounds', () => {
     expect(setup.storage.transaction).not.toHaveBeenCalled();
   });
 
+  it.each([blue, '#000000', '#5555ff', null, 123])('refuses invalid or duplicate color %s without persisting', async (color) => {
+    const setup = createMockCtx();
+    const room = new GameRoom(setup.ctx as DurableObjectState, {});
+    Object.defineProperty(room, 'ctx', { value: setup.ctx });
+    const response = await room.fetchCreate(new Request('http://localhost/create', {
+      method: 'POST',
+      body: JSON.stringify({
+        roomId: 'invalid-colors', numPlayers: 2, slotConfigs: [{ type: 'human', color: blue }, { type: 'ai', color }],
+      }),
+    }));
+    expect(response.status).toBe(400);
+    expect(room.getRoster()).toBeNull();
+    expect(setup.storage.transaction).not.toHaveBeenCalled();
+  });
+
   it('exposes settings only to the invited human seat and leaves it unclaimed', async () => {
     const { room, storage } = await boot([{ type: 'human' }, { type: 'ai' }], false);
     const token = room.getRoster()!.tokens[0];
@@ -2192,7 +2262,7 @@ describe('Authoritative free-weapon rounds', () => {
     ))).status).toBe(400);
     const response = await read('free-rounds', 0, token);
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ ok: true, numPlayers: 2, freeWeapons: true, freeAdvisor: true });
+    expect(await response.json()).toEqual({ ok: true, numPlayers: 2, freeWeapons: true, freeAdvisor: true, color: blue });
     expect(room.getRoster()).toMatchObject({ joinedHumans: {}, started: false });
     expect(storage.transaction).not.toHaveBeenCalled();
   });
@@ -2205,7 +2275,7 @@ describe('Authoritative safe round preparation', () => {
     Object.defineProperty(room, 'ctx', { value: setup.ctx, writable: true });
     await room.fetchCreate(new Request('http://localhost/internal/create', {
       method: 'POST', body: JSON.stringify({ roomId: 'safe-round', freeAdvisor, numPlayers: withAI ? 3 : 2,
-        slotConfigs: [{ type: 'human' }, { type: 'human' }, ...(withAI ? [{ type: 'ai', aiProfile: 'v1-random' }] : [])], origin: 'http://localhost:5173' }),
+        slotConfigs: [{ type: 'human', color: '#B300FF' }, { type: 'human', color: '#FF8C00' }, ...(withAI ? [{ type: 'ai', aiProfile: 'v1-random' }] : [])], origin: 'http://localhost:5173' }),
     }));
     const sockets = [new MockWebSocket(), new MockWebSocket()];
     const connections = Reflect.get(room, 'sockets') as Map<number, WebSocket>;
@@ -2472,6 +2542,7 @@ describe('Authoritative safe round preparation', () => {
     expect(hasValidSpawnRoster(finish.map, finish.players)).toBe(true);
     expect(finish.players.map((p) => p.inventory)).toEqual(rosterBefore.map((p) => p.inventory));
     expect(finish.players.map((p) => p.money)).toEqual(rosterBefore.map((p) => p.money));
+    expect(finish.players.map((p) => p.tank.color)).toEqual(rosterBefore.map((p) => p.tank.color));
     expect(setup.mockStorage.storageData.get('state')).toMatchObject({ map: finish.map, lastCompletedShop: finish });
     expect(sockets[0].getAllMessages<ShopFinishMessage>().find((m) => m.type === 'SHOP_FINISH'))
       .toEqual(sockets[1].getAllMessages<ShopFinishMessage>().find((m) => m.type === 'SHOP_FINISH'));
@@ -6624,7 +6695,7 @@ describe('GameRoom Durable Object', () => {
         slotConfigs: [{ type: 'human' }, { type: 'ai', aiProfile: 'v1-random' }],
       });
       expect(room.getRoster()?.slotConfigs).toStrictEqual([
-        { type: 'human' }, { type: 'ai', aiProfile: 'v1-random' },
+        { type: 'human', color: '#5555FF' }, { type: 'ai', aiProfile: 'v1-random', color: '#FF5555' },
       ]);
       const token = (Reflect.get(room, 'state') as { tokens: string[] }).tokens[0];
 

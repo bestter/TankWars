@@ -73,10 +73,12 @@ export function OnlineLobby(props: OnlineLobbyProps) {
               roomId={lobby.roomId}
               numPlayers={lobby.roomSettings?.numPlayers ?? lobby.numPlayers}
               roomSettings={lobby.roomSettings}
+              invitationColor={lobby.invitationColor}
               myName={lobby.myName}
               setMyName={lobby.setMyName}
               slotsInfo={lobby.slotsInfo}
               roster={lobby.roster}
+              slotColors={lobby.slotColors}
               isJoining={lobby.isJoining}
               copyFeedback={lobby.copyFeedback}
               serverGameLive={lobby.serverGameLive}

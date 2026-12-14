@@ -105,6 +105,16 @@ describe('online participation', () => {
     persistParticipation(host);
     expect(readOnlineEntry(true).participation).toEqual(host);
   });
+  it.each(['#000000', '#5555FF', '#ff5555', null, 123])('rejects an invalid or duplicate restored color %s', (color) => {
+    const slots = [
+      { slot: 0, type: 'human', color: '#5555FF', url: 'https://example.test/?room=synthetic-room&slot=0&token=synthetic-token' },
+      { slot: 1, type: 'ai', color, aiProfile: 'v1-random', url: null },
+    ];
+    sessionStorage.setItem('tankwars-online-participation-v1', JSON.stringify({
+      ...guest, slot: 0, name: 'Host', engaged: true, mode: 'host', slots,
+    }));
+    expect(readParticipation()).toBeNull();
+  });
   it('keeps valid URL credentials on failed writes', () => {
     history.replaceState({}, '', '/?room=synthetic-room&slot=1&token=synthetic-token');
     vi.stubGlobal('sessionStorage', { getItem: () => null, removeItem: () => {}, setItem: () => { throw new Error('blocked'); } });

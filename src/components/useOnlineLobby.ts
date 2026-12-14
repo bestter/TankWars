@@ -1,11 +1,12 @@
 import { parseCreatedParticipation, persistParticipation, type OnlineEntryMessage, type OnlineParticipation } from '../utils/onlineParticipation';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { LobbyRoomSettings, RoomSlotConfig, ServerGameMessage, ServerRosterUpdate } from '../types/room';
+import type { LobbyInvitationSettings, LobbyRoomSettings, ServerGameMessage, ServerRosterUpdate } from '../types/room';
 import type { Player } from '../types/player';
 import { getOnlineApiBase, getOnlineWsBase } from '../utils/onlineApi';
 import { isRoomSettings, isStrictOnlineMessage, ONLINE_PROTOCOL_VERSION } from '../game/online/protocol';
-import type { CopySlotFeedback, CopySlotStatus, JoinedInfo, LobbyView, OnlineLobbyProps, SlotUI } from './onlineLobbyTypes';
+import { hasUniqueTankColors, isTankColor, TANK_COLOR_POOL } from '../game/tankColors';
+import type { CopySlotFeedback, CopySlotStatus, JoinedInfo, LobbySlotConfig, LobbyView, OnlineLobbyProps, SlotUI } from './onlineLobbyTypes';
 
 function isLobbyRoomSettings(value: unknown): value is LobbyRoomSettings {
   return isRoomSettings(value) && 'numPlayers' in value
@@ -22,7 +23,7 @@ async function fetchInvitationSettings(
   slot: number,
   token: string,
   signal: AbortSignal,
-): Promise<LobbyRoomSettings> {
+): Promise<LobbyInvitationSettings> {
   const url = `${getOnlineApiBase()}/api/rooms/${encodeURIComponent(roomId)}/join`;
   const response = await fetch(url, {
     method: 'POST',
@@ -34,11 +35,15 @@ async function fetchInvitationSettings(
   const payload: unknown = await response.json();
   const settings = readRoomSettingsResponse(payload);
   if (!settings) throw new Error('Invalid room settings');
+  if (payload && typeof payload === 'object' && 'color' in payload && payload.color !== undefined) {
+    if (!isTankColor(payload.color)) throw new Error('Invalid invitation color');
+    return { ...settings, color: payload.color };
+  }
   return settings;
 }
 
 function createInvitationSettingsSource(roomId?: string, slot?: number, token?: string) {
-  let snapshot: LobbyRoomSettings | null | undefined =
+  let snapshot: LobbyInvitationSettings | null | undefined =
     roomId && slot !== undefined && !token ? null : undefined;
   return {
     getSnapshot: () => snapshot,
@@ -46,7 +51,7 @@ function createInvitationSettingsSource(roomId?: string, slot?: number, token?: 
       if (!roomId || slot === undefined || !token || snapshot !== undefined) return () => {};
       const controller = new AbortController();
       const { signal } = controller;
-      const publish = (value: LobbyRoomSettings | null) => {
+      const publish = (value: LobbyInvitationSettings | null) => {
         if (signal.aborted) return;
         snapshot = value;
         onChange();
@@ -87,7 +92,11 @@ function isServerRosterUpdate(value: unknown): value is ServerRosterUpdate {
   if (!isLobbyRoomSettings(value) || !('type' in value) || value.type !== 'ROSTER_UPDATE'
     || !('roster' in value) || !Array.isArray(value.roster)
     || ('gameStarted' in value && typeof value.gameStarted !== 'boolean')) return false;
+  const slotColors = 'slotColors' in value ? value.slotColors : undefined;
+  if (slotColors !== undefined && (!Array.isArray(slotColors) || slotColors.length !== value.numPlayers
+    || !slotColors.every(isTankColor) || !hasUniqueTankColors(slotColors))) return false;
   const seenSlots = new Set<number>();
+  const colors: unknown[] = [];
   return value.roster.every((entry: unknown) => {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
     const item = entry as Record<string, unknown>;
@@ -96,17 +105,19 @@ function isServerRosterUpdate(value: unknown): value is ServerRosterUpdate {
       !Number.isInteger(item.slot) ||
       item.slot < 0 ||
       item.slot >= value.numPlayers ||
-      seenSlots.has(item.slot)
+      seenSlots.has(item.slot) ||
+      (slotColors && item.color !== undefined && item.color !== slotColors[item.slot])
     ) {
       return false;
     }
     seenSlots.add(item.slot);
+    colors.push(item.color);
     return (
       typeof item.name === 'string' &&
       item.name.length <= 32 &&
       (item.type === 'human' || item.type === 'ai')
     );
-  });
+  }) && hasUniqueTankColors(colors);
 }
 
 export function useOnlineLobby({
@@ -136,9 +147,9 @@ export function useOnlineLobby({
   const [numPlayers, setNumPlayers] = useState<2 | 3 | 4>(initialParticipation?.mode === 'host' ? initialParticipation.slots.length as 2 | 3 | 4 : 2);
 
   // Host creation config (per slot)
-  const [slotConfigs, setSlotConfigs] = useState<RoomSlotConfig[]>([
-    { type: 'human', id: 'slot-0' },
-    { type: 'ai', aiProfile: 'v1-random', id: 'slot-1' },
+  const [slotConfigs, setSlotConfigs] = useState<LobbySlotConfig[]>([
+    { type: 'human', id: 'slot-0', color: TANK_COLOR_POOL[0] },
+    { type: 'ai', aiProfile: 'v1-random', id: 'slot-1', color: TANK_COLOR_POOL[1] },
   ]);
 
   const [roomId, setRoomId] = useState<string | null>(initialRoomId ?? null);
@@ -148,6 +159,7 @@ export function useOnlineLobby({
 
   const [slotsInfo, setSlotsInfo] = useState<SlotUI[]>(initialParticipation?.slots ?? []);
   const [roster, setRoster] = useState<JoinedInfo[]>([]);
+  const [slotColors, setSlotColors] = useState<ServerRosterUpdate['slotColors']>();
   const [isCreating, setIsCreating] = useState(false);
   const [isJoining, setIsJoining] = useState(false);
   const [roundPreparationFailed, setRoundPreparationFailed] = useState(false);
@@ -229,16 +241,15 @@ export function useOnlineLobby({
     if (n === numPlayers) return;
     setNumPlayers(n);
     setSlotConfigs((prev) => {
-      const next = [...prev];
-      while (next.length < n) {
-        const idx = next.length;
-        next.push(
-          idx === 0
-            ? { type: 'human', id: `slot-${idx}` }
-            : { type: 'ai', aiProfile: 'v1-random' as const, id: `slot-${idx}` }
-        );
-      }
-      return next.slice(0, n);
+      if (prev.length >= n) return prev.slice(0, n);
+      const used = new Set(prev.map((slot) => slot.color));
+      const available = TANK_COLOR_POOL.filter((color) => !used.has(color));
+      return prev.concat(available.slice(0, n - prev.length).map((color, index) => ({
+        type: 'ai',
+        aiProfile: 'v1-random',
+        id: `slot-${prev.length + index}`,
+        color,
+      })));
     });
   };
 
@@ -349,6 +360,7 @@ export function useOnlineLobby({
         if (parsed.type === 'ROSTER_UPDATE') {
           if (!isServerRosterUpdate(parsed)) return;
           setRoster(parsed.roster);
+          setSlotColors(parsed.slotColors);
           rosterRef.current = parsed.roster;
           serverNumPlayersRef.current = parsed.numPlayers;
           setRoomSettings({
@@ -506,9 +518,9 @@ export function useOnlineLobby({
       });
 
       if (!res.ok) {
-        const text = await res.text().catch(() => '');
         console.error('[OnlineLobby] Create room failed with status', res.status);
-        throw new Error(text || `HTTP ${res.status}`);
+        setError(t(res.status === 400 ? 'room_error_invalid_configuration' : 'room_error_generic'));
+        return;
       }
 
       const response: unknown = await res.json();
@@ -640,9 +652,11 @@ export function useOnlineLobby({
     }
   };
 
-  // --- Change a slot type (host only, before create) ---
-  const updateSlot = (idx: number, patch: Partial<RoomSlotConfig>) => {
-    setSlotConfigs((prev) => prev.map((c, i) => (i === idx ? { ...c, ...patch } : c)));
+  const updateSlot = (idx: number, patch: Partial<LobbySlotConfig>) => {
+    setSlotConfigs((prev) => {
+      if (patch.color && prev.some((slot, index) => index !== idx && slot.color === patch.color)) return prev;
+      return prev.map((slot, index) => index === idx ? { ...slot, ...patch } : slot);
+    });
   };
 
   const leaveRoom = () => {
@@ -682,12 +696,14 @@ export function useOnlineLobby({
     setFreeAdvisorPreference,
     setFreeWeapons,
     roomSettings: resolveLobbyRoomSettings(view, roomSettings, invitationSettings),
+    invitationColor: invitationSettings?.color,
     slotConfigs,
     roomId,
     myName,
     setMyName: updateName,
     slotsInfo,
     roster,
+    slotColors,
     isCreating,
     isJoining,
     error,

@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { StrictMode } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, within } from '@testing-library/react';
 import { OnlineLobbyWaiting, type OnlineLobbyWaitingProps } from '../OnlineLobbyWaiting';
 import type { JoinedInfo, SlotUI } from '../onlineLobbyTypes';
+import { VGA_PALETTE } from '../../types/game';
 
 const translateCopyStatus = vi.hoisted(() => vi.fn((key: string) => key));
 
@@ -42,6 +43,7 @@ describe('OnlineLobbyWaiting component', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     cleanup();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
     translateCopyStatus.mockImplementation((key) => key);
 
     mockSetMyName = vi.fn();
@@ -53,6 +55,7 @@ describe('OnlineLobbyWaiting component', () => {
 
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
   });
 
   it('renders room code when roomId is provided and connecting text when null', () => {
@@ -328,6 +331,49 @@ describe('OnlineLobbyWaiting component', () => {
     expect(screen.getAllByRole('status', { name: '' })[1]).toBe(status);
     expect(status.textContent).toBe('Could not copy\u00A0');
     expect(document.activeElement).toBe(field);
+  });
+
+  it('keeps the guest preview until the live roster provides the assigned color', () => {
+    const props: OnlineLobbyWaitingProps = {
+      view: 'joining', roomId: 'ROOM-1234', numPlayers: 3,
+      invitationColor: VGA_PALETTE.VOLT_PURPLE, initialSlot: 1,
+      myName: 'Guest', setMyName: mockSetMyName, slotsInfo: [], roster: [],
+      isJoining: false, copyFeedback: {}, serverGameLive: false, connected: false,
+      onJoin: mockOnJoin, onCopyLink: mockOnCopyLink, onDismissCopyFeedback: mockOnDismissCopyFeedback,
+      onLeaveRoom: mockOnLeaveRoom,
+    };
+    const { rerender } = render(<OnlineLobbyWaiting {...props} />);
+    expect(screen.getByText('tank_color_volt_purple').querySelector('canvas')).toBeTruthy();
+    rerender(<OnlineLobbyWaiting {...props} view="waiting" />);
+    expect(screen.getByText('tank_color_volt_purple').querySelector('canvas')).toBeTruthy();
+    rerender(<OnlineLobbyWaiting {...props} view="waiting" connected
+      roster={[{ slot: 1, name: 'Guest', type: 'human', color: VGA_PALETTE.FLUO_ORANGE }]} />);
+    expect(screen.queryByText('tank_color_volt_purple')).toBeNull();
+    expect(within(screen.getByRole('listitem')).getByText('tank_color_neon_orange')).toBeTruthy();
+  });
+
+  it('uses live colors by seat in both the restored invitations and the out-of-order roster', () => {
+    render(<OnlineLobbyWaiting view="waiting" roomId="ROOM-1234" numPlayers={3}
+      myName="Alice" setMyName={mockSetMyName} isJoining={false} connected serverGameLive={false}
+      slotsInfo={[
+        { ...defaultSlotsInfo[0], color: VGA_PALETTE.BLUE },
+        { ...defaultSlotsInfo[1], color: VGA_PALETTE.RED },
+        { ...defaultSlotsInfo[2], color: VGA_PALETTE.ELECTRIC_CYAN },
+      ]}
+      slotColors={[VGA_PALETTE.CYBER_YELLOW, VGA_PALETTE.FLUO_ORANGE, VGA_PALETTE.NEON_PINK]}
+      roster={[
+        { slot: 2, name: 'AI', type: 'ai', color: VGA_PALETTE.NEON_PINK },
+        { slot: 0, name: 'Alice', type: 'human', color: VGA_PALETTE.CYBER_YELLOW },
+      ]}
+      copyFeedback={{}} onJoin={mockOnJoin} onCopyLink={mockOnCopyLink}
+      onDismissCopyFeedback={mockOnDismissCopyFeedback} onLeaveRoom={mockOnLeaveRoom}
+    />);
+    const [invitations, roster] = screen.getAllByRole('list');
+    expect(within(invitations).getAllByRole('listitem').map((row) => row.querySelector('.lobby-tank-color')?.textContent))
+      .toEqual(['tank_color_cyber_yellow', 'tank_color_neon_orange', 'tank_color_neon_pink']);
+    expect(within(roster).getAllByRole('listitem').map((row) => row.querySelector('.lobby-tank-color')?.textContent))
+      .toEqual(['tank_color_neon_pink', 'tank_color_cyber_yellow']);
+    expect(screen.queryByText('tank_color_blue')).toBeNull();
   });
 
   it('renders live roster with connected count and server live message', () => {

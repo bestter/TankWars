@@ -1,11 +1,14 @@
 import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { RoomSlotConfig } from '../types/room';
+import { isTankColor, TANK_COLOR_POOL } from '../game/tankColors';
 import { VGA_PALETTE } from '../types/game';
+import { ColorPicker } from './ColorPicker';
+import { TankPreview } from './TankPreview';
+import type { LobbySlotConfig } from './onlineLobbyTypes';
 
 export interface OnlineLobbyCreateProps {
   numPlayers: 2 | 3 | 4;
-  slotConfigs: RoomSlotConfig[];
+  slotConfigs: LobbySlotConfig[];
   canCreate: boolean;
   freeAdvisor: boolean;
   freeWeapons: boolean;
@@ -13,7 +16,7 @@ export interface OnlineLobbyCreateProps {
   onFreeAdvisorChange: (enabled: boolean) => void;
   isCreating: boolean;
   onChangeNumPlayers: (n: 2 | 3 | 4) => void;
-  onUpdateSlot: (idx: number, patch: Partial<RoomSlotConfig>) => void;
+  onUpdateSlot: (idx: number, patch: Partial<LobbySlotConfig>) => void;
   onCreateRoom: () => void;
   onExitToLocalMenu?: () => void;
 }
@@ -37,6 +40,7 @@ export function OnlineLobbyCreate({
   const advisorDescriptionId = useId();
   const advisorDisabled = isCreating || freeWeapons;
   const freeWeaponsDescriptionId = useId();
+  const unavailableColors = new Set(slotConfigs.map((slot) => slot.color));
 
   return (
     <>
@@ -48,6 +52,7 @@ export function OnlineLobbyCreate({
             type="button"
             aria-pressed={n === numPlayers}
             className={`retro-num-btn ${n === numPlayers ? 'active' : ''}`}
+            disabled={isCreating}
             onClick={() => onChangeNumPlayers(n as 2 | 3 | 4)}
           >
             {n}
@@ -103,6 +108,7 @@ export function OnlineLobbyCreate({
           <select
             className="lobby-slot-select"
             aria-label={t('controller_type_aria_label', { num: idx + 1 })}
+            disabled={isCreating}
             value={cfg.type === 'human' ? 'human' : `ai:${cfg.aiProfile}`}
             onChange={(e) => {
               const v = e.target.value;
@@ -126,6 +132,19 @@ export function OnlineLobbyCreate({
               {t('link_instructions')}
             </span>
           )}
+          <div className="lobby-slot-colors">
+            <TankPreview color={cfg.color} />
+            <ColorPicker
+              selectedColor={cfg.color}
+              onColorSelect={(color) => {
+                if (isTankColor(color)) onUpdateSlot(idx, { color });
+              }}
+              unavailableColors={unavailableColors}
+              colorPool={TANK_COLOR_POOL}
+              groupLabel={t('lobby_slot_color_group', { num: idx + 1 })}
+              disabled={isCreating}
+            />
+          </div>
         </div>
       ))}
 

@@ -22,6 +22,7 @@ describe('OnlineLobby', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     cleanup();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
   });
 
   it('renders creation view by default with player selector and create button', () => {
@@ -64,13 +65,14 @@ describe('OnlineLobby', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
   it('shows the settings for an invitation before claiming its seat', async () => {
     const lookup = vi.fn().mockResolvedValue({
       ok: true,
-      json: async () => ({ ok: true, numPlayers: 4, freeWeapons: true, freeAdvisor: true }),
+      json: async () => ({ ok: true, numPlayers: 4, freeWeapons: true, freeAdvisor: true, color: '#B300FF' }),
     });
     const openSocket = vi.fn();
     vi.stubGlobal('fetch', lookup);
@@ -97,6 +99,9 @@ describe('OnlineLobby', () => {
     expect(joinBtn.hasAttribute('disabled')).toBe(false);
 
     await screen.findByText('lobby_weapons_free');
+    const color = await screen.findByText('tank_color_volt_purple');
+    expect(color.querySelector('canvas')).toBeTruthy();
+    expect(screen.queryByRole('group', { name: /lobby_slot_color_group/ })).toBeNull();
     expect(screen.getByRole('status', { name: 'lobby_room_settings' }).textContent).toContain('lobby_advisor_free');
     expect(screen.getByRole('heading', { name: /players_connected_0_4/ })).toBeDefined();
     const [url, request] = lookup.mock.calls[0];
@@ -115,6 +120,7 @@ describe('OnlineLobby', () => {
       fireEvent.change(screen.getByLabelText('join_name_label'), { target: { value: 'Pilot' } });
 
       await screen.findByText('lobby_settings_unavailable');
+      expect(screen.queryByText(/^tank_color_/)).toBeNull();
       expect(screen.getByRole('button', { name: 'join_room_btn' }).hasAttribute('disabled')).toBe(false);
       expect(unavailable).toHaveBeenCalledWith('[OnlineLobby] Could not load invitation settings:', `HTTP ${status}`);
       expect(JSON.stringify(unavailable.mock.calls)).not.toContain('test-token');

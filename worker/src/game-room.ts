@@ -10,6 +10,8 @@ import { cloneRoomScene, initialRoomScene, replayRoomEventInPlace, resolveRoomSh
 import { prepareRound, isRoundMap, ROUND_WIDTH, ROUND_HEIGHT, type RoundMap } from '../../src/game/round/prepareRound';
 import { createSeededRNG, seedFromRoomRound, seedFromRoomShot } from '../../src/utils/random';
 import { replenishRosterFreeWeapons, resolveAiProfileForFreeWeapons } from '../../src/game/shop/freeWeapons';
+import { isTankColor, resolveTankColors, TANK_COLOR_POOL, type TankColor } from '../../src/game/tankColors';
+import type { ServerRosterUpdate } from '../../src/types/room';
 /**
  * GameRoom Durable Object (worker/src/game-room.ts)
  *
@@ -38,7 +40,6 @@ import {
   FIRE_COMMAND_MAX_POWER,
   FIRE_COMMAND_MIN_ANGLE,
   FIRE_COMMAND_MIN_POWER,
-  type Color,
 } from '../../src/types/game';
 import type { WeaponId } from '../../src/types/weapon';
 import {
@@ -204,7 +205,7 @@ interface RoomState {
   lastResolvedShotId: number;
   roomId: string;
   numPlayers: InitialPlayerCount;
-  slotConfigs: Array<{ type: 'human' | 'ai'; aiProfile?: string }>;
+  slotConfigs: Array<{ type: 'human' | 'ai'; aiProfile?: string; color?: TankColor }>;
   // secrets per slot (the "token" part of the join URL)
   tokens: string[];
   joinedHumans: Record<number, { name: string; joinedAt: number; joinOrdinal: number }>;
@@ -846,16 +847,26 @@ export class GameRoom extends DurableObject {
         !settings) {
       return new Response(JSON.stringify({ error: 'Invalid create payload' }), { status: 400 });
     }
-    const slotConfigs = slotConfigsRaw.map((entry): RoomState['slotConfigs'][number] | null => {
+    const requestedSlots = slotConfigsRaw.map((entry): {
+      type: 'human' | 'ai';
+      aiProfile?: string;
+      color: unknown;
+    } | null => {
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
-      const { type, aiProfile } = entry as Record<string, unknown>;
+      const { type, aiProfile, color } = entry as Record<string, unknown>;
       if (type !== 'human' && type !== 'ai') return null;
       if (aiProfile !== undefined && typeof aiProfile !== 'string') return null;
-      return type === 'ai' && aiProfile !== undefined ? { type, aiProfile } : { type };
+      return { type, aiProfile: type === 'ai' ? aiProfile : undefined, color };
     });
-    if (!slotConfigs.every(config => config !== null)) {
+    const colors = resolveTankColors(requestedSlots.map((slot) => slot?.color));
+    if (!colors || !requestedSlots.every((slot) => slot !== null)) {
       return new Response(JSON.stringify({ error: 'Invalid create payload' }), { status: 400 });
     }
+    const slotConfigs: RoomState['slotConfigs'] = requestedSlots.map((slot, index) => ({
+      type: slot.type,
+      ...(slot.aiProfile !== undefined ? { aiProfile: slot.aiProfile } : {}),
+      color: colors[index],
+    }));
 
     if (this.state) {
       return new Response(JSON.stringify({ error: 'Room already exists' }), { status: 409 });
@@ -919,6 +930,7 @@ export class GameRoom extends DurableObject {
       slot: idx,
       type: cfg.type,
       aiProfile: cfg.aiProfile,
+      color: cfg.color,
       // Full join URL for humans (host also gets one)
       url: cfg.type === 'human'
         ? `${origin}/?room=${encodeURIComponent(roomId)}&slot=${encodeURIComponent(idx)}&token=${encodeURIComponent(tokens[idx])}`
@@ -1096,7 +1108,7 @@ export class GameRoom extends DurableObject {
     if (!isRoomSettings(state)) return new Response('Room settings unavailable', { status: 503 });
 
     return Response.json({ ok: true, numPlayers: state.numPlayers, freeWeapons: state.freeWeapons,
-      freeAdvisor: state.freeAdvisor });
+      freeAdvisor: state.freeAdvisor, color: this.getSlotColor(state, body.slot) });
   }
 
   private isSlotMessageRateLimited(slot: number): boolean {
@@ -1417,26 +1429,28 @@ export class GameRoom extends DurableObject {
   }
 
   private sendRosterUpdate() {
-    if (!this.state) return;
-    const roster: Array<{ slot: number; name: string; type: 'human' | 'ai' }> = Object.entries(this.state.joinedHumans).map(([s, info]) => ({
-      slot: Number(s),
-      name: info.name,
-      type: 'human' as const,
-    }));
+    const state = this.state;
+    if (!state) return;
+    const slotColors = state.slotConfigs.map((_, slot) => this.getSlotColor(state, slot));
+    const roster: ServerRosterUpdate['roster'] = Object.entries(state.joinedHumans).map(([s, info]) => {
+      const slot = Number(s);
+      return { slot, name: info.name, type: 'human', color: slotColors[slot] };
+    });
     // Add AI slots for UI display
     const humanSlots = new Set(roster.map((r) => r.slot));
-    this.state.slotConfigs.forEach((c, i) => {
+    state.slotConfigs.forEach((c, i) => {
       if (c.type === 'ai' && !humanSlots.has(i)) {
-        roster.push({ slot: i, name: `IA ${c.aiProfile || ''}`.trim(), type: 'ai' as const });
+        roster.push({ slot: i, name: `IA ${c.aiProfile || ''}`.trim(), type: 'ai', color: slotColors[i] });
       }
     });
     this.broadcast({
       type: 'ROSTER_UPDATE',
       roster,
-      numPlayers: this.state.numPlayers,
-      freeWeapons: this.state.freeWeapons,
-      freeAdvisor: this.state.freeAdvisor,
-      gameStarted: this.state.started,
+      slotColors,
+      numPlayers: state.numPlayers,
+      freeWeapons: state.freeWeapons,
+      freeAdvisor: state.freeAdvisor,
+      gameStarted: state.started,
     });
   }
 
@@ -1625,25 +1639,25 @@ export class GameRoom extends DurableObject {
   // Auto-start when every human-configured slot has a joined human
   private async maybeAutoStart(): Promise<void> {
     if (!this.state || this.state.started) return;
+    const state = this.state;
 
     const humanSlots = this.getHumanSlots();
 
     // Require a live WebSocket for every human slot — prevents ghost entries in joinedHumans
     // from starting the match while the host tab is disconnected.
     const allHumansJoined = humanSlots.every(
-      (s) => !!this.state!.joinedHumans[s] && this.sockets.has(s),
+      (s) => !!state.joinedHumans[s] && this.sockets.has(s),
     );
     if (!allHumansJoined) return;
 
     // Build the initial authoritative roster (same shape the local MainMenu produces)
-    const players: Player[] = this.state.slotConfigs.map((cfg, idx) => {
+    const players: Player[] = state.slotConfigs.map((cfg, idx) => {
       const isHuman = cfg.type === 'human';
       const configProfile = resolveAiProfileForFreeWeapons(cfg.aiProfile);
       // The free supply accepts unknown profiles, while the roster only carries recognized profiles.
       const profile = configProfile === cfg.aiProfile ? configProfile : undefined;
-      const joinedName = this.state!.joinedHumans[idx]?.name || `Joueur-${idx + 1}`;
+      const joinedName = state.joinedHumans[idx]?.name || `Joueur-${idx + 1}`;
       const name = isHuman ? joinedName : `IA-${idx + 1}`;
-      const color = this.assignColor(idx); // deterministic from slot for now (server truth)
 
       return {
         id: `player-${idx + 1}`,
@@ -1653,14 +1667,14 @@ export class GameRoom extends DurableObject {
         tank: {
           id: `tank-${idx + 1}`,
           position: { x: 80 + idx * 160, y: 280 }, // will be overwritten by spawn
-          angle: idx < Math.ceil(this.state!.numPlayers / 2) ? -32 : 32,
+          angle: idx < Math.ceil(state.numPlayers / 2) ? -32 : 32,
           power: 50,
           health: 100,
           maxHealth: 100,
           shield: 40,
           maxShield: 40,
           isDead: false,
-          color,
+          color: this.getSlotColor(state, idx),
           currentWeapon: 'MISSILE' as WeaponId,
         },
         money: 250,
@@ -1781,12 +1795,11 @@ export class GameRoom extends DurableObject {
     return next;
   }
 
-  // Very naive color assignment (stable, no collision). Real version can be richer.
-  private assignColor(slot: number): Color {
-    const palette: Color[] = [
-      '#5555FF', '#FF5555', '#00F7FF', '#00FF7F', '#FF1A8C', '#D7FF00', '#FF8C00', '#B300FF',
-    ];
-    return palette[slot % palette.length];
+  private getSlotColor(state: RoomState, slot: number): TankColor {
+    const combatColor = state.started ? state.players[slot]?.tank.color : undefined;
+    if (isTankColor(combatColor)) return combatColor;
+    // Rooms persisted before seat colors were added used the initial palette order.
+    return state.slotConfigs[slot]?.color ?? TANK_COLOR_POOL[slot];
   }
 
   private buildFireRejection(

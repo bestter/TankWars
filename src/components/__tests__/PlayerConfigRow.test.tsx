@@ -150,7 +150,7 @@ describe("PlayerConfigRow", () => {
     renderRow({ index: 2, onColorSelect });
 
     fireEvent.click(
-      screen.getByRole("button", { name: `color_select_label_${VGA_PALETTE.RED}` }),
+      screen.getByRole("button", { name: "color_select_label_tank_color_red" }),
     );
     expect(onColorSelect).toHaveBeenCalledWith(2, VGA_PALETTE.RED);
   });

@@ -5,6 +5,7 @@ import { StrictMode } from 'react';
 import { readParticipation, type OnlineParticipation } from '../../utils/onlineParticipation';
 import { useOnlineLobby } from '../useOnlineLobby';
 import type { CreateRoomResponse } from '../../types/room';
+import { VGA_PALETTE } from '../../types/game';
 
 // Mock react-i18next
 vi.mock('react-i18next', () => ({
@@ -157,7 +158,9 @@ describe('useOnlineLobby', () => {
   });
 
   it('retains loaded invitation settings across the joining to waiting transition before ROSTER_UPDATE arrives', async () => {
-    const invitedSettings = { ok: true, numPlayers: 4 as const, freeWeapons: true, freeAdvisor: true };
+    const invitedSettings = {
+      ok: true, numPlayers: 4 as const, freeWeapons: true, freeAdvisor: true, color: VGA_PALETTE.VOLT_PURPLE,
+    };
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
       ok: true,
       json: async () => invitedSettings,
@@ -174,13 +177,15 @@ describe('useOnlineLobby', () => {
     }));
     await act(async () => {});
     expect(result.current.view).toBe('joining');
-    expect(result.current.roomSettings).toEqual({ numPlayers: 4, freeWeapons: true, freeAdvisor: true });
+    expect(result.current.roomSettings).toMatchObject({ numPlayers: 4, freeWeapons: true, freeAdvisor: true });
+    expect(result.current.invitationColor).toBe(VGA_PALETTE.VOLT_PURPLE);
 
     act(() => result.current.setMyName('Guest'));
     await act(async () => result.current.handleJoin());
 
     expect(result.current.view).toBe('waiting');
-    expect(result.current.roomSettings).toEqual({ numPlayers: 4, freeWeapons: true, freeAdvisor: true });
+    expect(result.current.roomSettings).toMatchObject({ numPlayers: 4, freeWeapons: true, freeAdvisor: true });
+    expect(result.current.invitationColor).toBe(VGA_PALETTE.VOLT_PURPLE);
   });
 
   it('marks invitation settings unavailable immediately when token is missing', async () => {
@@ -204,19 +209,21 @@ describe('useOnlineLobby', () => {
       })
     );
 
-    act(() => {
-      result.current.changeNumPlayers(3);
-    });
-
-    expect(result.current.numPlayers).toBe(3);
-    expect(result.current.slotConfigs.length).toBe(3);
-
-    act(() => {
-      result.current.changeNumPlayers(4);
-    });
-
+    const { BLUE, RED, ELECTRIC_CYAN, FLASH_GREEN, NEON_PINK } = VGA_PALETTE;
+    const colors = () => result.current.slotConfigs.map((slot) => slot.color);
+    expect(colors()).toEqual([BLUE, RED]);
+    act(() => result.current.updateSlot(0, { color: NEON_PINK }));
+    act(() => result.current.updateSlot(1, { color: NEON_PINK }));
+    act(() => result.current.changeNumPlayers(4));
     expect(result.current.numPlayers).toBe(4);
-    expect(result.current.slotConfigs.length).toBe(4);
+    expect(colors()).toEqual([NEON_PINK, RED, BLUE, ELECTRIC_CYAN]);
+    act(() => result.current.updateSlot(3, { color: FLASH_GREEN }));
+    act(() => result.current.changeNumPlayers(3));
+    expect(colors()).toEqual([NEON_PINK, RED, BLUE]);
+    act(() => result.current.changeNumPlayers(2));
+    expect(colors()).toEqual([NEON_PINK, RED]);
+    act(() => result.current.changeNumPlayers(4));
+    expect(colors()).toEqual([NEON_PINK, RED, BLUE, ELECTRIC_CYAN]);
   });
 
   it('updates slot type and profile with onUpdateSlot', () => {
@@ -239,9 +246,11 @@ describe('useOnlineLobby', () => {
 
     expect(result.current.slotConfigs[1].type).toBe('ai');
     expect(result.current.slotConfigs[1].aiProfile).toBe('v3-sniper');
+    expect(result.current.slotConfigs[1].color).toBe(VGA_PALETTE.RED);
   });
 
-  it('creates a room and switches to waiting view', async () => {
+  it('retains the configuration after HTTP 400 and creates the room on retry', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
     const mockResponse: CreateRoomResponse = {
       ok: true,
       roomId: 'room-xyz',
@@ -249,12 +258,12 @@ describe('useOnlineLobby', () => {
       freeWeapons: true,
       freeAdvisor: true,
       slots: [
-        { slot: 0, type: 'human', url: 'http://localhost/?room=room-xyz&slot=0&token=TOK0' },
-        { slot: 1, type: 'human', url: 'http://localhost/?room=room-xyz&slot=1&token=TOK1' },
+        { slot: 0, type: 'human', color: VGA_PALETTE.VOLT_PURPLE, url: 'http://localhost/?room=room-xyz&slot=0&token=TOK0' },
+        { slot: 1, type: 'human', color: VGA_PALETTE.RED, url: 'http://localhost/?room=room-xyz&slot=1&token=TOK1' },
       ],
     };
 
-    global.fetch = vi.fn().mockResolvedValue({
+    global.fetch = vi.fn().mockResolvedValueOnce({ ok: false, status: 400 }).mockResolvedValue({
       ok: true,
       json: async () => mockResponse,
     });
@@ -283,12 +292,22 @@ describe('useOnlineLobby', () => {
     act(() => {
       result.current.setFreeAdvisorPreference(false);
       result.current.setFreeWeapons(true);
+      result.current.updateSlot(0, { color: VGA_PALETTE.VOLT_PURPLE });
+      result.current.updateSlot(1, { type: 'human', aiProfile: undefined });
     });
 
     await act(async () => {
       await result.current.handleCreateRoom();
     });
 
+    expect(result.current.error).toBe('room_error_invalid_configuration');
+    expect(result.current.view).toBe('create');
+    expect(result.current.slotConfigs.map(({ color }) => color)).toEqual([VGA_PALETTE.VOLT_PURPLE, VGA_PALETTE.RED]);
+    expect(wsConstructor).not.toHaveBeenCalled();
+    await act(async () => result.current.handleCreateRoom());
+    expect(result.current.error).toBeNull();
+    expect(vi.mocked(fetch).mock.calls[1]?.[1]?.body).toBe(vi.mocked(fetch).mock.calls[0]?.[1]?.body);
+    expect(vi.mocked(fetch).mock.calls[0]?.[1]?.body).toContain('"color":"#B300FF"');
     expect(vi.mocked(fetch).mock.calls[0]?.[1]?.body).toContain('"freeWeapons":true');
     expect(vi.mocked(fetch).mock.calls[0]?.[1]?.body).toContain('"freeAdvisor":true');
     expect(result.current.roomSettings).toEqual({ numPlayers: 2, freeWeapons: true, freeAdvisor: true });
@@ -748,6 +767,9 @@ describe('useOnlineLobby', () => {
           [{ slot: 0, type: 'human', name: 'A' }, { slot: 0, type: 'human', name: 'B' }],
           [{ slot: 2, type: 'human', name: 'Out' }],
           [{ slot: 0, type: 'human', name: 'X'.repeat(33) }],
+          [{ slot: 0, type: 'human', name: 'A', color: '#000000' }],
+          [{ slot: 0, type: 'human', name: 'A', color: null }],
+          [{ slot: 0, type: 'human', name: 'A', color: '#5555FF' }, { slot: 1, type: 'ai', name: 'B', color: '#5555FF' }],
         ];
         for (const roster of invalidRosters) {
           mockWs.onmessage?.({ data: JSON.stringify({ ...settings, roster }) });
@@ -755,6 +777,12 @@ describe('useOnlineLobby', () => {
         const roster = [{ slot: 0, type: 'human', name: 'Host' }];
         mockWs.onmessage?.({ data: JSON.stringify({ ...settings, roster, freeWeapons: null }) });
         mockWs.onmessage?.({ data: JSON.stringify({ ...settings, roster, freeWeapons: true, freeAdvisor: false }) });
+        mockWs.onmessage?.({ data: JSON.stringify({ ...settings, roster, slotColors: ['#5555FF', '#5555FF'] }) });
+        mockWs.onmessage?.({ data: JSON.stringify({ ...settings, roster, slotColors: ['#5555FF', null] }) });
+        mockWs.onmessage?.({ data: JSON.stringify({
+          ...settings, slotColors: ['#FF5555', '#5555FF'],
+          roster: [{ ...roster[0], color: '#5555FF' }],
+        }) });
       });
     }).not.toThrow();
     expect(result.current.roster).toEqual([]);
