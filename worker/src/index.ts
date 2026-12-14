@@ -36,7 +36,59 @@ const RATE_LIMIT_BUCKETS = {
   contact: { prefix: 'contact_rate_limit_', path: CONTACT_RATE_LIMIT_PATH },
 } as const;
 const TEXT_ENCODER = new TextEncoder();
+const CREATE_ROOM_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
+const MAX_CREATE_ROOM_BODY_BYTES = 4096;
 const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+async function readBoundedCreateRoomBody(
+  request: Request,
+  declaredLength: number | null,
+): Promise<{ ok: true; body: Record<string, unknown> } | { ok: false; status: 400 | 413 }> {
+  if (request.bodyUsed) return { ok: false, status: 400 };
+
+  let bytes: Uint8Array | undefined;
+  let length = 0;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  try {
+    reader = request.body?.getReader();
+    while (reader) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value?.byteLength) continue;
+      if (value.byteLength > MAX_CREATE_ROOM_BODY_BYTES - length) {
+        // Stop reading now. Sending the 413 must not wait for the source to finish cleanup.
+        void reader.cancel().catch(() => {
+          console.warn('[Worker] Failed to cancel oversized POST /api/rooms body');
+        });
+        return { ok: false, status: 413 };
+      }
+      bytes ??= new Uint8Array(MAX_CREATE_ROOM_BODY_BYTES);
+      bytes.set(value, length);
+      length += value.byteLength;
+    }
+  } catch {
+    console.warn('[Worker] Failed to read POST /api/rooms body');
+    return { ok: false, status: 400 };
+  } finally {
+    reader?.releaseLock();
+  }
+
+  // Only a genuinely empty body may omit the room configuration.
+  if (declaredLength !== null && length !== declaredLength) return { ok: false, status: 400 };
+  if (!bytes) return { ok: true, body: {} };
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(CREATE_ROOM_DECODER.decode(bytes.subarray(0, length)));
+  } catch {
+    console.warn('[Worker] Invalid UTF-8 or JSON in POST /api/rooms body');
+    return { ok: false, status: 400 };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, status: 400 };
+  }
+  return { ok: true, body: parsed as Record<string, unknown> };
+}
 
 function normalizeClientIp(rawIp: string): string {
   if (!rawIp.includes(':')) return rawIp;
@@ -251,21 +303,23 @@ export default {
 
         if (isWebSocketUpgrade) return rejectRestUpgrade();
 
+        const rejectBody = (status: 400 | 413) => withResponseHeaders(Response.json({
+          error: status === 413 ? 'Payload too large' : 'Invalid room request',
+        }, { status }));
+        const contentLength = request.headers.get('content-length');
+        if (contentLength !== null && !/^\d+$/.test(contentLength)) return rejectBody(400);
+        const declaredLength = contentLength === null ? null : Number(contentLength);
+        if (declaredLength !== null && declaredLength > MAX_CREATE_ROOM_BODY_BYTES) return rejectBody(413);
+
         const rateLimitResponse = await enforceRateLimit();
         if (rateLimitResponse) {
           return withResponseHeaders(rateLimitResponse);
         }
         // The client sends { numPlayers: 2|3|4, slots: Array<{type: 'human'|'ai', aiProfile?: string}> }
         // Normalize the external payload before forwarding the room configuration to the DO.
-        let body: Record<string, unknown> = {};
-        try {
-          const parsed = await request.json();
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            body = parsed as Record<string, unknown>;
-          }
-        } catch {
-          body = {};
-        }
+        const bodyResult = await readBoundedCreateRoomBody(request, declaredLength);
+        if (!bodyResult.ok) return rejectBody(bodyResult.status);
+        const body = bodyResult.body;
 
         const settings = parseRoomSettings(body);
         if (!settings) {
