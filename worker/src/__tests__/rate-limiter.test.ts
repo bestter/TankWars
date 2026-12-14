@@ -86,6 +86,7 @@ describe('Contact delivery', () => {
       message: "Line\r\n\treturn '<code>';\u0000\u202E",
     }) }), env);
     expect(response.status).toBe(200);
+    expect(response.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
     expect(response.headers.get('Access-Control-Allow-Origin')).toBe(origin);
     expect(limiterFetch).toHaveBeenCalledWith('contact_rate_limit_192.0.2.15', 'https://internal/internal/rate-limit/contact', { method: 'POST' });
     expect(send).toHaveBeenCalledExactlyOnceWith({
@@ -151,6 +152,7 @@ describe('Contact delivery', () => {
     const { env, limiterFetch, send } = createEnv();
     const response = await worker.fetch(contactRequest(input), env);
     expect(response.status).toBe(status);
+    expect(response.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
     expect(limiterFetch).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
   });
@@ -162,6 +164,7 @@ describe('Contact delivery', () => {
     for (let i = 0; i < 3; i += 1) expect((await submit()).status).toBe(200);
     const limited = await submit();
     expect(limited.status).toBe(429);
+    expect(limited.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
     expect(limited.headers.get('Retry-After')).toBe('900');
     expect(limited.headers.get('Access-Control-Expose-Headers')).toBe('Retry-After');
     expect(limited.headers.get('Access-Control-Allow-Origin')).toBe('https://tankwars-game.com');
@@ -250,6 +253,7 @@ describe('Room creation rate limiting', () => {
     for (let i = 0; i < 5; i++) expect((await createRoom('192.0.2.1')).status).toBe(200);
     const response = await createRoom('192.0.2.1');
     expect(response.status).toBe(429);
+    expect(response.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
     expect(response.headers.get('Retry-After')).toBe('60');
     expect(response.headers.get('Access-Control-Allow-Origin')).toBe('https://tankwars.pages.dev');
     expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff');
@@ -305,7 +309,9 @@ describe('Room creation rate limiting', () => {
     const { createRoom, limiterFetch } = createEnv();
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     limiterFetch.mockRejectedValueOnce(new Error('storage unavailable'));
-    expect((await createRoom()).status).toBe(500);
+    const response = await createRoom();
+    expect(response.status).toBe(500);
+    expect(response.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
     expect(log).toHaveBeenCalledOnce();
   });
 
@@ -328,6 +334,7 @@ describe('WebSocket admission rate limiting', () => {
     for (let i = 0; i < WEBSOCKET_RATE_LIMIT_MAX_REQUESTS; i++) expect((await connectWebSocket(ip)).status).toBe(200);
     const denied = await connectWebSocket(ip);
     expect(denied.status).toBe(429);
+    expect(denied.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
     expect(denied.headers.get('Retry-After')).toBe('10');
     expect(denied.headers.get('Access-Control-Allow-Origin')).toBe('https://tankwars.pages.dev');
     expect(denied.headers.get('X-Content-Type-Options')).toBe('nosniff');

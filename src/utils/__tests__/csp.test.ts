@@ -116,6 +116,12 @@ describe('Content Security Policy (CSP) Safety Checks', () => {
     expect(directives.get('connect-src')).not.toContain('ws://localhost:8787');
   });
 
+  it('declares a single global Content-Signal without route overrides', () => {
+    const lines = fs.readFileSync('public/_headers', 'utf8').split(/\r?\n/);
+    expect(lines.filter(line => /^\s*(?:!\s*)?Content-Signal\b/i.test(line))).toHaveLength(1);
+    expect(readHeaderRules().get('/*')?.get('Content-Signal')).toBe('search=yes, ai-input=yes, ai-train=no');
+  });
+
   it('limits X-Robots-Tag to the two contact path rules in public/_headers', () => {
     const robotRules = Array.from(readHeaderRules(), ([selector, headers]) => [
       selector, headers.get('X-Robots-Tag'),

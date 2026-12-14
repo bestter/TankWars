@@ -5,6 +5,7 @@ const TEST_ROOM_ID = '11111111-1111-4111-8111-111111111111';
 
 describe('Worker Entrypoint', () => {
   const expectSecurityHeaders = (response: Response): void => {
+    expect(response.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
     expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff');
     expect(response.headers.get('X-Frame-Options')).toBe('DENY');
     expect(response.headers.get('Strict-Transport-Security')).toBe('max-age=31536000; includeSubDomains');
@@ -29,6 +30,71 @@ describe('Worker Entrypoint', () => {
 
     return { env, mockStub, mockNamespace };
   };
+
+  it.each([
+    ['GET', '/robots.txt', 200],
+    ['OPTIONS', '/robots.txt', 204],
+    ['HEAD', '/robots.txt', 404],
+    ['POST', '/robots.txt', 404],
+    ['GET', '/robots.txt/', 404],
+    ['GET', '/unknown', 404],
+  ] as const)('handles %s %s without resolving a Durable Object', async (method, path, status) => {
+    const { env } = createMockEnv();
+    const response = await worker.fetch(new Request(`https://api.example${path}`, { method }), env);
+    expect(response.status).toBe(status);
+    expectSecurityHeaders(response);
+    expect(response.headers.get('Vary')).toBe('Origin');
+    expect(response.headers.get('Access-Control-Allow-Origin')).toBeTruthy();
+    if (status === 200) {
+      expect(response.headers.get('Content-Type')).toBe('text/plain; charset=utf-8');
+      expect(await response.text()).toMatch(/^User-agent: \*\nDisallow: \/\n?$/);
+    }
+    for (const namespace of [env.GAME_ROOM, env.RATE_LIMITER]) {
+      expect(namespace.idFromName).not.toHaveBeenCalled();
+      expect(namespace.get).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['/api/rooms', `/api/rooms/${TEST_ROOM_ID}/join`])('preserves a delegated 503 on POST %s', async path => {
+    const { env, mockStub } = createMockEnv();
+    mockStub.fetch.mockResolvedValue(new Response('Unavailable', { status: 503 }));
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const response = await worker.fetch(new Request(`https://api.example${path}`, { method: 'POST', body: '{}' }), env);
+      expect(response.status).toBe(503);
+      expectSecurityHeaders(response);
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      expect(await response.json()).toEqual({ error: 'Internal Server Error' });
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it.each([
+    ['POST', '/api/rooms'],
+    ['GET', `/api/rooms/${TEST_ROOM_ID}/ws`],
+  ])('limits exception logs to method and path on %s %s', async (method, path) => {
+    const { env, mockStub } = createMockEnv();
+    const request = new Request(`https://api.example${path}?slot=0&token=synthetic-secret`, {
+      method,
+      ...(method === 'GET' ? { headers: { Upgrade: 'websocket' } } : { body: '{"private":"body"}' }),
+    });
+    mockStub.fetch.mockRejectedValue(new Error(request.url));
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const response = await worker.fetch(request, env);
+      expect(mockStub.fetch).toHaveBeenCalledOnce();
+      expect(response.status).toBe(500);
+      expectSecurityHeaders(response);
+      expect(response.headers.get('Vary')).toBe('Origin');
+      expect(response.headers.get('Access-Control-Allow-Origin')).toBeTruthy();
+      expect(response.headers.get('Content-Type')).toBe('application/json');
+      expect(await response.json()).toEqual({ error: 'Internal Server Error' });
+      expect(log).toHaveBeenCalledExactlyOnceWith('[Worker] Unhandled request error', method, path);
+    } finally {
+      log.mockRestore();
+    }
+  });
 
   describe('/api/health', () => {
     it('returns ok status', async () => {
@@ -99,6 +165,7 @@ describe('Worker Entrypoint', () => {
       }), env);
       expect(response.status).toBe(200);
       expect(response.headers.get('cache-control')).toBe('no-store');
+      expectSecurityHeaders(response);
       const forwarded = mockStub.fetch.mock.calls[0]?.[1] as RequestInit;
       expect(JSON.parse(String(forwarded.body))).toMatchObject(settings);
     });
@@ -234,6 +301,7 @@ describe('Worker Entrypoint', () => {
       await expect(forwarded.json()).resolves.toEqual(invitation);
       expect(response.status).toBe(200);
       expect(response.headers.get('cache-control')).toBe('no-store');
+      expectSecurityHeaders(response);
       await expect(response.json()).resolves.toEqual(settings);
     });
 
@@ -314,6 +382,7 @@ describe('Worker Entrypoint', () => {
 
       expect(response.status).toBe(429);
       expect(response.headers.get('cache-control')).toBe('no-store');
+      expectSecurityHeaders(response);
       expect(response.headers.get('Retry-After')).toBe('42');
       expect(mockNamespace.idFromName).not.toHaveBeenCalled();
     });
@@ -365,6 +434,25 @@ describe('Worker Entrypoint', () => {
       headers: { Upgrade: 'websocket', ...headers },
     });
 
+    const validUrl = `http://localhost/api/rooms/${TEST_ROOM_ID}/ws?slot=0&token=123`;
+
+    it('returns the exact upgrade response with its WebSocket', async () => {
+      const { env, mockStub } = createMockEnv();
+      const accepted = { status: 101, webSocket: {} };
+      mockStub.fetch.mockResolvedValue(accepted);
+      expect(await worker.fetch(upgrade(validUrl), env)).toBe(accepted);
+    });
+
+    it.each([400, 403, 404, 500])('adds common headers to a delegated HTTP %i refusal', async status => {
+      const { env, mockStub } = createMockEnv();
+      mockStub.fetch.mockResolvedValue(new Response('Rejected', { status, headers: { Vary: 'Accept' } }));
+      const response = await worker.fetch(upgrade(validUrl), env);
+      expect(response.status).toBe(status);
+      expectSecurityHeaders(response);
+      expect(response.headers.get('Vary')).toBe('Accept, Origin');
+      expect(await response.text()).toBe('Rejected');
+    });
+
     it.each([
       ['POST', 'websocket', 405],
       ['GET', '', 426],
@@ -375,6 +463,7 @@ describe('Worker Entrypoint', () => {
         method, headers: header ? { Upgrade: header } : {},
       });
       const response = await worker.fetch(request, env);
+      expectSecurityHeaders(response);
       expect(response.status).toBe(status);
       expect(env.RATE_LIMITER.idFromName).not.toHaveBeenCalled();
       expect(env.GAME_ROOM.idFromName).not.toHaveBeenCalled();

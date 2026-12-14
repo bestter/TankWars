@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, render, cleanup } from '@testing-library/react';
+import { expectShareCard } from '../../__tests__/expectShareCard';
 import { SEO } from '../SEO';
 import { renderContactDocument, renderHomeDocument } from '../../staticSite/render';
 import i18n from '../../i18n';
@@ -47,13 +48,7 @@ describe('static SEO metadata', () => {
       ['fr', officialFrHome],
       ['x-default', officialHome],
     ]);
-    expect(html.head.querySelector('meta[property="og:url"]')?.getAttribute('content')).toBe(officialHome);
-    expect(html.head.querySelector('meta[property="og:title"]')?.getAttribute('content')).toBe(html.title);
-    expect(html.head.querySelector('meta[property="og:description"]')?.getAttribute('content')).toBe(en.seo_description);
-    expect(html.head.querySelector('meta[property="og:image"]')?.getAttribute('content')).toBe(`${officialHome}icon-512.png`);
-    expect(html.head.querySelector('meta[name="twitter:card"]')?.getAttribute('content')).toBe('summary');
-    expect(html.head.querySelector('meta[name="twitter:description"]')?.getAttribute('content')).toBe(en.seo_description);
-    expect(html.head.querySelector('meta[name="twitter:image"]')?.getAttribute('content')).toBe(`${officialHome}icon-512.png`);
+    expectShareCard(html.head, 'en', officialHome, en.seo_title, en.seo_description);
     expect(robotsText).toContain(`Sitemap: ${officialHome}sitemap.xml`);
     expect(sitemap.querySelector('loc')?.textContent).toBe(officialHome);
   });
@@ -93,16 +88,32 @@ describe('SEO component', () => {
     const french = parseHead(renderHomeDocument(indexHtml, 'fr', options));
     const contact = parseHead(renderContactDocument(indexHtml, options));
     const expectedEnglish = pageMetadata(english);
-    expect(expectedEnglish.cards.length).toBeGreaterThan(0);
+    const checkHome = (lang: 'en' | 'fr') => {
+      const locale = lang === 'fr' ? fr : en;
+      expectShareCard(document.head, lang, lang === 'fr' ? officialFrHome : officialHome,
+        locale.seo_title, isMirror ? locale.seo_mirror_description : locale.seo_description);
+      const graphs = pageMetadata(document.head).graphs;
+      expect(graphs).toHaveLength(isMirror ? 0 : 1);
+      if (!isMirror) {
+        expect(graphs[0]).toMatchObject({
+          '@graph': expect.arrayContaining([expect.objectContaining({ image: 'https://tankwars-game.com/og-preview.png' })]),
+        });
+      }
+    };
     document.head.append(...english.querySelectorAll(`${shareSelector}, ${graphSelector}`));
 
     const { rerender } = render(<SEO page="home" />);
+    checkHome('en');
     await act(async () => i18n.changeLanguage('fr'));
+    checkHome('fr');
     expect(pageMetadata(document.head)).toEqual(pageMetadata(french));
     rerender(<SEO page="contact" titleKey="contact_seo_title" descriptionKey="contact_description" />);
+    expect(pageMetadata(contact)).toEqual({ cards: [], graphs: [] });
     expect(pageMetadata(document.head)).toEqual(pageMetadata(contact));
     await act(async () => i18n.changeLanguage('en'));
+    expect(pageMetadata(document.head)).toEqual({ cards: [], graphs: [] });
     rerender(<SEO page="home" />);
+    checkHome('en');
     expect(pageMetadata(document.head)).toEqual(expectedEnglish);
   });
 

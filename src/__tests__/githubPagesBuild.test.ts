@@ -3,6 +3,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { build } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { expectShareCard } from './expectShareCard';
+import { getFaqContent, getGuideContent, getWeaponsContent } from '../staticSite/content';
 import { version } from '../../package.json';
 import {
   CLUSTER_SUBMUNITION_COUNT,
@@ -60,7 +62,22 @@ async function buildDocuments(mode: string, base: string) {
 
   const docs: BuiltFileMap = new Map();
   for (const fileName of DOC_FILES) {
-    docs.set(fileName, readHtml(fileName));
+    const doc = readHtml(fileName);
+    if (fileName === 'contact/index.html' || fileName === '404.html') {
+      expect(doc.head.querySelector('meta[property^="og:"], meta[name^="twitter:"], script[type="application/ld+json"]')).toBeNull();
+    } else {
+      const lang = fileName.startsWith('fr/') ? 'fr' : 'en';
+      const locale = lang === 'fr' ? fr : en;
+      const route = fileName.replace('index.html', '');
+      const slug = route.replace(/^fr\//, '').replace('/', '');
+      const content = slug === 'guide' ? getGuideContent(lang)
+        : slug === 'weapons' ? getWeaponsContent(lang)
+        : slug === 'faq' ? getFaqContent(lang)
+        : { title: locale.seo_title, description: mode === 'github-pages' ? locale.seo_mirror_description : locale.seo_description };
+      expectShareCard(doc.head, lang, root + route, content.title, content.description);
+      expect(doc.querySelector('meta[name="description"]')?.getAttribute('content')).toBe(content.description);
+    }
+    docs.set(fileName, doc);
   }
   return { docs, assetNames, chunks: output.filter(entry => entry.type === 'chunk'), assets: output.filter(entry => entry.type === 'asset') };
 }
@@ -485,7 +502,7 @@ describe('static client documents', () => {
       offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
       softwareVersion: version,
       license: 'https://opensource.org/licenses/MIT',
-      image: `${root}icon-512.png`,
+      image: `${root}og-preview.png`,
       author: { '@type': 'Person', name: 'Martin Labelle', url: 'https://github.com/bestter' },
       sameAs: [repoUrl],
     });
@@ -502,6 +519,7 @@ describe('static client documents', () => {
       name: "Bestter's TankWars",
       description: fr.seo_description,
       inLanguage: 'fr',
+      image: `${root}og-preview.png`,
       softwareVersion: version,
     });
     expect(frHomeNodes.find((node) => node['@type'] === 'SoftwareSourceCode')).toMatchObject({

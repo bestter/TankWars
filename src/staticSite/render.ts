@@ -103,7 +103,7 @@ function renderHomeMetadata(lang: AppLanguage, isMirror: boolean): string {
       url: canonical,
       title: content.seoTitle,
       description,
-      imageAlt: content.imageAlt,
+      lang,
     }),
   );
 
@@ -456,7 +456,6 @@ export function renderDocPage(
     : slug === 'weapons'
       ? buildWeaponsStructuredData(lang)
       : buildFaqStructuredData(lang);
-  const imageAlt = getHomeContent(lang).imageAlt;
   const registerSw = options.registerSw ?? (!options.isMirror && base === '/');
 
   const head = renderSharedDocHead({
@@ -472,7 +471,7 @@ export function renderDocPage(
       url: canonical,
       title: metaContent.title,
       description: metaContent.description,
-      imageAlt,
+      lang,
     }),
     structuredData: options.isMirror ? undefined : structuredData,
     registerSw,
