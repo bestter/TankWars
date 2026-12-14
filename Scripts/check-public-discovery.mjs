@@ -126,46 +126,71 @@ function redirectDestination(response, from) {
   return new URL(location, from).href;
 }
 
-function tokens(value) {
-  return value.toLowerCase().split(/[,\s]+/).filter(Boolean);
+function robotsParts(value) {
+  // An RFC date in unavailable_after may contain a comma before the day.
+  return value.toLowerCase().split(/,(?!\s*\d)/);
+}
+
+function robotsRules() {
+  return { global: [], all: [], ambiguous: false, expiresAt: Infinity };
+}
+
+function expiryTime(value) {
+  // Date.parse rolls dates like February 31 into March. Check the calendar
+  // day separately so the time zone offset cannot change it.
+  const date = value.match(/^(\d{4}-\d{2}-(\d{2}))/)
+    ?? value.match(/^(?:[a-z]+,\s*)?((\d{1,2})[ -][a-z]+[ -]\d{2,4})\b/);
+  if (!date || new Date(date[1] + ' GMT').getUTCDate() !== Number(date[2])) return NaN;
+  return Date.parse(value);
+}
+
+function addRobotsRules(result, value, agent) {
+  const expiry = value.match(/^unavailable_after\s*:\s*(.*)$/s);
+  if (expiry) {
+    if (!agent || agent === 'googlebot' || agent === '*') {
+      const timestamp = expiryTime(expiry[1]);
+      if (timestamp < result.expiresAt) result.expiresAt = timestamp;
+    }
+    return;
+  }
+  // Keep parameters such as "max-image-preview: none" out of the standalone rules.
+  for (const rule of value.replace(/:\s+/g, ':').split(/\s+/)) {
+    if (!rule || rule.includes(':')) continue;
+    result.all.push(rule);
+    if (!agent) result.global.push(rule);
+  }
 }
 
 function robotsHeaders(headers) {
-  const result = { global: [], all: [], ambiguous: false };
-  let scoped = false;
+  const result = robotsRules();
+  let agent;
   const prefix = /^([\w*-]+)\s*:/;
-  // An RFC date in unavailable_after may contain a comma before the day.
-  for (const part of (headers.get('x-robots-tag') ?? '').toLowerCase().split(/,(?!\s*\d)/)) {
+  for (const part of robotsParts(headers.get('x-robots-tag') ?? '')) {
     let value = part.trim();
     const label = value.match(prefix);
-    if (label) {
-      if (robotsParameters.has(label[1])) continue;
-      scoped = true;
+    if (label && !robotsParameters.has(label[1])) {
+      agent = label[1];
       value = value.slice(label[0].length).trim();
-      if (robotsParameters.has(value.match(prefix)?.[1])) continue;
-    } else if (scoped && value) {
+    } else if (agent && value) {
       // Fetch merges repeated fields. A continuation of a targeted list and
       // a new global field are indistinguishable, so neither proves global scope.
       result.ambiguous = true;
     }
-    const directives = tokens(value);
-    result.all.push(...directives);
-    if (!scoped) result.global.push(...directives);
+    addRobotsRules(result, value, agent);
   }
   return result;
 }
 
 function pageRobots(document) {
-  const metadata = [...document.querySelectorAll('meta[name][content]')];
-  const values = metadata.filter((meta) => {
+  const result = robotsRules();
+  for (const meta of document.querySelectorAll('meta[name][content]')) {
     const name = meta.getAttribute('name').trim().toLowerCase();
-    return robotMetaNames.has(name) || /bot(?:-.+)?$/.test(name);
-  });
-  return {
-    global: values.filter((meta) => meta.getAttribute('name').trim().toLowerCase() === 'robots')
-      .flatMap((meta) => tokens(meta.content)),
-    all: values.flatMap((meta) => tokens(meta.content)),
-  };
+    if (!robotMetaNames.has(name) && !/bot(?:-.+)?$/.test(name)) continue;
+    for (const part of robotsParts(meta.content)) {
+      addRobotsRules(result, part.trim(), name === 'robots' ? undefined : name);
+    }
+  }
+  return result;
 }
 
 function requireRobots({ global, ambiguous }, follow, source) {
@@ -180,10 +205,13 @@ function requireCanonical(document, url) {
   requireCheck(links.length === 1 && links[0].getAttribute('href') === url, `canonique absente ou divergente (attendu ${url})`);
 }
 
-function requireIndexable(document, headers) {
-  const blocksIndexing = (directives) => directives.includes('noindex') || directives.includes('none');
-  requireCheck(!blocksIndexing(pageRobots(document).all), 'noindex ou none présent dans le HTML');
-  requireCheck(!blocksIndexing(robotsHeaders(headers).all), 'noindex ou none présent dans X-Robots-Tag');
+function requireIndexable(document, headers, now) {
+  function verify({ all, expiresAt }, source) {
+    requireCheck(!all.includes('noindex') && !all.includes('none'), `noindex ou none présent dans ${source}`);
+    requireCheck(expiresAt > now, `unavailable_after échu pour Googlebot dans ${source}`);
+  }
+  verify(pageRobots(document), 'le HTML');
+  verify(robotsHeaders(headers), 'X-Robots-Tag');
 }
 
 function requireSignal(headers) {
@@ -224,7 +252,7 @@ function requireRules(text, problems) {
   requireCheck(!failures.length, failures.join(' / '));
 }
 
-function checks(worker, versions) {
+function checks(worker, versions, now) {
   const plain = new Set(['text/plain']);
   const htmlType = new Set(['text/html']);
   const xml = new Set(['application/xml', 'text/xml']);
@@ -261,7 +289,7 @@ function checks(worker, versions) {
         const observed = document.documentElement.lang;
         requireCheck(observed === lang, `langue attendue ${lang}, observée ${JSON.stringify(observed)}`);
         requireCanonical(document, url);
-        requireIndexable(document, headers);
+        requireIndexable(document, headers, now);
         requireSignal(headers);
       });
     }),
@@ -270,7 +298,7 @@ function checks(worker, versions) {
         const document = html(text);
         requireCheck(document.documentElement.lang === 'en', 'langue du retour HTML différente de en');
         requireCanonical(document, officialOrigin + '/');
-        requireIndexable(document, headers);
+        requireIndexable(document, headers, now);
         requireSignal(headers);
         return;
       }
@@ -347,15 +375,15 @@ async function check(spec, fetcher, deadline) {
   }
 }
 
-export async function runPublicChecks({ worker, fetcher = fetch, deadline = timeoutMs, log = console.log }) {
+export async function runPublicChecks({ worker, fetcher = fetch, deadline = timeoutMs, log = console.log, now = Date.now() }) {
   let specs;
   try {
-    specs = checks(workerOrigin(worker), protocolVersions());
+    specs = checks(workerOrigin(worker), protocolVersions(), now);
   } catch (error) {
     log(`ERREUR – ${errorMessage(error)}`);
     return 1;
   }
-  log(`Vérification publique TankWars – ${new Date().toISOString()}`);
+  log(`Vérification publique TankWars – ${new Date(now).toISOString()}`);
   let errors = 0;
   let warnings = 0;
   for (let start = 0; start < specs.length; start += 6) {

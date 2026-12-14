@@ -38,11 +38,11 @@ function redirect(location, status = 301) {
   return new Response(null, { status, headers: { Location: location } });
 }
 
-function html({ path = '/', robotsTag, canonical = site + path } = {}) {
+function html({ path = '/', robotsTag, robotsName = 'robots', canonical = site + path } = {}) {
   const lang = path.startsWith('/fr/') ? 'fr' : 'en';
   const title = path === '/contact/' ? 'Contact us | TankWars' : 'Bestter’s TankWars';
   return `<!DOCTYPE html><html lang="${lang}"><head><title>${title}</title><link rel="canonical" href="${canonical}">` +
-    (robotsTag ? `<meta content="${robotsTag}" name=robots>` : '') + '</head><body>TankWars</body></html>';
+    (robotsTag ? `<meta content="${robotsTag}" name="${robotsName}">` : '') + '</head><body>TankWars</body></html>';
 }
 
 function health(overrides = {}) {
@@ -176,6 +176,36 @@ test('releases a failed reader and retries a transient stream error', async () =
   assert.equal(attempts, 2);
   assert.equal(stream.locked, false);
 });
+
+const past = 'unavailable_after: 2020-09-21';
+const future = 'unavailable_after: 2020-09-23';
+for (const [name, meta, header, failure] of [
+  ['image preview disabled', { robotsTag: 'max-image-preview: none' }],
+  ['standalone none', { robotsTag: 'max-image-preview: none, none' }, '', /noindex ou none présent dans le HTML/],
+  ['standalone noindex', { robotsTag: 'max-image-preview: none, noindex' }, '', /noindex ou none présent dans le HTML/],
+  ['expired robots meta', { robotsTag: past }, '', /unavailable_after.*HTML/],
+  ['expired Googlebot meta', { robotsName: 'Googlebot', robotsTag: past }, '', /unavailable_after.*HTML/],
+  ['expired Googlebot header', {}, `Googlebot: ${past}`, /unavailable_after.*X-Robots-Tag/],
+  ['expired global RFC date', {}, 'unavailable_after: Mon, 21 Sep 2020 12:00:00 GMT', /unavailable_after.*X-Robots-Tag/],
+  ['expired RFC 850 date', { robotsTag: 'unavailable_after: Monday, 21-Sep-20 12:00:00 GMT' }, '', /unavailable_after.*HTML/],
+  ['earliest Googlebot date', {}, `Bingbot: index, Googlebot: ${past}, ${future}`, /unavailable_after.*X-Robots-Tag/],
+  ['future dates', { robotsTag: future }, `Googlebot: ${future}`],
+  ['future instant with offset', {}, 'Googlebot: unavailable_after: 2020-09-21T23:30:00-04:00'],
+  ['other crawler', { robotsName: 'Bingbot', robotsTag: past }, `Googlebot: ${future}, Bingbot: nosnippet, ${past}`],
+  ['invalid date', { robotsTag: 'unavailable_after: invalid' }, 'Googlebot: unavailable_after: invalid'],
+  ['impossible dates', { robotsTag: 'unavailable_after: 2020-02-31' }, 'unavailable_after: 31 Feb 2020 12:00:00 GMT'],
+]) {
+  test(`checks the guide's indexing verdict for ${name}`, async () => {
+    const path = '/guide/';
+    const headers = { 'Content-Signal': signal };
+    if (header) headers['X-Robots-Tag'] = header;
+    const { code, report } = await observe({
+      [site + path]: () => reply(html({ path, ...meta }), 'text/html', { headers }),
+    }, { now: Date.parse('2020-09-22T00:00:00Z') });
+    assert.equal(code, failure ? 1 : 0, report);
+    if (failure) assert.match(report.split('\n').find((line) => line.startsWith(`ERREUR – ${site + path} `)), failure);
+  });
+}
 
 test('ignores parameter values, preserves the global directives before a scoped list and handles RFC dates', async () => {
   const { code, report } = await observe({
