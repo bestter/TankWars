@@ -148,7 +148,7 @@ test('counts streamed bytes, cancels and unlocks oversized responses without ret
       },
       cancel() {
         cancellations++;
-        if (url.startsWith(worker)) throw new Error('annulation simulée');
+        if (url === worker + '/robots.txt') throw new Error('annulation simulée');
       },
     });
     responses.set(url, reply(body));
@@ -159,6 +159,7 @@ test('counts streamed bytes, cancels and unlocks oversized responses without ret
   assert.equal(code, 1, report);
   assert.equal(cancellations, 3);
   assert.equal(report.match(/plus de 500 Kio/g)?.length, 2, report);
+  assert.match(report, /plus de 500 Kio\. Échec de l’annulation du flux\./);
   assert.match(report, /plus de 1 Mio/);
   for (const [url, response] of responses) {
     assert.equal(calls.filter((call) => call.url === url).length, 1, url);
