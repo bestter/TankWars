@@ -33,10 +33,11 @@ export function hasUniqueTankColors(colors: readonly unknown[]): boolean {
 
 /** Explicit choices take priority over any earlier seats that need a default. */
 export function resolveTankColors(colors: readonly unknown[]): TankColor[] | undefined {
+  if (colors.length > TANK_COLOR_POOL.length) return undefined;
   const reserved = collectExplicitColors(colors);
-  if (!reserved || colors.length > TANK_COLOR_POOL.length) return undefined;
+  if (!reserved) return undefined;
 
   const available = TANK_COLOR_POOL.filter((color) => !reserved.has(color));
   let next = 0;
-  return colors.map((color) => isTankColor(color) ? color : available[next++]);
+  return Array.from(colors, (color) => isTankColor(color) ? color : available[next++]);
 }

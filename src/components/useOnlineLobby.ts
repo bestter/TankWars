@@ -8,6 +8,8 @@ import { isRoomSettings, isStrictOnlineMessage, ONLINE_PROTOCOL_VERSION } from '
 import { hasUniqueTankColors, isTankColor, TANK_COLOR_POOL } from '../game/tankColors';
 import type { CopySlotFeedback, CopySlotStatus, JoinedInfo, LobbySlotConfig, LobbyView, OnlineLobbyProps, SlotUI } from './onlineLobbyTypes';
 
+const INVITATION_TIMEOUT_MS = 5_000;
+
 function isLobbyRoomSettings(value: unknown): value is LobbyRoomSettings {
   return isRoomSettings(value) && 'numPlayers' in value
     && (value.numPlayers === 2 || value.numPlayers === 3 || value.numPlayers === 4);
@@ -56,6 +58,12 @@ function createInvitationSettingsSource(roomId?: string, slot?: number, token?: 
         snapshot = value;
         onChange();
       };
+      // Publish even if the request or response body ignores cancellation.
+      const timeout = setTimeout(() => {
+        console.warn('[OnlineLobby] Invitation settings timed out');
+        publish(null);
+        controller.abort();
+      }, INVITATION_TIMEOUT_MS);
 
       // A development Strict Mode probe unsubscribes before this request starts.
       queueMicrotask(() => {
@@ -67,10 +75,14 @@ function createInvitationSettingsSource(roomId?: string, slot?: number, token?: 
             const reason = error instanceof Error ? error.message : String(error);
             console.error('[OnlineLobby] Could not load invitation settings:', reason);
             publish(null);
-          });
+          })
+          .finally(() => clearTimeout(timeout));
       });
 
-      return () => controller.abort();
+      return () => {
+        clearTimeout(timeout);
+        controller.abort();
+      };
     },
   };
 }
@@ -656,7 +668,8 @@ export function useOnlineLobby({
 
   const updateSlot = (idx: number, patch: Partial<LobbySlotConfig>) => {
     setSlotConfigs((prev) => {
-      if (patch.color && prev.some((slot, index) => index !== idx && slot.color === patch.color)) return prev;
+      if ('color' in patch && (!isTankColor(patch.color)
+        || prev.some((slot, index) => index !== idx && slot.color === patch.color))) return prev;
       return prev.map((slot, index) => index === idx ? { ...slot, ...patch } : slot);
     });
   };

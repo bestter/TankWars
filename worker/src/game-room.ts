@@ -2,6 +2,7 @@ import { planRoomAITurn, type RoomAIDecision } from "./roomAI";
 import type { AimMemory } from "../../src/game/entities/ai/aimMemory";
 import { COMBAT_GRAVITY } from "../../src/game/combatConstants";
 import { tokenMatches } from './tokenComparison';
+import { isRequestedRoomSlot } from './roomSlots';
 import { createAdvisorAccount, processAdvisorMessage, refundPendingAdvice, type AdvisorAccount } from './advisorAccount';
 import { isAllowedSiteOrigin, PAGES_ORIGIN } from './siteOrigin';
 import { fragmentCombat, type ActiveCombatShot, type CombatEvent, type CombatSnapshot, type FreeRoundEnd } from "../../src/game/online/combatCatchUp";
@@ -841,30 +842,19 @@ export class GameRoom extends DurableObject {
 
     const roomId = typeof body.roomId === 'string' ? body.roomId : undefined;
     const numPlayers = typeof body.numPlayers === 'number' ? body.numPlayers : undefined;
-    const slotConfigsRaw: unknown[] | undefined = Array.isArray(body.slotConfigs) ? body.slotConfigs : undefined;
+    const requestedSlots: unknown[] | undefined = Array.isArray(body.slotConfigs) ? body.slotConfigs : undefined;
     const settings = parseRoomSettings(body);
-    if (!roomId || numPlayers === undefined || !isInitialPlayerCount(numPlayers) || slotConfigsRaw?.length !== numPlayers ||
-        !settings) {
+    if (!roomId || numPlayers === undefined || !isInitialPlayerCount(numPlayers) || requestedSlots?.length !== numPlayers ||
+        !requestedSlots.every(isRequestedRoomSlot) || !settings) {
       return new Response(JSON.stringify({ error: 'Invalid create payload' }), { status: 400 });
     }
-    const requestedSlots = slotConfigsRaw.map((entry): {
-      type: 'human' | 'ai';
-      aiProfile?: string;
-      color: unknown;
-    } | null => {
-      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
-      const { type, aiProfile, color } = entry as Record<string, unknown>;
-      if (type !== 'human' && type !== 'ai') return null;
-      if (aiProfile !== undefined && typeof aiProfile !== 'string') return null;
-      return { type, aiProfile: type === 'ai' ? aiProfile : undefined, color };
-    });
-    const colors = resolveTankColors(requestedSlots.map((slot) => slot?.color));
-    if (!colors || !requestedSlots.every((slot) => slot !== null)) {
+    const colors = resolveTankColors(requestedSlots.map((slot) => slot.color));
+    if (!colors) {
       return new Response(JSON.stringify({ error: 'Invalid create payload' }), { status: 400 });
     }
     const slotConfigs: RoomState['slotConfigs'] = requestedSlots.map((slot, index) => ({
       type: slot.type,
-      ...(slot.aiProfile !== undefined ? { aiProfile: slot.aiProfile } : {}),
+      ...(slot.type === 'ai' && slot.aiProfile !== undefined ? { aiProfile: slot.aiProfile } : {}),
       color: colors[index],
     }));
 
@@ -1798,8 +1788,11 @@ export class GameRoom extends DurableObject {
   private getSlotColor(state: RoomState, slot: number): TankColor {
     const combatColor = state.started ? state.players[slot]?.tank.color : undefined;
     if (isTankColor(combatColor)) return combatColor;
-    // Rooms persisted before seat colors were added used the initial palette order.
-    return state.slotConfigs[slot]?.color ?? TANK_COLOR_POOL[slot];
+    const configured = state.slotConfigs[slot]?.color;
+    if (isTankColor(configured)) return configured;
+    // Preserve legacy order without taking another seat's color on a partial restore.
+    const colors = resolveTankColors(state.slotConfigs.map(({ color }) => isTankColor(color) ? color : undefined));
+    return colors?.[slot] ?? TANK_COLOR_POOL[slot] ?? TANK_COLOR_POOL[0];
   }
 
   private buildFireRejection(

@@ -1783,6 +1783,7 @@ describe('Authoritative free-weapon rounds', () => {
     { kind: 'partial', colors: [undefined, undefined, blue], expected: [red, cyan, blue, green] },
     { kind: 'complete', colors: [pink, yellow, orange, purple], expected: [pink, yellow, orange, purple] },
     { kind: 'legacy', colors: [], expected: [blue, red, cyan, green] },
+    { kind: 'corrupt', colors: [cyan, red, blue, green], expected: [cyan, red, blue, green] },
   ])('preserves $kind lobby colors by seat on restart and in FREE_ROUND_START', async ({ kind, colors, expected }) => {
     const configs: Seat[] = [
       { type: 'human', color: colors[0] },
@@ -1796,6 +1797,11 @@ describe('Authoritative free-weapon rounds', () => {
     expect(saved.slotConfigs.map((slot) => slot.color)).toEqual(expected);
     if (kind === 'legacy') {
       for (const slot of saved.slotConfigs) delete slot.color;
+      mockStorage.storageData.set('state', saved);
+    }
+    if (kind === 'corrupt') {
+      // The historical default for seat 2 is already reserved by seat 0.
+      Object.assign(saved.slotConfigs[2], { color: '#000000' });
       mockStorage.storageData.set('state', saved);
     }
 

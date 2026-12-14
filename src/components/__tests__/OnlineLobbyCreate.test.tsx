@@ -198,6 +198,12 @@ describe('OnlineLobbyCreate component', () => {
 
     const creatingBtn = screen.getByRole('button', { name: 'creating_room' });
     expect(creatingBtn.hasAttribute('disabled')).toBe(true);
+    const swatches = screen.getAllByRole('button', { name: /^color_select_label_/ });
+    for (const swatch of swatches) {
+      expect(swatch).toHaveProperty('disabled', true);
+      fireEvent.click(swatch);
+    }
+    expect(mockOnUpdateSlot).not.toHaveBeenCalled();
 
     // When canCreate is false
     rerender(

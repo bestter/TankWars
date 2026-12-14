@@ -35,6 +35,7 @@ export function ColorPicker({
       {colorPool.map((color) => {
         const isSelected = color === selectedColor;
         const isUnavailable = color !== selectedColor && unavailableColors.has(color);
+        const isDisabled = disabled || isUnavailable;
         const colorName = getTankColorName(color, t);
         const btnClass = `retro-color-swatch-btn${isSelected ? " selected" : ""}${isUnavailable ? " unavailable" : ""}`;
 
@@ -42,14 +43,10 @@ export function ColorPicker({
           <button
             key={color}
             type="button"
-            disabled={disabled || isUnavailable}
+            disabled={isDisabled}
             aria-pressed={isSelected}
             className={btnClass}
-            onClick={() => {
-              if (!isUnavailable) {
-                onColorSelect(color);
-              }
-            }}
+            onClick={isDisabled ? undefined : () => onColorSelect(color)}
             style={{
               backgroundColor: color,
               boxShadow: isSelected ? `0 0 5px ${color}` : "none",

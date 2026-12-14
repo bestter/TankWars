@@ -24,6 +24,7 @@ describe('useOnlineLobby', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -119,6 +120,7 @@ describe('useOnlineLobby', () => {
   });
 
   it('keeps a pending invitation lookup alive on premature join and cancels it on unmount', async () => {
+    vi.useFakeTimers();
     const lookup = vi.fn().mockReturnValue(new Promise<Response>(() => {}));
     vi.stubGlobal('fetch', lookup);
     const connect = vi.fn();
@@ -144,9 +146,11 @@ describe('useOnlineLobby', () => {
     expect(result.current.view).toBe('joining');
     unmount();
     expect(signal.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('retains loaded invitation settings across the joining to waiting transition before ROSTER_UPDATE arrives', async () => {
+    vi.useFakeTimers();
     const invitedSettings = {
       ok: true, numPlayers: 4 as const, freeWeapons: true, freeAdvisor: true, color: VGA_PALETTE.VOLT_PURPLE,
     };
@@ -166,6 +170,7 @@ describe('useOnlineLobby', () => {
     }));
     await act(async () => {});
     expect(result.current.view).toBe('joining');
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     expect(result.current.roomSettings).toMatchObject({ numPlayers: 4, freeWeapons: true, freeAdvisor: true });
     expect(result.current.invitationColor).toBe(VGA_PALETTE.VOLT_PURPLE);
 
@@ -213,6 +218,7 @@ describe('useOnlineLobby', () => {
     const colors = () => result.current.slotConfigs.map((slot) => slot.color);
     expect(colors()).toEqual([BLUE, RED]);
     act(() => result.current.updateSlot(0, { color: NEON_PINK }));
+    act(() => result.current.updateSlot(0, { color: undefined }));
     act(() => result.current.updateSlot(1, { color: NEON_PINK }));
     act(() => result.current.changeNumPlayers(4));
     expect(result.current.numPlayers).toBe(4);

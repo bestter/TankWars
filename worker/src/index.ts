@@ -23,6 +23,7 @@ import { CONTACT_RATE_LIMIT_PATH, ROOM_RATE_LIMIT_PATH, WEBSOCKET_RATE_LIMIT_PAT
 import { handleContact, type ContactEmailEnv } from './contact';
 import { isAllowedSiteOrigin, PAGES_ORIGIN } from './siteOrigin';
 import { hasUniqueTankColors } from '../../src/game/tankColors';
+import { isRequestedRoomSlot } from './roomSlots';
 
 // Env bindings injected by wrangler (see wrangler.toml)
 export interface Env extends ContactEmailEnv {
@@ -336,16 +337,14 @@ export default {
         const rawSlots: unknown[] = body.slots ?? Array.from({ length: numPlayers }, (_, i) => ({
           type: i === 0 ? 'human' : 'ai',
         }));
-        const slotConfigs = rawSlots.map((slot) => {
-          const entry = typeof slot === 'object' && slot !== null ? slot as Record<string, unknown> : {};
-          const type = entry.type === 'ai' ? 'ai' : 'human';
-          return {
-            type,
-            aiProfile: type === 'ai' && isSlotAiProfile(entry.aiProfile) ? entry.aiProfile : undefined,
-            color: entry.color,
-          };
-        });
-        if (!hasUniqueTankColors(slotConfigs.map((slot) => slot.color))) return rejectBody(400);
+        if (!rawSlots.every(isRequestedRoomSlot) || !hasUniqueTankColors(rawSlots.map((slot) => slot.color))) {
+          return rejectBody(400);
+        }
+        const slotConfigs = rawSlots.map(({ type, aiProfile, color }) => ({
+          type,
+          aiProfile: type === 'ai' && isSlotAiProfile(aiProfile) ? aiProfile : undefined,
+          color,
+        }));
 
         // Create a room code. Real token/secret is generated inside the DO.
         const roomId = crypto.randomUUID(); // Secure id for URLs

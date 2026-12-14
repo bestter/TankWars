@@ -66,6 +66,7 @@ describe('OnlineLobby', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -155,6 +156,41 @@ describe('OnlineLobby', () => {
     await user.keyboard('{Enter}');
     expect(connect).toHaveBeenCalledOnce();
     expect(screen.queryByLabelText('join_name_label')).toBeNull();
+  });
+
+  it('enables Join after five seconds and ignores a late invitation response', async () => {
+    vi.useFakeTimers();
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let respond!: (response: Response) => void;
+    const pending = new Promise<Response>(resolve => { respond = resolve; });
+    const lookup = vi.fn<typeof fetch>().mockReturnValue(pending);
+    const connect = vi.fn(function () { return { close: vi.fn(), readyState: 0 }; });
+    vi.stubGlobal('fetch', lookup);
+    vi.stubGlobal('WebSocket', connect);
+    const { unmount } = render(
+      <OnlineLobby initialRoomId="test-room" initialSlot={1} initialToken="test-token" onStartGame={vi.fn()} />,
+    );
+    fireEvent.change(screen.getByLabelText('join_name_label'), { target: { value: 'Pilot' } });
+    const join = screen.getByRole('button', { name: 'join_room_btn' });
+    await act(async () => { await vi.advanceTimersByTimeAsync(4999); });
+    const signal = lookup.mock.calls[0][1]?.signal;
+    expect(signal?.aborted).toBe(false);
+    expect(join.hasAttribute('disabled')).toBe(true);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(signal?.aborted).toBe(true);
+    expect(join.hasAttribute('disabled')).toBe(false);
+    expect(warning).toHaveBeenCalledOnce();
+    expect(JSON.stringify(warning.mock.calls)).not.toContain('test-token');
+    await act(async () => {
+      respond(Response.json({ ok: true, numPlayers: 2, freeWeapons: false, freeAdvisor: true, color: '#B300FF' }));
+    });
+    expect(screen.getByText('lobby_settings_unavailable')).toBeDefined();
+    expect(screen.queryByText(/^tank_color_/)).toBeNull();
+    expect(connect).not.toHaveBeenCalled();
+    fireEvent.click(join);
+    expect(connect).toHaveBeenCalledOnce();
+    unmount();
   });
 
   it.each([400, 403, 404, 503, 'offline'])('keeps Join accessible when the settings lookup fails with %s', async status => {
