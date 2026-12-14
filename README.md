@@ -140,6 +140,8 @@ npm run worker:deploy
 
 **Online dev:** start both `npm run dev` (frontend, port 5173) and `npm run worker:dev` (API, port 8787). Restart the worker after editing `worker/src/game-room.ts`.
 
+**Room creation.** `POST /api/rooms` accepts an empty body for the default settings or a UTF-8 JSON object up to 4096 bytes, including an optional BOM. If present, `Content-Length` must be a single decimal byte count matching the body. The Worker returns `413` if the declared or received size exceeds the limit and `400` for an invalid length, unreadable body or malformed configuration. Neither response creates a room.
+
 ### Validation
 
 To reproduce the CI dependency installation, run `npm ci --ignore-scripts`. Before finishing a change, run these checks in order:
