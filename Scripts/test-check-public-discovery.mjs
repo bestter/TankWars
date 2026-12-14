@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import fs, { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -177,10 +179,40 @@ test('releases a failed reader and retries a transient stream error', async () =
   assert.equal(stream.locked, false);
 });
 
+const now = Date.parse('2020-09-22T00:00:00Z');
 const past = 'unavailable_after: 2020-09-21';
 const future = 'unavailable_after: 2020-09-23';
+const uncertain = /indexabilité invérifiable.*unavailable_after.*X-Robots-Tag/;
+for (const [first, second, failure] of [
+  ['Bingbot: nosnippet', past, uncertain],
+  [past, 'Bingbot: nosnippet', /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+]) {
+  test(`rejects an expired global date in separate HTTP fields starting with ${first}`, async (t) => {
+    const path = '/guide/';
+    const server = createServer((_request, response) => {
+      response.writeHead(200, [
+        'Content-Type', 'text/html',
+        'Content-Signal', signal,
+        'X-Robots-Tag', first,
+        'X-Robots-Tag', second,
+      ]);
+      response.end(html({ path }));
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    t.after(() => server.close());
+    const url = `http://127.0.0.1:${server.address().port}${path}`;
+    const { code, report } = await observe({ [site + path]: (request) => fetch(url, request) }, { now });
+    assert.equal(code, 1, report);
+    assert.match(report.split('\n').find((line) => line.startsWith(`ERREUR – ${site + path} `)), failure);
+  });
+}
+
 for (const [name, meta, header, failure] of [
   ['image preview disabled', { robotsTag: 'max-image-preview: none' }],
+  ['HTTP image preview disabled', {}, 'Bingbot: nosnippet, max-image-preview: none'],
+  ['HTTP standalone none', {}, 'max-image-preview: none, none', /noindex ou none présent dans X-Robots-Tag/],
+  ['HTTP standalone noindex', {}, 'max-image-preview: none, noindex', /noindex ou none présent dans X-Robots-Tag/],
   ['standalone none', { robotsTag: 'max-image-preview: none, none' }, '', /noindex ou none présent dans le HTML/],
   ['standalone noindex', { robotsTag: 'max-image-preview: none, noindex' }, '', /noindex ou none présent dans le HTML/],
   ['expired robots meta', { robotsTag: past }, '', /unavailable_after.*HTML/],
@@ -191,7 +223,11 @@ for (const [name, meta, header, failure] of [
   ['earliest Googlebot date', {}, `Bingbot: index, Googlebot: ${past}, ${future}`, /unavailable_after.*X-Robots-Tag/],
   ['future dates', { robotsTag: future }, `Googlebot: ${future}`],
   ['future instant with offset', {}, 'Googlebot: unavailable_after: 2020-09-21T23:30:00-04:00'],
-  ['other crawler', { robotsName: 'Bingbot', robotsTag: past }, `Googlebot: ${future}, Bingbot: nosnippet, ${past}`],
+  ['explicit Bingbot date', { robotsName: 'Bingbot', robotsTag: past }, `Bingbot: ${past}`],
+  ['explicit Bingbot date after a continuation', {}, `Googlebot: index, follow, Bingbot: ${past}`],
+  ['ambiguous expired date', {}, `Googlebot: ${future}, Bingbot: nosnippet, ${past}`, uncertain],
+  ['ambiguous future and invalid dates', {}, `Bingbot: nosnippet, ${future}, unavailable_after: invalid`],
+  ['certain expiry after Googlebot', {}, `Googlebot: nosnippet, ${past}`, /unavailable_after échu pour Googlebot/],
   ['invalid date', { robotsTag: 'unavailable_after: invalid' }, 'Googlebot: unavailable_after: invalid'],
   ['impossible dates', { robotsTag: 'unavailable_after: 2020-02-31' }, 'unavailable_after: 31 Feb 2020 12:00:00 GMT'],
 ]) {
@@ -201,7 +237,7 @@ for (const [name, meta, header, failure] of [
     if (header) headers['X-Robots-Tag'] = header;
     const { code, report } = await observe({
       [site + path]: () => reply(html({ path, ...meta }), 'text/html', { headers }),
-    }, { now: Date.parse('2020-09-22T00:00:00Z') });
+    }, { now });
     assert.equal(code, failure ? 1 : 0, report);
     if (failure) assert.match(report.split('\n').find((line) => line.startsWith(`ERREUR – ${site + path} `)), failure);
   });

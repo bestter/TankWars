@@ -132,7 +132,7 @@ function robotsParts(value) {
 }
 
 function robotsRules() {
-  return { global: [], all: [], ambiguous: false, expiresAt: Infinity };
+  return { global: [], all: [], ambiguous: false, expiresAt: Infinity, ambiguousExpiry: Infinity };
 }
 
 function expiryTime(value) {
@@ -144,12 +144,14 @@ function expiryTime(value) {
   return Date.parse(value);
 }
 
-function addRobotsRules(result, value, agent) {
+function addRobotsRules(result, value, agent, ambiguous = false) {
   const expiry = value.match(/^unavailable_after\s*:\s*(.*)$/s);
   if (expiry) {
+    const timestamp = expiryTime(expiry[1]);
     if (!agent || agent === 'googlebot' || agent === '*') {
-      const timestamp = expiryTime(expiry[1]);
       if (timestamp < result.expiresAt) result.expiresAt = timestamp;
+    } else if (ambiguous && timestamp < result.ambiguousExpiry) {
+      result.ambiguousExpiry = timestamp;
     }
     return;
   }
@@ -168,15 +170,16 @@ function robotsHeaders(headers) {
   for (const part of robotsParts(headers.get('x-robots-tag') ?? '')) {
     let value = part.trim();
     const label = value.match(prefix);
-    if (label && !robotsParameters.has(label[1])) {
+    const explicitAgent = label && !robotsParameters.has(label[1]);
+    if (explicitAgent) {
       agent = label[1];
       value = value.slice(label[0].length).trim();
-    } else if (agent && value) {
-      // Fetch merges repeated fields. A continuation of a targeted list and
-      // a new global field are indistinguishable, so neither proves global scope.
-      result.ambiguous = true;
     }
-    addRobotsRules(result, value, agent);
+    // Fetch merges repeated fields. Only an unprefixed continuation could
+    // also be a new global field. An explicit agent resolves its own scope.
+    const ambiguous = !explicitAgent && Boolean(agent && value);
+    if (ambiguous) result.ambiguous = true;
+    addRobotsRules(result, value, agent, ambiguous);
   }
   return result;
 }
@@ -206,9 +209,10 @@ function requireCanonical(document, url) {
 }
 
 function requireIndexable(document, headers, now) {
-  function verify({ all, expiresAt }, source) {
+  function verify({ all, expiresAt, ambiguousExpiry }, source) {
     requireCheck(!all.includes('noindex') && !all.includes('none'), `noindex ou none présent dans ${source}`);
     requireCheck(expiresAt > now, `unavailable_after échu pour Googlebot dans ${source}`);
+    requireCheck(ambiguousExpiry > now, `indexabilité invérifiable pour Googlebot (portée incertaine de la directive unavailable_after échue dans ${source})`);
   }
   verify(pageRobots(document), 'le HTML');
   verify(robotsHeaders(headers), 'X-Robots-Tag');
