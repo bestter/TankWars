@@ -46,7 +46,7 @@ async function readBoundedCreateRoomBody(
 ): Promise<{ ok: true; body: Record<string, unknown> } | { ok: false; status: 400 | 413 }> {
   if (request.bodyUsed) return { ok: false, status: 400 };
 
-  const bytes = new Uint8Array(MAX_CREATE_ROOM_BODY_BYTES);
+  let bytes: Uint8Array | undefined;
   let length = 0;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   try {
@@ -56,11 +56,13 @@ async function readBoundedCreateRoomBody(
       if (done) break;
       if (!value?.byteLength) continue;
       if (value.byteLength > MAX_CREATE_ROOM_BODY_BYTES - length) {
+        // Stop reading now. Sending the 413 must not wait for the source to finish cleanup.
         void reader.cancel().catch(() => {
           console.warn('[Worker] Failed to cancel oversized POST /api/rooms body');
         });
         return { ok: false, status: 413 };
       }
+      bytes ??= new Uint8Array(MAX_CREATE_ROOM_BODY_BYTES);
       bytes.set(value, length);
       length += value.byteLength;
     }
@@ -73,7 +75,7 @@ async function readBoundedCreateRoomBody(
 
   // Only a genuinely empty body may omit the room configuration.
   if (declaredLength !== null && length !== declaredLength) return { ok: false, status: 400 };
-  if (length === 0) return { ok: true, body: {} };
+  if (!bytes) return { ok: true, body: {} };
 
   let parsed: unknown;
   try {

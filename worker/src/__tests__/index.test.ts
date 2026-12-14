@@ -333,7 +333,7 @@ describe('Worker Entrypoint', () => {
     it.each([undefined, '10'])('cancels an oversized stream with Content-Length %s after rate limiting', async length => {
       const { env, mockNamespace } = createMockEnv();
       let pulledChunks = 0;
-      let cancelled = false;
+      let finishCancellation: (() => void) | undefined;
       const body = new ReadableStream<Uint8Array>({
         pull(controller) {
           pulledChunks++;
@@ -344,7 +344,7 @@ describe('Worker Entrypoint', () => {
           controller.enqueue(new Uint8Array(2048).fill(0x20));
         },
         cancel() {
-          cancelled = true;
+          return new Promise<void>(resolve => { finishCancellation = resolve; });
         },
       });
       const getReader = vi.spyOn(body, 'getReader');
@@ -358,10 +358,12 @@ describe('Worker Entrypoint', () => {
 
       const response = await worker.fetch(request, env);
 
+      // The 413 must be available before the source finishes cancelling.
+      expect(finishCancellation).toBeDefined();
+      finishCancellation?.();
       await expectBodyRejection(response, 413);
       expect(env.RATE_LIMITER.idFromName).toHaveBeenCalledOnce();
       expect(env.RATE_LIMITER.idFromName).toHaveBeenCalledBefore(getReader);
-      expect(cancelled).toBe(true);
       expect(body.locked).toBe(false);
       expect(pulledChunks).toBeLessThanOrEqual(4);
       expect(mockNamespace.idFromName).not.toHaveBeenCalled();
@@ -394,11 +396,14 @@ describe('Worker Entrypoint', () => {
       const { env, mockNamespace } = createMockEnv();
       const request = new Request('https://tankwars.pages.dev/api/rooms', { method: 'POST', body: '{}' });
       const reader = request.body?.getReader();
+      const log = vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
         await expectBodyRejection(await worker.fetch(request, env), 400);
+        expect(log).toHaveBeenCalledExactlyOnceWith('[Worker] Failed to read POST /api/rooms body');
         expect(request.body?.locked).toBe(true);
         expect(mockNamespace.idFromName).not.toHaveBeenCalled();
       } finally {
+        log.mockRestore();
         reader?.releaseLock();
       }
     });
@@ -414,11 +419,22 @@ describe('Worker Entrypoint', () => {
     const invalidUtf8 = new TextEncoder().encode('{"pad":"x"}');
     invalidUtf8[invalidUtf8.byteLength - 3] = 0xff; // Replacing the bad byte with U+FFFD would yield valid JSON.
     it.each([
-      ['invalid JSON', '{"numPlayers":'],
+      ['invalid JSON', '{"token":"synthetic-secret",'],
       ['invalid UTF-8 inside a JSON string', invalidUtf8],
-      ['an array', '[]'],
-      ['a scalar', 'null'],
-    ] as const)('rejects %s instead of creating a default room', async (_, body) => {
+    ] as const)('rejects %s without logging request data', async (_, body) => {
+      const { env, mockNamespace } = createMockEnv();
+      const request = new Request('https://tankwars.pages.dev/api/rooms', { method: 'POST', body });
+      const log = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        await expectBodyRejection(await worker.fetch(request, env), 400);
+        expect(log).toHaveBeenCalledExactlyOnceWith('[Worker] Invalid UTF-8 or JSON in POST /api/rooms body');
+        expect(mockNamespace.idFromName).not.toHaveBeenCalled();
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    it.each(['[]', 'null'])('rejects %s instead of creating a default room', async body => {
       const { env, mockNamespace } = createMockEnv();
       const request = new Request('https://tankwars.pages.dev/api/rooms', { method: 'POST', body });
       await expectBodyRejection(await worker.fetch(request, env), 400);
