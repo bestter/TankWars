@@ -117,7 +117,7 @@ describe('OnlineLobby', () => {
   it.each([
     { scenario: 'with a color', color: '#B300FF' },
     { scenario: 'without a color', color: undefined },
-  ])('waits for a delayed invitation $scenario before joining with a restored name', async ({ color }) => {
+  ])('announces a delayed invitation $scenario and keeps focus on the restored name until Enter', async ({ color }) => {
     const user = userEvent.setup();
     let respond!: (response: Response) => void;
     const pending = new Promise<Response>(resolve => { respond = resolve; });
@@ -136,20 +136,29 @@ describe('OnlineLobby', () => {
 
     const input = screen.getByDisplayValue('Pilot');
     const join = screen.getByRole('button', { name: 'join_room_btn' });
+    const status = screen.getByRole('status', { name: 'lobby_room_settings' });
     await user.click(input);
     expect(lookup).toHaveBeenCalledOnce();
-    expect(screen.getByText('lobby_settings_loading')).toBeDefined();
+    expect(status.textContent).toBe('lobby_settings_loading');
     await user.keyboard('{Enter}');
     fireEvent.submit(input.closest('form')!);
     expect(connect).not.toHaveBeenCalled();
     expect(join.hasAttribute('disabled')).toBe(true);
+    expect(document.activeElement).toBe(input);
 
     await act(async () => {
       respond(Response.json({ ok: true, numPlayers: 2, freeWeapons: false, freeAdvisor: true, color }));
     });
-    expect(screen.getByText('lobby_weapons_standard')).toBeDefined();
-    if (color) expect(screen.getByText('tank_color_volt_purple').querySelector('canvas')).toBeTruthy();
-    else expect(screen.queryByText(/^tank_color_/)).toBeNull();
+    expect(screen.getByRole('status', { name: 'lobby_room_settings' })).toBe(status);
+    expect(status.textContent).toContain('lobby_weapons_standard');
+    expect(status.textContent).toContain('lobby_advisor_free');
+    if (color) {
+      expect(status.textContent).toContain('tank_color_volt_purple');
+      expect(screen.getByText('tank_color_volt_purple').querySelector('canvas')).toBeTruthy();
+    } else {
+      expect(screen.queryByText(/^tank_color_/)).toBeNull();
+    }
+    expect(document.activeElement).toBe(input);
     expect(join.hasAttribute('disabled')).toBe(false);
     expect(connect).not.toHaveBeenCalled();
 

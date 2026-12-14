@@ -112,10 +112,10 @@ function InviteActions({
   );
 }
 
-function RoomSettingsStatus({ settings }: { readonly settings: LobbyRoomSettings | null | undefined }) {
+function RoomSettingsSummary({ settings }: { readonly settings: LobbyRoomSettings | null | undefined }) {
   const { t } = useTranslation();
   return (
-    <div role="status" aria-label={t('lobby_room_settings')} style={{ marginBottom: 8, fontSize: 12 }}>
+    <div style={{ marginBottom: 8, fontSize: 12 }}>
       {settings ? (
         <>
           <div>{t(settings.freeWeapons ? 'lobby_weapons_free' : 'lobby_weapons_standard')}</div>
@@ -300,11 +300,12 @@ export function OnlineLobbyWaiting({
         {roomId ? `${t('room_code_label')}: ${roomId}` : t('connecting')}
       </div>
 
-      <RoomSettingsStatus settings={roomSettings} />
-
-      {view !== 'create' && slotsInfo.length === 0 && (
-        <LobbyGuestPreview initialSlot={initialSlot} invitationColor={invitationColor} slotColors={slotColors} roster={roster} />
-      )}
+      <div role="status" aria-label={t('lobby_room_settings')} aria-atomic="true">
+        <RoomSettingsSummary settings={roomSettings} />
+        {view !== 'create' && slotsInfo.length === 0 && (
+          <LobbyGuestPreview initialSlot={initialSlot} invitationColor={invitationColor} slotColors={slotColors} roster={roster} />
+        )}
+      </div>
 
       {view === 'joining' && (
         <LobbyJoinForm
