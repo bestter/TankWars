@@ -1055,9 +1055,9 @@ export class GameRoom extends DurableObject {
         this.ctx.waitUntil(postSetupPromise);
 
         return new Response(null, { status: 101, webSocket: client });
-      } catch (err) {
-        const errorMessage = err instanceof Error ? err.message : String(err);
-        console.error('[GameRoom] WebSocket upgrade failed:', errorMessage);
+      } catch {
+        // An exception can include the invitation URL. Only log the validated slot.
+        console.error('[GameRoom] WebSocket upgrade failed', { slot });
         return new Response('WebSocket upgrade failed', { status: 500 });
       }
     }

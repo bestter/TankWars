@@ -107,6 +107,7 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const { pathname, searchParams } = url;
+    const isWebSocketRoute = pathname.startsWith('/api/rooms/') && pathname.endsWith('/ws');
     const isWebSocketUpgrade = request.headers.get('Upgrade')?.toLowerCase() === 'websocket';
 
     const origin = request.headers.get('Origin');
@@ -124,17 +125,18 @@ export default {
       headers.set('Access-Control-Allow-Origin', allowedOrigin);
       if (pathname === '/api/contact') {
         headers.set('Access-Control-Expose-Headers', 'Retry-After');
-        headers.set('Cache-Control', 'no-store');
-      } else if (
-        request.method === 'POST' &&
-        (pathname === '/api/rooms' || (pathname.startsWith('/api/rooms/') && pathname.endsWith('/join')))
-      ) {
+      }
+      const isRoomPost = request.method === 'POST' &&
+        (pathname === '/api/rooms' || (pathname.startsWith('/api/rooms/') && pathname.endsWith('/join')));
+      // Even a rejected upgrade can have an invitation token in the request URL.
+      if (pathname === '/api/contact' || isRoomPost || isWebSocketRoute || res.status >= 500) {
         headers.set('Cache-Control', 'no-store');
       }
       const existingVary = headers.get('Vary');
       if (!existingVary || !existingVary.split(',').some((v) => v.trim().toLowerCase() === 'origin')) {
         headers.append('Vary', 'Origin');
       }
+      headers.set('X-Robots-Tag', 'noindex, nofollow');
       headers.set('X-Content-Type-Options', 'nosniff');
       headers.set('X-Frame-Options', 'DENY');
       headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
@@ -188,235 +190,248 @@ export default {
       return null;
     };
 
-    if (pathname === '/api/contact' && !isAllowedOrigin &&
-      (request.method === 'POST' || request.method === 'OPTIONS')) {
-      return withResponseHeaders(Response.json({ error: 'Forbidden: Invalid Origin' }, { status: 403 }));
-    }
-
-    // CORS preflight handling (required for cross-origin POST from Vite dev server on :5173 to worker on :8787)
-    if (request.method === 'OPTIONS') {
-      return withResponseHeaders(new Response(null, {
-        status: 204,
-        headers: {
-          'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-          'Access-Control-Allow-Headers': 'Content-Type, x-room-id, x-slot, x-token',
-          'Access-Control-Max-Age': '86400',
-        },
-      }));
-    }
-
-    // Health / version for easy checks during dev
-    if (pathname === '/api/health') {
-      return withResponseHeaders(new Response(JSON.stringify({
-        ok: true,
-        service: 'tankwars-api',
-        protocolVersion: ONLINE_PROTOCOL_VERSION,
-        minimumClientProtocolVersion: MINIMUM_CLIENT_PROTOCOL_VERSION,
-        time: Date.now(),
-      }), {
-        headers: { 'content-type': 'application/json' },
-      }));
-    }
-
-    const rejectRestUpgrade = () => withResponseHeaders(Response.json({
-      error: 'Use the WebSocket endpoint for an upgrade',
-    }, { status: 400 }));
-
-    if (pathname === '/api/contact') {
-      if (isWebSocketUpgrade) return rejectRestUpgrade();
-      if (request.method !== 'POST') {
-        return withResponseHeaders(new Response('Method not allowed', { status: 405, headers: { Allow: 'POST, OPTIONS' } }));
+    try {
+      if (pathname === '/api/contact' && !isAllowedOrigin &&
+        (request.method === 'POST' || request.method === 'OPTIONS')) {
+        return withResponseHeaders(Response.json({ error: 'Forbidden: Invalid Origin' }, { status: 403 }));
       }
-      return withResponseHeaders(await handleContact(request, env, () => enforceRateLimit('contact')));
-    }
 
-    // POST /api/rooms  -> create a new room, return roomId + per-slot join URLs/tokens
-    if (pathname === '/api/rooms' && request.method === 'POST') {
-      // Strict origin validation to prevent CSRF
-      if (origin !== null && !isAllowedOrigin) {
-        return withResponseHeaders(new Response(JSON.stringify({ error: 'Forbidden: Invalid Origin' }), {
-          status: 403,
+      // CORS preflight handling (required for cross-origin POST from Vite dev server on :5173 to worker on :8787)
+      if (request.method === 'OPTIONS') {
+        return withResponseHeaders(new Response(null, {
+          status: 204,
+          headers: {
+            'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+            'Access-Control-Allow-Headers': 'Content-Type, x-room-id, x-slot, x-token',
+            'Access-Control-Max-Age': '86400',
+          },
+        }));
+      }
+
+      if (pathname === '/robots.txt' && request.method === 'GET') {
+        return withResponseHeaders(new Response('User-agent: *\nDisallow: /\n', {
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        }));
+      }
+
+      // Health / version for easy checks during dev
+      if (pathname === '/api/health') {
+        return withResponseHeaders(new Response(JSON.stringify({
+          ok: true,
+          service: 'tankwars-api',
+          protocolVersion: ONLINE_PROTOCOL_VERSION,
+          minimumClientProtocolVersion: MINIMUM_CLIENT_PROTOCOL_VERSION,
+          time: Date.now(),
+        }), {
           headers: { 'content-type': 'application/json' },
         }));
       }
 
-      if (isWebSocketUpgrade) return rejectRestUpgrade();
+      const rejectRestUpgrade = () => withResponseHeaders(Response.json({
+        error: 'Use the WebSocket endpoint for an upgrade',
+      }, { status: 400 }));
 
-      const rateLimitResponse = await enforceRateLimit();
-      if (rateLimitResponse) {
-        return withResponseHeaders(rateLimitResponse);
-      }
-      // The client sends { numPlayers: 2|3|4, slots: Array<{type: 'human'|'ai', aiProfile?: string}> }
-      // Normalize the external payload before forwarding the room configuration to the DO.
-      let body: Record<string, unknown> = {};
-      try {
-        const parsed = await request.json();
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          body = parsed as Record<string, unknown>;
+      if (pathname === '/api/contact') {
+        if (isWebSocketUpgrade) return rejectRestUpgrade();
+        if (request.method !== 'POST') {
+          return withResponseHeaders(new Response('Method not allowed', { status: 405, headers: { Allow: 'POST, OPTIONS' } }));
         }
-      } catch {
-        body = {};
+        return withResponseHeaders(await handleContact(request, env, () => enforceRateLimit('contact')));
       }
 
-      const settings = parseRoomSettings(body);
-      if (!settings) {
-        return withResponseHeaders(Response.json({ error: 'Invalid room settings' }, { status: 400 }));
-      }
-      const numPlayers = Math.floor(Math.max(2, Math.min(4, Number(body.numPlayers) || 2)));
-      const validAiProfiles = ['v1-random', 'v2-heuristic', 'v3-sniper', 'v4-smart'] as const;
-      type SlotAiProfile = (typeof validAiProfiles)[number];
-      const isSlotAiProfile = (value: unknown): value is SlotAiProfile =>
-        typeof value === 'string' && (validAiProfiles as readonly string[]).includes(value);
-      const slotConfigs: Array<{ type: 'human' | 'ai'; aiProfile?: SlotAiProfile }> =
-        Array.isArray(body.slots) && body.slots.length === numPlayers
-          ? body.slots.map((s: unknown) => {
-              const obj = typeof s === 'object' && s !== null ? (s as Record<string, unknown>) : {};
-              const type = obj.type === 'ai' ? 'ai' as const : 'human' as const;
-              if (type !== 'ai') {
-                return { type };
-              }
-              return isSlotAiProfile(obj.aiProfile)
-                ? { type, aiProfile: obj.aiProfile }
-                : { type };
-            })
-          : Array.from({ length: numPlayers }, (_, i) => (
-              i === 0 ? { type: 'human' as const } : { type: 'ai' as const }
-            ));
-
-      // Create a room code. Real token/secret is generated inside the DO.
-      const roomId = crypto.randomUUID(); // Secure id for URLs
-
-      // Get (or create) the DO instance for this roomId
-      const id = env.GAME_ROOM.idFromName(roomId);
-      const stub = env.GAME_ROOM.get(id);
-
-      // Delegate creation to the DO (it will store the config + generate per-slot secrets)
-      // Use the server-validated allowedOrigin instead of trusting body.origin
-      const createResp = await stub.fetch('https://internal/create', {
-        method: 'POST',
-        body: JSON.stringify({ roomId, numPlayers, slotConfigs, ...settings, origin: allowedOrigin }),
-        headers: { 'content-type': 'application/json' },
-      });
-
-      if (!createResp.ok) {
-        const errorText = await createResp.text();
-        if (createResp.status >= 500) {
-          console.error('[Worker] create room 500 error:', errorText);
-          return withResponseHeaders(new Response(JSON.stringify({ error: 'Internal Server Error' }), {
-            status: createResp.status,
+      // POST /api/rooms  -> create a new room, return roomId + per-slot join URLs/tokens
+      if (pathname === '/api/rooms' && request.method === 'POST') {
+        // Strict origin validation to prevent CSRF
+        if (origin !== null && !isAllowedOrigin) {
+          return withResponseHeaders(new Response(JSON.stringify({ error: 'Forbidden: Invalid Origin' }), {
+            status: 403,
             headers: { 'content-type': 'application/json' },
           }));
         }
-        return withResponseHeaders(new Response(errorText || JSON.stringify({ error: 'Error creating room' }), {
-          status: createResp.status,
-          headers: { 'content-type': createResp.headers.get('content-type') || 'application/json' },
+
+        if (isWebSocketUpgrade) return rejectRestUpgrade();
+
+        const rateLimitResponse = await enforceRateLimit();
+        if (rateLimitResponse) {
+          return withResponseHeaders(rateLimitResponse);
+        }
+        // The client sends { numPlayers: 2|3|4, slots: Array<{type: 'human'|'ai', aiProfile?: string}> }
+        // Normalize the external payload before forwarding the room configuration to the DO.
+        let body: Record<string, unknown> = {};
+        try {
+          const parsed = await request.json();
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            body = parsed as Record<string, unknown>;
+          }
+        } catch {
+          body = {};
+        }
+
+        const settings = parseRoomSettings(body);
+        if (!settings) {
+          return withResponseHeaders(Response.json({ error: 'Invalid room settings' }, { status: 400 }));
+        }
+        const numPlayers = Math.floor(Math.max(2, Math.min(4, Number(body.numPlayers) || 2)));
+        const validAiProfiles = ['v1-random', 'v2-heuristic', 'v3-sniper', 'v4-smart'] as const;
+        type SlotAiProfile = (typeof validAiProfiles)[number];
+        const isSlotAiProfile = (value: unknown): value is SlotAiProfile =>
+          typeof value === 'string' && (validAiProfiles as readonly string[]).includes(value);
+        const slotConfigs: Array<{ type: 'human' | 'ai'; aiProfile?: SlotAiProfile }> =
+          Array.isArray(body.slots) && body.slots.length === numPlayers
+            ? body.slots.map((s: unknown) => {
+                const obj = typeof s === 'object' && s !== null ? (s as Record<string, unknown>) : {};
+                const type = obj.type === 'ai' ? 'ai' as const : 'human' as const;
+                if (type !== 'ai') {
+                  return { type };
+                }
+                return isSlotAiProfile(obj.aiProfile)
+                  ? { type, aiProfile: obj.aiProfile }
+                  : { type };
+              })
+            : Array.from({ length: numPlayers }, (_, i) => (
+                i === 0 ? { type: 'human' as const } : { type: 'ai' as const }
+              ));
+
+        // Create a room code. Real token/secret is generated inside the DO.
+        const roomId = crypto.randomUUID(); // Secure id for URLs
+
+        // Get (or create) the DO instance for this roomId
+        const id = env.GAME_ROOM.idFromName(roomId);
+        const stub = env.GAME_ROOM.get(id);
+
+        // Delegate creation to the DO (it will store the config + generate per-slot secrets)
+        // Use the server-validated allowedOrigin instead of trusting body.origin
+        const createResp = await stub.fetch('https://internal/create', {
+          method: 'POST',
+          body: JSON.stringify({ roomId, numPlayers, slotConfigs, ...settings, origin: allowedOrigin }),
+          headers: { 'content-type': 'application/json' },
+        });
+
+        if (!createResp.ok) {
+          const errorText = await createResp.text();
+          if (createResp.status >= 500) {
+            console.error('[Worker] create room 500 error:', errorText);
+            return withResponseHeaders(new Response(JSON.stringify({ error: 'Internal Server Error' }), {
+              status: createResp.status,
+              headers: { 'content-type': 'application/json' },
+            }));
+          }
+          return withResponseHeaders(new Response(errorText || JSON.stringify({ error: 'Error creating room' }), {
+            status: createResp.status,
+            headers: { 'content-type': createResp.headers.get('content-type') || 'application/json' },
+          }));
+        }
+
+        const data = await createResp.json();
+        return withResponseHeaders(new Response(JSON.stringify(data), {
+          headers: { 'content-type': 'application/json' },
         }));
       }
 
-      const data = await createResp.json();
-      return withResponseHeaders(new Response(JSON.stringify(data), {
-        headers: { 'content-type': 'application/json' },
-      }));
-    }
-
-    // POST /api/rooms/:roomId/join (authenticated, read-only invitation settings)
-    if (pathname.startsWith('/api/rooms/') && pathname.endsWith('/join') && request.method === 'POST') {
-      const joinHeaders = { 'content-type': 'application/json' };
-      // Strict origin validation to prevent CSRF
-      if (origin !== null && !isAllowedOrigin) {
-        return withResponseHeaders(new Response(JSON.stringify({ error: 'Forbidden: Invalid Origin' }), {
-          status: 403,
-          headers: joinHeaders,
-        }));
-      }
-      if (isWebSocketUpgrade) return rejectRestUpgrade();
-      const parts = pathname.split('/');
-      const roomId = parts[3];
-      if (parts.length !== 5 || !roomId || !UUID_V4_RE.test(roomId)) {
-        return withResponseHeaders(new Response(JSON.stringify({ error: 'Invalid room ID' }), {
-          status: 400,
-          headers: joinHeaders,
-        }));
-      }
-      const contentLength = Number(request.headers.get('content-length'));
-      if (Number.isFinite(contentLength) && contentLength > 2048) {
-        return withResponseHeaders(new Response(JSON.stringify({ error: 'Payload too large' }), {
-          status: 413,
-          headers: joinHeaders,
-        }));
-      }
-      const rateLimitResponse = await enforceRateLimit();
-      if (rateLimitResponse) {
-        return withResponseHeaders(rateLimitResponse);
-      }
-      const id = env.GAME_ROOM.idFromName(roomId);
-      const stub = env.GAME_ROOM.get(id);
-      const joinResp = await stub.fetch(request);
-      const joinText = await joinResp.text();
-      if (!joinResp.ok) {
-        if (joinResp.status >= 500) {
-          console.error('[Worker] join room 500 error:', joinText);
-          return withResponseHeaders(new Response(JSON.stringify({ error: 'Internal Server Error' }), {
+      // POST /api/rooms/:roomId/join (authenticated, read-only invitation settings)
+      if (pathname.startsWith('/api/rooms/') && pathname.endsWith('/join') && request.method === 'POST') {
+        const joinHeaders = { 'content-type': 'application/json' };
+        // Strict origin validation to prevent CSRF
+        if (origin !== null && !isAllowedOrigin) {
+          return withResponseHeaders(new Response(JSON.stringify({ error: 'Forbidden: Invalid Origin' }), {
+            status: 403,
+            headers: joinHeaders,
+          }));
+        }
+        if (isWebSocketUpgrade) return rejectRestUpgrade();
+        const parts = pathname.split('/');
+        const roomId = parts[3];
+        if (parts.length !== 5 || !roomId || !UUID_V4_RE.test(roomId)) {
+          return withResponseHeaders(new Response(JSON.stringify({ error: 'Invalid room ID' }), {
+            status: 400,
+            headers: joinHeaders,
+          }));
+        }
+        const contentLength = Number(request.headers.get('content-length'));
+        if (Number.isFinite(contentLength) && contentLength > 2048) {
+          return withResponseHeaders(new Response(JSON.stringify({ error: 'Payload too large' }), {
+            status: 413,
+            headers: joinHeaders,
+          }));
+        }
+        const rateLimitResponse = await enforceRateLimit();
+        if (rateLimitResponse) {
+          return withResponseHeaders(rateLimitResponse);
+        }
+        const id = env.GAME_ROOM.idFromName(roomId);
+        const stub = env.GAME_ROOM.get(id);
+        const joinResp = await stub.fetch(request);
+        const joinText = await joinResp.text();
+        if (!joinResp.ok) {
+          if (joinResp.status >= 500) {
+            console.error('[Worker] join room 500 error:', joinText);
+            return withResponseHeaders(new Response(JSON.stringify({ error: 'Internal Server Error' }), {
+              status: joinResp.status,
+              headers: joinHeaders,
+            }));
+          }
+          return withResponseHeaders(new Response(JSON.stringify({ error: joinText || 'Error joining room' }), {
             status: joinResp.status,
             headers: joinHeaders,
           }));
         }
-        return withResponseHeaders(new Response(JSON.stringify({ error: joinText || 'Error joining room' }), {
+        return withResponseHeaders(new Response(joinText, {
           status: joinResp.status,
           headers: joinHeaders,
         }));
       }
-      return withResponseHeaders(new Response(joinText, {
-        status: joinResp.status,
-        headers: joinHeaders,
-      }));
+
+      // WebSocket upgrade: /api/rooms/:roomId/ws?slot=0&token=SECRET
+      if (isWebSocketRoute) {
+        const parts = pathname.split('/');
+        const roomId = parts[3];
+
+        // Strict origin validation for WebSocket to prevent CSRF/Cross-Site WebSocket Hijacking
+        if (origin !== null && !isAllowedOrigin) {
+          return withResponseHeaders(new Response('Forbidden: Invalid Origin', { status: 403 }));
+        }
+        if (parts.length !== 5 || !roomId || !UUID_V4_RE.test(roomId)) {
+          return withResponseHeaders(new Response('Missing or invalid room/slot/token', { status: 400 }));
+        }
+        if (request.method !== 'GET') {
+          return withResponseHeaders(new Response('Method not allowed', { status: 405, headers: { Allow: 'GET' } }));
+        }
+        if (!isWebSocketUpgrade) {
+          return withResponseHeaders(new Response('WebSocket upgrade required', { status: 426, headers: { Upgrade: 'websocket' } }));
+        }
+
+        const slot = searchParams.get('slot');
+        const token = searchParams.get('token');
+        if (slot === null || !/^[0-3]$/.test(slot) || token === null || !isHeaderSafeToken(token)) {
+          return withResponseHeaders(new Response('Missing or invalid room/slot/token', { status: 400 }));
+        }
+
+        const rateLimitResponse = await enforceRateLimit('websocket');
+        if (rateLimitResponse) return withResponseHeaders(rateLimitResponse);
+
+        const id = env.GAME_ROOM.idFromName(roomId);
+        const stub = env.GAME_ROOM.get(id);
+
+        // Forward the upgrade request to the specific DO instance (it will accept the WS)
+        const upgradeReq = new Request(request, {
+          headers: {
+            ...Object.fromEntries(request.headers),
+            upgrade: 'websocket',
+            'x-room-id': roomId,
+            'x-slot': slot,
+            'x-token': token,
+          },
+        });
+        const response = await stub.fetch(upgradeReq);
+        return response.status === 101 ? response : withResponseHeaders(response);
+      }
+
+      // Fallback
+      return withResponseHeaders(new Response('Not found. TankWars Online API. See /api/health', { status: 404 }));
+    } catch {
+      // The URL query and exception may contain invitation credentials.
+      console.error('[Worker] Unhandled request error', request.method, pathname);
+      return withResponseHeaders(Response.json({ error: 'Internal Server Error' }, { status: 500 }));
     }
-
-    // WebSocket upgrade: /api/rooms/:roomId/ws?slot=0&token=SECRET
-    if (pathname.startsWith('/api/rooms/') && pathname.endsWith('/ws')) {
-      const parts = pathname.split('/');
-      const roomId = parts[3];
-
-      // Strict origin validation for WebSocket to prevent CSRF/Cross-Site WebSocket Hijacking
-      if (origin !== null && !isAllowedOrigin) {
-        return withResponseHeaders(new Response('Forbidden: Invalid Origin', { status: 403 }));
-      }
-      if (parts.length !== 5 || !roomId || !UUID_V4_RE.test(roomId)) {
-        return withResponseHeaders(new Response('Missing or invalid room/slot/token', { status: 400 }));
-      }
-      if (request.method !== 'GET') {
-        return withResponseHeaders(new Response('Method not allowed', { status: 405, headers: { Allow: 'GET' } }));
-      }
-      if (!isWebSocketUpgrade) {
-        return withResponseHeaders(new Response('WebSocket upgrade required', { status: 426, headers: { Upgrade: 'websocket' } }));
-      }
-
-      const slot = searchParams.get('slot');
-      const token = searchParams.get('token');
-      if (slot === null || !/^[0-3]$/.test(slot) || token === null || !isHeaderSafeToken(token)) {
-        return withResponseHeaders(new Response('Missing or invalid room/slot/token', { status: 400 }));
-      }
-
-      const rateLimitResponse = await enforceRateLimit('websocket');
-      if (rateLimitResponse) return withResponseHeaders(rateLimitResponse);
-
-      const id = env.GAME_ROOM.idFromName(roomId);
-      const stub = env.GAME_ROOM.get(id);
-
-      // Forward the upgrade request to the specific DO instance (it will accept the WS)
-      const upgradeReq = new Request(request, {
-        headers: {
-          ...Object.fromEntries(request.headers),
-          upgrade: 'websocket',
-          'x-room-id': roomId,
-          'x-slot': slot,
-          'x-token': token,
-        },
-      });
-      return stub.fetch(upgradeReq);
-    }
-
-    // Fallback
-    return withResponseHeaders(new Response('Not found. TankWars Online API. See /api/health', { status: 404 }));
   },
 } satisfies ExportedHandler<Env>;

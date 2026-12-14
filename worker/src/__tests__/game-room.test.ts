@@ -4991,6 +4991,30 @@ describe('GameRoom Durable Object', () => {
       expect(res.status).toBe(403);
     });
 
+    it('keeps invitation details out of the WebSocket upgrade 500 and its log', async () => {
+      await room.fetchCreate(new Request('http://localhost/internal/create', {
+        method: 'POST',
+        body: JSON.stringify({ roomId: 'upgrade-room', numPlayers: 2, slotConfigs: [{ type: 'human' }, { type: 'human' }] }),
+      }));
+      room.getRoster()!.tokens[0] = 'synthetic-token';
+      const request = new Request(
+        `http://localhost/api/rooms/upgrade-room/ws?slot=0&token=synthetic-token&protocolVersion=${ONLINE_PROTOCOL_VERSION}`,
+        { headers: { Upgrade: 'websocket', 'x-room-id': 'upgrade-room' } },
+      );
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.stubGlobal('WebSocketPair', class {
+        constructor() { throw new Error(request.url); }
+      });
+      try {
+        const response = await room.fetch(request);
+        expect(response.status).toBe(500);
+        expect(await response.text()).toBe('WebSocket upgrade failed');
+        expect(log).toHaveBeenCalledExactlyOnceWith('[GameRoom] WebSocket upgrade failed', { slot: 0 });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
     it('refuses mismatched tokens without changing the legitimate socket or room', async () => {
       await room.fetchCreate(new Request('http://localhost/internal/create', {
         method: 'POST', body: JSON.stringify({ roomId: 'synthetic-room', numPlayers: 2,

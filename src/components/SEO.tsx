@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { ParseKeys } from 'i18next';
 import { version } from '../../package.json';
 import { officialHomeUrl, resolveAppLanguage, type AppLanguage } from '../utils/siteRoutes';
-import { buildHomeStructuredData, getHomeContent, HOME_SCHEMA_ID, shareCardTags } from '../staticSite/homeMetadata';
+import { buildHomeStructuredData, HOME_SCHEMA_ID, shareCardTags } from '../staticSite/homeMetadata';
 
 type SEOProps =
   | { page: 'home' }
@@ -95,7 +95,7 @@ export function SEO(props: SEOProps) {
       url: officialHomeUrl(currentLang),
       title,
       description,
-      imageAlt: getHomeContent(currentLang).imageAlt,
+      lang: currentLang,
     });
     for (const [attr, key, content] of tags) {
       syncHeadElement(`meta[${attr}="${key}" i]`, 'meta', home ? { [attr]: key, content } : undefined);

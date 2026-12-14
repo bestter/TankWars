@@ -84,6 +84,16 @@ describe('Public exploration and discovery', () => {
     expect(robots.match(/^Sitemap: .+$/gm)).toEqual([`Sitemap: ${officialHome}sitemap.xml`]);
   });
 
+  it('ships a 1200 × 630 PNG share card within 300 KiB', () => {
+    const png = readFileSync('public/og-preview.png');
+    expect(png.length).toBeLessThanOrEqual(307_200);
+    expect(png.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+    expect(png.readUInt32BE(8)).toBe(13);
+    expect(png.toString('ascii', 12, 16)).toBe('IHDR');
+    expect(png.readUInt32BE(16)).toBe(1200);
+    expect(png.readUInt32BE(20)).toBe(630);
+  });
+
   it('lists all eight official canonical URLs with reciprocal xhtml:link alternates and lastmod dates in sitemap.xml', () => {
     const sitemap = readFileSync('public/sitemap.xml', 'utf8');
     expect(sitemap).toContain('xmlns:xhtml="http://www.w3.org/1999/xhtml"');

@@ -4,6 +4,7 @@ import { officialHomeUrl, type AppLanguage } from '../utils/siteRoutes.ts';
 
 export const REPO_URL = 'https://github.com/bestter/TankWars';
 export const GAME_NAME = "Bestter's TankWars";
+const PREVIEW_URL = `${officialHomeUrl('en')}og-preview.png`;
 const GAME_ID = `${officialHomeUrl('en')}#game`;
 
 export const HOME_SCHEMA_ID = 'tankwars-home-schema';
@@ -12,23 +13,30 @@ export interface ShareCard {
   readonly url: string;
   readonly title: string;
   readonly description: string;
-  readonly imageAlt: string;
+  readonly lang: AppLanguage;
 }
 
-export function shareCardTags({ url, title, description, imageAlt }: ShareCard):
+export function shareCardTags({ url, title, description, lang }: ShareCard):
   ReadonlyArray<readonly [attribute: 'name' | 'property', key: string, content: string]> {
-  const image = `${officialHomeUrl('en')}icon-512.png`;
+  const imageAlt = lang === 'fr'
+    ? `Quatre tanks sur des collines destructibles sous le logo pixelisé de ${GAME_NAME}.`
+    : `Four tanks on destructible hills beneath the pixel art logo of ${GAME_NAME}.`;
   return [
     ['property', 'og:type', 'website'],
+    ['property', 'og:site_name', GAME_NAME],
+    ['property', 'og:locale', lang === 'fr' ? 'fr_CA' : 'en_US'],
     ['property', 'og:url', url],
     ['property', 'og:title', title],
     ['property', 'og:description', description],
-    ['property', 'og:image', image],
+    ['property', 'og:image', PREVIEW_URL],
+    ['property', 'og:image:width', '1200'],
+    ['property', 'og:image:height', '630'],
+    ['property', 'og:image:type', 'image/png'],
     ['property', 'og:image:alt', imageAlt],
-    ['name', 'twitter:card', 'summary'],
+    ['name', 'twitter:card', 'summary_large_image'],
     ['name', 'twitter:title', title],
     ['name', 'twitter:description', description],
-    ['name', 'twitter:image', image],
+    ['name', 'twitter:image', PREVIEW_URL],
     ['name', 'twitter:image:alt', imageAlt],
   ];
 }
@@ -37,7 +45,6 @@ interface HomePageContent {
   readonly seoTitle: string;
   readonly seoDescription: string;
   readonly seoMirrorDescription: string;
-  readonly imageAlt: string;
 }
 
 export function getHomeContent(lang: AppLanguage): HomePageContent {
@@ -46,7 +53,6 @@ export function getHomeContent(lang: AppLanguage): HomePageContent {
     seoTitle: locale.seo_title,
     seoDescription: locale.seo_description,
     seoMirrorDescription: locale.seo_mirror_description,
-    imageAlt: lang === 'fr' ? 'Icône du jeu TankWars' : 'TankWars game icon',
   };
 }
 
@@ -86,7 +92,7 @@ export function buildHomeStructuredData(
     offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
     softwareVersion,
     license: 'https://opensource.org/licenses/MIT',
-    image: `${officialHomeUrl('en')}icon-512.png`,
+    image: PREVIEW_URL,
     author: { '@type': 'Person', name: 'Martin Labelle', url: 'https://github.com/bestter' },
     sameAs: [REPO_URL],
   };
