@@ -3,7 +3,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ColorPicker } from '../ColorPicker';
-import type { Color } from '../../types/game';
+import { VGA_PALETTE, type Color } from '../../types/game';
+import { createInstance } from 'i18next';
+import en from '../../locales/en.json';
+import fr from '../../locales/fr.json';
+import { getTankColorName, TANK_COLOR_POOL } from '../accessibleColor';
 
 // Mock react-i18next
 vi.mock('react-i18next', () => ({
@@ -82,7 +86,7 @@ describe('ColorPicker', () => {
     // Third button should be disabled
     expect(buttons[2].hasAttribute('disabled')).toBe(true);
     expect(buttons[2].className).toContain('unavailable');
-    expect(buttons[2].title).toBe('color_unavailable_title');
+    expect(buttons[2].title).toBe('color_unavailable_title_#0000ff');
 
     // Should have an X mark hidden from assistive technologies
     expect(buttons[2].textContent).toBe('✕');
@@ -91,6 +95,24 @@ describe('ColorPicker', () => {
     // Others should be enabled
     expect(buttons[0].hasAttribute('disabled')).toBe(false);
     expect(buttons[1].hasAttribute('disabled')).toBe(false);
+  });
+
+  it.each([
+    ['fr', fr, ['Bleu', 'Rouge', 'Cyan électrique', 'Vert vif', 'Rose néon', 'Jaune cyber', 'Orange fluo', 'Violet volt']],
+    ['en', en, ['Blue', 'Red', 'Electric cyan', 'Flash green', 'Neon pink', 'Cyber yellow', 'Neon orange', 'Volt purple']],
+  ] as const)('provides the palette names in %s', async (lng, translation, names) => {
+    const i18n = createInstance();
+    await i18n.init({ lng, resources: { [lng]: { translation } } });
+    expect(TANK_COLOR_POOL.map((color) => getTankColorName(color, i18n.t))).toEqual(names);
+  });
+
+  it('includes the name of a palette color in both the accessible name and the tooltip', () => {
+    render(<ColorPicker selectedColor={VGA_PALETTE.RED} onColorSelect={mockOnColorSelect}
+      unavailableColors={new Set([VGA_PALETTE.BLUE])} colorPool={TANK_COLOR_POOL} />);
+    expect(screen.getByRole('button', { name: 'color_select_label_tank_color_red' }).title)
+      .toBe('color_select_title_tank_color_red');
+    expect(screen.getByRole('button', { name: 'color_unavailable_label_tank_color_blue' }).title)
+      .toBe('color_unavailable_title_tank_color_blue');
   });
 
   it('calls onColorSelect when an available color is clicked', () => {
@@ -152,7 +174,7 @@ describe('ColorPicker', () => {
     expect(buttons[2].textContent).toBe('✕');
   });
 
-  it('supports custom group label and keyboard selection', async () => {
+  it.each(['{Enter}', '[Space]'])('supports custom group label and keyboard selection with %s', async (key) => {
     const user = userEvent.setup();
     render(
       <ColorPicker
@@ -169,7 +191,8 @@ describe('ColorPicker', () => {
 
     const buttons = screen.getAllByRole('button');
     buttons[1].focus();
-    await user.keyboard('{Enter}');
+    await user.keyboard(key);
+    expect(mockOnColorSelect).toHaveBeenCalledTimes(1);
     expect(mockOnColorSelect).toHaveBeenCalledWith(mockColorPool[1]);
   });
 });

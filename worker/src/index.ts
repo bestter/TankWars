@@ -22,6 +22,9 @@ import {
 import { CONTACT_RATE_LIMIT_PATH, ROOM_RATE_LIMIT_PATH, WEBSOCKET_RATE_LIMIT_PATH } from './rate-limiter';
 import { handleContact, type ContactEmailEnv } from './contact';
 import { isAllowedSiteOrigin, PAGES_ORIGIN } from './siteOrigin';
+import { hasUniqueTankColors } from '../../src/game/tankColors';
+import { isRequestedRoomSlot } from './roomSlots';
+import { isInitialPlayerCount } from '../../src/game/entities/ai/aiShopHelper';
 
 // Env bindings injected by wrangler (see wrangler.toml)
 export interface Env extends ContactEmailEnv {
@@ -315,7 +318,6 @@ export default {
         if (rateLimitResponse) {
           return withResponseHeaders(rateLimitResponse);
         }
-        // The client sends { numPlayers: 2|3|4, slots: Array<{type: 'human'|'ai', aiProfile?: string}> }
         // Normalize the external payload before forwarding the room configuration to the DO.
         const bodyResult = await readBoundedCreateRoomBody(request, declaredLength);
         if (!bodyResult.ok) return rejectBody(bodyResult.status);
@@ -325,26 +327,33 @@ export default {
         if (!settings) {
           return withResponseHeaders(Response.json({ error: 'Invalid room settings' }, { status: 400 }));
         }
-        const numPlayers = Math.floor(Math.max(2, Math.min(4, Number(body.numPlayers) || 2)));
+        // Only the legacy request without seats can rely on defaults and clamping.
+        const legacyCount =
+          typeof body.numPlayers === 'number' || typeof body.numPlayers === 'string'
+            ? Number(body.numPlayers)
+            : NaN;
+        const numPlayers = body.slots === undefined
+          ? Math.floor(Math.max(2, Math.min(4, legacyCount || 2)))
+          : body.numPlayers;
+        if (typeof numPlayers !== 'number' || !isInitialPlayerCount(numPlayers) ||
+            (body.slots !== undefined && (!Array.isArray(body.slots) || body.slots.length !== numPlayers))) {
+          return rejectBody(400);
+        }
         const validAiProfiles = ['v1-random', 'v2-heuristic', 'v3-sniper', 'v4-smart'] as const;
         type SlotAiProfile = (typeof validAiProfiles)[number];
         const isSlotAiProfile = (value: unknown): value is SlotAiProfile =>
           typeof value === 'string' && (validAiProfiles as readonly string[]).includes(value);
-        const slotConfigs: Array<{ type: 'human' | 'ai'; aiProfile?: SlotAiProfile }> =
-          Array.isArray(body.slots) && body.slots.length === numPlayers
-            ? body.slots.map((s: unknown) => {
-                const obj = typeof s === 'object' && s !== null ? (s as Record<string, unknown>) : {};
-                const type = obj.type === 'ai' ? 'ai' as const : 'human' as const;
-                if (type !== 'ai') {
-                  return { type };
-                }
-                return isSlotAiProfile(obj.aiProfile)
-                  ? { type, aiProfile: obj.aiProfile }
-                  : { type };
-              })
-            : Array.from({ length: numPlayers }, (_, i) => (
-                i === 0 ? { type: 'human' as const } : { type: 'ai' as const }
-              ));
+        const rawSlots: unknown[] = body.slots ?? Array.from({ length: numPlayers }, (_, i) => ({
+          type: i === 0 ? 'human' : 'ai',
+        }));
+        if (!rawSlots.every(isRequestedRoomSlot) || !hasUniqueTankColors(rawSlots.map((slot) => slot.color))) {
+          return rejectBody(400);
+        }
+        const slotConfigs = rawSlots.map(({ type, aiProfile, color }) => ({
+          type,
+          aiProfile: type === 'ai' && isSlotAiProfile(aiProfile) ? aiProfile : undefined,
+          color,
+        }));
 
         // Create a room code. Real token/secret is generated inside the DO.
         const roomId = crypto.randomUUID(); // Secure id for URLs

@@ -9,7 +9,7 @@ import {
   readProtocolVersion,
 } from "../protocol";
 import { MAX_ACTION_ID_LENGTH } from "../actionId";
-import { makePlayer } from "../../__tests__/helpers";
+import { makePlayer, makeOnlineTank } from "../../__tests__/helpers";
 
 describe("strict online protocol", () => {
   it("validates private advisor nonces, balances and settlement and keeps public counters private", () => {
@@ -29,7 +29,7 @@ describe("strict online protocol", () => {
   it.each(["__proto__", "constructor", "prototype", "toString", "valueOf"])(
     "refuse l’identifiant de joueur réservé %s dans SHOP_STATE",
     (id) => {
-      const player = makePlayer({ id: "player-1" });
+      const player = makePlayer({ id: "player-1", tank: makeOnlineTank(0, 120) });
       const message = {
         type: "SHOP_STATE", shopEpoch: 1, roundNumber: 1, readySlots: [],
         purchasesByPlayerId: {}, aiShopApplied: true,

@@ -1,6 +1,8 @@
 import type { OnlineEntryMessage, OnlineParticipation } from '../utils/onlineParticipation';
 import { type RoundMap } from "../game/round/prepareRound";
 import type { Player } from '../types/player';
+import type { RoomSlotConfig, RoomSlotInfo, ServerRosterUpdate } from '../types/room';
+import type { TankColor } from '../game/tankColors';
 
 export type LobbyView = 'create' | 'waiting' | 'joining';
 
@@ -11,18 +13,11 @@ export interface CopySlotFeedback {
   readonly appendAnnouncementSpace: boolean;
 }
 
-export interface SlotUI {
-  slot: number;
-  type: 'human' | 'ai';
-  aiProfile?: string;
-  url: string | null; // only for humans after create
-}
+export type LobbySlotConfig = RoomSlotConfig & { id: string; color: TankColor };
 
-export interface JoinedInfo {
-  slot: number;
-  name: string;
-  type: 'human' | 'ai';
-}
+export type JoinedInfo = ServerRosterUpdate['roster'][number];
+
+export type SlotUI = RoomSlotInfo;
 
 export interface OnlineLobbyProps {
   /** When provided via URL params we are in "join" mode for that slot */

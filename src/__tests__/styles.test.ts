@@ -206,7 +206,8 @@ describe('styles CSS cleanup (#405)', () => {
     expect(appCss).toMatch(/\.retro-color-swatch-btn:hover:not\(:disabled\)\s*\{[^}]*opacity:\s*1;/);
     expect(appCss).not.toMatch(/\.retro-color-swatch-btn:hover:not\(:disabled\)\s*\{[^}]*!important/);
 
-    expect(appCss).toMatch(/@media\s*\(forced-colors:\s*active\)\s*\{[\s\S]*?\.retro-color-swatch-btn\s*\{[^}]*forced-color-adjust:\s*none;/);
+    expect(appCss).toMatch(/\.retro-color-swatch-btn:disabled\s*\{[^}]*cursor:\s*not-allowed;/);
+    expect(appCss).toMatch(/@media\s*\(forced-colors:\s*active\)\s*\{\s*\.retro-color-swatch-btn,\s*\.lobby-tank-color-dot\s*\{[^}]*forced-color-adjust:\s*none;/);
     expect(appCss).toMatch(/@media\s*\(pointer:\s*coarse\)\s*\{[\s\S]*?\.retro-color-swatch-btn,\s*\.retro-color-swatch-btn\.selected\s*\{[^}]*min-inline-size:\s*44px;\s*min-block-size:\s*44px;/);
     expect(appCss).toMatch(/@media\s*\(pointer:\s*coarse\)\s*\{[^{}]*\.lobby-copy-fallback-url,[^{}]*\{\s*min-block-size:\s*44px;/);
 

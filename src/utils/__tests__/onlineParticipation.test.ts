@@ -3,13 +3,13 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { captureOnlineEntry, cleanParticipationUrl, clearParticipation, isParticipation,
   persistParticipation, readOnlineEntry, readParticipation, type OnlineParticipation } from '../onlineParticipation';
 import { persistOnlineSession, readOnlineSession, type PersistedOnlineSession } from '../onlineSession';
-import { makePlayer, makeRoundMap, makeTank } from '../../game/__tests__/helpers';
+import { makePlayer, makeRoundMap, makeOnlineTank } from '../../game/__tests__/helpers';
 import { createEmptyShopSession } from '../../components/gameCanvasReducer';
 
 const guest: OnlineParticipation = { version: 1, room: 'synthetic-room', slot: 1,
   token: 'synthetic-token', name: '', engaged: false, mode: 'guest', slots: [] };
 function saveCombat(gamePhase: 'COMBAT' | 'GAME_OVER' = 'COMBAT'): PersistedOnlineSession {
-  const players = [makePlayer({ id: 'p1' }), makePlayer({ id: 'p2', tank: makeTank('tank-2', 620, 300) })];
+  const players = [makePlayer({ id: 'p1', tank: makeOnlineTank(0, 120) }), makePlayer({ id: 'p2', tank: makeOnlineTank(1, 620) })];
   const session: PersistedOnlineSession = {
     meta: { roomId: guest.room, slot: 1, token: guest.token, localPlayerId: 'p2', initialMap: makeRoundMap() }, players,
     canvas: { map: makeRoundMap(), gamePhase, currentManche: 1, uiPlayers: players, shopPlayers: players,
@@ -104,6 +104,16 @@ describe('online participation', () => {
     expect(isParticipation(host)).toBe(true);
     persistParticipation(host);
     expect(readOnlineEntry(true).participation).toEqual(host);
+  });
+  it.each(['#000000', '#5555FF', '#ff5555', null, 123])('rejects an invalid or duplicate restored color %s', (color) => {
+    const slots = [
+      { slot: 0, type: 'human', color: '#5555FF', url: 'https://example.test/?room=synthetic-room&slot=0&token=synthetic-token' },
+      { slot: 1, type: 'ai', color, aiProfile: 'v1-random', url: null },
+    ];
+    sessionStorage.setItem('tankwars-online-participation-v1', JSON.stringify({
+      ...guest, slot: 0, name: 'Host', engaged: true, mode: 'host', slots,
+    }));
+    expect(readParticipation()).toBeNull();
   });
   it('keeps valid URL credentials on failed writes', () => {
     history.replaceState({}, '', '/?room=synthetic-room&slot=1&token=synthetic-token');

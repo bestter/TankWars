@@ -225,7 +225,7 @@ describe("advisor token local shop transactions and online protocol isolation", 
 
     // Strict online wire messages reject advisorTokens even when in 0..99 range
     const playerWithTokens = createPlayer({ advisorTokens: 2 });
-    const player2 = createPlayer({ id: "player-2", tank: { ...p.tank, id: "tank-2" } });
+    const player2 = createPlayer({ id: "player-2", tank: { ...p.tank, id: "tank-2", color: "#FF5555" } });
     expect(isPlayers([playerWithTokens, player2], false, false)).toBe(false);
     expect(
       isStrictOnlineMessage({

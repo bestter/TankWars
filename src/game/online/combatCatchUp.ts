@@ -1,5 +1,6 @@
 import type { Player } from "../../types/player";
 import type { RoundMap } from "../round/prepareRound";
+import { hasSameTankSeats } from "../tankColors";
 import { isStrictOnlineMessage, ONLINE_PROTOCOL_VERSION, type ShotMessage, type ZeusAppointedMessage, type ZeusStrikeMessage, type ZeusStrikeAppliedMessage, type ZeusStateMessage, type ShopFinishMessage, type FireRejectedMessage, type RoomSettings, type RoundReadyStateMessage } from "./protocol";
 import { encodedCombatBytes, MAX_COMBAT_MESSAGE_BYTES } from "./combatTransport";
 
@@ -79,12 +80,12 @@ function validateSnapshot(snapshot: CombatSnapshot, roundNumber: number, boundar
       (snapshot.authoritySlot !== null && (!integer(snapshot.authoritySlot) || snapshot.authoritySlot >= snapshot.players.length)) ||
       !snapshot.roundEarningsByPlayer || Object.values(snapshot.roundEarningsByPlayer).some((v) => !integer(v))) throw new Error("Invalid combat snapshot");
   const ids = new Set(snapshot.initialPlayers.map((p) => p.id));
-  if (ids.size !== snapshot.initialPlayers.length || snapshot.players.length !== ids.size ||
-      new Set(snapshot.players.map((p) => p.id)).size !== ids.size || snapshot.players.some((p) => !ids.has(p.id)) ||
+  if (ids.size !== snapshot.initialPlayers.length || !hasSameTankSeats(snapshot.initialPlayers, snapshot.players) ||
       Object.keys(snapshot.roundEarningsByPlayer).length !== ids.size || [...ids].some((id) => !integer(snapshot.roundEarningsByPlayer[id]))) throw new Error("Invalid combat roster");
   if (snapshot.lastFireResult && !isStrictOnlineMessage(snapshot.lastFireResult)) throw new Error("Invalid fire recovery");
   if (snapshot.completedShop && (snapshot.freeWeapons || !isStrictOnlineMessage(snapshot.completedShop) ||
-      snapshot.completedShop.type !== "SHOP_FINISH")) throw new Error("Invalid shop recovery");
+      snapshot.completedShop.type !== "SHOP_FINISH" ||
+      !hasSameTankSeats(snapshot.initialPlayers, snapshot.completedShop.players))) throw new Error("Invalid shop recovery");
   if (snapshot.freeRoundEnd !== undefined) validateFreeRoundEnd(snapshot);
   const active = snapshot.activeShot;
   if (active === null) {

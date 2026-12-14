@@ -1,18 +1,23 @@
+import type { TFunction } from "i18next";
+import { isTankColor } from "../game/tankColors";
 import { VGA_PALETTE, type Color } from "../types/game";
 
-/** Couleurs tanks jouables (palette VGA rétro classique + extensions néon haute visibilité)
- *  Chaque couleur est distincte et offre un excellent contraste sur fond sombre.
- */
-export const TANK_COLOR_POOL: readonly Color[] = [
-  VGA_PALETTE.BLUE, // #5555FF - Joueur 1 (Bleu par défaut)
-  VGA_PALETTE.RED, // #FF5555 - Joueur 2 (Rouge par défaut)
-  VGA_PALETTE.ELECTRIC_CYAN, // #00F7FF
-  VGA_PALETTE.FLASH_GREEN, // #00FF7F
-  VGA_PALETTE.NEON_PINK, // #FF1A8C
-  VGA_PALETTE.CYBER_YELLOW, // #D7FF00
-  VGA_PALETTE.FLUO_ORANGE, // #FF8C00
-  VGA_PALETTE.VOLT_PURPLE, // #B300FF
-] as const;
+export { TANK_COLOR_POOL } from "../game/tankColors";
+
+const TANK_COLOR_NAMES = {
+  [VGA_PALETTE.BLUE]: "tank_color_blue",
+  [VGA_PALETTE.RED]: "tank_color_red",
+  [VGA_PALETTE.ELECTRIC_CYAN]: "tank_color_electric_cyan",
+  [VGA_PALETTE.FLASH_GREEN]: "tank_color_flash_green",
+  [VGA_PALETTE.NEON_PINK]: "tank_color_neon_pink",
+  [VGA_PALETTE.CYBER_YELLOW]: "tank_color_cyber_yellow",
+  [VGA_PALETTE.FLUO_ORANGE]: "tank_color_neon_orange",
+  [VGA_PALETTE.VOLT_PURPLE]: "tank_color_volt_purple",
+} as const;
+
+export function getTankColorName(color: Color, t: TFunction): string {
+  return isTankColor(color) ? t(TANK_COLOR_NAMES[color]) : color;
+}
 
 export const TANK_TEXT_COLOR_OVERRIDES: Readonly<Record<string, string>> = {
   [VGA_PALETTE.BLUE.toLowerCase()]: "#7F7FFF",

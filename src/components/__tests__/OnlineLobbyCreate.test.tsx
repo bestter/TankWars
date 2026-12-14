@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, within } from '@testing-library/react';
 import { OnlineLobbyCreate } from '../OnlineLobbyCreate';
-import type { RoomSlotConfig } from '../../types/room';
+import { VGA_PALETTE } from '../../types/game';
+import type { LobbySlotConfig } from '../onlineLobbyTypes';
 
 // Mock react-i18next
 vi.mock('react-i18next', () => ({
@@ -11,25 +12,27 @@ vi.mock('react-i18next', () => ({
       if (options && options.num !== undefined) {
         return `${key}_${options.num}`;
       }
+      if (options && typeof options.color === 'string') return `${key}_${options.color}`;
       return key;
     },
   }),
 }));
 
 describe('OnlineLobbyCreate component', () => {
-  const defaultSlotConfigs: RoomSlotConfig[] = [
-    { id: 's0', type: 'human' },
-    { id: 's1', type: 'ai', aiProfile: 'v1-random' },
+  const defaultSlotConfigs: LobbySlotConfig[] = [
+    { id: 's0', type: 'human', color: VGA_PALETTE.BLUE },
+    { id: 's1', type: 'ai', aiProfile: 'v1-random', color: VGA_PALETTE.RED },
   ];
 
   let mockOnChangeNumPlayers: Mock<(n: 2 | 3 | 4) => void>;
-  let mockOnUpdateSlot: Mock<(idx: number, patch: Partial<RoomSlotConfig>) => void>;
+  let mockOnUpdateSlot: Mock<(idx: number, patch: Partial<LobbySlotConfig>) => void>;
   let mockOnCreateRoom: Mock<() => void>;
   let mockOnExitToLocalMenu: Mock<() => void>;
 
   beforeEach(() => {
     vi.clearAllMocks();
     cleanup();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
 
     mockOnChangeNumPlayers = vi.fn();
     mockOnUpdateSlot = vi.fn();
@@ -39,6 +42,7 @@ describe('OnlineLobbyCreate component', () => {
 
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
   });
 
   it('renders player count buttons and applies active class to selected count', () => {
@@ -103,6 +107,14 @@ describe('OnlineLobbyCreate component', () => {
 
     expect(screen.getByText('slot_label_1')).toBeDefined();
     expect(screen.getByText('slot_label_2')).toBeDefined();
+    const colorPicker = within(screen.getByRole('group', { name: 'lobby_slot_color_group_2' }));
+    const selected = colorPicker.getByRole('button', { name: 'color_select_label_tank_color_red', pressed: true });
+    expect(selected.textContent).toBe('✓');
+    const unavailable = colorPicker.getByRole('button', { name: 'color_unavailable_label_tank_color_blue' });
+    expect(unavailable).toHaveProperty('disabled', true);
+    expect(unavailable.textContent).toBe('✕');
+    fireEvent.click(colorPicker.getByRole('button', { name: 'color_select_label_tank_color_electric_cyan' }));
+    expect(mockOnUpdateSlot).toHaveBeenCalledWith(1, { color: VGA_PALETTE.ELECTRIC_CYAN });
 
     const selects = screen.getAllByRole('combobox');
     expect(selects.length).toBe(2);
@@ -117,9 +129,9 @@ describe('OnlineLobbyCreate component', () => {
   });
 
   it('displays link instructions for human slot with index > 0', () => {
-    const slotsWithTwoHumans: RoomSlotConfig[] = [
-      { id: 's0', type: 'human' },
-      { id: 's1', type: 'human' },
+    const slotsWithTwoHumans: LobbySlotConfig[] = [
+      { id: 's0', type: 'human', color: VGA_PALETTE.BLUE },
+      { id: 's1', type: 'human', color: VGA_PALETTE.RED },
     ];
 
     render(
@@ -186,6 +198,12 @@ describe('OnlineLobbyCreate component', () => {
 
     const creatingBtn = screen.getByRole('button', { name: 'creating_room' });
     expect(creatingBtn.hasAttribute('disabled')).toBe(true);
+    const swatches = screen.getAllByRole('button', { name: /^color_select_label_/ });
+    for (const swatch of swatches) {
+      expect(swatch).toHaveProperty('disabled', true);
+      fireEvent.click(swatch);
+    }
+    expect(mockOnUpdateSlot).not.toHaveBeenCalled();
 
     // When canCreate is false
     rerender(

@@ -28,7 +28,7 @@ export const TankPreview = memo(function TankPreview({ color }: TankPreviewProps
   }, [color]);
 
   return (
-    <div
+    <span
       className="tank-preview-container"
       title={t("tank_preview_title")}
     >
@@ -42,6 +42,6 @@ export const TankPreview = memo(function TankPreview({ color }: TankPreviewProps
           imageRendering: "pixelated",
         }}
       />
-    </div>
+    </span>
   );
 });

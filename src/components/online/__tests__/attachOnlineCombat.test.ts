@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GameEngine, type ResolvedShotPreview } from "../../../game/engine/GameEngine";
-import { makePlayer, makeRoundMap, makeTank } from "../../../game/__tests__/helpers";
+import { makePlayer, makeRoundMap, makeOnlineTank, makeTank } from "../../../game/__tests__/helpers";
 import { fragmentCombat, type CombatSnapshot } from "../../../game/online/combatCatchUp";
 import { isStrictOnlineMessage, type ShotEarningsAppliedMessage, type ShotMessage } from "../../../game/online/protocol";
 import { createEmptyShopSession, gameCanvasReducer, INITIAL_STATE, type GameCanvasAction } from "../../gameCanvasReducer";
@@ -30,8 +30,8 @@ describe("online authoritative economy updates", () => {
   function setup(advisor?: OnlineAdvisorClient, freeWeapons = false, displayedRoundResult?: RoundResult, slot = 0) {
     const engine = new GameEngine(800, 480);
     const players = [
-      makePlayer({ id: "a", money: 1000 }),
-      makePlayer({ id: "b", money: 800, tank: makeTank("tank-2", 620, 300) }),
+      makePlayer({ id: "a", money: 1000, tank: makeOnlineTank(0, 120) }),
+      makePlayer({ id: "b", money: 800, tank: makeOnlineTank(1, 620) }),
     ];
     engine.getTankManager().setPlayers(players);
     if (freeWeapons) {
@@ -1101,8 +1101,8 @@ describe("online authoritative economy updates", () => {
     const tm = engine.getTurnManager();
     tm.setLocalPlayerId("a");
     const reconnectPlayers = [
-      makePlayer({ id: "a", isHuman: true, money: 1000 }),
-      makePlayer({ id: "b", isHuman: false, money: 800, tank: makeTank("tank-2", 620, 300) }),
+      makePlayer({ id: "a", isHuman: true, money: 1000, tank: makeOnlineTank(0, 120) }),
+      makePlayer({ id: "b", isHuman: false, money: 800, tank: makeOnlineTank(1, 620) }),
     ];
     const aiActiveShot: ShotMessage = {
       type: "SHOT",
@@ -1171,9 +1171,9 @@ describe("online authoritative economy updates", () => {
     const tm = engine.getTurnManager();
     tm.setLocalPlayerId("a");
     const reconnectPlayers = [
-      makePlayer({ id: "a", isHuman: true, money: 1000 }),
-      makePlayer({ id: "b", isHuman: false, money: 800, tank: makeTank("tank-2", 420, 300) }),
-      makePlayer({ id: "c", isHuman: false, money: 800, tank: makeTank("tank-3", 620, 300) }),
+      makePlayer({ id: "a", isHuman: true, money: 1000, tank: makeOnlineTank(0, 120) }),
+      makePlayer({ id: "b", isHuman: false, money: 800, tank: makeOnlineTank(1, 420) }),
+      makePlayer({ id: "c", isHuman: false, money: 800, tank: makeOnlineTank(2, 620) }),
     ];
     const ai1ActiveShot: ShotMessage = {
       type: "SHOT",
@@ -1253,9 +1253,9 @@ describe("online authoritative economy updates", () => {
     const tm = engine.getTurnManager();
     tm.setLocalPlayerId("a");
     const reconnectPlayers = [
-      makePlayer({ id: "a", isHuman: true, money: 1000 }),
-      makePlayer({ id: "b", isHuman: false, money: 800, tank: makeTank("tank-2", 420, 300) }),
-      makePlayer({ id: "c", isHuman: false, money: 800, tank: makeTank("tank-3", 620, 300) }),
+      makePlayer({ id: "a", isHuman: true, money: 1000, tank: makeOnlineTank(0, 120) }),
+      makePlayer({ id: "b", isHuman: false, money: 800, tank: makeOnlineTank(1, 420) }),
+      makePlayer({ id: "c", isHuman: false, money: 800, tank: makeOnlineTank(2, 620) }),
     ];
     const ai1ActiveShot: ShotMessage = {
       type: "SHOT",
@@ -1353,8 +1353,8 @@ describe("online authoritative economy updates", () => {
     tm.setLocalPlayerId("a");
     const syncTurnSpy = vi.spyOn(tm, "syncTurn");
     const reconnectPlayers = [
-      makePlayer({ id: "a", isHuman: true, money: 1000 }),
-      makePlayer({ id: "b", isHuman: false, money: 800, tank: makeTank("tank-2", 620, 300) }),
+      makePlayer({ id: "a", isHuman: true, money: 1000, tank: makeOnlineTank(0, 120) }),
+      makePlayer({ id: "b", isHuman: false, money: 800, tank: makeOnlineTank(1, 620) }),
     ];
     const humanActiveShot = shot(1, 1, 1);
     const snapshot: CombatSnapshot = {
@@ -1461,8 +1461,8 @@ describe("online authoritative economy updates", () => {
     const tm = engine.getTurnManager();
     tm.setLocalPlayerId("a");
     const reconnectPlayers = [
-      makePlayer({ id: "a", isHuman: true, money: 1000 }),
-      makePlayer({ id: "b", isHuman: false, money: 800, tank: makeTank("tank-2", 620, 300) }),
+      makePlayer({ id: "a", isHuman: true, money: 1000, tank: makeOnlineTank(0, 120) }),
+      makePlayer({ id: "b", isHuman: false, money: 800, tank: makeOnlineTank(1, 620) }),
     ];
     const humanActiveShot = shot(1, 1, 1);
     const snapshot: CombatSnapshot = {

@@ -1192,8 +1192,11 @@ progress.retro-spinner:indeterminate::-moz-progress-bar {
 
 .retro-color-swatch-btn.unavailable {
   border: 1px dashed #333333;
+  opacity: 0.65;
+}
+
+.retro-color-swatch-btn:disabled {
   cursor: not-allowed;
-  opacity: 0.2;
 }
 
 .retro-color-swatch-btn:hover:not(:disabled) {
@@ -1201,7 +1204,8 @@ progress.retro-spinner:indeterminate::-moz-progress-bar {
 }
 
 @media (forced-colors: active) {
-  .retro-color-swatch-btn {
+  .retro-color-swatch-btn,
+  .lobby-tank-color-dot {
     forced-color-adjust: none;
   }
 
@@ -1210,21 +1214,26 @@ progress.retro-spinner:indeterminate::-moz-progress-bar {
     outline-offset: 1px;
   }
 
+  .retro-color-swatch-btn.selected:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 4px;
+  }
+
   .app-shell :where(a[href], button, input, select, textarea, summary, canvas.game-canvas):focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
 }
 
-.retro-color-swatch-unavailable-mark {
+.retro-color-swatch-mark {
   position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #ff3333;
-  font-size: 9px;
-  line-height: 9px;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  min-inline-size: 1em;
+  background: #111;
+  color: #fff;
+  font-size: 14px;
+  line-height: 1;
   font-weight: bold;
   pointer-events: none;
 }
@@ -1598,6 +1607,34 @@ progress.retro-spinner:indeterminate::-moz-progress-bar {
 .lobby-slot-hint {
   min-inline-size: 0;
   overflow-wrap: break-word;
+}
+
+.lobby-slot-colors {
+  flex: 1 1 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-inline-size: 0;
+}
+
+.lobby-tank-color {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #fff;
+}
+
+.lobby-tank-color-dot {
+  flex: none;
+  width: 0.75em;
+  height: 0.75em;
+  border: 1px solid #aaa;
+  border-radius: 50%;
+}
+
+.lobby-invitation-color {
+  margin-bottom: 8px;
 }
 
 .lobby-secondary-btn {

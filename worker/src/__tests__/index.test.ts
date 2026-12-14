@@ -255,7 +255,77 @@ describe('Worker Entrypoint', () => {
       ]);
     });
 
-    it('preserves explicit AI profiles and omits profile on default AI slots', async () => {
+    it.each([
+      ['null slots', null],
+      ['non-array slots', { type: 'human' }],
+      ['wrong count', [{ type: 'human' }]],
+      ['null seats', [null, null]],
+      ['array seat', [[], { type: 'ai' }]],
+      ['primitive seat', [{ type: 'human' }, 123]],
+      ['missing type', [{}, { type: 'ai' }]],
+      ['unknown type', [{ type: 'evil' }, { type: 'ai' }]],
+      ['null AI profile', [{ type: 'human' }, { type: 'ai', aiProfile: null }]],
+      ['non-string human profile', [{ type: 'human', aiProfile: 123 }, { type: 'ai' }]],
+      ['duplicate colors', [{ type: 'human', color: '#5555FF' }, { type: 'ai', color: '#5555FF' }]],
+      ['non-palette color', [{ type: 'human' }, { type: 'ai', color: '#000000' }]],
+      ['non-exact spelling', [{ type: 'human' }, { type: 'ai', color: '#ff5555' }]],
+      ['null color', [{ type: 'human' }, { type: 'ai', color: null }]],
+      ['wrong color type', [{ type: 'human' }, { type: 'ai', color: 123 }]],
+    ])('rejects %s before resolving the Durable Object', async (_label, slots) => {
+      const { env, mockNamespace, mockStub } = createMockEnv();
+      const response = await worker.fetch(new Request('https://tankwars.pages.dev/api/rooms', {
+        method: 'POST',
+        body: JSON.stringify({ numPlayers: 2, slots }),
+      }), env);
+      expect(response.status).toBe(400);
+      expect(mockNamespace.idFromName).not.toHaveBeenCalled();
+      expect(mockStub.fetch).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [5, 4], [1, 2], [2.5, 2], ['2', 2], [null, 2], [undefined, 2], [{ toString: null }, 2],
+    ] as const)('rejects raw numPlayers %j with %i explicit seats before resolving the room', async (numPlayers, count) => {
+      const { env, mockNamespace, mockStub } = createMockEnv();
+      const slots = Array.from({ length: count }, () => ({ type: 'human' }));
+      const response = await worker.fetch(new Request('https://tankwars.pages.dev/api/rooms', {
+        method: 'POST',
+        body: JSON.stringify({ numPlayers, slots }),
+      }), env);
+      await expectBodyRejection(response, 400);
+      expect(mockNamespace.idFromName).not.toHaveBeenCalled();
+      expect(mockStub.fetch).not.toHaveBeenCalled();
+    });
+
+    it('keeps historical player count normalization when slots are omitted', async () => {
+      const { env, mockStub } = createMockEnv();
+      const response = await worker.fetch(new Request('https://tankwars.pages.dev/api/rooms', {
+        method: 'POST', body: JSON.stringify({ numPlayers: 5 }),
+      }), env);
+      expect(response.status).toBe(200);
+      const forwarded = mockStub.fetch.mock.calls[0][1] as RequestInit;
+      expect(JSON.parse(String(forwarded.body))).toMatchObject({
+        numPlayers: 4, slotConfigs: [{ type: 'human' }, { type: 'ai' }, { type: 'ai' }, { type: 'ai' }],
+      });
+    });
+
+    it.each([
+      [{ toString: null }],
+      [{ valueOf: null, toString: null }],
+    ])('normalizes non-coercible numPlayers %j without throwing when slots are omitted', async (numPlayers) => {
+      const { env, mockStub } = createMockEnv();
+      const response = await worker.fetch(new Request('https://tankwars.pages.dev/api/rooms', {
+        method: 'POST',
+        body: JSON.stringify({ numPlayers }),
+      }), env);
+      expect(response.status).toBe(200);
+      const forwarded = mockStub.fetch.mock.calls[0][1] as RequestInit;
+      expect(JSON.parse(String(forwarded.body))).toMatchObject({
+        numPlayers: 2,
+        slotConfigs: [{ type: 'human' }, { type: 'ai' }],
+      });
+    });
+
+    it('preserves explicit AI profiles and colors and omits profile on default AI slots', async () => {
       const explicitCase = createMockEnv();
       const defaultCase = createMockEnv();
       const explicit = new Request('https://tankwars.pages.dev/api/rooms', {
@@ -268,7 +338,7 @@ describe('Worker Entrypoint', () => {
           numPlayers: 2,
           slots: [
             { type: 'human' },
-            { type: 'ai', aiProfile: 'v4-smart' },
+            { type: 'ai', aiProfile: 'v4-smart', color: '#B300FF' },
           ],
         }),
       });
@@ -293,7 +363,7 @@ describe('Worker Entrypoint', () => {
 
       expect(explicitBody.slotConfigs).toEqual([
         { type: 'human' },
-        { type: 'ai', aiProfile: 'v4-smart' },
+        { type: 'ai', aiProfile: 'v4-smart', color: '#B300FF' },
       ]);
       expect(defaultBody.slotConfigs).toEqual([
         { type: 'human' },

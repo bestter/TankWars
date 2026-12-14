@@ -9,7 +9,6 @@ import {
   FIRE_COMMAND_MAX_POWER,
   FIRE_COMMAND_MIN_ANGLE,
   FIRE_COMMAND_MIN_POWER,
-  VGA_PALETTE,
   type GamePhase,
   type RoundResult,
 } from '../types/game';
@@ -33,6 +32,7 @@ import {
   type FireRejectedReason,
 } from '../game/online/protocol';
 import { isValidActionId } from '../game/online/actionId';
+import { hasSameTankSeats, hasUniqueTankColors, isTankColor } from '../game/tankColors';
 
 export interface OnlineSessionMeta {
   freeWeapons?: boolean;
@@ -93,10 +93,6 @@ const VALID_GAME_PHASES: ReadonlySet<string> = new Set<GamePhase>([
   'SUMMARY',
   'GAME_OVER',
 ]);
-
-const VALID_COLORS: ReadonlySet<string> = new Set(
-  Object.values(VGA_PALETTE),
-);
 
 const VALID_AI_PROFILES: ReadonlySet<string> = new Set<AiProfile>([
   'v1-random',
@@ -244,9 +240,9 @@ export function readOnlineSession(): PersistedOnlineSession | null {
     const players = parsed.players;
     const uiPlayers = canvas.uiPlayers;
     if (!hasValidCombatRoster(canvas.map, players) || !hasValidCombatRoster(canvas.map, uiPlayers) ||
-      players.some((player, i) => player.id !== uiPlayers[i]?.id) ||
-      (canvas.shopPlayers.length > 0 && (canvas.shopPlayers.length !== players.length ||
-        canvas.shopPlayers.some((player, i) => player.id !== players[i]?.id)))) return null;
+      !hasUniqueTankColors(players.map(player => player.tank.color)) ||
+      !hasSameTankSeats(players, uiPlayers) ||
+      (canvas.shopPlayers.length > 0 && !hasSameTankSeats(players, canvas.shopPlayers))) return null;
     if (canvas.map.roundNumber !== canvas.currentManche &&
       !(canvas.gamePhase !== 'COMBAT' && canvas.map.roundNumber === canvas.currentManche - 1)) return null;
     parsedMeta.initialMap = meta.initialMap;
@@ -403,8 +399,7 @@ function isPlayer(value: unknown): value is Player {
     tank.shield <= reinforcedShieldCapacity(tank.maxShield) &&
     (value.reinforcedShieldPending === undefined || value.reinforcedShieldPending === true) &&
     typeof tank.isDead === 'boolean' &&
-    typeof tank.color === 'string' &&
-    VALID_COLORS.has(tank.color) &&
+    isTankColor(tank.color) &&
     isWeaponId(tank.currentWeapon) &&
     optionalAttackerIdsValid &&
     hitReactionValid &&
@@ -469,8 +464,7 @@ function isEarningsOverlayState(value: unknown): value is EarningsOverlayState {
       isRecord(award) &&
       isNonEmptyString(award.playerId) &&
       isNonEmptyString(award.playerName) &&
-      typeof award.color === 'string' &&
-      VALID_COLORS.has(award.color) &&
+      isTankColor(award.color) &&
       isSafeNonNegativeInteger(award.amount) &&
       isFiniteNumber(award.x) &&
       isFiniteNumber(award.y),

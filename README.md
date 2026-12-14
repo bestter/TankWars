@@ -73,6 +73,10 @@ Pilote d’endurance réutilisable / Reusable endurance driver (v0.13.5, #382/#3
 
 ## Online invitations and refresh
 
+Before creating a room for two to four players, the host picks a distinct color for each human or AI seat. Guests can enter their name while the invitation loads. Once the lookup finishes, they can preview their assigned color and join. The preview’s color name is announced with the room settings without moving focus from the name field. If the lookup fails, times out after five seconds or returns no color, they can still join without a preview. The waiting room shows color names next to the seats. The Worker locks in seat colors when the room is created and keeps them through refreshes, reconnects and subsequent rounds.
+
+Avant de créer une salle de deux à quatre joueurs, l’hôte choisit une couleur distincte pour chaque siège humain ou IA. Les invités peuvent saisir leur nom pendant le chargement de l’invitation. Une fois le chargement terminé, ils peuvent voir leur couleur et rejoindre la salle. Le lecteur d’écran peut annoncer le nom de la couleur avec les réglages de la salle sans déplacer le focus du champ du nom. Si la requête échoue, expire après cinq secondes ou ne renvoie aucune couleur, ils peuvent quand même rejoindre la salle sans aperçu. Les noms des couleurs apparaissent à côté des sièges dans la salle d’attente. Le Worker fixe les couleurs à la création et les conserve après un rafraîchissement, une reconnexion ou un changement de manche.
+
 Valid invitations are captured in a separate, versioned `sessionStorage` lobby record before `room`, `slot` and `token` are removed from the address. Unrelated query parameters, the fragment and history state are preserved. Refresh restores an unjoined guest's form and name without connecting; an engaged guest or host reconnects to the existing room. Hosts retain their invitation links. A new invitation takes priority over incompatible saved combat; an identical invitation can resume combat. Without an invitation, valid combat takes priority over a saved lobby. Invalid invitations show an error and never silently restore a previous room.
 
 If storage fails, a valid invitation stays in the address as a refresh fallback and a private-link warning appears. Hosts receive a restoration warning and keep their invitation links; their credentials are never inserted into the address. Failed address cleanup or storage removal also shows a warning. Leaving voluntarily clears both records and stops owned connections; successful combat persistence replaces the lobby record, and game end clears both. Local-only builds clear online participation without starting a network session.
@@ -141,6 +145,10 @@ npm run worker:deploy
 **Online dev:** start both `npm run dev` (frontend, port 5173) and `npm run worker:dev` (API, port 8787). Restart the worker after editing `worker/src/game-room.ts`.
 
 **Room creation.** `POST /api/rooms` accepts an empty body for the default settings or a UTF-8 JSON object up to 4096 bytes, including an optional BOM. If present, `Content-Length` must be a single decimal byte count matching the body. The Worker returns `413` if the declared or received size exceeds the limit and `400` for an invalid length, unreadable body or malformed configuration. Neither response creates a room.
+
+When `slots` is present, `numPlayers` must be the number 2, 3 or 4 and match the array length exactly. Omitting `slots` keeps the historical defaults and player count normalization. Online combat messages and saved sessions require a distinct color per tank from the eight seat colors. Existing v8 rooms already use this palette. Older lobby records may omit colors until the room supplies them.
+
+Quand `slots` est fourni, `numPlayers` doit être le nombre 2, 3 ou 4 et correspondre exactement à la longueur du tableau. Sans `slots`, le Worker conserve les valeurs par défaut et la normalisation historiques. Les messages et sauvegardes de combat en ligne exigent une couleur distincte par tank parmi les huit couleurs des sièges. Les salles v8 existantes utilisent déjà cette palette. Les anciennes sauvegardes du lobby peuvent omettre les couleurs en attendant la réponse de la salle.
 
 ### Validation
 
@@ -300,6 +308,8 @@ npx vitest run src/game/engine/audio/__tests__/combatAudioGraph.test.ts -u
 ```
 
 ## Current Status
+
+**v0.18.7 — Couleurs des tanks en ligne / Online tank colors (#490).** L’hôte personnalise les couleurs des tanks humains et IA. Les couleurs restent associées aux sièges de la salle d’attente à la dernière manche. / Hosts customize human and AI tank colors. Colors stay assigned to their seats from the waiting room through the final round.
 
 **v0.18.6 — Aperçu de partage et indexation / Sharing preview and indexing (#497).** Les huit pages bilingues partagent une capture de partie avec un texte alternatif localisé. Le site réaffirme son refus de l’entraînement IA dans les en-têtes HTTP. L’API demande aux robots de ne pas explorer ni indexer ses réponses.
 

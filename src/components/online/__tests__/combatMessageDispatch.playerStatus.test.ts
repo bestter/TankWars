@@ -25,7 +25,7 @@ describe("STATE_UPDATE player status", () => {
       name: "Alice",
       isHuman: true,
       inventory: { MISSILE: 99, GRENADE: 1 },
-      tank: makeTank("tank-human", 120, 300, { currentWeapon: "MISSILE" }),
+      tank: makeTank("tank-human", 120, 300, { color: "#5555FF", currentWeapon: "MISSILE" }),
     });
     const cpu = makePlayer({
       id: "cpu",
@@ -33,7 +33,7 @@ describe("STATE_UPDATE player status", () => {
       isHuman: false,
       aiProfile: "v1-random",
       inventory: { MISSILE: 99 },
-      tank: makeTank("tank-cpu", 620, 300),
+      tank: makeTank("tank-cpu", 620, 300, { color: "#FF5555" }),
     });
     engine.setPlayers([human, cpu]);
     const live = engine.getTankManager().getPlayers();

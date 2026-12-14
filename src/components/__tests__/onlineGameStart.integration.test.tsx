@@ -3,9 +3,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, cleanup, renderHook, act } from "@testing-library/react";
 import { useOnlineLobby } from "../useOnlineLobby";
 import { useGameSession } from "../useGameSession";
-import { makePlayer, makeTank, makeRoundMap } from "../../game/__tests__/helpers";
+import { makePlayer, makeOnlineTank, makeRoundMap } from "../../game/__tests__/helpers";
 import { TERRAIN_MATERIAL, type TerrainMaterial } from "../../types/terrain";
 import type { Player } from "../../types/player";
+import { VGA_PALETTE } from "../../types/game";
 import { ONLINE_PROTOCOL_VERSION } from "../../game/online/protocol";
 import type { ServerGameMessage } from "../../types/room";
 import { TerrainManager } from "../../game/engine/Terrain";
@@ -117,7 +118,7 @@ describe("Online GAME_START with materials integration", () => {
       }),
     );
 
-    act(() => {
+    await act(async () => {
       result.current.setMyName("Player 1");
     });
 
@@ -132,8 +133,8 @@ describe("Online GAME_START with materials integration", () => {
         freeAdvisor: freeWeapons,
         freeWeapons,
         players: [
-          makePlayer({ id: "player-1", name: "Player 1", isHuman: true, tank: makeTank("tank-1", 120, heights[120]) }),
-          makePlayer({ id: "player-2", name: "Player 2", isHuman: true, tank: makeTank("tank-2", 600, heights[600]) }),
+          makePlayer({ id: "player-1", name: "Player 1", isHuman: true, tank: makeOnlineTank(0, 120, heights[120], { color: VGA_PALETTE.VOLT_PURPLE }) }),
+          makePlayer({ id: "player-2", name: "Player 2", isHuman: true, tank: makeOnlineTank(1, 600, heights[600], { color: VGA_PALETTE.FLUO_ORANGE }) }),
         ],
         protocolVersion: ONLINE_PROTOCOL_VERSION,
         map: { ...makeRoundMap(), heights, materials, wind: 8 },
@@ -148,6 +149,7 @@ describe("Online GAME_START with materials integration", () => {
     expect(onStartGame).toHaveBeenCalledTimes(1);
     const [startedPlayers, meta] = onStartGame.mock.calls[0];
     expect(startedPlayers.length).toBe(2);
+    expect(startedPlayers.map((p: Player) => p.tank.color)).toEqual([VGA_PALETTE.VOLT_PURPLE, VGA_PALETTE.FLUO_ORANGE]);
     expect(meta.gameMode).toBe("online");
     expect(meta.freeAdvisor).toBe(freeWeapons);
     expect(meta.freeWeapons).toBe(freeWeapons);
@@ -175,13 +177,13 @@ describe("Online GAME_START with materials integration", () => {
         id: "player-1",
         name: "Joueur-1",
         isHuman: true,
-        tank: makeTank("tank-1", 150, fixedHeight),
+        tank: makeOnlineTank(0, 150, fixedHeight),
       }),
       makePlayer({
         id: "player-2",
         name: "Joueur-2",
         isHuman: true,
-        tank: makeTank("tank-2", 600, fixedHeight),
+        tank: makeOnlineTank(1, 600, fixedHeight),
       }),
     ];
 
@@ -224,13 +226,13 @@ describe("Online GAME_START with materials integration", () => {
         id: "player-1",
         name: "Joueur-1",
         isHuman: true,
-        tank: makeTank("tank-1", 150, fixedHeight),
+        tank: makeOnlineTank(0, 150, fixedHeight),
       }),
       makePlayer({
         id: "player-2",
         name: "Joueur-2",
         isHuman: true,
-        tank: makeTank("tank-2", 600, fixedHeight),
+        tank: makeOnlineTank(1, 600, fixedHeight),
       }),
     ];
 

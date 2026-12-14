@@ -52,7 +52,9 @@ const inviteStatus = (roomId, slot, token) => fetch(`${base}/api/rooms/${roomId}
 });
 const settings = await inviteStatus(room.roomId, 1, getToken(1));
 assert.equal(settings.status, 200);
-assert.deepEqual(await settings.json(), { ok: true, numPlayers: 3, freeWeapons: true, freeAdvisor: true });
+assert.deepEqual(await settings.json(), {
+  ok: true, numPlayers: 3, freeWeapons: true, freeAdvisor: true, color: room.slots[1].color,
+});
 assert.equal((await inviteStatus(crypto.randomUUID(), 1, getToken(1))).status, 404);
 assert.equal((await inviteStatus(room.roomId, 2, getToken(1))).status, 400);
 assert.equal((await inviteStatus(room.roomId, 1, 'invalid')).status, 403);

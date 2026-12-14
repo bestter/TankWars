@@ -1,5 +1,6 @@
 import type { SlotUI } from '../components/onlineLobbyTypes';
 import { isSafeRoomId } from '../game/online/protocol';
+import { hasUniqueTankColors } from '../game/tankColors';
 import { clearOnlineSession, readOnlineSession } from './onlineSession';
 
 const KEY = 'tankwars-online-participation-v1';
@@ -38,6 +39,7 @@ export function isParticipation(value: unknown): value is OnlineParticipation {
     (value.mode !== 'host' && value.mode !== 'guest') || !Array.isArray(value.slots)) return false;
   if (value.mode === 'guest') return value.slots.length === 0;
   return value.slot === 0 && value.engaged && value.slots.length >= 2 && value.slots.length <= 4 &&
+    hasUniqueTankColors(value.slots.map((entry: unknown) => record(entry) ? entry.color : undefined)) &&
     value.slots.every((entry: unknown, index: number) => {
       if (!record(entry) || entry.slot !== index || !['human', 'ai'].includes(String(entry.type))) return false;
       if (entry.type === 'ai') return entry.url === null && typeof entry.aiProfile === 'string';
