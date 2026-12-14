@@ -36,7 +36,49 @@ const RATE_LIMIT_BUCKETS = {
   contact: { prefix: 'contact_rate_limit_', path: CONTACT_RATE_LIMIT_PATH },
 } as const;
 const TEXT_ENCODER = new TextEncoder();
+const MAX_CREATE_ROOM_BODY_BYTES = 4096;
 const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+async function readBoundedCreateRoomBody(
+  request: Request,
+): Promise<{ ok: true; body: Record<string, unknown> } | { ok: false; status: 413 }> {
+  const contentLength = Number(request.headers.get('content-length'));
+  if (contentLength > MAX_CREATE_ROOM_BODY_BYTES) {
+    return { ok: false, status: 413 };
+  }
+  if (!request.body) {
+    return { ok: true, body: {} };
+  }
+
+  const reader = request.body.getReader();
+  const bytes = new Uint8Array(MAX_CREATE_ROOM_BODY_BYTES);
+  let length = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value.byteLength > MAX_CREATE_ROOM_BODY_BYTES - length) {
+        await reader.cancel().catch(() => { /* The rejected body is no longer used. */ });
+        return { ok: false, status: 413 };
+      }
+      bytes.set(value, length);
+      length += value.byteLength;
+    }
+    if (length === 0) {
+      return { ok: true, body: {} };
+    }
+    const json = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes.subarray(0, length));
+    const parsed: unknown = JSON.parse(json);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return { ok: true, body: parsed as Record<string, unknown> };
+    }
+    return { ok: true, body: {} };
+  } catch {
+    return { ok: true, body: {} };
+  } finally {
+    reader.releaseLock();
+  }
+}
 
 function normalizeClientIp(rawIp: string): string {
   if (!rawIp.includes(':')) return rawIp;
@@ -251,21 +293,28 @@ export default {
 
         if (isWebSocketUpgrade) return rejectRestUpgrade();
 
+        const contentLength = Number(request.headers.get('content-length'));
+        if (contentLength > MAX_CREATE_ROOM_BODY_BYTES) {
+          return withResponseHeaders(new Response(JSON.stringify({ error: 'Payload too large' }), {
+            status: 413,
+            headers: { 'content-type': 'application/json' },
+          }));
+        }
+
         const rateLimitResponse = await enforceRateLimit();
         if (rateLimitResponse) {
           return withResponseHeaders(rateLimitResponse);
         }
         // The client sends { numPlayers: 2|3|4, slots: Array<{type: 'human'|'ai', aiProfile?: string}> }
         // Normalize the external payload before forwarding the room configuration to the DO.
-        let body: Record<string, unknown> = {};
-        try {
-          const parsed = await request.json();
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            body = parsed as Record<string, unknown>;
-          }
-        } catch {
-          body = {};
+        const bodyResult = await readBoundedCreateRoomBody(request);
+        if (!bodyResult.ok) {
+          return withResponseHeaders(new Response(JSON.stringify({ error: 'Payload too large' }), {
+            status: 413,
+            headers: { 'content-type': 'application/json' },
+          }));
         }
+        const body = bodyResult.body;
 
         const settings = parseRoomSettings(body);
         if (!settings) {

@@ -300,6 +300,84 @@ describe('Worker Entrypoint', () => {
         { type: 'ai' },
       ]);
     });
+
+    it('rejects oversized Content-Length on POST /api/rooms without waking RateLimiter or GameRoom DO', async () => {
+      const { env, mockNamespace } = createMockEnv();
+      const request = new Request('https://tankwars.pages.dev/api/rooms', {
+        method: 'POST',
+        headers: { 'Content-Length': '4097' },
+      });
+
+      const response = await worker.fetch(request, env);
+
+      expect(response.status).toBe(413);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expectSecurityHeaders(response);
+      await expect(response.json()).resolves.toEqual({ error: 'Payload too large' });
+      expect(env.RATE_LIMITER.idFromName).not.toHaveBeenCalled();
+      expect(mockNamespace.idFromName).not.toHaveBeenCalled();
+    });
+
+    it('rejects streamed POST /api/rooms bodies over 4096 bytes and cancels the stream early', async () => {
+      const { env, mockNamespace } = createMockEnv();
+      let pulledChunks = 0;
+      let cancelled = false;
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          pulledChunks++;
+          if (pulledChunks > 10) {
+            controller.close();
+            return;
+          }
+          controller.enqueue(new Uint8Array(2048).fill(0x20));
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      const init: RequestInit & { duplex: 'half' } = {
+        method: 'POST',
+        body,
+        duplex: 'half',
+      };
+      const request = new Request('https://tankwars.pages.dev/api/rooms', init);
+
+      const response = await worker.fetch(request, env);
+
+      expect(response.status).toBe(413);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expectSecurityHeaders(response);
+      await expect(response.json()).resolves.toEqual({ error: 'Payload too large' });
+      expect(cancelled).toBe(true);
+      expect(pulledChunks).toBeLessThanOrEqual(4);
+      expect(mockNamespace.idFromName).not.toHaveBeenCalled();
+    });
+
+    it('accepts exact 4096-byte UTF-8 payloads without Content-Type and rejects 4097-byte payloads', async () => {
+      const { env, mockStub } = createMockEnv();
+      const prefix = '{"numPlayers":2,"pad":"';
+      const suffix = '"}';
+      const exactPayload = `${prefix}${'é'.repeat(2000)}${'a'.repeat(4096 - prefix.length - suffix.length - 4000)}${suffix}`;
+      expect(new TextEncoder().encode(exactPayload).byteLength).toBe(4096);
+
+      const okResponse = await worker.fetch(new Request('https://tankwars.pages.dev/api/rooms', {
+        method: 'POST',
+        body: exactPayload,
+      }), env);
+      expect(okResponse.status).toBe(200);
+      expect(mockStub.fetch).toHaveBeenCalledOnce();
+
+      const tooLargePayload = `${prefix}${'a'.repeat(4097 - prefix.length - suffix.length)}${suffix}`;
+      expect(new TextEncoder().encode(tooLargePayload).byteLength).toBe(4097);
+      const overflowCase = createMockEnv();
+      const tooLargeResponse = await worker.fetch(new Request('https://tankwars.pages.dev/api/rooms', {
+        method: 'POST',
+        body: tooLargePayload,
+      }), overflowCase.env);
+      expect(tooLargeResponse.status).toBe(413);
+      await expect(tooLargeResponse.json()).resolves.toEqual({ error: 'Payload too large' });
+      expect(overflowCase.mockNamespace.idFromName).not.toHaveBeenCalled();
+    });
   });
 
   describe('/api/rooms/:roomId/join', () => {
