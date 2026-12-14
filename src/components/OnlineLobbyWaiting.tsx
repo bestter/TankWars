@@ -203,12 +203,14 @@ function LobbyGuestPreview({ initialSlot, invitationColor, slotColors, roster }:
   ) : null;
 }
 
-type LobbyJoinFormProps = Pick<OnlineLobbyWaitingProps, 'initialSlot' | 'myName' | 'setMyName' | 'isJoining' | 'onJoin'>;
+type LobbyJoinFormProps = Pick<OnlineLobbyWaitingProps,
+  'initialSlot' | 'roomSettings' | 'myName' | 'setMyName' | 'isJoining' | 'onJoin'
+>;
 
-function LobbyJoinForm({ initialSlot = 0, myName, setMyName, isJoining, onJoin }: LobbyJoinFormProps) {
+function LobbyJoinForm({ initialSlot = 0, roomSettings, myName, setMyName, isJoining, onJoin }: LobbyJoinFormProps) {
   const { t } = useTranslation();
   const joinNameId = useId();
-  const canJoin = Boolean(myName.trim()) && !isJoining;
+  const canJoin = roomSettings !== undefined && Boolean(myName.trim()) && !isJoining;
 
   return (
     <form
@@ -307,6 +309,7 @@ export function OnlineLobbyWaiting({
       {view === 'joining' && (
         <LobbyJoinForm
           initialSlot={initialSlot}
+          roomSettings={roomSettings}
           myName={myName}
           setMyName={setMyName}
           isJoining={isJoining}

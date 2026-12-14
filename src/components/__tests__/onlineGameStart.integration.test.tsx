@@ -117,7 +117,7 @@ describe("Online GAME_START with materials integration", () => {
       }),
     );
 
-    act(() => {
+    await act(async () => {
       result.current.setMyName("Player 1");
     });
 

@@ -118,15 +118,13 @@ describe('useOnlineLobby', () => {
     vi.unstubAllGlobals();
   });
 
-  it('cancels a pending invitation lookup when the guest joins', async () => {
+  it('keeps a pending invitation lookup alive on premature join and cancels it on unmount', async () => {
     const lookup = vi.fn().mockReturnValue(new Promise<Response>(() => {}));
     vi.stubGlobal('fetch', lookup);
-    const socket = { close: vi.fn(), send: vi.fn(), readyState: 0,
-      onopen: null, onmessage: null as ((ev: { data: string }) => void) | null, onclose: null, onerror: null };
-    const connect = vi.fn(function () { return socket; });
+    const connect = vi.fn();
     vi.stubGlobal('WebSocket', connect);
 
-    const { result } = renderHook(() => useOnlineLobby({
+    const { result, unmount } = renderHook(() => useOnlineLobby({
       initialRoomId: 'room-test',
       initialSlot: 1,
       initialToken: 'guest-token',
@@ -141,20 +139,11 @@ describe('useOnlineLobby', () => {
     act(() => result.current.setMyName('Guest'));
     await act(async () => result.current.handleJoin());
 
+    expect(signal.aborted).toBe(false);
+    expect(connect).not.toHaveBeenCalled();
+    expect(result.current.view).toBe('joining');
+    unmount();
     expect(signal.aborted).toBe(true);
-    expect(connect).toHaveBeenCalledOnce();
-    expect(result.current.view).toBe('waiting');
-
-    act(() => {
-      socket.onmessage?.({ data: JSON.stringify({
-        type: 'ROSTER_UPDATE',
-        roster: [{ slot: 1, type: 'human', name: 'Guest' }],
-        numPlayers: 3,
-        freeWeapons: false,
-        freeAdvisor: false,
-      }) });
-    });
-    expect(result.current.roomSettings).toEqual({ numPlayers: 3, freeWeapons: false, freeAdvisor: false });
   });
 
   it('retains loaded invitation settings across the joining to waiting transition before ROSTER_UPDATE arrives', async () => {
@@ -166,7 +155,7 @@ describe('useOnlineLobby', () => {
       json: async () => invitedSettings,
     }));
     const socket = { close: vi.fn(), send: vi.fn(), readyState: 0,
-      onopen: null, onmessage: null, onclose: null, onerror: null };
+      onopen: null, onmessage: null as ((ev: { data: string }) => void) | null, onclose: null, onerror: null };
     vi.stubGlobal('WebSocket', vi.fn(function () { return socket; }));
 
     const { result } = renderHook(() => useOnlineLobby({
@@ -186,6 +175,17 @@ describe('useOnlineLobby', () => {
     expect(result.current.view).toBe('waiting');
     expect(result.current.roomSettings).toMatchObject({ numPlayers: 4, freeWeapons: true, freeAdvisor: true });
     expect(result.current.invitationColor).toBe(VGA_PALETTE.VOLT_PURPLE);
+
+    act(() => {
+      socket.onmessage?.({ data: JSON.stringify({
+        type: 'ROSTER_UPDATE',
+        roster: [{ slot: 1, type: 'human', name: 'Guest' }],
+        numPlayers: 3,
+        freeWeapons: false,
+        freeAdvisor: false,
+      }) });
+    });
+    expect(result.current.roomSettings).toEqual({ numPlayers: 3, freeWeapons: false, freeAdvisor: false });
   });
 
   it('marks invitation settings unavailable immediately when token is missing', async () => {
@@ -342,7 +342,7 @@ describe('useOnlineLobby', () => {
       })
     );
 
-    act(() => {
+    await act(async () => {
       result.current.setMyName('Player 1');
     });
 
@@ -419,7 +419,7 @@ describe('useOnlineLobby', () => {
       })
     );
 
-    act(() => {
+    await act(async () => {
       result.current.setMyName('Unmounting Player');
     });
 

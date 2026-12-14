@@ -562,6 +562,8 @@ export function useOnlineLobby({
 
   // --- Join flow (from link or manual) ---
   const handleJoin = async () => {
+    // Wait for the preview lookup to settle. A failed lookup (null) still allows joining.
+    if (view !== 'joining' || invitationSettings === undefined) return;
     if (!roomId || mySlotRef.current === null || !myTokenRef.current || !myName.trim() || isJoining) return;
     setIsJoining(true);
     setError(null);

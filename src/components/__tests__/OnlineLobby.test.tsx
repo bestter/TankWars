@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, act } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { OnlineLobby } from '../OnlineLobby';
 
 // Mock react-i18next
@@ -96,9 +97,10 @@ describe('OnlineLobby', () => {
 
     const nameInput = screen.getByLabelText('join_name_label');
     fireEvent.change(nameInput, { target: { value: 'Pilot X' } });
-    expect(joinBtn.hasAttribute('disabled')).toBe(false);
+    expect(joinBtn.hasAttribute('disabled')).toBe(true);
 
     await screen.findByText('lobby_weapons_free');
+    expect(joinBtn.hasAttribute('disabled')).toBe(false);
     const color = await screen.findByText('tank_color_volt_purple');
     expect(color.querySelector('canvas')).toBeTruthy();
     expect(screen.queryByRole('group', { name: /lobby_slot_color_group/ })).toBeNull();
@@ -111,9 +113,57 @@ describe('OnlineLobby', () => {
     expect(openSocket).not.toHaveBeenCalled();
   });
 
-  it.each([400, 403, 404, 503])('keeps Join accessible when the settings lookup returns %s', async status => {
+  it.each([
+    { scenario: 'with a color', color: '#B300FF' },
+    { scenario: 'without a color', color: undefined },
+  ])('waits for a delayed invitation $scenario before joining with a restored name', async ({ color }) => {
+    const user = userEvent.setup();
+    let respond!: (response: Response) => void;
+    const pending = new Promise<Response>(resolve => { respond = resolve; });
+    const lookup = vi.fn().mockReturnValue(pending);
+    const connect = vi.fn(function () { return { close: vi.fn(), readyState: 0 }; });
+    vi.stubGlobal('fetch', lookup);
+    vi.stubGlobal('WebSocket', connect);
+    render(<OnlineLobby
+      initialRoomId="room-test" initialSlot={1} initialToken="guest-token"
+      initialParticipation={{
+        version: 1, room: 'room-test', slot: 1, token: 'guest-token',
+        name: 'Pilot', engaged: false, mode: 'guest', slots: [],
+      }}
+      onStartGame={vi.fn()}
+    />);
+
+    const input = screen.getByDisplayValue('Pilot');
+    const join = screen.getByRole('button', { name: 'join_room_btn' });
+    await user.click(input);
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(screen.getByText('lobby_settings_loading')).toBeDefined();
+    await user.keyboard('{Enter}');
+    fireEvent.submit(input.closest('form')!);
+    expect(connect).not.toHaveBeenCalled();
+    expect(join.hasAttribute('disabled')).toBe(true);
+
+    await act(async () => {
+      respond(Response.json({ ok: true, numPlayers: 2, freeWeapons: false, freeAdvisor: true, color }));
+    });
+    expect(screen.getByText('lobby_weapons_standard')).toBeDefined();
+    if (color) expect(screen.getByText('tank_color_volt_purple').querySelector('canvas')).toBeTruthy();
+    else expect(screen.queryByText(/^tank_color_/)).toBeNull();
+    expect(join.hasAttribute('disabled')).toBe(false);
+    expect(connect).not.toHaveBeenCalled();
+
+    await user.keyboard('{Enter}');
+    expect(connect).toHaveBeenCalledOnce();
+    expect(screen.queryByLabelText('join_name_label')).toBeNull();
+  });
+
+  it.each([400, 403, 404, 503, 'offline'])('keeps Join accessible when the settings lookup fails with %s', async status => {
     const unavailable = vi.spyOn(console, 'error').mockImplementation(() => {});
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status }));
+    const connect = vi.fn(function () { return { close: vi.fn(), readyState: 0 }; });
+    vi.stubGlobal('WebSocket', connect);
+    vi.stubGlobal('fetch', status === 'offline'
+      ? vi.fn().mockRejectedValue(new TypeError('offline'))
+      : vi.fn().mockResolvedValue({ ok: false, status }));
 
     try {
       render(<OnlineLobby initialRoomId="test-room" initialSlot={0} initialToken="test-token" onStartGame={vi.fn()} />);
@@ -121,8 +171,10 @@ describe('OnlineLobby', () => {
 
       await screen.findByText('lobby_settings_unavailable');
       expect(screen.queryByText(/^tank_color_/)).toBeNull();
-      expect(screen.getByRole('button', { name: 'join_room_btn' }).hasAttribute('disabled')).toBe(false);
-      expect(unavailable).toHaveBeenCalledWith('[OnlineLobby] Could not load invitation settings:', `HTTP ${status}`);
+      fireEvent.click(screen.getByRole('button', { name: 'join_room_btn' }));
+      expect(connect).toHaveBeenCalledOnce();
+      expect(unavailable).toHaveBeenCalledWith('[OnlineLobby] Could not load invitation settings:',
+        status === 'offline' ? status : `HTTP ${status}`);
       expect(JSON.stringify(unavailable.mock.calls)).not.toContain('test-token');
     } finally {
       unavailable.mockRestore();

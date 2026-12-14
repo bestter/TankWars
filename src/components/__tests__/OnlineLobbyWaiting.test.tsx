@@ -105,26 +105,15 @@ describe('OnlineLobbyWaiting component', () => {
   });
 
   it('renders joining view and handles name input & join button interactions', () => {
-    const { rerender } = render(
-      <OnlineLobbyWaiting
-        view="joining"
-        roomId="ROOM-JOIN"
-        numPlayers={2}
-        myName=""
-        initialSlot={1}
-        setMyName={mockSetMyName}
-        slotsInfo={[]}
-        roster={[]}
-        isJoining={false}
-        copyFeedback={{}}
-        serverGameLive={false}
-        connected={true}
-        onJoin={mockOnJoin}
-        onCopyLink={mockOnCopyLink}
-        onDismissCopyFeedback={mockOnDismissCopyFeedback}
-        onLeaveRoom={mockOnLeaveRoom}
-      />
-    );
+    const props: OnlineLobbyWaitingProps = {
+      view: 'joining', roomId: 'ROOM-JOIN', numPlayers: 2, initialSlot: 1,
+      roomSettings: { numPlayers: 2, freeWeapons: false, freeAdvisor: true },
+      myName: 'Bob', setMyName: mockSetMyName, slotsInfo: [], roster: [],
+      isJoining: false, copyFeedback: {}, serverGameLive: false, connected: false,
+      onJoin: mockOnJoin, onCopyLink: mockOnCopyLink,
+      onDismissCopyFeedback: mockOnDismissCopyFeedback, onLeaveRoom: mockOnLeaveRoom,
+    };
+    const { rerender } = render(<OnlineLobbyWaiting {...props} myName="" />);
 
     expect(screen.getByText('you_are_player_2')).toBeDefined();
 
@@ -142,28 +131,14 @@ describe('OnlineLobbyWaiting component', () => {
     expect(joinBtn.hasAttribute('disabled')).toBe(true);
     expect(joinBtn.getAttribute('type')).toBe('submit');
 
-    // Re-render with valid myName
-    rerender(
-      <OnlineLobbyWaiting
-        view="joining"
-        roomId="ROOM-JOIN"
-        numPlayers={2}
-        myName="Bob"
-        initialSlot={1}
-        setMyName={mockSetMyName}
-        slotsInfo={[]}
-        roster={[]}
-        isJoining={false}
-        copyFeedback={{}}
-        serverGameLive={false}
-        connected={true}
-        onJoin={mockOnJoin}
-        onCopyLink={mockOnCopyLink}
-        onDismissCopyFeedback={mockOnDismissCopyFeedback}
-        onLeaveRoom={mockOnLeaveRoom}
-      />
-    );
+    // A valid name alone cannot submit while the invitation is loading.
+    rerender(<OnlineLobbyWaiting {...props} roomSettings={undefined} />);
 
+    expect(joinBtn.hasAttribute('disabled')).toBe(true);
+    fireEvent.submit(input.closest('form')!);
+    expect(mockOnJoin).not.toHaveBeenCalled();
+
+    rerender(<OnlineLobbyWaiting {...props} />);
     const activeJoinBtn = screen.getByRole('button', { name: 'join_room_btn' });
     expect(activeJoinBtn.hasAttribute('disabled')).toBe(false);
 
@@ -174,26 +149,7 @@ describe('OnlineLobbyWaiting component', () => {
     expect(mockOnJoin).toHaveBeenCalledTimes(2);
 
     // When isJoining is true
-    rerender(
-      <OnlineLobbyWaiting
-        view="joining"
-        roomId="ROOM-JOIN"
-        numPlayers={2}
-        myName="Bob"
-        initialSlot={1}
-        setMyName={mockSetMyName}
-        slotsInfo={[]}
-        roster={[]}
-        isJoining={true}
-        copyFeedback={{}}
-        serverGameLive={false}
-        connected={true}
-        onJoin={mockOnJoin}
-        onCopyLink={mockOnCopyLink}
-        onDismissCopyFeedback={mockOnDismissCopyFeedback}
-        onLeaveRoom={mockOnLeaveRoom}
-      />
-    );
+    rerender(<OnlineLobbyWaiting {...props} isJoining />);
 
     expect(screen.getByRole('button', { name: 'joining' }).hasAttribute('disabled')).toBe(true);
   });
