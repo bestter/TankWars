@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { hasUniqueTankColors, isTankColor, resolveTankColors, TANK_COLOR_POOL } from '../tankColors';
+import { hasSameTankSeats, hasUniqueTankColors, isTankColor, resolveTankColors, TANK_COLOR_POOL } from '../tankColors';
+import { makeOnlineTank, makePlayer } from './helpers';
 
 const [blue, red, cyan, green] = TANK_COLOR_POOL;
 
@@ -37,5 +38,15 @@ describe('tank colors', () => {
     expect(resolveTankColors(sparse)).toStrictEqual([blue, red, cyan]);
     sparse[2] = blue;
     expect(resolveTankColors(sparse)).toStrictEqual([red, cyan, blue]);
+  });
+
+  it('requires identical player ids and colors in every seat', () => {
+    const first = makePlayer({ id: 'p1', tank: makeOnlineTank(0, 120) });
+    const second = makePlayer({ id: 'p2', tank: makeOnlineTank(1, 620) });
+    expect(hasSameTankSeats([first, second], [structuredClone(first), structuredClone(second)])).toBe(true);
+    expect(hasSameTankSeats([first, second], [second, first])).toBe(false);
+    expect(hasSameTankSeats([first, second], [first])).toBe(false);
+    expect(hasSameTankSeats([first, second], [first, { ...second, id: 'p3' }])).toBe(false);
+    expect(hasSameTankSeats([first, second], [first, { ...second, tank: { ...second.tank, color: cyan } }])).toBe(false);
   });
 });

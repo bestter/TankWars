@@ -160,7 +160,7 @@ describe('OnlineLobby', () => {
 
   it('enables Join after five seconds and ignores a late invitation response', async () => {
     vi.useFakeTimers();
-    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     let respond!: (response: Response) => void;
     const pending = new Promise<Response>(resolve => { respond = resolve; });
     const lookup = vi.fn<typeof fetch>().mockReturnValue(pending);
@@ -180,8 +180,8 @@ describe('OnlineLobby', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
     expect(signal?.aborted).toBe(true);
     expect(join.hasAttribute('disabled')).toBe(false);
-    expect(warning).toHaveBeenCalledOnce();
-    expect(JSON.stringify(warning.mock.calls)).not.toContain('test-token');
+    expect(errorSpy).toHaveBeenCalledOnce();
+    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain('test-token');
     await act(async () => {
       respond(Response.json({ ok: true, numPlayers: 2, freeWeapons: false, freeAdvisor: true, color: '#B300FF' }));
     });

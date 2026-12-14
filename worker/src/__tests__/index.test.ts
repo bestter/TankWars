@@ -308,6 +308,23 @@ describe('Worker Entrypoint', () => {
       });
     });
 
+    it.each([
+      [{ toString: null }],
+      [{ valueOf: null, toString: null }],
+    ])('normalizes non-coercible numPlayers %j without throwing when slots are omitted', async (numPlayers) => {
+      const { env, mockStub } = createMockEnv();
+      const response = await worker.fetch(new Request('https://tankwars.pages.dev/api/rooms', {
+        method: 'POST',
+        body: JSON.stringify({ numPlayers }),
+      }), env);
+      expect(response.status).toBe(200);
+      const forwarded = mockStub.fetch.mock.calls[0][1] as RequestInit;
+      expect(JSON.parse(String(forwarded.body))).toMatchObject({
+        numPlayers: 2,
+        slotConfigs: [{ type: 'human' }, { type: 'ai' }],
+      });
+    });
+
     it('preserves explicit AI profiles and colors and omits profile on default AI slots', async () => {
       const explicitCase = createMockEnv();
       const defaultCase = createMockEnv();

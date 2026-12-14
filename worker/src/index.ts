@@ -328,8 +328,12 @@ export default {
           return withResponseHeaders(Response.json({ error: 'Invalid room settings' }, { status: 400 }));
         }
         // Only the legacy request without seats can rely on defaults and clamping.
+        const legacyCount =
+          typeof body.numPlayers === 'number' || typeof body.numPlayers === 'string'
+            ? Number(body.numPlayers)
+            : NaN;
         const numPlayers = body.slots === undefined
-          ? Math.floor(Math.max(2, Math.min(4, Number(body.numPlayers) || 2)))
+          ? Math.floor(Math.max(2, Math.min(4, legacyCount || 2)))
           : body.numPlayers;
         if (typeof numPlayers !== 'number' || !isInitialPlayerCount(numPlayers) ||
             (body.slots !== undefined && (!Array.isArray(body.slots) || body.slots.length !== numPlayers))) {

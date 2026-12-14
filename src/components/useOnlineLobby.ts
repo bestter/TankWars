@@ -60,7 +60,7 @@ function createInvitationSettingsSource(roomId?: string, slot?: number, token?: 
       };
       // Publish even if the request or response body ignores cancellation.
       const timeout = setTimeout(() => {
-        console.warn('[OnlineLobby] Invitation settings timed out');
+        console.error('[OnlineLobby] Invitation settings timed out');
         publish(null);
         controller.abort();
       }, INVITATION_TIMEOUT_MS);
