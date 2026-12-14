@@ -282,6 +282,32 @@ describe('Worker Entrypoint', () => {
       expect(mockStub.fetch).not.toHaveBeenCalled();
     });
 
+    it.each([
+      [5, 4], [1, 2], [2.5, 2], ['2', 2], [null, 2], [undefined, 2], [{ toString: null }, 2],
+    ] as const)('rejects raw numPlayers %j with %i explicit seats before resolving the room', async (numPlayers, count) => {
+      const { env, mockNamespace, mockStub } = createMockEnv();
+      const slots = Array.from({ length: count }, () => ({ type: 'human' }));
+      const response = await worker.fetch(new Request('https://tankwars.pages.dev/api/rooms', {
+        method: 'POST',
+        body: JSON.stringify({ numPlayers, slots }),
+      }), env);
+      await expectBodyRejection(response, 400);
+      expect(mockNamespace.idFromName).not.toHaveBeenCalled();
+      expect(mockStub.fetch).not.toHaveBeenCalled();
+    });
+
+    it('keeps historical player count normalization when slots are omitted', async () => {
+      const { env, mockStub } = createMockEnv();
+      const response = await worker.fetch(new Request('https://tankwars.pages.dev/api/rooms', {
+        method: 'POST', body: JSON.stringify({ numPlayers: 5 }),
+      }), env);
+      expect(response.status).toBe(200);
+      const forwarded = mockStub.fetch.mock.calls[0][1] as RequestInit;
+      expect(JSON.parse(String(forwarded.body))).toMatchObject({
+        numPlayers: 4, slotConfigs: [{ type: 'human' }, { type: 'ai' }, { type: 'ai' }, { type: 'ai' }],
+      });
+    });
+
     it('preserves explicit AI profiles and colors and omits profile on default AI slots', async () => {
       const explicitCase = createMockEnv();
       const defaultCase = createMockEnv();

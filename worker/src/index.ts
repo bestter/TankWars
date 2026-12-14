@@ -24,6 +24,7 @@ import { handleContact, type ContactEmailEnv } from './contact';
 import { isAllowedSiteOrigin, PAGES_ORIGIN } from './siteOrigin';
 import { hasUniqueTankColors } from '../../src/game/tankColors';
 import { isRequestedRoomSlot } from './roomSlots';
+import { isInitialPlayerCount } from '../../src/game/entities/ai/aiShopHelper';
 
 // Env bindings injected by wrangler (see wrangler.toml)
 export interface Env extends ContactEmailEnv {
@@ -326,8 +327,12 @@ export default {
         if (!settings) {
           return withResponseHeaders(Response.json({ error: 'Invalid room settings' }, { status: 400 }));
         }
-        const numPlayers = Math.floor(Math.max(2, Math.min(4, Number(body.numPlayers) || 2)));
-        if (body.slots !== undefined && (!Array.isArray(body.slots) || body.slots.length !== numPlayers)) {
+        // Only the legacy request without seats can rely on defaults and clamping.
+        const numPlayers = body.slots === undefined
+          ? Math.floor(Math.max(2, Math.min(4, Number(body.numPlayers) || 2)))
+          : body.numPlayers;
+        if (typeof numPlayers !== 'number' || !isInitialPlayerCount(numPlayers) ||
+            (body.slots !== undefined && (!Array.isArray(body.slots) || body.slots.length !== numPlayers))) {
           return rejectBody(400);
         }
         const validAiProfiles = ['v1-random', 'v2-heuristic', 'v3-sniper', 'v4-smart'] as const;

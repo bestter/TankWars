@@ -174,7 +174,7 @@ describe('ColorPicker', () => {
     expect(buttons[2].textContent).toBe('✕');
   });
 
-  it('supports custom group label and keyboard selection', async () => {
+  it.each(['{Enter}', '[Space]'])('supports custom group label and keyboard selection with %s', async (key) => {
     const user = userEvent.setup();
     render(
       <ColorPicker
@@ -191,7 +191,8 @@ describe('ColorPicker', () => {
 
     const buttons = screen.getAllByRole('button');
     buttons[1].focus();
-    await user.keyboard('{Enter}');
+    await user.keyboard(key);
+    expect(mockOnColorSelect).toHaveBeenCalledTimes(1);
     expect(mockOnColorSelect).toHaveBeenCalledWith(mockColorPool[1]);
   });
 });

@@ -5,7 +5,7 @@ import { encodedCombatBytes, MAX_COMBAT_MESSAGE_BYTES, utf8Bytes } from "../comb
 import { isStrictOnlineMessage, parseStrictOnlineMessage } from "../protocol";
 
 function snapshot(count = 0): CombatSnapshot {
-  const players = [makePlayer({ id: "a", tank: makeTank("a", 120, 300) }), makePlayer({ id: "b", tank: makeTank("b", 650, 300) })];
+  const players = [makePlayer({ id: "a", tank: makeTank("a", 120, 300, { color: "#5555FF" }) }), makePlayer({ id: "b", tank: makeTank("b", 650, 300, { color: "#FF5555" }) })];
   return { freeWeapons: false, freeAdvisor: true, roundNumber: 1, map: makeRoundMap(), initialPlayers: players, players,
     currentPlayerIndex: 0, economicRevision: 12, roundEarningsByPlayer: { a: 20, b: 0 },
     activeShotId: null, activeShot: null, authoritySlot: 0, authorityEpoch: 2,
@@ -17,6 +17,21 @@ function snapshot(count = 0): CombatSnapshot {
 }
 
 describe("coherent bounded combat transport", () => {
+  it.each(["players", "completedShop"])("rejects a different seat color in the recovered %s", (field) => {
+    const source = snapshot();
+    const changed = structuredClone(source.players);
+    changed[1].tank.color = "#B300FF";
+    if (field === "players") source.players = changed;
+    else source.completedShop = {
+      type: "SHOP_FINISH", shopEpoch: 1, completedRoundNumber: 0, nextRoundNumber: 1,
+      map: source.map, players: changed,
+    };
+    const assembler = new CombatCatchUpAssembler();
+    expect(() => {
+      for (const message of fragmentCombat(source, "conflicting-colors")) assembler.accept(message);
+    }).toThrow(field === "players" ? "Invalid combat roster" : "Invalid shop recovery");
+  });
+
   it("fragments the base and an unlimited round journal with envelopes under 64 KiB", () => {
     const source = snapshot(2000);
     const messages = fragmentCombat(source, "batch");

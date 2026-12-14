@@ -1,14 +1,27 @@
 import { describe, expect, it } from "vitest";
 import { makePlayer, makeRoundMap, makeTank } from "../../__tests__/helpers";
-import { isStrictOnlineMessage, type GameStartMessage } from "../protocol";
+import { isPlayers, isStrictOnlineMessage, type GameStartMessage } from "../protocol";
+import { VGA_PALETTE } from "../../../types/game";
 
 function start(): GameStartMessage {
   return { type: "GAME_START", protocolVersion: 8, freeWeapons: false, freeAdvisor: true, currentPlayerIndex: 0, map: makeRoundMap(),
-    players: [makePlayer({ tank: makeTank("t1", 120, 300) }),
-      makePlayer({ id: "p2", tank: makeTank("t2", 620, 300) })] };
+    players: [makePlayer({ tank: makeTank("t1", 120, 300, { color: VGA_PALETTE.BLUE }) }),
+      makePlayer({ id: "p2", tank: makeTank("t2", 620, 300, { color: VGA_PALETTE.RED }) })] };
 }
 
 describe("mandatory v2 round maps", () => {
+  it.each([VGA_PALETTE.CYAN, VGA_PALETTE.BLUE])("rejects non-seat or duplicate color %s only on the wire", (color) => {
+    const message = start();
+    message.players[1].tank.color = color;
+    expect(isPlayers(message.players)).toBe(true); // Local archives still accept VGA colors.
+    expect(isStrictOnlineMessage(message)).toBe(false);
+    expect(isStrictOnlineMessage({ type: "STATE_UPDATE", currentPlayerIndex: 0, roundEnded: false,
+      players: message.players })).toBe(false);
+    const transition = { completedRoundNumber: 1, nextRoundNumber: 2, map: makeRoundMap(2), players: message.players };
+    expect(isStrictOnlineMessage({ ...transition, type: "FREE_ROUND_START" })).toBe(false);
+    expect(isStrictOnlineMessage({ ...transition, type: "SHOP_FINISH", shopEpoch: 1 })).toBe(false);
+  });
+
   it("accepts a complete initial map and rejects missing/older version contracts", () => {
     expect(isStrictOnlineMessage(start())).toBe(true);
     expect(isStrictOnlineMessage({ ...start(), freeAdvisor: false })).toBe(true);

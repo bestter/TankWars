@@ -1,4 +1,5 @@
 import { VGA_PALETTE } from '../types/game';
+import type { Player } from '../types/player';
 
 export const TANK_COLOR_POOL = [
   VGA_PALETTE.BLUE,
@@ -29,6 +30,12 @@ function collectExplicitColors(colors: readonly unknown[]): Set<TankColor> | und
 
 export function hasUniqueTankColors(colors: readonly unknown[]): boolean {
   return collectExplicitColors(colors) !== undefined;
+}
+
+/** A saved or replayed roster must keep each player and color in the same seat. */
+export function hasSameTankSeats(reference: readonly Player[], players: readonly Player[]): boolean {
+  return players.length === reference.length && players.every((player, slot) =>
+    player.id === reference[slot].id && player.tank.color === reference[slot].tank.color);
 }
 
 /** Explicit choices take priority over any earlier seats that need a default. */

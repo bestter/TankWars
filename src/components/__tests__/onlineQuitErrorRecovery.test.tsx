@@ -3,7 +3,7 @@ import { StrictMode } from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, cleanup, act } from "@testing-library/react";
 import App from "../../App";
-import { makePlayer, makeRoundMap, makeTank } from "../../game/__tests__/helpers";
+import { makePlayer, makeRoundMap, makeOnlineTank } from "../../game/__tests__/helpers";
 import { TankManager } from "../../game/entities/TankManager";
 import type { CombatSnapshot } from "../../game/online/combatCatchUp";
 import { createEmptyShopSession } from "../gameCanvasReducer";
@@ -64,11 +64,11 @@ describe("Online quit confirmation during round transitions", () => {
   };
 
   function seedSession(gamePhase: "COMBAT" | "SHOP" = "SHOP", slot: 0 | 1 = 0) {
-    const p1 = makePlayer({ id: "player-1", name: "Host" });
+    const p1 = makePlayer({ id: "player-1", name: "Host", tank: makeOnlineTank(0, 120) });
     const p2 = makePlayer({
       id: "player-2",
       name: "Guest",
-      tank: makeTank("tank-2", 620, 300),
+      tank: makeOnlineTank(1, 620),
     });
     const session: PersistedOnlineSession = {
       meta: {
@@ -579,12 +579,12 @@ describe("Online quit confirmation during round transitions", () => {
       makePlayer({
         id: "player-1",
         name: "Host",
-        tank: makeTank("tank-1", 120, 300),
+        tank: makeOnlineTank(0, 120),
       }),
       makePlayer({
         id: "player-2",
         name: "Guest",
-        tank: makeTank("tank-2", 620, 300),
+        tank: makeOnlineTank(1, 620),
       }),
     ];
     act(() => {

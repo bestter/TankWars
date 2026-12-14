@@ -5,7 +5,7 @@ import { makeRoundMap } from "../../game/__tests__/helpers";
 import { useEffect } from "react";
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { makePlayer, makeTank } from "../../game/__tests__/helpers";
+import { makePlayer, makeOnlineTank } from "../../game/__tests__/helpers";
 import { TurnManager } from "../../game/engine/TurnManager";
 import { GameEngine } from "../../game/engine/GameEngine";
 import type { Player } from "../../types/player";
@@ -92,14 +92,14 @@ function createPlayers(): Player[] {
       name: "Local",
       isHuman: true,
       inventory: { GRENADE: 1 },
-      tank: makeTank("tank-1", 120, 300, { currentWeapon: "GRENADE" }),
+      tank: makeOnlineTank(0, 120, 300, { currentWeapon: "GRENADE" }),
     }),
     makePlayer({
       id: "player-2",
       name: "Remote",
       isHuman: true,
       inventory: { GRENADE: 1 },
-      tank: makeTank("tank-2", 680, 300, { currentWeapon: "GRENADE" }),
+      tank: makeOnlineTank(1, 680, 300, { currentWeapon: "GRENADE" }),
     }),
   ];
 }

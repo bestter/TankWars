@@ -4,7 +4,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, act, within } from '@testing-library/react';
 import App from '../App';
 import type { GameCanvasProps } from '../components/GameCanvas';
-import { makePlayer, makeTank } from '../game/__tests__/helpers';
+import { makePlayer, makeOnlineTank } from '../game/__tests__/helpers';
 import { createEmptyShopSession } from '../components/gameCanvasReducer';
 import type { PersistedOnlineSession } from '../utils/onlineSession';
 import { StrictMode } from 'react';
@@ -540,8 +540,8 @@ describe('App component (State and Lifecycle integration)', () => {
 
   it('confirms via a native dialog focusing Cancel before returning from a restored online game, without window.confirm', () => {
     const players = [
-      makePlayer({ id: 'player-1', name: 'Host' }),
-      makePlayer({ id: 'player-2', name: 'Guest', tank: makeTank('tank-2', 620, 300) }),
+      makePlayer({ id: 'player-1', name: 'Host', tank: makeOnlineTank(0, 120) }),
+      makePlayer({ id: 'player-2', name: 'Guest', tank: makeOnlineTank(1, 620) }),
     ];
     const session: PersistedOnlineSession = {
       meta: {
@@ -628,8 +628,8 @@ describe('App component (State and Lifecycle integration)', () => {
 
   it('closes the connected native dialog before unmounting so focus returns to the invoker on Cancel, Esc, and native close', () => {
     const players = [
-      makePlayer({ id: 'player-1', name: 'Host' }),
-      makePlayer({ id: 'player-2', name: 'Guest', tank: makeTank('tank-2', 620, 300) }),
+      makePlayer({ id: 'player-1', name: 'Host', tank: makeOnlineTank(0, 120) }),
+      makePlayer({ id: 'player-2', name: 'Guest', tank: makeOnlineTank(1, 620) }),
     ];
     const session: PersistedOnlineSession = {
       meta: {

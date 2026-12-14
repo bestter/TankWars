@@ -2,7 +2,7 @@
 import { createElement, useEffect } from "react";
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { makePlayer, makeRoundMap, makeTank } from "../../game/__tests__/helpers";
+import { makeOnlineTank, makePlayer, makeRoundMap, makeTank } from "../../game/__tests__/helpers";
 import { GameEngine } from "../../game/engine/GameEngine";
 import { ONLINE_PROTOCOL_VERSION } from "../../game/online/protocol";
 import type { GamePhase } from "../../types/game";
@@ -128,13 +128,13 @@ function createOnlinePlayers(): Player[] {
       id: "player-1",
       name: "Local",
       isHuman: true,
-      tank: makeTank("tank-1", 120, 300),
+      tank: makeOnlineTank(0, 120),
     }),
     makePlayer({
       id: "player-2",
       name: "Remote",
       isHuman: true,
-      tank: makeTank("tank-2", 620, 300),
+      tank: makeOnlineTank(1, 620),
     }),
   ];
 }

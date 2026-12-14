@@ -146,6 +146,10 @@ npm run worker:deploy
 
 **Room creation.** `POST /api/rooms` accepts an empty body for the default settings or a UTF-8 JSON object up to 4096 bytes, including an optional BOM. If present, `Content-Length` must be a single decimal byte count matching the body. The Worker returns `413` if the declared or received size exceeds the limit and `400` for an invalid length, unreadable body or malformed configuration. Neither response creates a room.
 
+When `slots` is present, `numPlayers` must be the number 2, 3 or 4 and match the array length exactly. Omitting `slots` keeps the historical defaults and player count normalization. Online combat messages and saved sessions require a distinct color per tank from the eight seat colors. Existing v8 rooms already use this palette. Older lobby records may omit colors until the room supplies them.
+
+Quand `slots` est fourni, `numPlayers` doit être le nombre 2, 3 ou 4 et correspondre exactement à la longueur du tableau. Sans `slots`, le Worker conserve les valeurs par défaut et la normalisation historiques. Les messages et sauvegardes de combat en ligne exigent une couleur distincte par tank parmi les huit couleurs des sièges. Les salles v8 existantes utilisent déjà cette palette. Les anciennes sauvegardes du lobby peuvent omettre les couleurs en attendant la réponse de la salle.
+
 ### Validation
 
 To reproduce the CI dependency installation, run `npm ci --ignore-scripts`. Before finishing a change, run these checks in order:

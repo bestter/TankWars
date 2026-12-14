@@ -9,8 +9,9 @@ import {
   isShopClientSessionState,
   type PersistedOnlineSession,
 } from '../onlineSession';
-import { makePlayer, makeTank } from '../../game/__tests__/helpers';
+import { makePlayer, makeOnlineTank } from '../../game/__tests__/helpers';
 import { createEmptyShopSession } from '../../components/gameCanvasReducer';
+import { VGA_PALETTE } from '../../types/game';
 
 function installSessionStorageMock(): Map<string, string> {
   const store = new Map<string, string>();
@@ -30,8 +31,8 @@ function installSessionStorageMock(): Map<string, string> {
 }
 
 function makeSession(overrides: Partial<PersistedOnlineSession> = {}): PersistedOnlineSession {
-  const player = makePlayer({ id: 'player-1', name: 'Host' });
-  const guest = makePlayer({ id: 'player-2', name: 'Guest', tank: makeTank('tank-2', 620, 300) });
+  const player = makePlayer({ id: 'player-1', name: 'Host', tank: makeOnlineTank(0, 120) });
+  const guest = makePlayer({ id: 'player-2', name: 'Guest', tank: makeOnlineTank(1, 620) });
   return {
     meta: {
       roomId: 'room-abc',
@@ -86,6 +87,29 @@ describe('onlineSession', () => {
 
     expect(readOnlineSession()).toEqual(session);
     expect(store.has('tankwars-online-session-v2')).toBe(true);
+  });
+
+  it('restores distinct custom colors in an existing v2 session', () => {
+    const session = makeSession();
+    session.players[0].tank.color = VGA_PALETTE.VOLT_PURPLE;
+    session.players[1].tank.color = VGA_PALETTE.FLUO_ORANGE;
+    persistOnlineSession(session);
+    expect(readOnlineSession()).toEqual(session);
+  });
+
+  it.each([VGA_PALETTE.CYAN, VGA_PALETTE.BLUE])('rejects invalid or duplicate tank color %s across all copies', color => {
+    const session = makeSession();
+    session.players[1].tank.color = color;
+    persistOnlineSession(session);
+    expect(readOnlineSession()).toBeNull();
+  });
+
+  it.each(['uiPlayers', 'shopPlayers'] as const)('rejects a conflicting seat color in %s', key => {
+    const session = makeSession();
+    session.canvas[key] = structuredClone(session.players);
+    session.canvas[key][0].tank.color = VGA_PALETTE.NEON_PINK;
+    persistOnlineSession(session);
+    expect(readOnlineSession()).toBeNull();
   });
 
   it('restores the room option and private advisor preferences from validated data', () => {
@@ -362,6 +386,13 @@ describe('onlineSession', () => {
     expect(read?.canvas.roundResult).toEqual(session.canvas.roundResult);
     expect(read?.canvas.lastRoundOutcome).toEqual(session.canvas.lastRoundOutcome);
     expect(read?.canvas.earningsOverlay).toEqual(session.canvas.earningsOverlay);
+
+    // Optional display data must not prevent recovery of a valid combat session.
+    session.canvas.lastRoundOutcome.winner = structuredClone(session.players[0]);
+    session.canvas.lastRoundOutcome.winner.tank.color = VGA_PALETTE.CYAN;
+    session.canvas.earningsOverlay.awards[0].color = VGA_PALETTE.CYAN;
+    persistOnlineSession(session);
+    expect(readOnlineSession()?.canvas).toMatchObject({ lastRoundOutcome: null, earningsOverlay: null });
   });
 
   it('clearOnlineSession removes persisted data', () => {

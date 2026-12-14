@@ -1,5 +1,6 @@
 import type { GameState } from "../../types/game";
 import { VGA_PALETTE } from "../../types/game";
+import { TANK_COLOR_POOL } from "../tankColors";
 import type { Player } from "../../types/player";
 import { TerrainManager } from "../engine/Terrain";
 import type { RoundMap } from "../round/prepareRound";
@@ -29,6 +30,15 @@ export function makeTank(
     currentWeapon: "MISSILE",
     ...overrides,
   };
+}
+
+export function makeOnlineTank(
+  slot: 0 | 1 | 2 | 3,
+  x: number,
+  y = 300,
+  overrides: Partial<Player["tank"]> = {},
+): Player["tank"] {
+  return makeTank(`tank-${slot + 1}`, x, y, { color: TANK_COLOR_POOL[slot], ...overrides });
 }
 
 export function makePlayer(overrides: Partial<Player> = {}): Player {
