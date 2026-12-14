@@ -1,0 +1,359 @@
+import { readFileSync } from 'node:fs';
+import { parseArgs } from 'node:util';
+import { JSDOM } from 'jsdom';
+import {
+  allowedAgents, contentSignal, officialOrigin, officialPaths, officialRobotsProblems,
+  otherAllowedAgents, parseRobots, signalMatches, signalTokens, workerRobotsProblems,
+} from './robots-policy.ts';
+
+const mirror = 'https://bestter.github.io/TankWars';
+const sitemapNamespace = 'http://www.sitemaps.org/schemas/sitemap/0.9';
+const officialUrls = new Set(officialPaths.map((path) => officialOrigin + path));
+const { DOMParser } = new JSDOM().window;
+// DOMParser builds inert documents and does not request page assets.
+const documents = new DOMParser();
+const redirects = new Set([301, 302, 303, 307, 308]);
+const retryable = new Set([429, 500, 502, 503, 504]);
+const contactUrls = new Set(['/contact', '/contact/'].map((path) => officialOrigin + path));
+const timeoutMs = 6_000;
+const bodyLimit = 1024 * 1024;
+const robotMetaNames = new Set(['robots', ...allowedAgents, ...otherAllowedAgents].map((agent) => agent.toLowerCase()));
+const robotsParameters = new Set(['max-snippet', 'max-image-preview', 'max-video-preview', 'unavailable_after']);
+
+function requireCheck(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function workerOrigin(value) {
+  const origin = value?.trim();
+  requireCheck(origin, 'Origine du Worker requise (--worker-origin ou WORKER_API_URL).');
+  requireCheck(
+    /^https:\/\/tankwars-api\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.workers\.dev(?::443)?\/?$/i.test(origin),
+    'Origine du Worker invalide. Attendu https://tankwars-api.<compte>.workers.dev sur le port HTTPS 443.',
+  );
+  return new URL(origin).origin;
+}
+
+function protocolVersions() {
+  const source = readFileSync(new URL('../src/game/online/protocol.ts', import.meta.url), 'utf8');
+  // The protocol module itself uses bundler-only imports. Read its numeric constants,
+  // as the deployment health gate does, and fail if their format ever changes.
+  const literal = (name) => {
+    const matches = [...source.matchAll(new RegExp(`^export const ${name} = ([1-9]\\d*) as const;$`, 'gm'))];
+    const value = Number(matches[0]?.[1]);
+    requireCheck(matches.length === 1 && Number.isSafeInteger(value), `Constante de protocole illisible (${name}).`);
+    return value;
+  };
+  return {
+    protocolVersion: literal('ONLINE_PROTOCOL_VERSION'),
+    minimumClientProtocolVersion: literal('MINIMUM_CLIENT_PROTOCOL_VERSION'),
+  };
+}
+
+async function readBody(stream) {
+  if (!stream) return new Uint8Array();
+  const reader = stream.getReader();
+  const chunks = [];
+  let bytes = 0;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return Buffer.concat(chunks, bytes);
+    bytes += value.byteLength;
+    if (bytes > bodyLimit) {
+      await reader.cancel();
+      throw new Error('Réponse de plus de 1 Mio.');
+    }
+    chunks.push(value);
+  }
+}
+
+async function get(fetcher, url, accept, deadline) {
+  for (let attempt = 1; ; attempt++) {
+    const signal = AbortSignal.timeout(deadline);
+    try {
+      const response = await fetcher(url, {
+        method: 'GET', redirect: 'manual', signal,
+        headers: { Accept: accept, 'Cache-Control': 'no-cache' },
+      });
+      if (redirects.has(response.status) || retryable.has(response.status)) {
+        await response.body?.cancel();
+        if (attempt === 1 && retryable.has(response.status)) continue;
+        return { status: response.status, headers: response.headers, body: new Uint8Array() };
+      }
+      return { status: response.status, headers: response.headers, body: await readBody(response.body) };
+    } catch (error) {
+      if (attempt === 2) {
+        if (signal.aborted) throw new Error(`délai de ${deadline} ms dépassé (2 essais)`);
+        throw error;
+      }
+    }
+  }
+}
+
+function mediaType(headers) {
+  return headers.get('content-type')?.split(';')[0].trim().toLowerCase() ?? '';
+}
+
+function utf8(body, headers) {
+  const type = headers.get('content-type') ?? '';
+  for (const [, charset] of type.matchAll(/;\s*charset\s*=\s*"?([^";\s]+)"?/gi)) {
+    requireCheck(/^utf-8$/i.test(charset), 'encodage annoncé différent de UTF-8');
+  }
+  return new TextDecoder('utf-8', { fatal: true }).decode(body);
+}
+
+function redirectDestination(response, from) {
+  const location = response.headers.get('location');
+  requireCheck(location, 'redirection sans Location');
+  return new URL(location, from).href;
+}
+
+function tokens(value) {
+  return value.toLowerCase().split(/[,\s]+/).filter(Boolean);
+}
+
+function robotsHeaders(headers) {
+  const result = { global: [], all: [] };
+  let scoped = false;
+  for (const part of (headers.get('x-robots-tag') ?? '').toLowerCase().split(',')) {
+    const qualified = part.match(/^\s*([\w*-]+)\s*:\s*(.*)$/);
+    if (qualified && robotsParameters.has(qualified[1])) continue;
+    if (qualified) scoped = true;
+    const directives = tokens(qualified?.[2] ?? part);
+    result.all.push(...directives);
+    if (!scoped) result.global.push(...directives);
+  }
+  return result;
+}
+
+function pageRobots(document) {
+  const metadata = [...document.querySelectorAll('meta[name][content]')];
+  const values = metadata.filter((meta) => {
+    const name = meta.getAttribute('name').trim().toLowerCase();
+    return robotMetaNames.has(name) || /bot(?:-.+)?$/.test(name);
+  });
+  return {
+    global: values.filter((meta) => meta.getAttribute('name').trim().toLowerCase() === 'robots')
+      .flatMap((meta) => tokens(meta.content)),
+    all: values.flatMap((meta) => tokens(meta.content)),
+  };
+}
+
+function requireRobots(directives, follow, source) {
+  requireCheck(directives.includes('noindex') && directives.includes(follow) &&
+    !directives.includes('index') && !directives.includes(follow === 'follow' ? 'nofollow' : 'follow') &&
+    !directives.includes('none'), `${source} attendu noindex, ${follow}; observé ${directives.join(', ') || 'absent'}`);
+}
+
+function requireCanonical(document, url) {
+  const links = [...document.head.querySelectorAll('link[rel~="canonical" i]')];
+  requireCheck(links.length === 1 && links[0].getAttribute('href') === url, `canonique absente ou divergente (attendu ${url})`);
+}
+
+function requireIndexable(document, headers) {
+  const blocksIndexing = (directives) => directives.includes('noindex') || directives.includes('none');
+  requireCheck(!blocksIndexing(pageRobots(document).all), 'noindex ou none présent dans le HTML');
+  requireCheck(!blocksIndexing(robotsHeaders(headers).all), 'noindex ou none présent dans X-Robots-Tag');
+}
+
+function requireSignal(headers) {
+  requireCheck(signalMatches(headers.get('content-signal') ?? ''), `Content-Signal absent ou divergent (attendu ${contentSignal})`);
+}
+
+function requireSitemap(text) {
+  const document = documents.parseFromString(text, 'application/xml');
+  const root = document.documentElement;
+  requireCheck(root?.localName === 'urlset' && root.namespaceURI === sitemapNamespace, 'XML sitemap urlset invalide');
+  const urls = [...root.children].map((entry) => {
+    requireCheck(entry.localName === 'url' && entry.namespaceURI === sitemapNamespace, 'entrée sitemap invalide');
+    const locations = [...entry.children].filter((element) => element.localName === 'loc' && element.namespaceURI === sitemapNamespace);
+    requireCheck(locations.length === 1 && locations[0].children.length === 0, 'entrée sitemap sans loc texte unique');
+    return locations[0].textContent.trim();
+  });
+  const observed = new Set(urls);
+  const missing = [...officialUrls].filter((url) => !observed.has(url));
+  const extras = urls.filter((url) => !officialUrls.has(url)).length;
+  const duplicates = urls.length - observed.size;
+  requireCheck(!missing.length && !extras && !duplicates,
+    `sitemap divergent (URL manquantes : ${missing.join(', ') || 'aucune'}, inattendues : ${extras}, doublons : ${duplicates})`);
+}
+
+function requireLlms(text) {
+  requireCheck(/^# Bestter's TankWars\s*$/m.test(text), 'titre du jeu absent dans llms.txt');
+  const links = new Set([...text.matchAll(/\[[^\]\r\n]+\]\((https:\/\/[^\s)]+)\)/g)].map(([, href]) => href));
+  const missing = [...officialUrls].filter((url) => !links.has(url));
+  requireCheck(!missing.length, `liens llms.txt manquants : ${missing.join(', ')}`);
+}
+
+function html(text) {
+  return documents.parseFromString(text, 'text/html');
+}
+
+function requireRules(text, problems) {
+  const failures = problems(parseRobots(text));
+  requireCheck(!failures.length, failures.join(' / '));
+}
+
+function checks(worker) {
+  const plain = new Set(['text/plain']);
+  const htmlType = new Set(['text/html']);
+  const xml = new Set(['application/xml', 'text/xml']);
+  const robots = '/robots.txt';
+  const officialRobots = officialOrigin + robots;
+  const page = (url, expectation, verify, options = {}) =>
+    ({ url, expectation, types: htmlType, verify, ...options });
+  const contact = [...contactUrls].map((url) => page(url, '200 HTML Contact, noindex, nofollow HTML et HTTP', (text, headers) => {
+    const document = html(text);
+    requireCheck(/contact/i.test(document.title) && /tankwars/i.test(document.title), 'titre de la page Contact absent');
+    requireRobots(pageRobots(document).global, 'nofollow', 'robots HTML');
+    requireRobots(robotsHeaders(headers).global, 'nofollow', 'X-Robots-Tag');
+  }, { contact: true }));
+  const mirrorPage = (path, canonical) => page(mirror + path, `200 HTML, noindex, follow, canonique ${canonical}`, (text) => {
+    const document = html(text);
+    requireRobots(pageRobots(document).global, 'follow', 'robots HTML');
+    requireCanonical(document, canonical);
+  }, { warning: true });
+  const redirect = (url) => ({
+    url, expectation: `301 → ${officialRobots}`, status: 301, target: officialRobots, warning: true,
+  });
+  return [
+    {
+      url: officialRobots, expectation: '200 texte UTF-8, politique REP, Content-Signal et sitemap conformes', types: plain,
+      verify: (text) => requireRules(text, officialRobotsProblems),
+    },
+    { url: officialOrigin + '/sitemap.xml', expectation: '200 XML, huit URL officielles uniques', types: xml, verify: requireSitemap },
+    { url: officialOrigin + '/llms.txt', expectation: '200 texte, titre TankWars et huit liens', types: plain, verify: requireLlms },
+    ...officialPaths.map((path) => {
+      const lang = path.startsWith('/fr/') ? 'fr' : 'en';
+      const url = officialOrigin + path;
+      return page(url, `200 HTML ${lang}, canonique officielle, indexable, Content-Signal`, (text, headers) => {
+        const document = html(text);
+        const observed = document.documentElement.lang;
+        requireCheck(observed === lang, `langue attendue ${lang}, observée ${JSON.stringify(observed)}`);
+        requireCanonical(document, url);
+        requireIndexable(document, headers);
+        requireSignal(headers);
+      });
+    }),
+    page(officialOrigin + '/', '200 HTML habituel ou Markdown avec ai-train=no', (text, headers) => {
+      if (mediaType(headers) === 'text/html') {
+        const document = html(text);
+        requireCheck(document.documentElement.lang === 'en', 'langue du retour HTML différente de en');
+        requireCanonical(document, officialOrigin + '/');
+        requireIndexable(document, headers);
+        requireSignal(headers);
+        return;
+      }
+      const training = signalTokens(headers.get('content-signal') ?? '').filter((token) => token.startsWith('ai-train='));
+      requireCheck(training.length === 1 && training[0] === 'ai-train=no', 'Markdown sans ai-train=no unique');
+    }, { accept: 'text/markdown', types: new Set(['text/markdown', ...htmlType]) }),
+    ...contact,
+    page(officialOrigin + '/_tankwars-publication-check-not-found_', '404 HTML, noindex, follow', (text) => {
+      requireRobots(pageRobots(html(text)).global, 'follow', 'robots HTML');
+    }, { status: 404 }),
+    {
+      url: worker + robots, expectation: '200 texte UTF-8, refus REP intégral, noindex, nofollow HTTP', types: plain,
+      verify: (text, headers) => {
+        requireRules(text, workerRobotsProblems);
+        requireRobots(robotsHeaders(headers).global, 'nofollow', 'X-Robots-Tag');
+      },
+    },
+    {
+      url: worker + '/api/health', expectation: '200 JSON, santé et versions conformes, noindex, nofollow HTTP',
+      types: new Set(['application/json']),
+      verify: (text, headers) => {
+        requireRobots(robotsHeaders(headers).global, 'nofollow', 'X-Robots-Tag');
+        const health = JSON.parse(text);
+        requireCheck(health?.ok === true && health.service === 'tankwars-api', 'JSON de santé sans ok: true ou service tankwars-api');
+        const expected = protocolVersions();
+        for (const [field, value] of Object.entries(expected)) {
+          requireCheck(health[field] === value, `${field} attendu ${value}, observé ${Number.isFinite(health[field]) ? health[field] : 'absent ou non numérique'}`);
+        }
+        return `versions ${health.protocolVersion}/${health.minimumClientProtocolVersion}`;
+      },
+    },
+    redirect('http://tankwars-game.com' + robots),
+    redirect('https://tankwars.pages.dev' + robots),
+    ...officialPaths.map((path) => mirrorPage(path, officialOrigin + path)),
+    mirrorPage('/contact/', officialOrigin + '/'),
+    { url: 'https://bestter.github.io' + robots, expectation: '404 à la racine REP du miroir', status: 404, warning: true },
+  ];
+}
+
+async function check(spec, fetcher, deadline) {
+  const { url, accept, types, status = 200 } = spec;
+  const requestedType = accept ?? (types ? [...types].join(', ') : '*/*');
+  const history = [];
+  let current = url;
+  const visited = new Set([url]);
+  try {
+    for (;;) {
+      const response = await get(fetcher, current, requestedType, deadline);
+      const mime = mediaType(response.headers);
+      history.push(`${response.status}${mime ? ' ' + mime : ''}`);
+      if (spec.contact && redirects.has(response.status)) {
+        const next = redirectDestination(response, current);
+        requireCheck(contactUrls.has(next), 'redirection Contact hors des deux chemins permis');
+        requireCheck(!visited.has(next), 'boucle de redirection Contact');
+        visited.add(next);
+        history.push(next);
+        current = next;
+        continue;
+      }
+      requireCheck(response.status === status, redirects.has(response.status) ? 'redirection inattendue' : 'statut divergent');
+      if (spec.target) {
+        requireCheck(redirectDestination(response, current) === spec.target, 'Location divergente');
+        history.push(spec.target);
+      }
+      if (types) {
+        requireCheck(types.has(mime), 'type de contenu divergent');
+        const detail = spec.verify(utf8(response.body, response.headers), response.headers);
+        if (detail) history.push(detail);
+      }
+      return { status: 'OK', observed: history.join(' → ') };
+    }
+  } catch (error) {
+    return { status: spec.warning ? 'AVERTISSEMENT' : 'ERREUR', observed: [...history, error.message].join(' · ') };
+  }
+}
+
+export async function runPublicChecks({ worker, fetcher = fetch, deadline = timeoutMs, log = console.log }) {
+  let origin;
+  try {
+    origin = workerOrigin(worker);
+  } catch (error) {
+    log(`ERREUR – ${error.message}`);
+    return 1;
+  }
+  log(`Vérification publique TankWars – ${new Date().toISOString()}`);
+  const specs = checks(origin);
+  let errors = 0;
+  let warnings = 0;
+  for (let start = 0; start < specs.length; start += 6) {
+    const group = specs.slice(start, start + 6);
+    const results = await Promise.all(group.map((spec) => check(spec, fetcher, deadline)));
+    for (const [index, { status, observed }] of results.entries()) {
+      const { url, expectation, accept } = group[index];
+      log(`${status} – ${url}${accept ? ' (Accept: ' + accept + ')' : ''} | attendu ${expectation} | observé ${observed}`);
+      if (status === 'ERREUR') errors++;
+      if (status === 'AVERTISSEMENT') warnings++;
+    }
+  }
+  log(`Bilan – ${specs.length} contrôles, ${errors} erreur(s), ${warnings} avertissement(s)`);
+  return errors ? 1 : 0;
+}
+
+if (import.meta.main) {
+  try {
+    const { values } = parseArgs({ options: { 'worker-origin': { type: 'string' }, help: { type: 'boolean' } } });
+    if (values.help) {
+      console.log('node Scripts/check-public-discovery.mjs [--worker-origin https://tankwars-api.<compte>.workers.dev]\n' +
+        'La valeur de repli est WORKER_API_URL. Code 1 si un contrôle obligatoire échoue.');
+    } else {
+      process.exitCode = await runPublicChecks({ worker: values['worker-origin'] ?? process.env.WORKER_API_URL });
+    }
+  } catch (error) {
+    console.error(`ERREUR – ${error.message}`);
+    process.exitCode = 1;
+  }
+}

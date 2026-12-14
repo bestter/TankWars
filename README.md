@@ -244,7 +244,49 @@ Vite generates HTML with localized Open Graph and Twitter cards, reciprocal `hre
 
 #### Vérifications publiques / Public checks
 
-- Agents autorisés à vérifier / Allowed agents to check — `OAI-SearchBot`, `ChatGPT-User`, `Claude-SearchBot`, `Claude-User`, `PerplexityBot`, `Bingbot`.
+Après une publication autorisée, vérifier le Worker, sa santé, puis le client dans l’ordre de [publication](#deployment) et relancer la sonde sur les réponses publiques. Exécuter avec Node.js 24 et les dépendances de développement du dépôt (`npm ci --ignore-scripts`). Fournir l’origine HTTPS du Worker de production avec `--worker-origin` ou `WORKER_API_URL`, selon la convention ci-dessus.
+
+After an authorized release, follow the Worker, health check, and client [deployment order](#deployment), then rerun the public probe. Use Node.js 24 and install the repository’s development dependencies (`npm ci --ignore-scripts`). Pass the production Worker’s HTTPS origin using `--worker-origin` or `WORKER_API_URL` as described above.
+
+```sh
+node Scripts/check-public-discovery.mjs --worker-origin https://tankwars-api.YOUR_SUBDOMAIN.workers.dev
+node --test Scripts/test-check-public-discovery.mjs
+```
+
+La [sonde](./Scripts/check-public-discovery.mjs) utilise des GET seulement et date chaque bilan. Le site officiel (politique REP, sitemap, llms.txt, huit pages bilingues, Contact et 404) et le Worker (REP à la racine et santé aux versions du checkout) sont obligatoires. Les deux redirections, les canoniques et les directives du miroir GitHub Pages donnent des avertissements en cas d’écart. Le code est `0` si les contrôles obligatoires réussissent, même avec des avertissements, et `1` dès qu’un contrôle obligatoire échoue ou reste invérifiable. Les tests de la sonde simulent les réponses et tournent hors ligne. Le 14 décembre 2026, avant la publication de la correction, la sonde a relevé les deux agents absents du `robots.txt` officiel. Les 28 autres contrôles ont réussi. La validation du code et ce constat de production sont indépendants.
+
+The [probe](./Scripts/check-public-discovery.mjs) uses GET requests and timestamps each report. Required checks cover the official site (REP, sitemap, llms.txt, eight bilingual pages, Contact, and the 404) and the Worker (root REP and health using the checkout’s protocol versions). Discrepancies in the two redirects or the GitHub Pages mirror produce warnings. The exit code is `0` when mandatory checks pass, including with warnings, and `1` if a mandatory check fails or cannot be completed. The probe tests mock responses offline. On December 14, 2026, before the fix was published, the probe found both agents missing from the official `robots.txt`. The other 28 checks passed. Code validation and this production observation are independent.
+
+Le fichier REP règle l’exploration des robots qui le respectent. Une directive `noindex` lisible peut exclure une URL des résultats. Les préférences d’utilisation indiquent si un fournisseur peut employer le contenu pour l’entraînement et pour répondre à une requête. Elles ne garantissent ni une citation ni l’absence d’entraînement. Le contrôle d’accès repose sur le serveur ou l’authentification. Sur le Worker, le refus REP peut empêcher un robot de lire le `noindex` HTTP. [RFC 9309](https://www.rfc-editor.org/rfc/rfc9309.html#section-2.2) · [Google Search Central](https://developers.google.com/search/docs/crawling-indexing/block-indexing)
+
+REP governs crawling by compliant bots. A readable `noindex` directive can exclude a URL from search results. Usage preferences express whether providers may use the content for training or to answer a query. They guarantee neither citations nor exclusion from training. Access control relies on the server or authentication. The Worker’s REP block may prevent a crawler from reading its HTTP `noindex`. [RFC 9309](https://www.rfc-editor.org/rfc/rfc9309.html#section-2.2) · [Google Search Central](https://developers.google.com/search/docs/crawling-indexing/block-indexing)
+
+**Guides des fournisseurs consultés le 14 décembre 2026 / Provider guidance checked December 14, 2026**
+
+- `MistralAI-Training` est réservé à l’entraînement. `Amazonbot` peut aussi servir à d’autres usages. Les agents distincts de recherche et de consultation de ces fournisseurs restent admissibles par le joker. / `MistralAI-Training` is dedicated to training. `Amazonbot` may serve other purposes as well. Their separate search and user agents remain eligible under the wildcard. [Mistral](https://docs.mistral.ai/robots/) · [Amazon](https://developer.amazon.com/docs/amazonbot/amazonbot)
+- Les consultations à la demande peuvent suivre des règles propres au fournisseur. Les règles REP peuvent ne pas s’appliquer à `ChatGPT-User` et `Perplexity-User` les ignore généralement. Anthropic documente un réglage distinct pour `Claude-User` et donne priorité au groupe nommé `ClaudeBot` pour l’entraînement. / On-demand fetches can follow provider-specific rules. REP rules may not apply to `ChatGPT-User`, and `Perplexity-User` generally ignores them. Anthropic documents separate controls for `Claude-User` and gives the named `ClaudeBot` group precedence for training. [OpenAI](https://developers.openai.com/api/docs/bots) · [Anthropic](https://support.claude.com/en/articles/8896518-does-anthropic-crawl-data-from-the-web-and-how-can-site-owners-block-the-crawler) · [Perplexity](https://docs.perplexity.ai/docs/resources/perplexity-crawlers)
+- `Google-Extended` couvre l’entraînement et certains usages de contenu par les produits d’IA de Google hors Search. Il ne change ni le classement ni l’admissibilité dans Search. Microsoft annonce l’application progressive de préférences d’entraînement et de référencement des contenus dans les réponses IA à compter du 1er février 2027, puis la fin de l’interprétation de `NoArchive` et `NoCache` à ces fins après le 1er mars. / `Google-Extended` governs training and some grounding uses outside Google Search. It leaves Search eligibility and ranking unaffected. Microsoft says its training and grounding preferences take effect on recrawl from February 1, 2027, and it will stop reading `NoArchive` and `NoCache` for those purposes after March 1. [Google](https://developers.google.com/crawling/docs/google-extended) · [Microsoft](https://blogs.bing.com/search/2026/10/your-content-your-choice-clearer-preferences-for-training-and-grounding/)
+- Le jeton partagé `__usage_ai-training` suit une proposition IETF à revalider. En l’absence de ce jeton, le joker n’exprime aucune préférence d’entraînement. Les refus propres aux fournisseurs demeurent en place. / The shared `__usage_ai-training` token follows an IETF draft whose status should be checked again. Without the token, the wildcard expresses no training preference. Provider-specific refusals remain in place. [Proposition IETF / IETF draft](https://datatracker.ietf.org/doc/html/draft-kelley-aipref-training-preference-signal-01#section-4.2)
+
+Sur le miroir, la portée REP commence à `https://bestter.github.io/robots.txt`. Le fichier sous `/TankWars/` n’a pas cette portée, et le 404 à la racine est attendu. Si l’administrateur de cette origine souhaite y ajouter les refus, voici un exemple facultatif limité à ce projet. L’intégrer aux groupes appropriés en préservant les règles existantes des autres projets et des moteurs, y compris les règles du joker dont les agents nommés avaient hérité.
+
+On the mirror, REP is scoped to `https://bestter.github.io/robots.txt`. The file under `/TankWars/` cannot set that policy, and a root 404 is expected. An origin administrator can optionally add these project-only refusals. Merge them into the appropriate groups while preserving existing rules for other projects and search crawlers, including wildcard rules the newly named agents previously inherited.
+
+```text
+User-agent: GPTBot
+User-agent: ClaudeBot
+User-agent: Google-Extended
+User-agent: Applebot-Extended
+User-agent: CCBot
+User-agent: Bytespider
+User-agent: meta-externalagent
+User-agent: MistralAI-Training
+User-agent: Amazonbot
+User-agent: __usage_ai-training
+Disallow: /TankWars/
+Disallow: /TankWars$
+```
+
 - [Redirection de production / Production redirect](https://developers.cloudflare.com/pages/how-to/redirect-to-custom-domain/) — `https://tankwars.pages.dev/fr/?room=demo&slot=1&token=fictif` → **301** → `https://tankwars-game.com/fr/?room=demo&slot=1&token=fictif`.
 - Soumettre le plan du site officiel / Submit the production sitemap — [Google Search Console](https://search.google.com/search-console) · [Bing Webmaster Tools](https://www.bing.com/webmasters/). [Guide Google](https://developers.google.com/search/docs/crawling-indexing/sitemaps/build-sitemap) · [Bing sitemap guide](https://blogs.bing.com/webmaster/2025/7/Keeping-Content-Discoverable-with-Sitemaps-in-AI-Powered-Search/)
 
@@ -308,6 +350,8 @@ npx vitest run src/game/engine/audio/__tests__/combatAudioGraph.test.ts -u
 ```
 
 ## Current Status
+
+**v0.19.0 — Refus d’entraînement et validation publique / Training opt-outs and public verification (#514).** Le site officiel ajoute `MistralAI-Training` et `Amazonbot` aux refus. La sonde en lecture seule vérifie la politique publiée et les documents servis sur le site officiel, le Worker et le miroir. / The official site adds `MistralAI-Training` and `Amazonbot` to its denied agents. The read-only probe checks the deployed policy and served documents across the official site, Worker, and mirror.
 
 **v0.18.7 — Couleurs des tanks en ligne / Online tank colors (#490).** L’hôte personnalise les couleurs des tanks humains et IA. Les couleurs restent associées aux sièges de la salle d’attente à la dernière manche. / Hosts customize human and AI tank colors. Colors stay assigned to their seats from the waiting room through the final round.
 

@@ -23,6 +23,8 @@ User-agent: Applebot-Extended
 User-agent: CCBot
 User-agent: Bytespider
 User-agent: meta-externalagent
+User-agent: MistralAI-Training
+User-agent: Amazonbot
 User-agent: __usage_ai-training
 Disallow: /
 

@@ -3,85 +3,90 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { TERRAIN_MATERIAL } from '../../types/terrain';
 import { WEAPON_REGISTRY } from '../../types/weapon';
+import {
+  allowedAgents, deniedAgents, mayCrawl, officialOrigin, officialPaths, officialRobotsProblems,
+  otherAllowedAgents, parseRobots, trainingPreference,
+} from '../../../Scripts/robots-policy';
 
-const officialHome = 'https://tankwars-game.com/';
-const expectedSitemapUrls = [
-  officialHome,
-  `${officialHome}fr/`,
-  `${officialHome}guide/`,
-  `${officialHome}fr/guide/`,
-  `${officialHome}weapons/`,
-  `${officialHome}fr/weapons/`,
-  `${officialHome}faq/`,
-  `${officialHome}fr/faq/`,
-];
+const expectedSitemapUrls = officialPaths.map((path) => officialOrigin + path);
 const repository = 'https://github.com/bestter/TankWars';
-const searchAndAnswerAgents = [
-  'OAI-SearchBot', 'ChatGPT-User', 'Claude-SearchBot', 'Claude-User',
-  'PerplexityBot', 'Perplexity-User', 'DuckAssistBot', 'Googlebot', 'Bingbot', 'Applebot',
-];
-const excludedAgents = [
-  'GPTBot', 'ClaudeBot', 'Google-Extended', 'Applebot-Extended',
-  'CCBot', 'Bytespider', 'meta-externalagent',
-];
-const trainingPreferenceToken = '__usage_ai-training';
+const publicPaths = [...officialPaths, '/contact', '/contact/', '/llms.txt', '/sitemap.xml', '/docs.css'];
+const robots = parseRobots(readFileSync('public/robots.txt', 'utf8'));
 
-const robots = readFileSync('public/robots.txt', 'utf8');
-const robotGroups = robots.split(/\r?\n[ \t]*\r?\n/).map((block) => ({
-  agents: [...block.matchAll(/^User-agent:[ \t]*(\S+)[ \t]*$/gim)].map(([, agent]) => agent.toLowerCase()),
-  rules: [...block.matchAll(/^(Allow|Disallow):[ \t]*(\S+)[ \t]*$/gim)].map(([, directive, prefix]) => ({
-    allow: directive.toLowerCase() === 'allow',
-    prefix,
-  })),
-  block,
-}));
+describe('Robots Exclusion Protocol', () => {
+  it('keeps consecutive agents together across blank lines, comments and extension fields', () => {
+    const policy = parseRobots(`
+      User-agent: First
 
-function mayCrawl(agent: string, target: string): boolean | undefined {
-  const specificGroups = robotGroups.filter(({ agents }) => agents.includes(agent.toLowerCase()));
-  const groups = specificGroups.length ? specificGroups : robotGroups.filter(({ agents }) => agents.includes('*'));
-  const matchingRules = groups
-    .flatMap(({ rules }) => rules)
-    .filter(({ prefix }) => target.startsWith(prefix))
-    .sort((a, b) => b.prefix.length - a.prefix.length || Number(b.allow) - Number(a.allow));
-  return matchingRules[0]?.allow;
-}
+      # Harmless comment
+      Sitemap: https://example.test/sitemap.xml
+      Content-Signal: ai-train=no
+      User-agent: Second
+      Disallow: /off # trailing comment
+      User-agent: Third
+      Allow: /
+    `);
+    expect(policy.groups.map(({ agents }) => agents)).toEqual([['first', 'second'], ['third']]);
+    expect(mayCrawl(policy, 'FIRST', '/off')).toBe(false);
+    expect(mayCrawl(policy, 'second', '/off')).toBe(false);
+    expect(mayCrawl(policy, 'third', '/off')).toBe(true);
+  });
+
+  it('combines matching groups by agent without inheriting the wildcard and applies the most specific rule', () => {
+    const policy = parseRobots(`
+      User-agent: *
+      Disallow: /
+      User-agent: Example
+      Disallow: /docs
+      Allow: /docs/public
+      User-agent: EXAMPLE
+      Disallow: /docs/public
+      Disallow: /docs/public/draft
+    `);
+    expect(mayCrawl(policy, 'example', '/docs')).toBe(false);
+    expect(mayCrawl(policy, 'example', '/docs/public')).toBe(true);
+    expect(mayCrawl(policy, 'example', '/docs/public/draft')).toBe(false);
+    expect(mayCrawl(policy, 'example', '/elsewhere')).toBe(true);
+    expect(mayCrawl(policy, 'unlisted', '/elsewhere')).toBe(false);
+    expect(mayCrawl(policy, 'unlisted', '/robots.txt')).toBe(true);
+  });
+
+  it('allows access without an applicable rule and treats an empty rule as a group boundary', () => {
+    const policy = parseRobots('User-agent: *\nDisallow: /\nUser-agent: First\nDisallow:\nUser-agent: Second\nDisallow: /');
+    expect(mayCrawl(policy, 'First', '/')).toBe(true);
+    expect(mayCrawl(policy, 'Second', '/')).toBe(false);
+    expect(mayCrawl(parseRobots(''), 'Unknown', '/')).toBe(true);
+  });
+
+  it('leaves the training preference unspecified when the named token is missing, even with a wildcard refusal', () => {
+    expect(trainingPreference(parseRobots('User-agent: *\nDisallow: /'))).toBe('unspecified');
+    expect(trainingPreference(parseRobots('User-agent: *\nDisallow: /\nUser-agent: __usage_ai-training\nAllow: /'))).toBe('allowed');
+    expect(trainingPreference(robots)).toBe('denied');
+  });
+});
 
 describe('Public exploration and discovery', () => {
-  it.each([...searchAndAnswerAgents, 'UnknownCrawler'])('lets %s crawl the home and read the contact noindex', (agent) => {
-    expect(mayCrawl(agent, '/')).toBe(true);
-    expect(mayCrawl(agent, '/fr/')).toBe(true);
-    expect(mayCrawl(agent, '/guide/')).toBe(true);
-    expect(mayCrawl(agent, '/contact')).toBe(true);
-    expect(mayCrawl(agent, '/contact/')).toBe(true);
+  it.each([...allowedAgents, ...otherAllowedAgents])('lets %s crawl every public path', (agent) => {
+    for (const path of publicPaths) expect(mayCrawl(robots, agent, path), path).toBe(true);
   });
 
-  it.each(excludedAgents)('disallows %s across the site', (agent) => {
-    expect(mayCrawl(agent, '/')).toBe(false);
-    expect(mayCrawl(agent, '/fr/')).toBe(false);
-    expect(mayCrawl(agent, '/contact')).toBe(false);
-    expect(mayCrawl(agent, '/llms.txt')).toBe(false);
+  it.each(deniedAgents)('disallows %s on every public path', (agent) => {
+    for (const path of publicPaths) expect(mayCrawl(robots, agent, path), path).toBe(false);
+    expect(mayCrawl(robots, agent, '/robots.txt')).toBe(true);
   });
 
-  it('keeps the shared training opt-out in the Google-Extended disallow group', () => {
-    const trainingGroup = robotGroups.find(({ agents }) => agents.includes(trainingPreferenceToken));
-    expect(trainingGroup?.agents).toContain('google-extended');
-    expect(trainingGroup?.rules).toEqual([{ allow: false, prefix: '/' }]);
-  });
-
-  it('declares only the intended user-agent entries, Content Signals and sitemap', () => {
-    expect(robotGroups.flatMap(({ agents }) => agents).sort()).toEqual(
-      ['*', ...searchAndAnswerAgents, ...excludedAgents, trainingPreferenceToken]
-        .map((agent) => agent.toLowerCase()).sort(),
-    );
-    const allowedGroups = robotGroups.filter(({ rules }) =>
-      rules.length > 0 && rules.every(({ allow }) => allow),
-    );
-    expect(allowedGroups).toHaveLength(2);
-    for (const group of allowedGroups) {
-      expect(group.rules).toEqual([{ allow: true, prefix: '/' }]);
-      expect(group.block).toMatch(/^Content-Signal: search=yes, ai-input=yes, ai-train=no$/m);
+  it('declares only the intended agents, root rules, Content Signals and sitemap', () => {
+    expect(officialRobotsProblems(robots)).toEqual([]);
+    expect(robots.groups.map(({ agents }) => agents)).toEqual([
+      ['*'],
+      allowedAgents.map((agent) => agent.toLowerCase()),
+      [...deniedAgents.map((agent) => agent.toLowerCase()), '__usage_ai-training'],
+    ]);
+    for (const { rules, signals } of robots.groups.slice(0, 2)) {
+      expect(rules).toEqual([{ allow: true, path: '/' }]);
+      expect(signals).toEqual(['search=yes, ai-input=yes, ai-train=no']);
     }
-    expect(robots.match(/^Sitemap: .+$/gm)).toEqual([`Sitemap: ${officialHome}sitemap.xml`]);
+    expect(robots.groups[2]?.rules).toEqual([{ allow: false, path: '/' }]);
   });
 
   it('ships a 1200 × 630 PNG share card within 300 KiB', () => {
