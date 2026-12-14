@@ -17,29 +17,34 @@ export const contentSignal = 'search=yes, ai-input=yes, ai-train=no';
 
 type Rule = { allow: boolean; path: string };
 type Group = { agents: string[]; rules: Rule[]; signals: string[] };
-type Robots = { groups: Group[]; sitemaps: string[]; ungroupedSignals: string[] };
+type Robots = { groups: Group[]; invalidAgents: string[]; sitemaps: string[]; ungroupedSignals: string[] };
 
 export function parseRobots(text: string): Robots {
-  const robots: Robots = { groups: [], sitemaps: [], ungroupedSignals: [] };
+  const robots: Robots = { groups: [], invalidAgents: [], sitemaps: [], ungroupedSignals: [] };
   let group: Group | undefined;
   let hasRule = false;
   for (const line of text.split(/\r\n|\n|\r/)) {
-    const [field, value] = line.split('#', 1)[0].match(/^\s*([\w-]+)\s*:\s*(.*?)\s*$/)?.slice(1) ?? [];
-    switch (field?.toLowerCase()) {
+    const entry = line.split('#', 1)[0];
+    const colon = entry.indexOf(':');
+    if (colon < 0) continue;
+    const field = entry.slice(0, colon).trim().toLowerCase();
+    const value = entry.slice(colon + 1).trim();
+    switch (field) {
       case 'user-agent':
-        if (!/^(?:[a-z_-]+|\*)$/i.test(value)) break;
+        // Even an invalid token after a rule closes the preceding group.
         if (!group || hasRule) {
           group = { agents: [], rules: [], signals: [] };
           robots.groups.push(group);
           hasRule = false;
         }
-        group.agents.push(value.toLowerCase());
+        if (/^(?:[a-z_-]+|\*)$/i.test(value)) group.agents.push(value.toLowerCase());
+        else robots.invalidAgents.push(value);
         break;
       case 'allow':
       case 'disallow':
         if (!group) break;
         hasRule = true;
-        if (value.startsWith('/')) group.rules.push({ allow: field.toLowerCase() === 'allow', path: value });
+        if (value) group.rules.push({ allow: field === 'allow', path: value });
         break;
       case 'sitemap':
         robots.sitemaps.push(value);
@@ -56,15 +61,55 @@ function namedGroups({ groups }: Robots, agent: string): Group[] {
   return groups.filter(({ agents }) => agents.includes(agent.toLowerCase()));
 }
 
-// The project's REP rules use literal prefixes. Unrecognized published rules
-// are checked separately, so even exceptions outside the sampled paths fail.
+// RFC 9309 sections 2.2.2–3. Keep reserved escapes such as %2F distinct from separators.
+// Only an unescaped * or a final $ in the rule can act as an operator.
+function normalizePath(value: string, pattern: boolean): string {
+  return value.replace(/%[\da-f]{2}|[%*$]|[^\x21-\x7e]+/gi, (part, offset: number) => {
+    if (part === '*') return pattern ? '*' : '%2A';
+    if (part === '$') return pattern && offset === value.length - 1 ? '$' : '%24';
+    if (part.startsWith('%') && part.length === 3) {
+      const char = String.fromCharCode(parseInt(part.slice(1), 16));
+      return /^[a-z\d._~-]$/i.test(char) ? char : part.toUpperCase();
+    }
+    return encodeURIComponent(part);
+  });
+}
+
+// Match literal pieces in order without turning a published pattern into a regex.
+function matchesPath(path: string, pattern: string): boolean {
+  const exact = pattern.endsWith('$');
+  const [prefix, ...parts] = (exact ? pattern.slice(0, -1) : pattern).split('*');
+  if (!parts.length) return exact ? path === prefix : path.startsWith(prefix);
+  if (!path.startsWith(prefix)) return false;
+  const suffix = exact ? parts.pop() : undefined;
+  let start = prefix.length;
+  for (const part of parts) {
+    const index = path.indexOf(part, start);
+    if (index < 0) return false;
+    start = index + part.length;
+  }
+  return !suffix || (start <= path.length - suffix.length && path.endsWith(suffix));
+}
+
 export function mayCrawl(robots: Robots, agent: string, path: string): boolean {
-  if (path === '/robots.txt') return true;
+  const target = normalizePath(path, false);
+  if (target === '/robots.txt') return true;
   const named = namedGroups(robots, agent);
   const groups = named.length ? named : namedGroups(robots, '*');
-  const matching = groups.flatMap(({ rules }) => rules).filter((rule) => path.startsWith(rule.path));
-  matching.sort((a, b) => Buffer.byteLength(b.path) - Buffer.byteLength(a.path) || Number(b.allow) - Number(a.allow));
-  return matching[0]?.allow ?? true;
+  let longest = -1;
+  let allowed = true;
+  for (const { rules } of groups) {
+    for (const rule of rules) {
+      const pattern = normalizePath(rule.path, true);
+      // Normalized patterns are ASCII, so each character is one octet.
+      if (pattern.length < longest || (pattern.length === longest && !rule.allow)) continue;
+      if (matchesPath(target, pattern)) {
+        longest = pattern.length;
+        allowed = rule.allow;
+      }
+    }
+  }
+  return allowed;
 }
 
 export function trainingPreference(robots: Robots): 'allowed' | 'denied' | 'unspecified' {
@@ -79,15 +124,19 @@ function hasRootPolicy(groups: Group[], allow: boolean): boolean {
 }
 
 export function signalTokens(value: string): string[] {
-  return value.toLowerCase().split(',').map((token) => token.trim().replace(/\s*=\s*/g, '='));
+  return value.toLowerCase().split(',').map((token) => token.split('=').map((part) => part.trim()).join('='));
 }
 
 export function signalMatches(value: string): boolean {
   return signalTokens(value).sort().join(',') === signalTokens(contentSignal).sort().join(',');
 }
 
+function invalidAgentProblems(robots: Robots): string[] {
+  return robots.invalidAgents.map((agent) => `User-agent invalide ${JSON.stringify(agent)}`);
+}
+
 export function officialRobotsProblems(robots: Robots): string[] {
-  const issues: string[] = [];
+  const issues = invalidAgentProblems(robots);
   const permits = ['*', ...allowedAgents];
   const denies = [...deniedAgents, trainingPreferenceToken];
   const expectedAgents = new Set([...permits, ...denies].map((agent) => agent.toLowerCase()));
@@ -111,6 +160,7 @@ export function officialRobotsProblems(robots: Robots): string[] {
   }
   const permittedNames = new Set(permits.map((agent) => agent.toLowerCase()));
   for (const { agents: groupAgents, signals } of robots.groups) {
+    if (!groupAgents.length) continue;
     const allowed = groupAgents.some((agent) => permittedNames.has(agent));
     if ((allowed && !signals.length) || signals.some((signal) => !signalMatches(signal)) ||
         (!allowed && signals.length)) issues.push(`Content-Signal divergent pour ${groupAgents.join(', ')}`);
@@ -123,7 +173,20 @@ export function officialRobotsProblems(robots: Robots): string[] {
 }
 
 export function workerRobotsProblems(robots: Robots): string[] {
-  const agents = new Set(['*', ...robots.groups.flatMap((group) => group.agents)]);
-  return [...agents].filter((agent) => !hasRootPolicy(namedGroups(robots, agent), false))
-    .map((agent) => `refus intégral manquant ou contredit pour ${agent}`);
+  const issues = invalidAgentProblems(robots);
+  // Merge once per group. Scanning the whole file for each published name is quadratic.
+  const policies = new Map<string, 'missing' | 'denied' | 'conflict'>([['*', 'missing']]);
+  for (const group of robots.groups) {
+    const denied = hasRootPolicy([group], false);
+    for (const agent of group.agents) {
+      if (!policies.has(agent)) policies.set(agent, 'missing');
+      if (group.rules.length && policies.get(agent) !== 'conflict') {
+        policies.set(agent, denied ? 'denied' : 'conflict');
+      }
+    }
+  }
+  for (const [agent, policy] of policies) {
+    if (policy !== 'denied') issues.push(`refus intégral manquant ou contredit pour ${agent}`);
+  }
+  return issues;
 }

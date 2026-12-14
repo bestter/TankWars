@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import fs, { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -20,6 +20,8 @@ const allowedUrls = new Set([
 ]);
 const signal = 'search=yes, ai-input=yes, ai-train=no';
 const exclusions = 'noindex, nofollow';
+const workerRobots = 'User-agent: *\nDisallow: /\n';
+const script = fileURLToPath(new URL('./check-public-discovery.mjs', import.meta.url));
 const repoFile = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 const robots = repoFile('../public/robots.txt');
 const sitemap = repoFile('../public/sitemap.xml');
@@ -59,7 +61,7 @@ function fixture(url) {
   }
   if (url === notFound) return reply(html({ robotsTag: 'noindex, follow' }), 'text/html', { status: 404 });
   if (url === worker + '/robots.txt') {
-    return reply('User-agent: *\nDisallow: /\n', 'text/plain', { headers: { 'X-Robots-Tag': exclusions } });
+    return reply(workerRobots, 'text/plain', { headers: { 'X-Robots-Tag': exclusions } });
   }
   if (url === worker + '/api/health') return health();
   if (url === pagesDev || url === 'http://tankwars-game.com/robots.txt') return redirect(site + '/robots.txt');
@@ -114,12 +116,110 @@ test('reports both missing training refusals on the old published policy', async
   assert.match(report, /0 avertissement\(s\)/);
 });
 
+test('accepts exactly 500 KiB for both robots files and keeps the 1 MiB budget for other documents', async () => {
+  const pad = (text, limit) => {
+    const start = text + '\n# é';
+    return start + 'x'.repeat(limit - Buffer.byteLength(start));
+  };
+  const siteResponse = reply(pad(robots, 500 * 1024));
+  const workerResponse = reply(pad(workerRobots, 500 * 1024), 'text/plain', { headers: { 'X-Robots-Tag': exclusions } });
+  const { code, report } = await observe({
+    [site + '/robots.txt']: () => siteResponse,
+    [worker + '/robots.txt']: () => workerResponse,
+    [site + '/llms.txt']: () => reply(pad(llms, 1024 * 1024)),
+  });
+  assert.equal(code, 0, report);
+  assert.equal(siteResponse.body.locked, false);
+  assert.equal(workerResponse.body.locked, false);
+});
+
+test('counts streamed bytes, cancels and unlocks oversized responses without retrying even if cancellation fails', async () => {
+  const responses = new Map();
+  let cancellations = 0;
+  for (const [url, limit] of [
+    [site + '/robots.txt', 500 * 1024],
+    [worker + '/robots.txt', 500 * 1024],
+    [site + '/llms.txt', 1024 * 1024],
+  ]) {
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(limit - 1));
+        controller.enqueue(new TextEncoder().encode('é'));
+      },
+      cancel() {
+        cancellations++;
+        if (url.startsWith(worker)) throw new Error('annulation simulée');
+      },
+    });
+    responses.set(url, reply(body));
+  }
+  const { code, calls, report } = await observe(Object.fromEntries(
+    [...responses].map(([url, response]) => [url, () => response]),
+  ));
+  assert.equal(code, 1, report);
+  assert.equal(cancellations, 3);
+  assert.equal(report.match(/plus de 500 Kio/g)?.length, 2, report);
+  assert.match(report, /plus de 1 Mio/);
+  for (const [url, response] of responses) {
+    assert.equal(calls.filter((call) => call.url === url).length, 1, url);
+    assert.equal(response.body.locked, false, url);
+  }
+});
+
+test('releases a failed reader and retries a transient stream error', async () => {
+  const url = site + '/robots.txt';
+  const stream = new ReadableStream({ start(controller) { controller.error(new Error('connexion perdue')); } });
+  let attempts = 0;
+  const { code, report } = await observe({ [url]: () => ++attempts === 1 ? reply(stream) : fixture(url) });
+  assert.equal(code, 0, report);
+  assert.equal(attempts, 2);
+  assert.equal(stream.locked, false);
+});
+
+test('ignores parameter values, preserves the global directives before a scoped list and handles RFC dates', async () => {
+  const { code, report } = await observe({
+    [worker + '/robots.txt']: () => reply(workerRobots, 'text/plain', {
+      headers: { 'X-Robots-Tag': 'unavailable_after: Tue, 25 Jun 2025 15:00:00 PST, noindex, nofollow, Bot: nosnippet' },
+    }),
+    [site + '/guide/']: () => reply(html({ path: '/guide/' }), 'text/html', {
+      headers: { 'X-Robots-Tag': 'googlebot: max-image-preview: none', 'Content-Signal': signal },
+    }),
+  });
+  assert.equal(code, 0, report);
+});
+
+test('does not report the weekday, date or time as directives when nofollow is missing', async () => {
+  const { code, report } = await observe({
+    [worker + '/robots.txt']: () => reply(workerRobots, 'text/plain', {
+      headers: { 'X-Robots-Tag': 'unavailable_after: Tue, 25 Jun 2025 15:00:00 PST, noindex' },
+    }),
+  });
+  assert.equal(code, 1);
+  assert.match(report, /X-Robots-Tag attendu noindex, nofollow; observé noindex$/m);
+});
+
+test('does not certify global exclusions if Fetch merged them after a targeted header', async () => {
+  const { code, report } = await observe({
+    [worker + '/api/health']: () => {
+      const response = health();
+      response.headers.set('X-Robots-Tag', 'Googlebot: nosnippet');
+      response.headers.append('X-Robots-Tag', exclusions);
+      return response;
+    },
+  });
+  assert.equal(code, 1);
+  assert.match(report, /X-Robots-Tag.*portée globale invérifiable/);
+});
+
 const requiredFailures = [
+  ['invalid agent on the official site', site + '/robots.txt', () => reply(robots + '\nUser-agent: Bot2\nDisallow: /'), /User-agent invalide "Bot2"/],
+  ['wildcard Worker exception', worker + '/robots.txt', () => reply(workerRobots + 'Allow: *'), /contredit pour \*/],
+  ['non-Error rejection', site + '/robots.txt', () => Promise.reject('connexion interrompue'), /observé connexion interrompue/],
   ['unlisted path override', site + '/robots.txt', () => reply(robots + '\nAllow: /out-of-sample'), /règles divergentes/],
   ['upstream contradictory Content-Signal', site + '/robots.txt', () => reply(robots + '\nContent-Signal: ai-train=yes'), /Content-Signal divergent/],
   ['named Worker exception', worker + '/robots.txt', () => reply('User-agent: *\nDisallow: /\nUser-agent: Googlebot\nAllow: /api', 'text/plain', { headers: { 'X-Robots-Tag': exclusions } }), /contredit pour googlebot/],
   ['HTML masquerading as robots.txt', site + '/robots.txt', () => reply(html(), 'text/html'), /type de contenu divergent/],
-  ['invalid UTF-8', site + '/robots.txt', () => reply(Uint8Array.of(0xc3, 0x28)), /observé 200 text\/plain/],
+  ['invalid UTF-8', site + '/robots.txt', () => reply(Uint8Array.of(0xc3, 0x28)), /not valid for encoding utf-8/i],
   ['malformed XML', site + '/sitemap.xml', () => reply(sitemap.replace('</urlset>', ''), 'text/xml'), /XML sitemap urlset invalide/],
   ['missing sitemap URL', site + '/sitemap.xml', () => reply(sitemap.replace(/<url>[\s\S]*?<\/url>/, ''), 'text/xml'), /URL manquantes/],
   ['missing llms link', site + '/llms.txt', () => reply(llms.replace(site + '/fr/faq/', 'https://example.test/')), /liens llms.txt manquants/],
@@ -127,6 +227,13 @@ const requiredFailures = [
   ['scoped HTTP noindex', site + '/guide/', () => reply(html({ path: '/guide/' }), 'text/html', {
     headers: { 'X-Robots-Tag': 'googlebot:noindex', 'Content-Signal': signal },
   }), /noindex ou none présent dans X-Robots-Tag/],
+  ['noindex after a scoped date', site + '/guide/', () => reply(html({ path: '/guide/' }), 'text/html', {
+    headers: { 'X-Robots-Tag': 'Bot: unavailable_after: Tue, 25 Jun 2025 15:00:00 PST, noindex', 'Content-Signal': signal },
+  }), /noindex ou none présent dans X-Robots-Tag/],
+  ['all in a required HTTP exclusion', worker + '/robots.txt', () => reply(workerRobots, 'text/plain', {
+    headers: { 'X-Robots-Tag': 'noindex, nofollow, ALL' },
+  }), /X-Robots-Tag attendu noindex, nofollow/],
+  ['all in a required HTML exclusion', notFound, () => reply(html({ robotsTag: 'all, noindex, follow' }), 'text/html', { status: 404 }), /robots HTML attendu noindex, follow/],
   ['HTML noindex on a normal page', site + '/fr/guide/', () => reply(html({ path: '/fr/guide/', robotsTag: 'none' }), 'text/html'), /noindex ou none présent dans le HTML/],
   ['contradictory HTML signal', site + '/guide/', () => reply(html({ path: '/guide/' }), 'text/html', {
     headers: { 'Content-Signal': signal + ', ai-train=yes' },
@@ -191,6 +298,14 @@ test('allows warnings alone but preserves both warnings and errors together', as
   assert.match(broken.report, /1 erreur\(s\), 2 avertissement\(s\)/);
 });
 
+test('checks local protocol constants before sending any requests', async (t) => {
+  t.mock.method(fs, 'readFileSync', () => '');
+  const { code, calls, report } = await observe();
+  assert.equal(code, 1);
+  assert.deepEqual(calls, []);
+  assert.match(report, /Constante de protocole illisible/);
+});
+
 test('rejects missing or invalid Worker origins without network calls', async () => {
   for (const invalid of [
     undefined, 'http://tankwars-api.example.workers.dev', 'https://user@tankwars-api.example.workers.dev',
@@ -202,8 +317,13 @@ test('rejects missing or invalid Worker origins without network calls', async ()
     assert.deepEqual(calls, []);
     assert.match(report, /Origine du Worker (?:requise|invalide)/);
   }
-  const script = fileURLToPath(new URL('./check-public-discovery.mjs', import.meta.url));
   const result = spawnSync(process.execPath, [script, '--worker-origin', 'https://example.test'], { encoding: 'utf8' });
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stdout, /Origine du Worker invalide/);
+});
+
+test('prints usage when invoked as the CLI', () => {
+  const result = spawnSync(process.execPath, [script, '--help'], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /--worker-origin.*\n.*WORKER_API_URL/);
 });

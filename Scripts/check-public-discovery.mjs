@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import fs from 'node:fs';
+import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { JSDOM } from 'jsdom';
 import {
@@ -17,11 +18,16 @@ const retryable = new Set([429, 500, 502, 503, 504]);
 const contactUrls = new Set(['/contact', '/contact/'].map((path) => officialOrigin + path));
 const timeoutMs = 6_000;
 const bodyLimit = 1024 * 1024;
+const robotsLimit = 500 * 1024;
 const robotMetaNames = new Set(['robots', ...allowedAgents, ...otherAllowedAgents].map((agent) => agent.toLowerCase()));
 const robotsParameters = new Set(['max-snippet', 'max-image-preview', 'max-video-preview', 'unavailable_after']);
 
 function requireCheck(condition, message) {
   if (!condition) throw new Error(message);
+}
+
+function errorMessage(error) {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function workerOrigin(value) {
@@ -35,7 +41,7 @@ function workerOrigin(value) {
 }
 
 function protocolVersions() {
-  const source = readFileSync(new URL('../src/game/online/protocol.ts', import.meta.url), 'utf8');
+  const source = fs.readFileSync(new URL('../src/game/online/protocol.ts', import.meta.url), 'utf8');
   // The protocol module itself uses bundler-only imports. Read its numeric constants,
   // as the deployment health gate does, and fail if their format ever changes.
   const literal = (name) => {
@@ -50,24 +56,35 @@ function protocolVersions() {
   };
 }
 
-async function readBody(stream) {
+class BodyLimitError extends Error {}
+
+async function readBody(stream, limit = bodyLimit) {
   if (!stream) return new Uint8Array();
   const reader = stream.getReader();
   const chunks = [];
   let bytes = 0;
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) return Buffer.concat(chunks, bytes);
-    bytes += value.byteLength;
-    if (bytes > bodyLimit) {
-      await reader.cancel();
-      throw new Error('Réponse de plus de 1 Mio.');
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return Buffer.concat(chunks, bytes);
+      bytes += value.byteLength;
+      if (bytes > limit) {
+        const message = `Réponse de plus de ${limit === robotsLimit ? '500 Kio' : '1 Mio'}.`;
+        try {
+          await reader.cancel();
+        } catch (cause) {
+          throw new BodyLimitError(`${message} Échec de l’annulation du flux.`, { cause });
+        }
+        throw new BodyLimitError(message);
+      }
+      chunks.push(value);
     }
-    chunks.push(value);
+  } finally {
+    reader.releaseLock();
   }
 }
 
-async function get(fetcher, url, accept, deadline) {
+async function get(fetcher, url, accept, deadline, limit) {
   for (let attempt = 1; ; attempt++) {
     const signal = AbortSignal.timeout(deadline);
     try {
@@ -80,8 +97,9 @@ async function get(fetcher, url, accept, deadline) {
         if (attempt === 1 && retryable.has(response.status)) continue;
         return { status: response.status, headers: response.headers, body: new Uint8Array() };
       }
-      return { status: response.status, headers: response.headers, body: await readBody(response.body) };
+      return { status: response.status, headers: response.headers, body: await readBody(response.body, limit) };
     } catch (error) {
+      if (error instanceof BodyLimitError) throw error;
       if (attempt === 2) {
         if (signal.aborted) throw new Error(`délai de ${deadline} ms dépassé (2 essais)`);
         throw error;
@@ -113,13 +131,24 @@ function tokens(value) {
 }
 
 function robotsHeaders(headers) {
-  const result = { global: [], all: [] };
+  const result = { global: [], all: [], ambiguous: false };
   let scoped = false;
-  for (const part of (headers.get('x-robots-tag') ?? '').toLowerCase().split(',')) {
-    const qualified = part.match(/^\s*([\w*-]+)\s*:\s*(.*)$/);
-    if (qualified && robotsParameters.has(qualified[1])) continue;
-    if (qualified) scoped = true;
-    const directives = tokens(qualified?.[2] ?? part);
+  const prefix = /^([\w*-]+)\s*:/;
+  // An RFC date in unavailable_after may contain a comma before the day.
+  for (const part of (headers.get('x-robots-tag') ?? '').toLowerCase().split(/,(?!\s*\d)/)) {
+    let value = part.trim();
+    const label = value.match(prefix);
+    if (label) {
+      if (robotsParameters.has(label[1])) continue;
+      scoped = true;
+      value = value.slice(label[0].length).trim();
+      if (robotsParameters.has(value.match(prefix)?.[1])) continue;
+    } else if (scoped && value) {
+      // Fetch merges repeated fields. A continuation of a targeted list and
+      // a new global field are indistinguishable, so neither proves global scope.
+      result.ambiguous = true;
+    }
+    const directives = tokens(value);
     result.all.push(...directives);
     if (!scoped) result.global.push(...directives);
   }
@@ -139,10 +168,11 @@ function pageRobots(document) {
   };
 }
 
-function requireRobots(directives, follow, source) {
-  requireCheck(directives.includes('noindex') && directives.includes(follow) &&
-    !directives.includes('index') && !directives.includes(follow === 'follow' ? 'nofollow' : 'follow') &&
-    !directives.includes('none'), `${source} attendu noindex, ${follow}; observé ${directives.join(', ') || 'absent'}`);
+function requireRobots({ global, ambiguous }, follow, source) {
+  const conflict = ['index', 'all', 'none', follow === 'follow' ? 'nofollow' : 'follow'];
+  const hint = ambiguous ? ' (portée globale invérifiable après un agent ciblé)' : '';
+  requireCheck(global.includes('noindex') && global.includes(follow) && !conflict.some((rule) => global.includes(rule)),
+    `${source} attendu noindex, ${follow}; observé ${global.join(', ') || 'absent'}${hint}`);
 }
 
 function requireCanonical(document, url) {
@@ -194,7 +224,7 @@ function requireRules(text, problems) {
   requireCheck(!failures.length, failures.join(' / '));
 }
 
-function checks(worker) {
+function checks(worker, versions) {
   const plain = new Set(['text/plain']);
   const htmlType = new Set(['text/html']);
   const xml = new Set(['application/xml', 'text/xml']);
@@ -205,12 +235,12 @@ function checks(worker) {
   const contact = [...contactUrls].map((url) => page(url, '200 HTML Contact, noindex, nofollow HTML et HTTP', (text, headers) => {
     const document = html(text);
     requireCheck(/contact/i.test(document.title) && /tankwars/i.test(document.title), 'titre de la page Contact absent');
-    requireRobots(pageRobots(document).global, 'nofollow', 'robots HTML');
-    requireRobots(robotsHeaders(headers).global, 'nofollow', 'X-Robots-Tag');
+    requireRobots(pageRobots(document), 'nofollow', 'robots HTML');
+    requireRobots(robotsHeaders(headers), 'nofollow', 'X-Robots-Tag');
   }, { contact: true }));
   const mirrorPage = (path, canonical) => page(mirror + path, `200 HTML, noindex, follow, canonique ${canonical}`, (text) => {
     const document = html(text);
-    requireRobots(pageRobots(document).global, 'follow', 'robots HTML');
+    requireRobots(pageRobots(document), 'follow', 'robots HTML');
     requireCanonical(document, canonical);
   }, { warning: true });
   const redirect = (url) => ({
@@ -219,7 +249,7 @@ function checks(worker) {
   return [
     {
       url: officialRobots, expectation: '200 texte UTF-8, politique REP, Content-Signal et sitemap conformes', types: plain,
-      verify: (text) => requireRules(text, officialRobotsProblems),
+      limit: robotsLimit, verify: (text) => requireRules(text, officialRobotsProblems),
     },
     { url: officialOrigin + '/sitemap.xml', expectation: '200 XML, huit URL officielles uniques', types: xml, verify: requireSitemap },
     { url: officialOrigin + '/llms.txt', expectation: '200 texte, titre TankWars et huit liens', types: plain, verify: requireLlms },
@@ -249,24 +279,24 @@ function checks(worker) {
     }, { accept: 'text/markdown', types: new Set(['text/markdown', ...htmlType]) }),
     ...contact,
     page(officialOrigin + '/_tankwars-publication-check-not-found_', '404 HTML, noindex, follow', (text) => {
-      requireRobots(pageRobots(html(text)).global, 'follow', 'robots HTML');
+      requireRobots(pageRobots(html(text)), 'follow', 'robots HTML');
     }, { status: 404 }),
     {
       url: worker + robots, expectation: '200 texte UTF-8, refus REP intégral, noindex, nofollow HTTP', types: plain,
+      limit: robotsLimit,
       verify: (text, headers) => {
         requireRules(text, workerRobotsProblems);
-        requireRobots(robotsHeaders(headers).global, 'nofollow', 'X-Robots-Tag');
+        requireRobots(robotsHeaders(headers), 'nofollow', 'X-Robots-Tag');
       },
     },
     {
       url: worker + '/api/health', expectation: '200 JSON, santé et versions conformes, noindex, nofollow HTTP',
       types: new Set(['application/json']),
       verify: (text, headers) => {
-        requireRobots(robotsHeaders(headers).global, 'nofollow', 'X-Robots-Tag');
+        requireRobots(robotsHeaders(headers), 'nofollow', 'X-Robots-Tag');
         const health = JSON.parse(text);
         requireCheck(health?.ok === true && health.service === 'tankwars-api', 'JSON de santé sans ok: true ou service tankwars-api');
-        const expected = protocolVersions();
-        for (const [field, value] of Object.entries(expected)) {
+        for (const [field, value] of Object.entries(versions)) {
           requireCheck(health[field] === value, `${field} attendu ${value}, observé ${Number.isFinite(health[field]) ? health[field] : 'absent ou non numérique'}`);
         }
         return `versions ${health.protocolVersion}/${health.minimumClientProtocolVersion}`;
@@ -288,7 +318,7 @@ async function check(spec, fetcher, deadline) {
   const visited = new Set([url]);
   try {
     for (;;) {
-      const response = await get(fetcher, current, requestedType, deadline);
+      const response = await get(fetcher, current, requestedType, deadline, spec.limit);
       const mime = mediaType(response.headers);
       history.push(`${response.status}${mime ? ' ' + mime : ''}`);
       if (spec.contact && redirects.has(response.status)) {
@@ -313,20 +343,19 @@ async function check(spec, fetcher, deadline) {
       return { status: 'OK', observed: history.join(' → ') };
     }
   } catch (error) {
-    return { status: spec.warning ? 'AVERTISSEMENT' : 'ERREUR', observed: [...history, error.message].join(' · ') };
+    return { status: spec.warning ? 'AVERTISSEMENT' : 'ERREUR', observed: [...history, errorMessage(error)].join(' · ') };
   }
 }
 
 export async function runPublicChecks({ worker, fetcher = fetch, deadline = timeoutMs, log = console.log }) {
-  let origin;
+  let specs;
   try {
-    origin = workerOrigin(worker);
+    specs = checks(workerOrigin(worker), protocolVersions());
   } catch (error) {
-    log(`ERREUR – ${error.message}`);
+    log(`ERREUR – ${errorMessage(error)}`);
     return 1;
   }
   log(`Vérification publique TankWars – ${new Date().toISOString()}`);
-  const specs = checks(origin);
   let errors = 0;
   let warnings = 0;
   for (let start = 0; start < specs.length; start += 6) {
@@ -343,7 +372,7 @@ export async function runPublicChecks({ worker, fetcher = fetch, deadline = time
   return errors ? 1 : 0;
 }
 
-if (import.meta.main) {
+if (import.meta.main ?? (process.argv[1] && resolve(process.argv[1]) === import.meta.filename)) {
   try {
     const { values } = parseArgs({ options: { 'worker-origin': { type: 'string' }, help: { type: 'boolean' } } });
     if (values.help) {
@@ -353,7 +382,7 @@ if (import.meta.main) {
       process.exitCode = await runPublicChecks({ worker: values['worker-origin'] ?? process.env.WORKER_API_URL });
     }
   } catch (error) {
-    console.error(`ERREUR – ${error.message}`);
+    console.error(`ERREUR – ${errorMessage(error)}`);
     process.exitCode = 1;
   }
 }

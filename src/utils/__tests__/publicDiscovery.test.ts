@@ -5,15 +5,53 @@ import { TERRAIN_MATERIAL } from '../../types/terrain';
 import { WEAPON_REGISTRY } from '../../types/weapon';
 import {
   allowedAgents, deniedAgents, mayCrawl, officialOrigin, officialPaths, officialRobotsProblems,
-  otherAllowedAgents, parseRobots, trainingPreference,
+  otherAllowedAgents, parseRobots, signalMatches, trainingPreference, workerRobotsProblems,
 } from '../../../Scripts/robots-policy';
 
 const expectedSitemapUrls = officialPaths.map((path) => officialOrigin + path);
 const repository = 'https://github.com/bestter/TankWars';
 const publicPaths = [...officialPaths, '/contact', '/contact/', '/llms.txt', '/sitemap.xml', '/docs.css'];
-const robots = parseRobots(readFileSync('public/robots.txt', 'utf8'));
+const robotsText = readFileSync('public/robots.txt', 'utf8');
+const robots = parseRobots(robotsText);
 
 describe('Robots Exclusion Protocol', () => {
+  it('handles long whitespace runs and preserves colons inside values', () => {
+    const spaces = ' '.repeat(100_000);
+    const policy = parseRobots(
+      ` User-agent${spaces}: * # ok\rAllow: /a${spaces}b:c # ignored\rSitemap: https://example.test:8443/map`,
+    );
+    expect(policy.groups[0].rules).toEqual([{ allow: true, path: `/a${spaces}b:c` }]);
+    expect(policy.sitemaps).toEqual(['https://example.test:8443/map']);
+    expect(signalMatches(`search = yes, ai-input = yes, ai-train = no${spaces}x`)).toBe(false);
+  });
+
+  it.each(['Bot2', 'Googlebot/2.1', ''])('isolates and reports an invalid User-agent "%s" after a rule', (agent) => {
+    const policy = parseRobots(`User-agent: *\nDisallow: /\nUser-agent: ${agent}\nAllow: /api\nContent-Signal: ai-input=yes`);
+    expect(policy.groups[0]).toEqual({ agents: ['*'], rules: [{ allow: false, path: '/' }], signals: [] });
+    expect(mayCrawl(policy, 'Example', '/api')).toBe(false);
+    for (const problems of [officialRobotsProblems, workerRobotsProblems]) {
+      expect(problems(policy)).toContain(`User-agent invalide "${agent}"`);
+    }
+  });
+
+  it.each(['Allow: *', 'Disallow: *', 'Allow: fr/'])('reports a nonempty rule without a leading slash (%s)', (rule) => {
+    const policy = parseRobots('User-agent: *\nDisallow: /\n' + rule);
+    expect(workerRobotsProblems(policy)).toContain('refus intégral manquant ou contredit pour *');
+    const official = parseRobots(robotsText + '\n' + rule);
+    expect(officialRobotsProblems(official)).toContain('règles divergentes pour GPTBot (attendu Disallow: /)');
+  });
+
+  it('requires a complete Worker refusal for the wildcard and each merged named group', () => {
+    const source = 'User-agent: *\nDisallow: /\nUser-agent: Bot\nDisallow: /\nUser-agent: BOT\n';
+    expect(workerRobotsProblems(parseRobots(source))).toEqual([]);
+    expect(workerRobotsProblems(parseRobots(source + 'Allow: *\nUser-agent: Bot\nDisallow: /')))
+      .toEqual(['refus intégral manquant ou contredit pour bot']);
+    expect(workerRobotsProblems(parseRobots('User-agent: Bot\nDisallow: /')))
+      .toEqual(['refus intégral manquant ou contredit pour *']);
+    expect(workerRobotsProblems(parseRobots('User-agent: *\nDisallow: /\nUser-agent: Bot')))
+      .toEqual(['refus intégral manquant ou contredit pour bot']);
+  });
+
   it('keeps consecutive agents together across blank lines, comments and extension fields', () => {
     const policy = parseRobots(`
       User-agent: First
@@ -52,10 +90,55 @@ describe('Robots Exclusion Protocol', () => {
   });
 
   it('allows access without an applicable rule and treats an empty rule as a group boundary', () => {
-    const policy = parseRobots('User-agent: *\nDisallow: /\nUser-agent: First\nDisallow:\nUser-agent: Second\nDisallow: /');
+    const policy = parseRobots(`
+      User-agent: *
+      Disallow: /
+      User-agent: First
+      Disallow:
+      User-agent: Second
+      Allow: # empty
+      User-agent: Third
+      Disallow: /
+    `);
     expect(mayCrawl(policy, 'First', '/')).toBe(true);
-    expect(mayCrawl(policy, 'Second', '/')).toBe(false);
+    expect(mayCrawl(policy, 'Second', '/')).toBe(true);
+    expect(mayCrawl(policy, 'Third', '/')).toBe(false);
     expect(mayCrawl(parseRobots(''), 'Unknown', '/')).toBe(true);
+  });
+
+  it('restricts the mirror example to the exact path and its subtree', () => {
+    const policy = parseRobots('User-agent: *\nDisallow: /TankWars$\nDisallow: /TankWars/');
+    expect(mayCrawl(policy, 'Bot', '/TankWars')).toBe(false);
+    expect(mayCrawl(policy, 'Bot', '/TankWars/fr/')).toBe(false);
+    expect(mayCrawl(policy, 'Bot', '/TankWarsOther')).toBe(true);
+    expect(mayCrawl(policy, 'Bot', '/tankwars')).toBe(true);
+  });
+
+  it.each([
+    ['*', '/any', false],
+    ['/a*b*.php$', '/ab.php', false],
+    ['/a*b*.php$', '/a/b.php/again.php', false],
+    ['/a*b*.php$', '/ab.php?x', true],
+    ['/a**b*', '/ab?x', false],
+    ['/ab*bc$', '/abc', true],
+    ['/f.+*', '/foo', true],
+    ['/caf%C3%A9', '/café', false],
+    ['/café', '/caf%c3%a9', false],
+    ['/foo/bar', '/foo/%62%61%72', false],
+    ['/foo/bar', '/foo%2fbar', true],
+    ['/foo%2Fbar', '/foo%2fbar', false],
+    ['/file%2A%24$', '/file*$', false],
+    ['/file%2A%24$', '/fileother$', true],
+  ] as const)('matches %s against %s using normalized octets', (pattern, path, allowed) => {
+    const policy = parseRobots('User-agent: *\nDisallow: ' + pattern);
+    expect(mayCrawl(policy, 'Bot', path)).toBe(allowed);
+  });
+
+  it('compares normalized pattern lengths and prefers Allow for equivalent rules', () => {
+    const policy = parseRobots('User-agent: *\nAllow: /café\nDisallow: /caf%C3%A9\nDisallow: /*.htm\nAllow: /page');
+    expect(mayCrawl(policy, 'Bot', '/caf%C3%A9')).toBe(true);
+    expect(mayCrawl(policy, 'Bot', '/page.htm')).toBe(false);
+    expect(mayCrawl(parseRobots('User-agent: *\nAllow: /%61\nDisallow: /abc'), 'Bot', '/abc')).toBe(false);
   });
 
   it('leaves the training preference unspecified when the named token is missing, even with a wildcard refusal', () => {
