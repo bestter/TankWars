@@ -107,6 +107,7 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const { pathname, searchParams } = url;
+    const isWebSocketRoute = pathname.startsWith('/api/rooms/') && pathname.endsWith('/ws');
     const isWebSocketUpgrade = request.headers.get('Upgrade')?.toLowerCase() === 'websocket';
 
     const origin = request.headers.get('Origin');
@@ -124,11 +125,11 @@ export default {
       headers.set('Access-Control-Allow-Origin', allowedOrigin);
       if (pathname === '/api/contact') {
         headers.set('Access-Control-Expose-Headers', 'Retry-After');
-        headers.set('Cache-Control', 'no-store');
-      } else if (
-        request.method === 'POST' &&
-        (pathname === '/api/rooms' || (pathname.startsWith('/api/rooms/') && pathname.endsWith('/join')))
-      ) {
+      }
+      const isRoomPost = request.method === 'POST' &&
+        (pathname === '/api/rooms' || (pathname.startsWith('/api/rooms/') && pathname.endsWith('/join')));
+      // Even a rejected upgrade can have an invitation token in the request URL.
+      if (pathname === '/api/contact' || isRoomPost || isWebSocketRoute || res.status >= 500) {
         headers.set('Cache-Control', 'no-store');
       }
       const existingVary = headers.get('Vary');
@@ -381,7 +382,7 @@ export default {
       }
 
       // WebSocket upgrade: /api/rooms/:roomId/ws?slot=0&token=SECRET
-      if (pathname.startsWith('/api/rooms/') && pathname.endsWith('/ws')) {
+      if (isWebSocketRoute) {
         const parts = pathname.split('/');
         const roomId = parts[3];
 

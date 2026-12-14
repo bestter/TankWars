@@ -335,6 +335,7 @@ describe('WebSocket admission rate limiting', () => {
     const denied = await connectWebSocket(ip);
     expect(denied.status).toBe(429);
     expect(denied.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
+    expect(denied.headers.get('Cache-Control')).toBe('no-store');
     expect(denied.headers.get('Retry-After')).toBe('10');
     expect(denied.headers.get('Access-Control-Allow-Origin')).toBe('https://tankwars.pages.dev');
     expect(denied.headers.get('X-Content-Type-Options')).toBe('nosniff');

@@ -19,8 +19,8 @@ export interface ShareCard {
 export function shareCardTags({ url, title, description, lang }: ShareCard):
   ReadonlyArray<readonly [attribute: 'name' | 'property', key: string, content: string]> {
   const imageAlt = lang === 'fr'
-    ? 'Quatre tanks sur des collines destructibles sous le logo pixelisé de Bestter’s TankWars.'
-    : "Four tanks on destructible hills beneath the pixel art logo of Bestter's TankWars.";
+    ? `Quatre tanks sur des collines destructibles sous le logo pixelisé de ${GAME_NAME}.`
+    : `Four tanks on destructible hills beneath the pixel art logo of ${GAME_NAME}.`;
   return [
     ['property', 'og:type', 'website'],
     ['property', 'og:site_name', GAME_NAME],

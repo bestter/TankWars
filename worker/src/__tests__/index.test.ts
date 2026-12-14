@@ -79,7 +79,7 @@ describe('Worker Entrypoint', () => {
       method,
       ...(method === 'GET' ? { headers: { Upgrade: 'websocket' } } : { body: '{"private":"body"}' }),
     });
-    mockStub.fetch.mockRejectedValue(new Error(request.url));
+    mockStub.fetch.mockRejectedValue(Object.assign(new Error(request.url), { name: 'SecretToken123' }));
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       const response = await worker.fetch(request, env);
@@ -89,6 +89,7 @@ describe('Worker Entrypoint', () => {
       expect(response.headers.get('Vary')).toBe('Origin');
       expect(response.headers.get('Access-Control-Allow-Origin')).toBeTruthy();
       expect(response.headers.get('Content-Type')).toBe('application/json');
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
       expect(await response.json()).toEqual({ error: 'Internal Server Error' });
       expect(log).toHaveBeenCalledExactlyOnceWith('[Worker] Unhandled request error', method, path);
     } finally {
@@ -97,6 +98,22 @@ describe('Worker Entrypoint', () => {
   });
 
   describe('/api/health', () => {
+    it('prevents caching a router failure even outside the invitation routes', async () => {
+      const { env } = createMockEnv();
+      const request = new Request('https://api.example/api/health');
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const now = vi.spyOn(Date, 'now').mockImplementationOnce(() => { throw new Error('Clock unavailable'); });
+      try {
+        const response = await worker.fetch(request, env);
+        expect(response.status).toBe(500);
+        expect(response.headers.get('Cache-Control')).toBe('no-store');
+        expect(log).toHaveBeenCalledExactlyOnceWith('[Worker] Unhandled request error', 'GET', '/api/health');
+      } finally {
+        now.mockRestore();
+        log.mockRestore();
+      }
+    });
+
     it('returns ok status', async () => {
       const { env } = createMockEnv();
       const request = new Request('https://tankwars.pages.dev/api/health');
@@ -445,11 +462,14 @@ describe('Worker Entrypoint', () => {
 
     it.each([400, 403, 404, 500])('adds common headers to a delegated HTTP %i refusal', async status => {
       const { env, mockStub } = createMockEnv();
-      mockStub.fetch.mockResolvedValue(new Response('Rejected', { status, headers: { Vary: 'Accept' } }));
+      mockStub.fetch.mockResolvedValue(new Response('Rejected', {
+        status, headers: { Vary: 'Accept', 'Cache-Control': 'public, max-age=60' },
+      }));
       const response = await worker.fetch(upgrade(validUrl), env);
       expect(response.status).toBe(status);
       expectSecurityHeaders(response);
       expect(response.headers.get('Vary')).toBe('Accept, Origin');
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
       expect(await response.text()).toBe('Rejected');
     });
 
@@ -465,6 +485,7 @@ describe('Worker Entrypoint', () => {
       const response = await worker.fetch(request, env);
       expectSecurityHeaders(response);
       expect(response.status).toBe(status);
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
       expect(env.RATE_LIMITER.idFromName).not.toHaveBeenCalled();
       expect(env.GAME_ROOM.idFromName).not.toHaveBeenCalled();
     });

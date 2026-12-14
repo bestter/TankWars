@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, render, cleanup } from '@testing-library/react';
-import { expectShareCard } from '../../__tests__/expectShareCard';
+import { expectShareCard, shareSelector } from '../../__tests__/expectShareCard';
 import { SEO } from '../SEO';
 import { renderContactDocument, renderHomeDocument } from '../../staticSite/render';
 import i18n from '../../i18n';
@@ -17,7 +17,6 @@ const descriptionSelector = 'meta[name="description"]';
 const canonicalSelector = 'link[rel="canonical"]';
 const alternateSelector = 'link[rel~="alternate" i][hreflang]';
 const robotsSelector = 'meta[name="robots"]';
-const shareSelector = 'meta[property^="og:"], meta[name^="twitter:"]';
 const graphSelector = 'script[type="application/ld+json"]';
 
 function pageMetadata(head: HTMLHeadElement) {

@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { build } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { expectShareCard } from './expectShareCard';
+import { expectShareCard, shareSelector } from './expectShareCard';
 import { getFaqContent, getGuideContent, getWeaponsContent } from '../staticSite/content';
 import { version } from '../../package.json';
 import {
@@ -64,7 +64,7 @@ async function buildDocuments(mode: string, base: string) {
   for (const fileName of DOC_FILES) {
     const doc = readHtml(fileName);
     if (fileName === 'contact/index.html' || fileName === '404.html') {
-      expect(doc.head.querySelector('meta[property^="og:"], meta[name^="twitter:"], script[type="application/ld+json"]')).toBeNull();
+      expect(doc.head.querySelector(`${shareSelector}, script[type="application/ld+json"]`)).toBeNull();
     } else {
       const lang = fileName.startsWith('fr/') ? 'fr' : 'en';
       const locale = lang === 'fr' ? fr : en;
