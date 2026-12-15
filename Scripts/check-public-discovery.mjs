@@ -153,8 +153,10 @@ function robotsParts(value) {
   return value.toLowerCase().split(/,(?!\s*\d)/);
 }
 
+// global: certainly global rules. uncertain: rules that may continue a named robot's
+// list or start a new global field. all: every rule, whatever its scope.
 function robotsRules() {
-  return { global: [], all: [], ambiguous: false, expiresAt: Infinity, ambiguousExpiry: Infinity };
+  return { global: [], uncertain: [], all: [], ambiguous: false, expiresAt: Infinity, ambiguousExpiry: Infinity };
 }
 
 function expiryTime(value) {
@@ -194,7 +196,7 @@ function addRobotsRules(result, value, agent, ambiguous = false) {
     // Keep parameters such as "max-image-preview: none" out of standalone rules,
     // while preserving directives following an inline crawler prefix (e.g. "googlebot: noindex").
     const cleaned = rules.replace(valueRobotsParameter, ' ');
-    let scoped = Boolean(agent);
+    let scoped = Boolean(agent) && !ambiguous;
     for (const token of cleaned.replace(/\s*:\s*/g, ':').split(/\s+/)) {
       if (!token) continue;
       const colon = token.indexOf(':');
@@ -205,7 +207,7 @@ function addRobotsRules(result, value, agent, ambiguous = false) {
         continue;
       }
       result.all.push(token);
-      if (!scoped) result.global.push(token);
+      if (!scoped) (ambiguous ? result.uncertain : result.global).push(token);
     }
   }
 }
@@ -222,8 +224,9 @@ function robotsHeaders(headers) {
       agent = label[1];
       value = value.slice(label[0].length).trim();
     }
-    // Fetch merges repeated fields. Only an unprefixed continuation could
-    // also be a new global field. An explicit agent resolves its own scope.
+    // Fetch, Cloudflare Pages and intermediaries (RFC 9110, section 5.3) may merge
+    // repeated fields. Only an unprefixed continuation could also be a new global
+    // field. An explicit agent resolves its own scope.
     // Google documents global rules without a prefix, not a "*:" scope.
     const ambiguous = agent === '*' || (!explicitAgent && Boolean(agent && value));
     if (ambiguous) result.ambiguous = true;
@@ -244,11 +247,17 @@ function pageRobots(root) {
   return result;
 }
 
-function requireRobots({ global, ambiguous }, follow, source) {
-  const conflict = ['index', 'all', 'none', follow === 'follow' ? 'nofollow' : 'follow'];
+function requireRobots({ global, uncertain, ambiguous }, follow, source) {
+  // "none" means "noindex, nofollow": it only contradicts an expected follow.
+  const conflict = new Set(['index', 'all', ...(follow === 'follow' ? ['nofollow', 'none'] : ['follow'])]);
   const hint = ambiguous ? ' (portée globale invérifiable après un préfixe)' : '';
-  requireCheck(global.includes('noindex') && global.includes(follow) && !conflict.some((rule) => global.includes(rule)),
+  requireCheck(global.includes('noindex') && global.includes(follow) && !global.some((rule) => conflict.has(rule)),
     `${source} attendu noindex, ${follow}; observé ${global.join(', ') || 'absent'}${hint}`);
+  // Not every engine keeps the most restrictive rule (Yandex favours allow rules),
+  // so a rule that would contradict the exclusion if global prevents certifying it.
+  const doubtful = [...new Set(uncertain.filter((rule) => conflict.has(rule)))];
+  requireCheck(!doubtful.length, `${source} invérifiable : portée globale possible de ${doubtful.join(', ')}` +
+    ` (après un robot nommé ou *:), en contradiction avec noindex, ${follow}`);
 }
 
 function requirePageRobots(document, headers, follow) {

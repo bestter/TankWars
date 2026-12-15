@@ -331,6 +331,20 @@ test('releases a failed reader and retries a transient stream error', async () =
   assert.equal(stream.locked, false);
 });
 
+// Sends each X-Robots-Tag value as its own HTTP field line, so the real Fetch
+// client of the running Node.js version merges them as it would in production.
+async function separateRobotsFields(t, fields, type, body, headers = []) {
+  const server = createServer((_request, response) => {
+    response.writeHead(200, ['Content-Type', type, ...headers, ...fields.flatMap((field) => ['X-Robots-Tag', field])]);
+    response.end(body);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const url = `http://127.0.0.1:${server.address().port}/`;
+  return (request) => fetch(url, request);
+}
+
 const now = Date.parse('2020-09-22T00:00:00Z');
 const past = 'unavailable_after: 2020-09-21';
 const future = 'unavailable_after: 2020-09-23';
@@ -341,24 +355,84 @@ for (const [first, second, failure] of [
 ]) {
   test(`rejects an expired global date in separate HTTP fields starting with ${first}`, async (t) => {
     const path = '/guide/';
-    const server = createServer((_request, response) => {
-      response.writeHead(200, [
-        'Content-Type', 'text/html',
-        'Content-Signal', signal,
-        'X-Robots-Tag', first,
-        'X-Robots-Tag', second,
-      ]);
-      response.end(html({ path }));
-    });
-    server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
-    t.after(() => server.close());
-    const url = `http://127.0.0.1:${server.address().port}${path}`;
-    const { code, report } = await observe({ [site + path]: (request) => fetch(url, request) }, { now });
+    const guide = await separateRobotsFields(t, [first, second], 'text/html', html({ path }), ['Content-Signal', signal]);
+    const { code, report } = await observe({ [site + path]: guide }, { now });
     assert.equal(code, 1, report);
     assert.match(report.split('\n').find((line) => line.startsWith(`ERREUR – ${site + path} `)), failure);
   });
 }
+
+// Fetch, Cloudflare Pages and HTTP intermediaries may join repeated fields with
+// commas. A directive after a named robot may then continue its list or be global.
+const contactUrl = site + '/contact/';
+const contactUrls = [site + '/contact', contactUrl];
+const scopeUnverifiable = (rules) => new RegExp(`X-Robots-Tag invérifiable : portée globale possible de ${rules} \\(après un robot nommé ou \\*:\\), en contradiction avec noindex, nofollow$`);
+for (const [name, fields, failure] of [
+  ['exclusions alone', ['noindex, nofollow']],
+  ['a later global all', ['noindex, nofollow', 'all'], /X-Robots-Tag attendu noindex, nofollow; observé noindex, nofollow, all$/],
+  ['all after a named robot', ['noindex, nofollow', 'Bingbot: nosnippet', 'all'], scopeUnverifiable('all')],
+  ['index after a named robot', ['noindex, nofollow', 'Bingbot: nosnippet', 'index'], scopeUnverifiable('index')],
+  ['follow after a named robot', ['noindex, nofollow', 'Bingbot: nosnippet', 'follow'], scopeUnverifiable('follow')],
+  ['all after the unsupported wildcard prefix', ['noindex, nofollow', '*: all'], scopeUnverifiable('all')],
+  ['several conflicts after a date with a comma', ['noindex, nofollow', 'Bingbot: unavailable_after: Tue, 25 Jun 2025 15:00:00 PST', 'index, follow, index'], scopeUnverifiable('index, follow')],
+  ['case and spacing variations', [' NoIndex ,NOFOLLOW', 'BINGBOT : NoSnippet', '  Follow '], scopeUnverifiable('follow')],
+  ['a global all before the exclusions', ['all', 'Bingbot: nosnippet', 'noindex, nofollow'], /X-Robots-Tag attendu noindex, nofollow; observé all \(portée globale invérifiable après un préfixe\)$/],
+  ['exclusions only after a named robot', ['Bingbot: nosnippet', 'noindex, nofollow'], /X-Robots-Tag attendu noindex, nofollow; observé absent \(portée globale invérifiable après un préfixe\)$/],
+  ['missing exclusions', ['nosnippet'], /X-Robots-Tag attendu noindex, nofollow; observé nosnippet$/],
+  ['harmless noarchive after a named robot', ['noindex, nofollow', 'Bingbot: nosnippet', 'noarchive']],
+  ['repeated exclusions after a named robot', ['noindex, nofollow', 'Bingbot: nosnippet', 'NOINDEX, nofollow']],
+  ['none after a named robot', ['noindex, nofollow', 'Bingbot: nosnippet', 'none']],
+  ['a redundant global none', ['noindex, nofollow', 'none']],
+  ['several named robots', ['noindex, nofollow', 'Googlebot: nosnippet', 'Bingbot: noarchive, notranslate']],
+  ['parameters with colons after a named robot', ['noindex, nofollow', 'Bingbot: nosnippet', 'max-image-preview: none, max-snippet: 0, max-video-preview: -1']],
+  ['a date with a comma before a harmless rule', ['noindex, nofollow', 'Bingbot: unavailable_after: Tue, 25 Jun 2025 15:00:00 PST', 'noarchive']],
+]) {
+  test(`judges Contact X-Robots-Tag fields with ${name}`, async (t) => {
+    const contact = await separateRobotsFields(t, fields, 'text/html', html({ path: '/contact/', robotsTag: exclusions }));
+    const { code, report } = await observe({ [contactUrl]: contact });
+    assert.equal(code, failure ? 1 : 0, report);
+    assert.match(report, failure ? /2 erreur\(s\), 0 avertissement\(s\)/ : /0 erreur\(s\), 0 avertissement\(s\)/);
+    for (const url of contactUrls) {
+      const line = reportLine(report, failure ? 'ERREUR' : 'OK', url);
+      if (failure) assert.match(line, failure);
+      else assert.ok(line, report);
+    }
+  });
+}
+
+for (const [name, fields, failure] of [
+  ['a contradiction of uncertain scope', ['noindex, nofollow', 'Bingbot: nosnippet', 'follow'], scopeUnverifiable('follow')],
+  ['a harmless rule of uncertain scope', ['noindex, nofollow', 'Bingbot: nosnippet', 'noarchive']],
+]) {
+  test(`applies the same Contact and Worker exclusion verdict to ${name}`, async (t) => {
+    const serve = (type, body) => separateRobotsFields(t, fields, type, body);
+    const healthBody = JSON.stringify({ ok: true, service: 'tankwars-api', protocolVersion, minimumClientProtocolVersion });
+    const { code, report } = await observe({
+      [contactUrl]: await serve('text/html', html({ path: '/contact/', robotsTag: exclusions })),
+      [worker + '/robots.txt']: await serve('text/plain', workerRobots),
+      [worker + '/api/health']: await serve('application/json', healthBody),
+    });
+    assert.equal(code, failure ? 1 : 0, report);
+    assert.match(report, failure ? /4 erreur\(s\), 0 avertissement\(s\)/ : /0 erreur\(s\), 0 avertissement\(s\)/);
+    for (const url of [...contactUrls, worker + '/robots.txt', worker + '/api/health']) {
+      const line = reportLine(report, failure ? 'ERREUR' : 'OK', url);
+      if (failure) assert.match(line, failure);
+      else assert.ok(line, report);
+    }
+  });
+}
+
+test('accepts a redundant none in the Contact HTML exclusions but not on the 404', async () => {
+  const { code, report } = await observe({
+    [contactUrl]: () => reply(html({ path: '/contact/', robotsTag: 'noindex, nofollow, none' }), 'text/html', {
+      headers: { 'X-Robots-Tag': exclusions },
+    }),
+    [notFound]: () => reply(html({ robotsTag: 'noindex, follow, none' }), 'text/html', { status: 404 }),
+  });
+  assert.equal(code, 1, report);
+  assert.match(report, /1 erreur\(s\), 0 avertissement\(s\)/);
+  assert.match(reportLine(report, 'ERREUR', notFound), /robots HTML attendu noindex, follow; observé noindex, follow, none$/);
+});
 
 for (const [name, meta, header, failure] of [
   ['image preview disabled', { robotsTag: 'max-image-preview: none' }],
