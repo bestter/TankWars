@@ -11,6 +11,7 @@ const mirror = 'https://bestter.github.io/TankWars';
 const sitemapNamespace = 'http://www.sitemaps.org/schemas/sitemap/0.9';
 const officialUrls = new Set(officialPaths.map((path) => officialOrigin + path));
 let documents;
+let documentsPromise;
 const redirects = new Set([301, 302, 303, 307, 308]);
 const retryable = new Set([429, 500, 502, 503, 504]);
 const retryDelayMs = 250;
@@ -18,8 +19,11 @@ const contactUrls = new Set(['/contact', '/contact/'].map((path) => officialOrig
 const timeoutMs = 6_000;
 const bodyLimit = 1024 * 1024;
 const robotsLimit = 500 * 1024;
-const robotMetaNames = new Set(['robots', 'yandex', ...allowedAgents, ...otherAllowedAgents].map((agent) => agent.toLowerCase()));
+const robotMetaNames = new Set(
+  ['robots', 'yandex', 'googleother', ...allowedAgents, ...otherAllowedAgents].map((agent) => agent.toLowerCase()),
+);
 const robotsParameters = new Set(['max-snippet', 'max-image-preview', 'max-video-preview', 'unavailable_after']);
+const valueRobotsParameter = /(?<=^|[\s:])(?:max-snippet|max-image-preview|max-video-preview)\s*:\s*\S+/g;
 const nextRobotsRule = /(?<!\S)(?:[a-z_-]+\s*:|(?:all|none|index|noindex|follow|nofollow|nosnippet|noimageindex|indexifembedded|notranslate|noarchive|nocache)(?!\S))/;
 
 function requireCheck(condition, message) {
@@ -58,6 +62,12 @@ function protocolVersions() {
 
 class BodyLimitError extends Error {}
 
+function formatByteLimit(limit) {
+  if (limit % (1024 * 1024) === 0) return `${limit / (1024 * 1024)} Mio`;
+  if (limit % 1024 === 0) return `${limit / 1024} Kio`;
+  return `${limit} octets`;
+}
+
 async function readBody(stream, limit = bodyLimit) {
   if (!stream) return new Uint8Array();
   const reader = stream.getReader();
@@ -69,7 +79,7 @@ async function readBody(stream, limit = bodyLimit) {
       if (done) return Buffer.concat(chunks, bytes);
       bytes += value.byteLength;
       if (bytes > limit) {
-        const message = `Réponse de plus de ${limit === robotsLimit ? '500 Kio' : '1 Mio'}.`;
+        const message = `Réponse de plus de ${formatByteLimit(limit)}.`;
         try {
           await reader.cancel();
         } catch (cause) {
@@ -150,10 +160,18 @@ function robotsRules() {
 function expiryTime(value) {
   // Date.parse rolls dates like February 31 into March. Check the calendar
   // day separately so the time zone offset cannot change it.
-  const date = value.match(/^(\d{4}-\d{2}-(\d{2}))/)
-    ?? value.match(/^(?:[a-z]+,\s*)?((\d{1,2})[ -][a-z]+[ -]\d{2,4})\b/);
+  const date = value.match(/^(\d{4}-\d{2}-(\d{2}))(?:\b|[t\s])/)
+    ?? value.match(/^(?:[a-z]+,\s*)?((\d{1,2})[ -][a-z]+[ -]\d{2,4})\b/)
+    ?? value.match(/^(?:[a-z]+,\s*)?([a-z]+\s+(\d{1,2}),?\s+\d{2,4})\b/);
   if (!date || new Date(date[1] + ' GMT').getUTCDate() !== Number(date[2])) return NaN;
-  return Date.parse(value);
+  // Avoid local timezone dependence when an explicit time has no zone suffix.
+  const hasZone = /(?:z|[+-]\d{2}:?\d{2}|\b(?:gmt|utc|[a-z]{2,4}t))\s*$/i.test(value);
+  let normalized = value;
+  if (!hasZone) {
+    if (/^\d{4}-\d{2}-\d{2}[t\s]\d{2}:\d{2}/.test(value)) normalized = value.replace(' ', 'T') + 'Z';
+    else if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) normalized = `${value} GMT`;
+  }
+  return Date.parse(normalized);
 }
 
 function addRobotsRules(result, value, agent, ambiguous = false) {
@@ -173,11 +191,21 @@ function addRobotsRules(result, value, agent, ambiguous = false) {
       if (next < 0) continue;
       rules = part.slice(next);
     }
-    // Keep parameters such as "max-image-preview: none" out of the standalone rules.
-    for (const rule of rules.replace(/:\s+/g, ':').split(/\s+/)) {
-      if (!rule || rule.includes(':')) continue;
-      result.all.push(rule);
-      if (!agent) result.global.push(rule);
+    // Keep parameters such as "max-image-preview: none" out of standalone rules,
+    // while preserving directives following an inline crawler prefix (e.g. "googlebot: noindex").
+    const cleaned = rules.replace(valueRobotsParameter, ' ');
+    let scoped = Boolean(agent);
+    for (const token of cleaned.replace(/\s*:\s*/g, ':').split(/\s+/)) {
+      if (!token) continue;
+      const colon = token.indexOf(':');
+      if (colon >= 0) {
+        scoped = true;
+        const after = token.slice(colon + 1);
+        if (after && !after.includes(':')) result.all.push(after);
+        continue;
+      }
+      result.all.push(token);
+      if (!scoped) result.global.push(token);
     }
   }
 }
@@ -506,32 +534,39 @@ async function check(spec, fetcher, deadline) {
   }
 }
 
-export async function runPublicChecks({ worker, fetcher = fetch, deadline = timeoutMs, log = console.log, now = Date.now() }) {
+async function getDocumentParser() {
+  // DOMParser builds inert documents without requesting page assets.
+  documentsPromise ??= import('jsdom').then(({ JSDOM }) => new new JSDOM().window.DOMParser());
+  return documentsPromise;
+}
+
+export async function runPublicChecks({ worker, fetcher = fetch, deadline = timeoutMs, log = console.log, now = Date.now() } = {}) {
   let specs;
+  let timestamp;
   try {
+    requireCheck(Number.isFinite(now), 'Horodatage invalide.');
+    timestamp = new Date(now).toISOString();
     specs = checks(workerOrigin(worker), protocolVersions(), now);
-    if (!documents) {
-      // DOMParser builds inert documents without requesting page assets.
-      const { JSDOM } = await import('jsdom');
-      const { DOMParser } = new JSDOM().window;
-      documents = new DOMParser();
-    }
+    documents ??= await getDocumentParser();
   } catch (error) {
     log(`ERREUR – ${errorMessage(error)}`);
     return 1;
   }
-  log(`Vérification publique TankWars – ${new Date(now).toISOString()}`);
+  log(`Vérification publique TankWars – ${timestamp}`);
+  const results = new Array(specs.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(6, specs.length) }, async () => {
+    for (let i = next++; i < specs.length; i = next++) {
+      results[i] = await check(specs[i], fetcher, deadline);
+    }
+  }));
   let errors = 0;
   let warnings = 0;
-  for (let start = 0; start < specs.length; start += 6) {
-    const group = specs.slice(start, start + 6);
-    const results = await Promise.all(group.map((spec) => check(spec, fetcher, deadline)));
-    for (const [index, { status, observed }] of results.entries()) {
-      const { url, expectation, accept } = group[index];
-      log(`${status} – ${url}${accept ? ' (Accept: ' + accept + ')' : ''} | attendu ${expectation} | observé ${observed}`);
-      if (status === 'ERREUR') errors++;
-      if (status === 'AVERTISSEMENT') warnings++;
-    }
+  for (const [index, { status, observed }] of results.entries()) {
+    const { url, expectation, accept } = specs[index];
+    log(`${status} – ${url}${accept ? ' (Accept: ' + accept + ')' : ''} | attendu ${expectation} | observé ${observed}`);
+    if (status === 'ERREUR') errors++;
+    if (status === 'AVERTISSEMENT') warnings++;
   }
   log(`Bilan – ${specs.length} contrôles, ${errors} erreur(s), ${warnings} avertissement(s)`);
   return errors ? 1 : 0;

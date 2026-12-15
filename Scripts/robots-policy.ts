@@ -35,9 +35,18 @@ export function parseRobots(text: string): Robots {
   for (const line of text.replace(/^\uFEFF/, '').split(/\r\n|\n|\r/)) {
     const entry = line.split('#', 1)[0];
     const colon = entry.indexOf(':');
-    if (colon < 0) continue;
-    const field = trimWhitespace(entry.slice(0, colon)).toLowerCase();
-    const value = trimWhitespace(entry.slice(colon + 1));
+    let field: string;
+    let value: string;
+    if (colon >= 0 && !/[ \t]/.test(trimWhitespace(entry.slice(0, colon)))) {
+      field = trimWhitespace(entry.slice(0, colon)).toLowerCase();
+      value = trimWhitespace(entry.slice(colon + 1));
+    } else {
+      // Google's parser accepts whitespace as a fallback separator on malformed lines.
+      const fallback = trimWhitespace(entry).match(/^(user-agent|allow|disallow|sitemap|content-signal)[ \t]+(.+)$/i);
+      if (!fallback) continue;
+      field = fallback[1].toLowerCase();
+      value = trimWhitespace(fallback[2]);
+    }
     switch (field) {
       case 'user-agent':
         // Even an invalid token after a rule closes the preceding group.
@@ -66,8 +75,20 @@ export function parseRobots(text: string): Robots {
   return robots;
 }
 
+const UTF8_ENCODER = new TextEncoder();
+const ruleTokensCache = new WeakMap<Rule, string[]>();
+
 function namedGroups({ groups }: Robots, agent: string): Group[] {
-  return groups.filter(({ agents }) => agents.includes(agent.toLowerCase()));
+  const needle = agent.toLowerCase();
+  return groups.filter(({ agents }) => agents.includes(needle));
+}
+
+function percentEncodeUtf8(value: string): string {
+  let encoded = '';
+  for (const byte of UTF8_ENCODER.encode(value)) {
+    encoded += '%' + byte.toString(16).toUpperCase().padStart(2, '0');
+  }
+  return encoded;
 }
 
 // RFC 9309 sections 2.2.2–3. Keep reserved escapes such as %2F distinct from separators.
@@ -80,36 +101,77 @@ function normalizePath(value: string, pattern: boolean): string {
       const char = String.fromCharCode(parseInt(part.slice(1), 16));
       return /^[a-z\d._~-]$/i.test(char) ? char : part.toUpperCase();
     }
-    return encodeURIComponent(part);
+    return percentEncodeUtf8(part);
   });
 }
 
-// Match literal pieces in order without turning a published pattern into a regex.
-function matchesPath(path: string, pattern: string): boolean {
-  const exact = pattern.endsWith('$');
-  const [prefix, ...parts] = (exact ? pattern.slice(0, -1) : pattern).split('*');
-  if (!parts.length) return exact ? path === prefix : path.startsWith(prefix);
-  if (!path.startsWith(prefix)) return false;
+function tokenizeNormalized(normalized: string): string[] {
+  return normalized.match(/%[\dA-F]{2}|[\s\S]/g) ?? [];
+}
+
+function ruleTokens(rule: Rule): string[] {
+  let tokens = ruleTokensCache.get(rule);
+  if (!tokens) {
+    tokens = tokenizeNormalized(normalizePath(rule.path, true));
+    ruleTokensCache.set(rule, tokens);
+  }
+  return tokens;
+}
+
+function indexOfTokens(haystack: string[], needle: string[], from: number): number {
+  const limit = haystack.length - needle.length;
+  for (let i = from; i <= limit; i++) {
+    let ok = true;
+    for (let j = 0; j < needle.length; j++) {
+      if (haystack[i + j] !== needle[j]) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return i;
+  }
+  return -1;
+}
+
+// Match literal octet tokens in order without splitting %HH escapes or turning a pattern into a regex.
+function matchesTokens(target: string[], pattern: string[]): boolean {
+  const exact = pattern[pattern.length - 1] === '$';
+  const body = exact ? pattern.slice(0, -1) : pattern;
+  const segments: string[][] = [[]];
+  for (const token of body) {
+    if (token === '*') segments.push([]);
+    else segments[segments.length - 1].push(token);
+  }
+  const [prefix, ...parts] = segments;
+  if (!parts.length) {
+    return exact
+      ? target.length === prefix.length && indexOfTokens(target, prefix, 0) === 0
+      : indexOfTokens(target, prefix, 0) === 0;
+  }
+  if (indexOfTokens(target, prefix, 0) !== 0) return false;
   const suffix = exact ? parts.pop() : undefined;
   let start = prefix.length;
   for (const part of parts) {
-    const index = path.indexOf(part, start);
+    const index = indexOfTokens(target, part, start);
     if (index < 0) return false;
     start = index + part.length;
   }
-  return !suffix || (start <= path.length - suffix.length && path.endsWith(suffix));
+  if (!suffix?.length) return true;
+  const suffixStart = target.length - suffix.length;
+  return start <= suffixStart && indexOfTokens(target, suffix, suffixStart) === suffixStart;
 }
 
-function matchingRule(groups: Group[], target: string): Rule | undefined {
+function matchingRule(groups: Group[], target: string[]): Rule | undefined {
   let longest = -1;
   let best: Rule | undefined;
   for (const { rules } of groups) {
     for (const rule of rules) {
-      const pattern = normalizePath(rule.path, true);
-      // Each %HH represents one octet, including literal $ and UTF-8 bytes.
-      const length = pattern.replace(/%[\dA-F]{2}/g, '_').length;
+      const tokens = ruleTokens(rule);
+      // RFC 9309 §2.2.2 measures specificity in octets (each %HH token is one octet),
+      // unlike google/robotstxt which measures the percent-encoded string length.
+      const length = tokens.length;
       if (length < longest || (length === longest && !rule.allow)) continue;
-      if (matchesPath(target, pattern)) {
+      if (matchesTokens(target, tokens)) {
         longest = length;
         best = rule;
       }
@@ -120,14 +182,14 @@ function matchingRule(groups: Group[], target: string): Rule | undefined {
 
 export function mayCrawl(robots: Robots, agent: string, path: string): boolean {
   const [resource] = path.split('#', 1);
-  const target = normalizePath(resource.startsWith('?') ? '/' + resource : resource || '/', false);
+  const target = normalizePath(resource.startsWith('/') ? resource : '/' + resource, false);
   if (target === '/robots.txt') return true;
   const named = namedGroups(robots, agent);
-  return matchingRule(named.length ? named : namedGroups(robots, '*'), target)?.allow ?? true;
+  return matchingRule(named.length ? named : namedGroups(robots, '*'), tokenizeNormalized(target))?.allow ?? true;
 }
 
 export function trainingPreference(robots: Robots): 'allowed' | 'denied' | 'unspecified' {
-  const rule = matchingRule(namedGroups(robots, trainingPreferenceToken), '/');
+  const rule = matchingRule(namedGroups(robots, trainingPreferenceToken), ['/']);
   if (!rule) return 'unspecified';
   return rule.allow ? 'allowed' : 'denied';
 }
@@ -204,6 +266,9 @@ export function workerRobotsProblems(robots: Robots): string[] {
   }
   for (const [agent, policy] of policies) {
     if (policy !== 'denied') issues.push(`refus intégral manquant ou contredit pour ${agent}`);
+  }
+  if (robots.ungroupedSignals.length || robots.groups.some((group) => group.signals.length)) {
+    issues.push('Content-Signal inattendu sur le robots.txt du Worker');
   }
   return issues;
 }

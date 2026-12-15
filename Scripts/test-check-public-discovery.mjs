@@ -269,6 +269,16 @@ for (const [first, second, failure] of [
 for (const [name, meta, header, failure] of [
   ['image preview disabled', { robotsTag: 'max-image-preview: none' }],
   ['HTTP image preview disabled', {}, 'Bingbot: nosnippet, max-image-preview: none'],
+  ['HTML image preview disabled with spaces', { robotsTag: 'max-image-preview : none' }],
+  ['HTML image preview disabled with spaces before noindex', { robotsTag: 'max-image-preview : none, noindex' }, '', /noindex ou none présent dans le HTML/],
+  ['scoped image preview disabled', {}, 'googlebot:max-image-preview: none'],
+  ['noindex after scoped image preview', {}, 'googlebot:max-image-preview: none noindex', /noindex ou none présent dans X-Robots-Tag/],
+  ['noindex after inline agent prefix following date', {}, 'unavailable_after: 2020-09-23 googlebot: noindex', /noindex ou none présent dans X-Robots-Tag/],
+  ['GoogleOther HTML noindex', { robotsName: 'GoogleOther', robotsTag: 'noindex' }, '', /noindex ou none présent dans le HTML/],
+  ['expired month-first date', {}, 'unavailable_after: Sep 21, 2020', /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['impossible month-first date', {}, 'unavailable_after: Sep 31, 2020'],
+  ['expired ISO datetime without timezone (UTC)', {}, 'unavailable_after: 2020-09-21 15:00:00', /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['future ISO datetime without timezone (UTC)', {}, 'unavailable_after: 2020-09-22 00:00:01'],
   ['HTTP standalone none', {}, 'max-image-preview: none, none', /noindex ou none présent dans X-Robots-Tag/],
   ['HTTP standalone noindex', {}, 'max-image-preview: none, noindex', /noindex ou none présent dans X-Robots-Tag/],
   ['standalone none', { robotsTag: 'max-image-preview: none, none' }, '', /noindex ou none présent dans le HTML/],
@@ -587,6 +597,7 @@ const requiredFailures = [
   ['unlisted path override', site + '/robots.txt', () => reply(robots + '\nAllow: /out-of-sample'), /règles divergentes/],
   ['upstream contradictory Content-Signal', site + '/robots.txt', () => reply(robots + '\nContent-Signal: ai-train=yes'), /Content-Signal divergent/],
   ['named Worker exception', worker + '/robots.txt', () => reply('User-agent: *\nDisallow: /\nUser-agent: Googlebot\nAllow: /api', 'text/plain', { headers: { 'X-Robots-Tag': exclusions } }), /contredit pour googlebot/],
+  ['Worker Content-Signal', worker + '/robots.txt', () => reply(workerRobots + 'Content-Signal: ai-train=yes\n', 'text/plain', { headers: { 'X-Robots-Tag': exclusions } }), /Content-Signal inattendu/],
   ['HTML masquerading as robots.txt', site + '/robots.txt', () => reply(html(), 'text/html'), /type de contenu divergent/],
   ['invalid UTF-8', site + '/robots.txt', () => reply(Uint8Array.of(0xc3, 0x28)), /not valid for encoding utf-8/i],
   ['malformed XML', site + '/sitemap.xml', () => reply(sitemap.replace('</urlset>', ''), 'text/xml'), /XML sitemap urlset invalide/],
@@ -731,6 +742,14 @@ test('rejects missing or invalid Worker origins without network calls', async ()
   const result = spawnSync(process.execPath, ['--import', blockParsers, script, '--worker-origin', 'https://example.test'], { encoding: 'utf8' });
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stdout, /Origine du Worker invalide/);
+});
+
+test('rejects missing options or an invalid timestamp without throwing', async () => {
+  assert.equal(await runPublicChecks(), 1);
+  const { code, calls, report } = await observe({}, { now: Number.NaN });
+  assert.equal(code, 1);
+  assert.deepEqual(calls, []);
+  assert.match(report, /Horodatage invalide/);
 });
 
 test('prints usage without loading document parsers', () => {

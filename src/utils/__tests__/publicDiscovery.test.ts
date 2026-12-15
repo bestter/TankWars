@@ -205,6 +205,34 @@ describe('Robots Exclusion Protocol', () => {
     expect(mayCrawl(parseRobots('User-agent: *\nAllow: /%61\nDisallow: /abc'), 'Bot', '/abc')).toBe(false);
   });
 
+  it('does not split percent-encoded octets across wildcards and handles relative paths or lone surrogates', () => {
+    for (const [pattern, path] of [
+      ['/a*A', '/a*'],
+      ['/a*2', '/a*'],
+      ['/a*4', '/a$'],
+      ['/a*%', '/a$'],
+      ['/a*2', '/a%2F'],
+      ['/a*A9', '/aé'],
+    ]) {
+      expect(mayCrawl(parseRobots('User-agent: *\nDisallow: ' + pattern), 'Bot', path), `${pattern} vs ${path}`).toBe(true);
+    }
+    expect(mayCrawl(parseRobots('User-agent: *\nDisallow: /'), 'Bot', 'guide/')).toBe(false);
+    expect(mayCrawl(parseRobots('User-agent: *\nDisallow: /\uFFFD'), 'Bot', '/\uD800')).toBe(false);
+  });
+
+  it('recognizes whitespace-separated directives as Google fallback and rejects Worker Content-Signal', () => {
+    expect(workerRobotsProblems(parseRobots('User-agent: *\nDisallow: /\nAllow /secret')))
+      .toEqual(['refus intégral manquant ou contredit pour *']);
+    expect(officialRobotsProblems(parseRobots(robotsText + '\nDisallow /secret')))
+      .toContain('règles divergentes pour GPTBot (attendu Disallow: /)');
+    expect(parseRobots('User-agent: *\nDisallow: /\nSitemap https://example.test/map').sitemaps)
+      .toEqual(['https://example.test/map']);
+    expect(workerRobotsProblems(parseRobots('User-agent: *\nDisallow: /\nContent-Signal: ai-train=yes')))
+      .toEqual(['Content-Signal inattendu sur le robots.txt du Worker']);
+    expect(workerRobotsProblems(parseRobots('Content-Signal: ai-train=yes\nUser-agent: *\nDisallow: /')))
+      .toEqual(['Content-Signal inattendu sur le robots.txt du Worker']);
+  });
+
   it('leaves the training preference unspecified when the named token is missing, even with a wildcard refusal', () => {
     expect(trainingPreference(parseRobots('User-agent: *\nDisallow: /'))).toBe('unspecified');
     expect(trainingPreference(parseRobots('User-agent: *\nDisallow: /\nUser-agent: __usage_ai-training\nAllow: /'))).toBe('allowed');
