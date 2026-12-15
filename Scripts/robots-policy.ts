@@ -193,12 +193,13 @@ export function workerRobotsProblems(robots: Robots): string[] {
   // Merge once per group. Scanning the whole file for each published name is quadratic.
   const policies = new Map<string, 'missing' | 'denied' | 'conflict'>([['*', 'missing']]);
   for (const group of robots.groups) {
-    const denied = hasRootPolicy([group], false);
+    // A narrower Disallow is harmless, but can never replace the root refusal.
+    const conflict = group.rules.some((rule) => rule.allow || !rule.path.startsWith('/'));
+    const deniesRoot = group.rules.some((rule) => rule.path === '/');
     for (const agent of group.agents) {
-      if (!policies.has(agent)) policies.set(agent, 'missing');
-      if (group.rules.length && policies.get(agent) !== 'conflict') {
-        policies.set(agent, denied ? 'denied' : 'conflict');
-      }
+      const previous = policies.get(agent) ?? 'missing';
+      if (conflict) policies.set(agent, 'conflict');
+      else policies.set(agent, deniesRoot && previous !== 'conflict' ? 'denied' : previous);
     }
   }
   for (const [agent, policy] of policies) {

@@ -18,7 +18,7 @@ const contactUrls = new Set(['/contact', '/contact/'].map((path) => officialOrig
 const timeoutMs = 6_000;
 const bodyLimit = 1024 * 1024;
 const robotsLimit = 500 * 1024;
-const robotMetaNames = new Set(['robots', ...allowedAgents, ...otherAllowedAgents].map((agent) => agent.toLowerCase()));
+const robotMetaNames = new Set(['robots', 'yandex', ...allowedAgents, ...otherAllowedAgents].map((agent) => agent.toLowerCase()));
 const robotsParameters = new Set(['max-snippet', 'max-image-preview', 'max-video-preview', 'unavailable_after']);
 const nextRobotsRule = /(?<!\S)(?:[a-z_-]+\s*:|(?:all|none|index|noindex|follow|nofollow|nosnippet|noimageindex|indexifembedded|notranslate|noarchive|nocache)(?!\S))/;
 
@@ -34,7 +34,7 @@ function workerOrigin(value) {
   const origin = value?.trim();
   requireCheck(origin, 'Origine du Worker requise (--worker-origin ou WORKER_API_URL).');
   requireCheck(
-    /^https:\/\/tankwars-api\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.workers\.dev(?::443)?\/?$/i.test(origin),
+    /^https:\/\/tankwars-api\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev(?::443)?\/?$/i.test(origin),
     'Origine du Worker invalide. Attendu https://tankwars-api.<compte>.workers.dev sur le port HTTPS 443.',
   );
   return new URL(origin).origin;
@@ -98,7 +98,12 @@ async function get(fetcher, url, spec, deadline) {
       if (status === (spec.status ?? 200) && spec.types?.has(mime)) {
         return { status, headers, mime, body: await readBody(response.body, spec.limit) };
       }
-      await response.body?.cancel();
+      // The status and headers already determine the verdict and retry policy.
+      try {
+        await response.body?.cancel();
+      } catch (error) {
+        console.warn('Échec de l’annulation du corps inutilisé', url, status, errorMessage(error));
+      }
       if (attempt === 1 && retryable.has(status)) {
         if (status === 429 || status === 503) await timers.setTimeout(retryDelayMs);
         continue;
@@ -218,15 +223,66 @@ function requireRobots({ global, ambiguous }, follow, source) {
     `${source} attendu noindex, ${follow}; observé ${global.join(', ') || 'absent'}${hint}`);
 }
 
-function requirePageRobots(document, follow) {
+function requirePageRobots(document, headers, follow) {
   // Google also reads body tags. Reject conflicts anywhere but require a complete head.
-  requireRobots(pageRobots(document), follow, 'robots HTML');
+  const page = pageRobots(document);
+  requireRobots(page, follow, 'robots HTML');
   requireRobots(pageRobots(document.head), follow, 'robots HTML dans <head>');
+  if (follow === 'follow') {
+    // A more restrictive crawler-specific rule overrides the global follow.
+    for (const [source, rules] of [['le HTML', page], ['X-Robots-Tag', robotsHeaders(headers)]]) {
+      requireCheck(!rules.all.includes('nofollow') && !rules.all.includes('none'), 'nofollow ou none contredit follow dans ' + source);
+    }
+  }
 }
 
-function requireCanonical(document, url) {
+// RFC 8288: commas and semicolons inside a target or quoted parameter are data.
+function splitLinkParts(value, separator) {
+  const parts = [];
+  let start = 0;
+  let closing;
+  for (let i = 0; i < value.length; i++) {
+    const char = value[i];
+    if (closing === '"' && char === '\\') i++;
+    else if (closing) {
+      if (char === closing) closing = undefined;
+    } else if (char === '<') closing = '>';
+    else if (char === '"') closing = '"';
+    else if (char === separator) {
+      parts.push(value.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  parts.push(value.slice(start).trim());
+  return parts;
+}
+
+function requireCanonical(document, headers, url, responseUrl = url) {
   const links = [...document.head.querySelectorAll('link[rel~="canonical" i]')];
   requireCheck(links.length === 1 && links[0].getAttribute('href') === url, `canonique absente ou divergente (attendu ${url})`);
+  for (const attribute of ['hreflang', 'lang', 'media', 'type']) {
+    requireCheck(!links[0].hasAttribute(attribute), 'canonique HTML ignorée à cause de l’attribut ' + attribute);
+  }
+
+  const header = headers.get('link');
+  if (!header) return;
+  for (const link of splitLinkParts(header, ',')) {
+    const [target, ...parameters] = splitLinkParts(link, ';');
+    let rel;
+    let anchor;
+    for (const parameter of parameters) {
+      const match = parameter.match(/^(rel|anchor)\s*=\s*(?:"(.*)"|(\S+))$/i);
+      if (!match) continue;
+      const value = match[2]?.replace(/\\(.)/g, '$1') ?? match[3];
+      if (match[1].toLowerCase() === 'rel') rel ??= value;
+      else anchor ??= value;
+    }
+    if (!rel?.toLowerCase().split(/\s+/).includes('canonical')) continue;
+    if (anchor !== undefined && URL.parse(anchor, responseUrl)?.href !== responseUrl) continue;
+    const href = target.match(/^<([^>]*)>$/)?.[1];
+    requireCheck(href !== undefined && URL.parse(href, responseUrl)?.href === url,
+      `canonique HTTP divergente (attendu ${url})`);
+  }
 }
 
 function requireIndexable(document, headers, now) {
@@ -262,14 +318,21 @@ function requireSitemap(text) {
 }
 
 function requireLlms(text) {
-  requireCheck(/^# Bestter's TankWars\s*$/m.test(text), 'titre du jeu absent dans llms.txt');
-  const links = new Set([...text.matchAll(/\[[^\]\r\n]+\]\((https:\/\/[^\s)]+)\)/g)].map(([, href]) => href));
+  // Match the repository's list of links, excluding images and commented-out entries.
+  const visible = text.replace(/<!--[\s\S]*?(?:-->|$)/g, '');
+  requireCheck(/^# Bestter's TankWars\s*$/m.test(visible), 'titre du jeu absent dans llms.txt');
+  const entries = visible.matchAll(/^- \[[^\]\r\n]+\]\((https:\/\/[^\s)]+)\)[ \t]*$/gm);
+  const links = new Set([...entries].map(([, href]) => href));
   const missing = [...officialUrls].filter((url) => !links.has(url));
   requireCheck(!missing.length, `liens llms.txt manquants : ${missing.join(', ')}`);
 }
 
 function html(text) {
   return documents.parseFromString(text, 'text/html');
+}
+
+function requireContact(document) {
+  requireCheck(/contact/i.test(document.title) && /tankwars/i.test(document.title), 'titre de la page Contact absent');
 }
 
 function requireRules(text, problems) {
@@ -287,14 +350,15 @@ function checks(worker, versions, now) {
     ({ url, expectation, types: htmlType, verify, ...options });
   const contact = [...contactUrls].map((url) => page(url, '200 HTML Contact, noindex, nofollow HTML et HTTP', (text, headers) => {
     const document = html(text);
-    requireCheck(/contact/i.test(document.title) && /tankwars/i.test(document.title), 'titre de la page Contact absent');
-    requirePageRobots(document, 'nofollow');
+    requireContact(document);
+    requirePageRobots(document, headers, 'nofollow');
     requireRobots(robotsHeaders(headers), 'nofollow', 'X-Robots-Tag');
   }, { contact: true }));
-  const mirrorPage = (path, canonical) => page(mirror + path, `200 HTML, noindex, follow, canonique ${canonical}`, (text) => {
+  const mirrorPage = (path, canonical) => page(mirror + path, `200 HTML, noindex, follow, canonique ${canonical}`, (text, headers) => {
     const document = html(text);
-    requirePageRobots(document, 'follow');
-    requireCanonical(document, canonical);
+    if (path === '/contact/') requireContact(document);
+    requirePageRobots(document, headers, 'follow');
+    requireCanonical(document, headers, canonical, mirror + path);
   }, { warning: true });
   const redirect = (url) => ({
     url, expectation: `301 → ${officialRobots}`, status: 301, target: officialRobots, warning: true,
@@ -313,7 +377,7 @@ function checks(worker, versions, now) {
         const document = html(text);
         const observed = document.documentElement.lang;
         requireCheck(observed === lang, `langue attendue ${lang}, observée ${JSON.stringify(observed)}`);
-        requireCanonical(document, url);
+        requireCanonical(document, headers, url);
         requireIndexable(document, headers, now);
         requireSignal(headers);
       });
@@ -322,7 +386,7 @@ function checks(worker, versions, now) {
       if (mediaType(headers) === 'text/html') {
         const document = html(text);
         requireCheck(document.documentElement.lang === 'en', 'langue du retour HTML différente de en');
-        requireCanonical(document, officialOrigin + '/');
+        requireCanonical(document, headers, officialOrigin + '/');
         requireIndexable(document, headers, now);
         requireSignal(headers);
         return;
@@ -331,8 +395,8 @@ function checks(worker, versions, now) {
       requireCheck(training.length === 1 && training[0] === 'ai-train=no', 'Markdown sans ai-train=no unique');
     }, { accept: 'text/markdown', types: new Set(['text/markdown', ...htmlType]) }),
     ...contact,
-    page(officialOrigin + '/_tankwars-publication-check-not-found_', '404 HTML, noindex, follow', (text) => {
-      requirePageRobots(html(text), 'follow');
+    page(officialOrigin + '/_tankwars-publication-check-not-found_', '404 HTML, noindex, follow', (text, headers) => {
+      requirePageRobots(html(text), headers, 'follow');
     }, { status: 404 }),
     {
       url: worker + robots, expectation: '200 texte UTF-8, refus REP intégral, noindex, nofollow HTTP', types: plain,

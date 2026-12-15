@@ -69,6 +69,21 @@ describe('Robots Exclusion Protocol', () => {
       .toEqual(['refus intégral manquant ou contredit pour bot']);
   });
 
+  it('merges redundant Worker refusals without accepting a missing root or an exception', () => {
+    const source = 'User-agent: *\nDisallow: /\nDisallow: /api/\nUser-agent: Bot\nDisallow: /private\n';
+    const root = 'User-agent: BOT\nDisallow: /\n';
+    const missing = ['refus intégral manquant ou contredit pour bot'];
+    expect(workerRobotsProblems(parseRobots(source))).toEqual(missing);
+    expect(workerRobotsProblems(parseRobots(source + root))).toEqual([]);
+    expect(workerRobotsProblems(parseRobots(root + source))).toEqual([]);
+    for (const rule of ['Allow: /api/health', 'Disallow: invalid']) {
+      expect(workerRobotsProblems(parseRobots(source + rule + '\n' + root))).toEqual(missing);
+      expect(workerRobotsProblems(parseRobots(source + root + rule))).toEqual(missing);
+    }
+    expect(officialRobotsProblems(parseRobots(robotsText + '\nDisallow: /api/')))
+      .toContain('règles divergentes pour GPTBot (attendu Disallow: /)');
+  });
+
   it('keeps consecutive agents together across blank lines, comments and extension fields', () => {
     const policy = parseRobots(`
       User-agent: First
