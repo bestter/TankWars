@@ -31,7 +31,7 @@ const llms = repoFile('../public/llms.txt');
 const protocol = repoFile('../src/game/online/protocol.ts');
 const protocolVersion = Number(protocol.match(/ONLINE_PROTOCOL_VERSION = (\d+)/)?.[1]);
 const minimumClientProtocolVersion = Number(protocol.match(/MINIMUM_CLIENT_PROTOCOL_VERSION = (\d+)/)?.[1]);
-// Cloudflare Pages applies the global block of public/_headers to the discovery documents too.
+// Cloudflare Pages applies the global block of public/_headers to these static responses too.
 const [globalRule, ...globalLines] = repoFile('../public/_headers').split(/\r?\n[ \t]*\r?\n/)[0].split(/\r?\n/);
 assert.equal(globalRule, '/*');
 const pagesHeaders = Object.fromEntries(globalLines.map((line) => {
@@ -82,9 +82,11 @@ function fixture(url) {
   if (url === site + '/llms.txt') return siteDocument(llms);
   if (url === site + '/contact') return redirect('/contact/', 308);
   if (url === site + '/contact/') {
-    return reply(html({ path: '/contact/', robotsTag: exclusions }), 'text/html', { headers: { 'X-Robots-Tag': exclusions } });
+    return siteDocument(html({ path: '/contact/', robotsTag: exclusions }), 'text/html', {
+      ...pagesHeaders, 'X-Robots-Tag': exclusions,
+    });
   }
-  if (url === notFound) return reply(html({ robotsTag: 'noindex, follow' }), 'text/html', { status: 404 });
+  if (url === notFound) return reply(html({ robotsTag: 'noindex, follow' }), 'text/html', { status: 404, headers: pagesHeaders });
   if (url === worker + '/robots.txt') {
     return reply(workerRobots, 'text/plain', { headers: { 'X-Robots-Tag': exclusions } });
   }
@@ -253,6 +255,15 @@ test('reports a malformed duplicate even when the valid refusal is present', asy
   await expectRobotsFailure(officialRobots, changed, [malformed(changed, 'User-agent Amazonbot')], true);
 });
 
+for (const whitespace of ['\v', '\f']) {
+  test(`reports an Allow field containing ${JSON.stringify(whitespace)} on the Worker`, async () => {
+    const line = `Allow${whitespace}: /api`;
+    const body = workerRobots + line + '\n';
+    const diagnostic = `ligne ${lineNumber(body, line)} mal formée (nom de champ invalide) : ${JSON.stringify(line)}`;
+    await expectRobotsFailure(workerRobotsUrl, body, [diagnostic], true);
+  });
+}
+
 test('accepts REP field case, SP and HTAB around colons, CRLF, comments and other valid records', async () => {
   const official = robots
     .replace('User-agent: Amazonbot', 'USER-AGENT :\tamazonbot # Amazon')
@@ -333,9 +344,9 @@ test('releases a failed reader and retries a transient stream error', async () =
 
 // Sends each X-Robots-Tag value as its own HTTP field line, so the real Fetch
 // client of the running Node.js version merges them as it would in production.
-async function separateRobotsFields(t, fields, type, body, headers = []) {
+async function separateRobotsFields(t, fields, type, body, headers = [], status = 200) {
   const server = createServer((_request, response) => {
-    response.writeHead(200, ['Content-Type', type, ...headers, ...fields.flatMap((field) => ['X-Robots-Tag', field])]);
+    response.writeHead(status, ['Content-Type', type, ...headers, ...fields.flatMap((field) => ['X-Robots-Tag', field])]);
     response.end(body);
   });
   server.listen(0, '127.0.0.1');
@@ -366,7 +377,7 @@ for (const [first, second, failure] of [
 // commas. A directive after a named robot may then continue its list or be global.
 const contactUrl = site + '/contact/';
 const contactUrls = [site + '/contact', contactUrl];
-const scopeUnverifiable = (rules) => new RegExp(`X-Robots-Tag invérifiable : portée globale possible de ${rules} \\(après un robot nommé ou \\*:\\), en contradiction avec noindex, nofollow$`);
+const scopeUnverifiable = (rules, follow = 'nofollow') => new RegExp(`X-Robots-Tag invérifiable : portée globale possible de ${rules} \\(après un robot nommé ou \\*:\\), en contradiction avec noindex, ${follow}$`);
 for (const [name, fields, failure] of [
   ['exclusions alone', ['noindex, nofollow']],
   ['a later global all', ['noindex, nofollow', 'all'], /X-Robots-Tag attendu noindex, nofollow; observé noindex, nofollow, all$/],
@@ -444,14 +455,18 @@ for (const [name, meta, header, failure] of [
   ['noindex after inline agent prefix following date', {}, 'unavailable_after: 2020-09-23 googlebot: noindex', /noindex ou none présent dans X-Robots-Tag/],
   ['GoogleOther HTML noindex', { robotsName: 'GoogleOther', robotsTag: 'noindex' }, '', /noindex ou none présent dans le HTML/],
   ['expired month-first date', {}, 'unavailable_after: Sep 21, 2020', /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['invalid month-first date with a line break', { robotsTag: 'unavailable_after: Sep\n21, 2020' }],
   ['impossible month-first date', {}, 'unavailable_after: Sep 31, 2020'],
   ['expired ISO datetime without timezone (UTC)', {}, 'unavailable_after: 2020-09-21 15:00:00', /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['expired ISO datetime with horizontal spacing', {}, 'unavailable_after: 2020-09-21 \t 15:00:00', /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['invalid ISO datetime with a line break', { robotsTag: 'unavailable_after: 2020-09-21\n15:00:00Z' }],
   ['future ISO datetime without timezone (UTC)', {}, 'unavailable_after: 2020-09-22 00:00:01'],
   ['HTTP standalone none', {}, 'max-image-preview: none, none', /noindex ou none présent dans X-Robots-Tag/],
   ['HTTP standalone noindex', {}, 'max-image-preview: none, noindex', /noindex ou none présent dans X-Robots-Tag/],
   ['standalone none', { robotsTag: 'max-image-preview: none, none' }, '', /noindex ou none présent dans le HTML/],
   ['standalone noindex', { robotsTag: 'max-image-preview: none, noindex' }, '', /noindex ou none présent dans le HTML/],
   ['expired robots meta', { robotsTag: past }, '', /unavailable_after.*HTML/],
+  ['line break before the date in HTML', { robotsTag: 'unavailable_after:\n2020-09-21' }, '', /unavailable_after.*HTML/],
   ['noindex in body', { bodyRobots: 'noindex' }, '', /noindex ou none présent dans le HTML/],
   ['Yandex HTML noindex', { robotsName: 'Yandex', robotsTag: 'noindex' }, '', /noindex ou none présent dans le HTML/],
   ['Yandex HTTP noindex', {}, 'yandex: noindex', /noindex ou none présent dans X-Robots-Tag/],
@@ -463,6 +478,10 @@ for (const [name, meta, header, failure] of [
   ['date without a value before noindex', {}, 'unavailable_after: noindex', /noindex ou none présent/],
   ['future date before a preview parameter', {}, future + ' max-image-preview: none follow'],
   ['multiple dates without commas', {}, 'Googlebot: index ' + future + ' ' + past, /unavailable_after.*X-Robots-Tag/],
+  ['expired date for a new inline Googlebot scope', {}, `Bingbot: ${future} googlebot:${past}`, /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['expired date for a new inline wildcard scope', {}, `Bingbot: ${future} *: ${past}`, uncertain],
+  ['expired date only for a new inline Bingbot scope', {}, `Googlebot: ${future} Bingbot: nosnippet ${past}`],
+  ['expired date continuing a new inline Googlebot scope', {}, `Bingbot: ${future} googlebot: nosnippet, ${past}`, /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
   ['expired instant before a future date', { robotsTag: 'unavailable_after: 2020-09-21T23:00:00Z ' + future }, '', /unavailable_after.*HTML/],
   ['scoped RFC date between rules', {}, 'Googlebot: follow unavailable_after : Mon, 21 Sep 2020 12:00:00 GMT nosnippet', /unavailable_after.*X-Robots-Tag/],
   ['Bingbot date between rules', {}, 'Bingbot: index ' + past + ' follow'],
@@ -470,6 +489,7 @@ for (const [name, meta, header, failure] of [
   ['expired Googlebot meta', { robotsName: 'Googlebot', robotsTag: past }, '', /unavailable_after.*HTML/],
   ['expired Googlebot header', {}, `Googlebot: ${past}`, /unavailable_after.*X-Robots-Tag/],
   ['expired global RFC date', {}, 'unavailable_after: Mon, 21 Sep 2020 12:00:00 GMT', /unavailable_after.*X-Robots-Tag/],
+  ['expired RFC date with the UT zone', {}, 'unavailable_after: Mon, 21 Sep 2020 23:59:59 UT', /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
   ['expired RFC date with two spaces', {}, 'unavailable_after: Mon, 21  Sep 2020 12:00:00 GMT', /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
   ['expired RFC date with tabs in HTML', { robotsTag: 'unavailable_after: Mon, 21\tSep\t2020 12:00:00 GMT' }, '', /unavailable_after échu pour Googlebot dans le HTML/],
   ['leap day with mixed spacing', {}, 'Googlebot: unavailable_after: Sat, 29 Feb \t 2020 12:00:00 GMT, nosnippet', /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
@@ -482,6 +502,7 @@ for (const [name, meta, header, failure] of [
   ['earliest Googlebot date', {}, `Bingbot: index, Googlebot: ${past}, ${future}`, /unavailable_after.*X-Robots-Tag/],
   ['future dates', { robotsTag: future }, `Googlebot: ${future}`],
   ['future instant with offset', {}, 'Googlebot: unavailable_after: 2020-09-21T23:30:00-04:00'],
+  ['future instant with a spaced offset', {}, 'Googlebot: unavailable_after: 2020-09-21 23:30:00 -04:00'],
   ['explicit Bingbot date', { robotsName: 'Bingbot', robotsTag: past }, `Bingbot: ${past}`],
   ['explicit Bingbot date after a continuation', {}, `Googlebot: index, follow, Bingbot: ${past}`],
   ['ambiguous expired date', {}, `Googlebot: ${future}, Bingbot: nosnippet, ${past}`, uncertain],
@@ -628,10 +649,35 @@ for (const [header, directive] of [
   });
 }
 
+for (const [fields, directive] of [
+  [['Bingbot: nosnippet', 'all'], 'all'],
+  [['*: index'], 'index'],
+  [[`Bingbot: ${future} *: index`], 'index'],
+]) {
+  test(`reports possibly global X-Robots-Tag ${directive} on the 404 and mirror (${fields.join(' | ')})`, async (t) => {
+    const path = '/guide/';
+    const mirrorUrl = mirror + path;
+    const body = html({ path, robotsTag: 'noindex, follow' });
+    const headerFields = ['Content-Signal', signal];
+    const [missingPage, mirrorPage] = await Promise.all([
+      separateRobotsFields(t, fields, 'text/html', body, headerFields, 404),
+      separateRobotsFields(t, fields, 'text/html', body),
+    ]);
+    const [official, mirrored] = await Promise.all([
+      observe({ [notFound]: missingPage }),
+      observe({ [mirrorUrl]: mirrorPage }),
+    ]);
+    assert.equal(official.code, 1, official.report);
+    assert.match(reportLine(official.report, 'ERREUR', notFound), scopeUnverifiable(directive, 'follow'));
+    assert.equal(mirrored.code, 0, mirrored.report);
+    assert.match(reportLine(mirrored.report, 'AVERTISSEMENT', mirrorUrl), scopeUnverifiable(directive, 'follow'));
+  });
+}
+
 test('accepts partial and compatible X-Robots-Tag rules on the 404 and mirror', async () => {
   const { code, report } = await observe({
-    [notFound]: withRobotsHeader(notFound, 'noindex'),
-    [mirror + '/']: withRobotsHeader(mirror + '/', 'follow'),
+    [notFound]: withRobotsHeader(notFound, 'noindex, Bingbot: all'),
+    [mirror + '/']: withRobotsHeader(mirror + '/', 'follow, Bingbot: nosnippet, noarchive'),
     [mirror + '/guide/']: withRobotsHeader(mirror + '/guide/', 'noindex, follow, max-image-preview: none, Bingbot: nosnippet'),
   });
   assert.equal(code, 0, report);
@@ -905,16 +951,37 @@ test('identifies a contradictory HTTP signal on the sitemap and llms.txt', async
   assert.ok(report.endsWith('contrôles, 2 erreur(s), 0 avertissement(s)'), report);
 });
 
-test('tolerates and reports a missing HTTP signal on the discovery documents', async () => {
-  const withoutSignal = { ...pagesHeaders };
-  delete withoutSignal['Content-Signal'];
+test('reports conflicting HTTP signals on Contact and the 404 alongside existing exclusion failures', async () => {
+  const conflict = `${signal}, ai-train=yes`;
   const { code, report } = await observe({
-    [officialRobots]: () => siteDocument(robots, undefined, withoutSignal),
-    [site + '/sitemap.xml']: () => siteDocument(sitemap, 'application/xml', withoutSignal),
-    [site + '/llms.txt']: () => siteDocument(llms, undefined, withoutSignal),
+    [contactUrl]: () => {
+      const response = fixture(contactUrl);
+      response.headers.append('Content-Signal', 'ai-train=yes');
+      return response;
+    },
+    [notFound]: () => reply(html({ robotsTag: 'noindex, nofollow' }), 'text/html', {
+      status: 404, headers: { 'Content-Signal': conflict },
+    }),
   });
+  assert.equal(code, 1, report);
+  for (const url of contactUrls) {
+    assert.ok(reportLine(report, 'ERREUR', url).endsWith(' · ' + headerSignal(conflict)), report);
+  }
+  const diagnostic = reportLine(report, 'ERREUR', notFound);
+  assert.match(diagnostic, /robots HTML attendu noindex, follow/);
+  assert.ok(diagnostic.endsWith(' / ' + headerSignal(conflict)), report);
+  assert.match(report, /3 erreur\(s\), 0 avertissement\(s\)/);
+});
+
+test('tolerates and reports a missing HTTP signal on discovery documents, Contact and the 404', async () => {
+  const urls = [...discoveryUrls, contactUrl, notFound];
+  const { code, report } = await observe(Object.fromEntries(urls.map((url) => [url, () => {
+    const response = fixture(url);
+    response.headers.delete('Content-Signal');
+    return response;
+  }])));
   assert.equal(code, 0, report);
-  for (const url of discoveryUrls) {
+  for (const url of [...urls, site + '/contact']) {
     assert.ok(reportLine(report, 'OK', url).endsWith(' → en-tête HTTP Content-Signal absent (toléré)'), report);
   }
 });

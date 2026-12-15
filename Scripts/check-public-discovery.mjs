@@ -23,9 +23,11 @@ const robotMetaNames = new Set(
   ['robots', 'yandex', 'googleother', ...allowedAgents, ...otherAllowedAgents].map((agent) => agent.toLowerCase()),
 );
 const robotsParameters = new Set(['max-snippet', 'max-image-preview', 'max-video-preview', 'unavailable_after']);
-const indexingPermissions = ['index', 'all'];
+const indexingPermissions = new Set(['index', 'all']);
 const valueRobotsParameter = /(?<=^|[\s:])(?:max-snippet|max-image-preview|max-video-preview)\s*:\s*\S+/g;
-const nextRobotsRule = /(?<!\S)(?:[a-z_-]+\s*:|(?:all|none|index|noindex|follow|nofollow|nosnippet|noimageindex|indexifembedded|notranslate|noarchive|nocache)(?!\S))/;
+const robotsAgentPrefix = /^([\w*-]+)\s*:/;
+// Date components can also contain colons and start with digits or a signed offset.
+const nextRobotsRule = /(?<!\S)(?:(?!-?\d)[\w*-]+\s*:|(?:all|none|index|noindex|follow|nofollow|nosnippet|noimageindex|indexifembedded|notranslate|noarchive|nocache)(?!\S))/;
 
 function requireCheck(condition, message) {
   if (!condition) throw new Error(message);
@@ -161,25 +163,24 @@ function robotsRules() {
 }
 
 function expiryTime(value) {
+  if (/[^\S \t]/.test(value)) return NaN;
   // Date.parse rolls dates like February 31 into March. Check the calendar
   // day separately so the time zone offset cannot change it.
-  const date = value.match(/^(\d{4}-\d{2}-(\d{2}))(?:\b|[t\s])/)
+  const date = value.match(/^(\d{4}-\d{2}-(\d{2}))(?=$|[t \t])/)
     ?? value.match(/^(?:[a-z]+,[ \t]*)?((\d{1,2})(?:[ \t]+|-)[a-z]+(?:[ \t]+|-)\d{2,4})\b/)
-    ?? value.match(/^(?:[a-z]+,\s*)?([a-z]+\s+(\d{1,2}),?\s+\d{2,4})\b/);
+    ?? value.match(/^(?:[a-z]+,[ \t]*)?([a-z]+[ \t]+(\d{1,2}),?[ \t]+\d{2,4})\b/);
   if (!date || new Date(date[1] + ' GMT').getUTCDate() !== Number(date[2])) return NaN;
   // Avoid local timezone dependence when an explicit time has no zone suffix.
-  const hasZone = /(?:z|[+-]\d{2}:?\d{2}|\b(?:gmt|utc|[a-z]{2,4}t))\s*$/i.test(value);
-  let normalized = value;
-  if (!hasZone) {
-    if (/^\d{4}-\d{2}-\d{2}[t\s]\d{2}:\d{2}/.test(value)) normalized = value.replace(' ', 'T') + 'Z';
-    else if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) normalized = `${value} GMT`;
-  }
-  return Date.parse(normalized);
+  const hasZone = /(?:z|[+-]\d{2}:?\d{2}|\b(?:gmt|ut|utc|[a-z]{2,4}t))$/i.test(value);
+  if (hasZone || /^\d{4}-\d{2}-\d{2}$/.test(value)) return Date.parse(value);
+  const isoTimeSeparator = /^(\d{4}-\d{2}-\d{2})(?:t|[ \t]+)(?=\d{2}:\d{2})/;
+  if (isoTimeSeparator.test(value)) return Date.parse(value.replace(isoTimeSeparator, '$1T') + 'Z');
+  return Date.parse(`${value} GMT`);
 }
 
-function addRobotsRules(result, value, agent, ambiguous = false) {
+function addRobotsRules(result, value, { agent, ambiguous = false, inlineAgents = false } = {}) {
   // Keep multiword dates together, but stop at a new parameter or standalone rule.
-  const parts = value.split(/(?<!\S)unavailable_after\s*:\s*/);
+  const parts = value.split(/(?<=^|[\s:])unavailable_after\s*:\s*/);
   for (const [index, part] of parts.entries()) {
     let rules = part;
     if (index > 0) {
@@ -198,28 +199,34 @@ function addRobotsRules(result, value, agent, ambiguous = false) {
     // while preserving directives following an inline crawler prefix (e.g. "googlebot: noindex").
     const cleaned = rules.replace(valueRobotsParameter, ' ');
     let scoped = Boolean(agent) && !ambiguous;
-    for (const token of cleaned.replace(/\s*:\s*/g, ':').split(/\s+/)) {
+    for (let token of cleaned.replace(/\s*:\s*/g, ':').split(/\s+/)) {
       if (!token) continue;
       const colon = token.indexOf(':');
       if (colon >= 0) {
         scoped = true;
-        const after = token.slice(colon + 1);
-        if (after && !after.includes(':')) result.all.push(after);
-        continue;
+        const label = token.match(robotsAgentPrefix)?.[1];
+        if (inlineAgents && label && !robotsParameters.has(label)) {
+          agent = label;
+          ambiguous = agent === '*';
+          if (ambiguous) result.ambiguous = true;
+          scoped = !ambiguous;
+        }
+        token = token.slice(colon + 1);
+        if (!token || token.includes(':')) continue;
       }
       result.all.push(token);
       if (!scoped) (ambiguous ? result.uncertain : result.global).push(token);
     }
   }
+  return agent;
 }
 
 function robotsHeaders(headers) {
   const result = robotsRules();
   let agent;
-  const prefix = /^([\w*-]+)\s*:/;
   for (const part of robotsParts(headers.get('x-robots-tag') ?? '')) {
     let value = part.trim();
-    const label = value.match(prefix);
+    const label = value.match(robotsAgentPrefix);
     const explicitAgent = label && !robotsParameters.has(label[1]);
     if (explicitAgent) {
       agent = label[1];
@@ -231,7 +238,7 @@ function robotsHeaders(headers) {
     // Google documents global rules without a prefix, not a "*:" scope.
     const ambiguous = agent === '*' || (!explicitAgent && Boolean(agent && value));
     if (ambiguous) result.ambiguous = true;
-    addRobotsRules(result, value, agent, ambiguous);
+    agent = addRobotsRules(result, value, { agent, ambiguous, inlineAgents: true });
   }
   return result;
 }
@@ -242,7 +249,7 @@ function pageRobots(root) {
     const name = meta.getAttribute('name').trim().toLowerCase();
     if (!robotMetaNames.has(name) && !/bot(?:-.+)?$/.test(name)) continue;
     for (const part of robotsParts(meta.content)) {
-      addRobotsRules(result, part.trim(), name === 'robots' ? undefined : name);
+      addRobotsRules(result, part.trim(), { agent: name === 'robots' ? undefined : name });
     }
   }
   return result;
@@ -254,6 +261,10 @@ function requireRobots({ global, uncertain, ambiguous }, follow, source) {
   const hint = ambiguous ? ' (portée globale invérifiable après un préfixe)' : '';
   requireCheck(global.includes('noindex') && global.includes(follow) && !global.some((rule) => conflict.has(rule)),
     `${source} attendu noindex, ${follow}; observé ${global.join(', ') || 'absent'}${hint}`);
+  requireNoUncertainConflict(uncertain, conflict, follow, source);
+}
+
+function requireNoUncertainConflict(uncertain, conflict, follow, source) {
   // Not every engine keeps the most restrictive rule (Yandex favours allow rules),
   // so a rule that would contradict the exclusion if global prevents certifying it.
   const doubtful = [...new Set(uncertain.filter((rule) => conflict.has(rule)))];
@@ -269,8 +280,9 @@ function requirePageRobots(document, headers, follow) {
   if (follow === 'follow') {
     // The 404 and mirror need no HTTP exclusion, but a global permission conflicts with the HTML.
     const http = robotsHeaders(headers);
-    const permission = http.global.find((rule) => indexingPermissions.includes(rule));
+    const permission = http.global.find((rule) => indexingPermissions.has(rule));
     requireCheck(!permission, `X-Robots-Tag global ${permission} contredit noindex dans le HTML`);
+    requireNoUncertainConflict(http.uncertain, indexingPermissions, follow, 'X-Robots-Tag');
     // A more restrictive crawler-specific rule overrides the global follow.
     for (const [source, rules] of [['le HTML', page], ['X-Robots-Tag', http]]) {
       requireCheck(!rules.all.includes('nofollow') && !rules.all.includes('none'), 'nofollow ou none contredit follow dans ' + source);
@@ -350,8 +362,8 @@ function requireSignal(headers) {
   requireCheck(!problem, problem);
 }
 
-// The global /* rule of public/_headers also covers the discovery documents. A missing
-// field expresses no preference, but another value contradicts the published policy.
+// The global /* rule of public/_headers also covers the discovery documents, Contact
+// and the 404. A missing field expresses no preference, but another value contradicts the policy.
 // Report it alongside any body failure so that each layer remains identifiable.
 function withSignalHeader(verify) {
   return async (text, headers) => {
@@ -462,12 +474,14 @@ function checks(worker, versions, now) {
   const signalHeader = 'en-tête Content-Signal absent ou conforme';
   const page = (url, expectation, verify, options = {}) =>
     ({ url, expectation, types: htmlType, verify, ...options });
-  const contact = [...contactUrls].map((url) => page(url, '200 HTML Contact, noindex, nofollow HTML et HTTP', (text, headers) => {
-    const document = html(text);
-    requireContact(document);
-    requirePageRobots(document, headers, 'nofollow');
-    requireRobots(robotsHeaders(headers), 'nofollow', 'X-Robots-Tag');
-  }, { contact: true }));
+  const contact = [...contactUrls].map((url) => page(url,
+    `200 HTML Contact, noindex, nofollow HTML et HTTP, ${signalHeader}`,
+    withSignalHeader((text, headers) => {
+      const document = html(text);
+      requireContact(document);
+      requirePageRobots(document, headers, 'nofollow');
+      requireRobots(robotsHeaders(headers), 'nofollow', 'X-Robots-Tag');
+    }), { contact: true }));
   const mirrorPage = (path, canonical) => page(mirror + path, `200 HTML, noindex, follow, canonique ${canonical}`, (text, headers) => {
     const document = html(text);
     if (path === '/contact/') requireContact(document);
@@ -515,9 +529,8 @@ function checks(worker, versions, now) {
       requireCheck(training.length === 1 && training[0] === 'ai-train=no', 'Markdown sans ai-train=no unique');
     }, { accept: 'text/markdown', types: new Set(['text/markdown', ...htmlType]) }),
     ...contact,
-    page(officialOrigin + '/_tankwars-publication-check-not-found_', '404 HTML, noindex, follow', (text, headers) => {
-      requirePageRobots(html(text), headers, 'follow');
-    }, { status: 404 }),
+    page(officialOrigin + '/_tankwars-publication-check-not-found_', `404 HTML, noindex, follow, ${signalHeader}`,
+      withSignalHeader((text, headers) => requirePageRobots(html(text), headers, 'follow')), { status: 404 }),
     {
       url: worker + robots, expectation: '200 texte UTF-8, refus REP intégral, noindex, nofollow HTTP', types: plain,
       limit: robotsLimit,

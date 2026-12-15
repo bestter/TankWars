@@ -18,7 +18,7 @@ export const contentSignal = 'search=yes, ai-input=yes, ai-train=no';
 type Rule = { allow: boolean; path: string };
 type Group = { agents: string[]; rules: Rule[]; signals: string[] };
 type MalformedLine = {
-  line: number; reason: 'deux-points absent' | 'nom de champ absent' | 'espace avant les deux-points'; text: string;
+  line: number; reason: 'deux-points absent' | 'nom de champ absent' | 'nom de champ invalide'; text: string;
 };
 type Robots = {
   groups: Group[]; invalidAgents: string[]; malformedLines: MalformedLine[]; sitemaps: string[]; ungroupedSignals: string[];
@@ -42,10 +42,10 @@ export function parseRobots(text: string): Robots {
     if (!entry) continue;
     const colon = entry.indexOf(':');
     const name = colon < 0 ? '' : trimWhitespace(entry.slice(0, colon));
-    if (!name || /[ \t]/.test(name)) {
-      // RFC 9309 §2.2 requires "field:" and §2.3.1.5 keeps only parseable lines, while
-      // Google reads "Disallow /" as a rule. Report the line rather than pick one reading.
-      let reason: MalformedLine['reason'] = 'espace avant les deux-points';
+    if (!name || /[^a-z0-9_-]/i.test(name)) {
+      // Google accepts missing colons and strips ASCII whitespace beyond REP's SP/HTAB.
+      // Report malformed lines while letting well-formed extension fields pass.
+      let reason: MalformedLine['reason'] = 'nom de champ invalide';
       if (colon < 0) reason = 'deux-points absent';
       else if (!name) reason = 'nom de champ absent';
       robots.malformedLines.push({ line: index + 1, reason, text: entry });

@@ -228,8 +228,8 @@ describe('Robots Exclusion Protocol', () => {
     expect(policy.malformedLines).toEqual([
       { line: 3, reason: 'deux-points absent', text: 'User-agent Bot' },
       { line: 4, reason: 'deux-points absent', text: 'Allow /' },
-      { line: 5, reason: 'espace avant les deux-points', text: 'Sitemap  https://example.test/map' },
-      { line: 6, reason: 'espace avant les deux-points', text: 'User agent: Bot' },
+      { line: 5, reason: 'nom de champ invalide', text: 'Sitemap  https://example.test/map' },
+      { line: 6, reason: 'nom de champ invalide', text: 'User agent: Bot' },
       { line: 7, reason: 'nom de champ absent', text: ': orphan' },
     ]);
     // RFC 9309 parsers skip those lines: "bot" keeps the wildcard refusal.
@@ -239,8 +239,8 @@ describe('Robots Exclusion Protocol', () => {
     expect(workerRobotsProblems(policy)).toEqual([
       'ligne 3 mal formée (deux-points absent) : "User-agent Bot"',
       'ligne 4 mal formée (deux-points absent) : "Allow /"',
-      'ligne 5 mal formée (espace avant les deux-points) : "Sitemap  https://example.test/map"',
-      'ligne 6 mal formée (espace avant les deux-points) : "User agent: Bot"',
+      'ligne 5 mal formée (nom de champ invalide) : "Sitemap  https://example.test/map"',
+      'ligne 6 mal formée (nom de champ invalide) : "User agent: Bot"',
       'ligne 7 mal formée (nom de champ absent) : ": orphan"',
     ]);
   });
@@ -252,6 +252,16 @@ describe('Robots Exclusion Protocol', () => {
     expect(officialRobotsProblems(parseRobots(official)))
       .toEqual([`ligne ${official.split(/\r\n|\n|\r/).length} mal formée (deux-points absent) : "Disallow /secret"`]);
   });
+
+  it.each(['Allow\v', 'Allow\f', '\vAllow', 'Allow\u0000', 'Allow\u00a0', 'Allow!'])(
+    'reports a field name outside the ASCII token syntax (%j)', (name) => {
+      const line = `${name}: /api`;
+      const policy = parseRobots(`User-agent: *\nDisallow: /\n${line}`);
+      expect(policy.malformedLines).toEqual([{ line: 3, reason: 'nom de champ invalide', text: line }]);
+      expect(mayCrawl(policy, 'Example', '/api')).toBe(false);
+      expect(workerRobotsProblems(policy)).toEqual([`ligne 3 mal formée (nom de champ invalide) : ${JSON.stringify(line)}`]);
+    },
+  );
 
   it('bounds the malformed line diagnostics', () => {
     const long = 'x'.repeat(150);
