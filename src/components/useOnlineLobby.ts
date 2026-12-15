@@ -1,5 +1,6 @@
 import { parseCreatedParticipation, persistParticipation, type OnlineEntryMessage, type OnlineParticipation } from '../utils/onlineParticipation';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { LobbyInvitationSettings, LobbyRoomSettings, ServerGameMessage, ServerRosterUpdate } from '../types/room';
 import type { Player } from '../types/player';
@@ -13,7 +14,6 @@ import {
 } from '../game/online/protocol';
 import { hasUniqueTankColors, isTankColor, TANK_COLOR_POOL } from '../game/tankColors';
 import {
-  getDuplicateNameGroups,
   getEmptyNamePlayerIds,
   getNameConflictIds,
   getPlayerNameIssue,
@@ -753,7 +753,9 @@ export function useOnlineLobby({
   const handleCreateRoom = async (): Promise<void> => {
     if (!canCreate || isCreating) return;
     const hostSlot = hostSeatIndex(slotConfigs);
-    const namesAreValid = nameValidation.validateNames(nameValidation.pendingPlayerId(), namedSeats);
+    // Render the errors before moving focus: the focused field must already reference its message.
+    const namesAreValid = flushSync(() =>
+      nameValidation.validateNames(nameValidation.pendingPlayerId(), namedSeats));
     if (hostSlot < 0 || !namesAreValid) {
       focusFirstInvalidCreateField(hostSlot);
       return;
@@ -761,19 +763,16 @@ export function useOnlineLobby({
     await createRoom(hostSlot);
   };
 
+  /**
+   * Without a human seat, the first seat's controller; otherwise the first name field, in seat
+   * order, that carries an error as the validation placed it. In a duplicate group, that is the
+   * field already showing the error, such as the one just left, not always the group's last seat.
+   */
   const focusFirstInvalidCreateField = (hostSlot: number): void => {
-    let target: HTMLInputElement | HTMLSelectElement | undefined;
-    if (hostSlot < 0) {
-      target = createFieldsRef.current.get('controller-0');
-    } else {
-      const invalidIds = new Set(getEmptyNamePlayerIds(namedSeats));
-      for (const group of getDuplicateNameGroups(namedSeats)) {
-        const last = group[group.length - 1];
-        if (last) invalidIds.add(last.id);
-      }
-      const first = namedSeats.find((entry) => invalidIds.has(entry.id));
-      target = first && createFieldsRef.current.get(first.id);
-    }
+    const target = hostSlot < 0
+      ? createFieldsRef.current.get('controller-0')
+      : namedSeats.map((entry) => createFieldsRef.current.get(entry.id))
+        .find((field) => field?.getAttribute('aria-invalid') === 'true');
     target?.focus();
     if (target instanceof HTMLInputElement) target.select();
   };

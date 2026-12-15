@@ -1061,10 +1061,10 @@ export class GameRoom extends DurableObject {
         // This ensures we return the 101 Switching Protocols response first, letting the runtime
         // complete the WebSocket handshake before we try to perform any async database transactions
         // or send data down the socket. Prevents segment faults/unhandled errors in workerd.
-        // The claim validates this name strictly; only bound what is kept for the refusal echo.
-        const rawName = url.searchParams.get('name');
-        const name = rawName === null ? undefined
-          : truncatePlayerName(rawName, JOIN_NAME_REJECTED_MAX_ECHO_LENGTH);
+        // Keep the whole name (its size is bounded by the request URL): cutting it first, then
+        // trimming, could shorten a too long name into a valid one. The claim validates it in
+        // full and rejectJoinName bounds only the refusal echo (#491).
+        const name = url.searchParams.get('name') ?? undefined;
         this.pendingClaimNames.set(server, name);
         const postSetupPromise = new Promise<void>((resolve) => {
           setTimeout(() => {

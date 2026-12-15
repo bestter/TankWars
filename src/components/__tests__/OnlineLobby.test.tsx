@@ -419,4 +419,30 @@ describe('OnlineLobby', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     expect(connect).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    // The host takes the AI's name: the error stays on the host's field, before the AI's.
+    { edited: 'host_name_label', other: 'lobby_ai_name_label_2', name: 'ai_name_simple' },
+    { edited: 'lobby_ai_name_label_2', other: 'host_name_label', name: 'default_player_n' },
+  ])('focuses $edited, which carries the duplicate error, after typing, leaving and creating (#491)', async ({ edited, other, name }) => {
+    const create = vi.fn();
+    vi.stubGlobal('fetch', create);
+    const user = userEvent.setup();
+    render(<OnlineLobby onStartGame={() => {}} onExitToLocalMenu={() => {}} />);
+    const field = screen.getByLabelText(edited) as HTMLInputElement;
+    const otherField = screen.getByLabelText(other) as HTMLInputElement;
+
+    await user.clear(field);
+    await user.type(field, name);
+    await user.tab();
+    expect(document.activeElement).not.toBe(field);
+    await user.click(screen.getByRole('button', { name: 'create_room_btn' }));
+
+    expect(create).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(field);
+    expect(field.getAttribute('aria-invalid')).toBe('true');
+    expect(document.getElementById(field.getAttribute('aria-describedby')!)?.textContent).toBe('player_name_duplicate_error');
+    expect(otherField.getAttribute('aria-invalid')).toBe('false');
+    expect(otherField.hasAttribute('aria-describedby')).toBe(false);
+  });
 });

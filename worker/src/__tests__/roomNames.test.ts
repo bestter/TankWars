@@ -98,6 +98,48 @@ async function join(room: GameRoom, slot: number, name: string | undefined): Pro
   return socket;
 }
 
+class MockUpgradeWebSocket extends MockWebSocket {
+  public accept = vi.fn();
+  public addEventListener = vi.fn();
+}
+
+/**
+ * Opens the seat through the real upgrade route, so the room reads the name from the URL,
+ * then waits for the deferred claim. Node refuses a 101 Response, hence the stubs.
+ */
+async function upgrade(
+  room: GameRoom,
+  ctx: { waitUntil: ReturnType<typeof vi.fn> },
+  slot: number,
+  name: string,
+): Promise<MockUpgradeWebSocket> {
+  let server: MockUpgradeWebSocket | undefined;
+  const OriginalResponse = globalThis.Response;
+  vi.stubGlobal('WebSocketPair', class {
+    public 0 = new MockUpgradeWebSocket();
+    public 1 = new MockUpgradeWebSocket();
+    constructor() { server = this[1]; }
+  });
+  vi.stubGlobal('Response', function (body?: BodyInit | null, init?: ResponseInit & { webSocket?: unknown }) {
+    return init?.status === 101
+      ? { status: 101, webSocket: init.webSocket } as unknown as Response
+      : new OriginalResponse(body, init);
+  });
+  try {
+    const query = new URLSearchParams({
+      room: 'names', slot: String(slot), token: room.getRoster()!.tokens[slot],
+      protocolVersion: String(ONLINE_PROTOCOL_VERSION), name,
+    });
+    const response = await room.fetch(new Request(`http://localhost/ws?${query}`, { headers: { Upgrade: 'websocket' } }));
+    expect(response.status).toBe(101);
+    await ctx.waitUntil.mock.calls.at(-1)?.[0];
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  if (!server) throw new Error('The upgrade did not open a server socket');
+  return server;
+}
+
 function preview(room: GameRoom, slot: number) {
   return room.fetch(new Request('http://localhost/api/rooms/names/join', {
     method: 'POST', body: JSON.stringify({ slot, token: room.getRoster()!.tokens[slot] }),
@@ -191,6 +233,35 @@ describe('guest name reservation (#491)', () => {
     expect(room.getRoster()!.joinedHumans[1]).toBeUndefined();
     expect(storage.transaction).not.toHaveBeenCalled();
     expect(host.sent).toHaveLength(hostMessages);
+  });
+
+  it.each([
+    // Cutting at 64 units and then trimming would shorten this to an acceptable "Bob".
+    ['spaces crossing the echo bound', `Bob${' '.repeat(61)}X`, 'Bob'],
+    ['a name longer than the echo bound', 'Z'.repeat(100), 'Z'.repeat(64)],
+  ])('validates the whole URL name before bounding its echo: %s', async (_label, name, echoed) => {
+    const { room, ctx, storage } = await createRoom(seats);
+    const host = await join(room, 0, 'Alice');
+    const hostMessages = host.sent.length;
+    storage.transaction.mockClear();
+    const guest = await upgrade(room, ctx, 1, name);
+    const [rejection] = guest.messages<JoinNameRejectedMessage>('JOIN_NAME_REJECTED');
+    expect(rejection).toEqual({ type: 'JOIN_NAME_REJECTED', reason: 'TOO_LONG', name: echoed, takenNames: ['Alice', 'Robo'] });
+    expect(isStrictOnlineMessage(rejection)).toBe(true);
+    expect(guest.closeCode).toBe(JOIN_NAME_REJECTED_CLOSE_CODE);
+    expect(sockets(room).has(1)).toBe(false);
+    expect(room.getRoster()!.slotNames).toEqual(['Alice', null, null, 'Robo']);
+    expect(room.getRoster()!.joinedHumans[1]).toBeUndefined();
+    expect(storage.transaction).not.toHaveBeenCalled();
+    expect(host.sent).toHaveLength(hostMessages);
+  });
+
+  it('reserves a valid URL name with inner spaces as sent, trimmed only at its ends', async () => {
+    const { room, ctx } = await createRoom(seats);
+    const guest = await upgrade(room, ctx, 1, '  Bob   Lee  ');
+    expect(guest.messages('JOIN_NAME_REJECTED')).toHaveLength(0);
+    expect(guest.closeCode).toBeUndefined();
+    expect(room.getRoster()!.slotNames).toEqual(['Alice', 'Bob   Lee', null, 'Robo']);
   });
 
   it('accepts the first claim of a name and refuses the concurrent one', async () => {
