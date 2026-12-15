@@ -421,6 +421,83 @@ describe('OnlineLobby', () => {
     expect(connect).toHaveBeenCalledOnce();
   });
 
+  describe('a blocked join reads the name error out (#491)', () => {
+    function renderGuestForm() {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({
+        ok: true, numPlayers: 2, freeWeapons: false, freeAdvisor: true, takenNames: ['Host'],
+      })));
+      const connect = vi.fn();
+      vi.stubGlobal('WebSocket', connect);
+      const { container } = render(<OnlineLobby
+        initialRoomId="room-names" initialSlot={1} initialToken="guest-token" onStartGame={vi.fn()}
+      />);
+      return { connect, liveRegion: () => container.querySelector('[aria-live="polite"]')!.textContent };
+    }
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
+
+    it('marks the field invalid before moving focus to it', async () => {
+      const { connect, liveRegion } = renderGuestForm();
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      const input = screen.getByLabelText('join_name_label') as HTMLInputElement;
+      fireEvent.change(input, { target: { value: '' } });
+      const stateOnFocus: Array<[string | null, string | null]> = [];
+      input.addEventListener('focus', () => {
+        stateOnFocus.push([input.getAttribute('aria-invalid'), input.getAttribute('aria-describedby')]);
+      });
+      const join = screen.getByRole('button', { name: 'join_room_btn' });
+      join.focus();
+      fireEvent.click(join);
+
+      expect(connect).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(input);
+      const [invalid, describedBy] = stateOnFocus[0] ?? [null, null];
+      expect(invalid).toBe('true');
+      expect(document.getElementById(describedBy ?? '')?.textContent).toBe('player_name_empty_error');
+      // Focus reads the error out: the live region does not repeat it.
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(liveRegion()).toBe('');
+    });
+
+    it('announces the error when Enter submits from the field, which already has focus', async () => {
+      const { connect, liveRegion } = renderGuestForm();
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      const input = screen.getByLabelText('join_name_label') as HTMLInputElement;
+      input.focus();
+      fireEvent.change(input, { target: { value: '   ' } });
+      fireEvent.submit(input.closest('form')!);
+
+      expect(connect).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(input);
+      expect(input.getAttribute('aria-invalid')).toBe('true');
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(liveRegion()).toBe('join_name_label : player_name_empty_error');
+    });
+  });
+
+  it('focuses an empty name on a blocked creation even when another field is still pending (#491)', () => {
+    const create = vi.fn();
+    vi.stubGlobal('fetch', create);
+    render(<OnlineLobby onStartGame={() => {}} onExitToLocalMenu={() => {}} />);
+    const aiField = screen.getByLabelText('lobby_ai_name_label_2') as HTMLInputElement;
+    const hostField = screen.getByLabelText('host_name_label') as HTMLInputElement;
+    fireEvent.change(aiField, { target: { value: '' } });
+    // An assistive technology may activate the button while the host's field keeps focus.
+    fireEvent.focus(hostField);
+    fireEvent.click(screen.getByRole('button', { name: 'create_room_btn' }));
+
+    expect(create).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(aiField);
+    expect(aiField.getAttribute('aria-invalid')).toBe('true');
+    expect(document.getElementById(aiField.getAttribute('aria-describedby')!)?.textContent).toBe('player_name_empty_error');
+    expect(hostField.getAttribute('aria-invalid')).toBe('false');
+    vi.unstubAllGlobals();
+  });
+
   it.each([
     // The host takes the AI's name: the error stays on the host's field, before the AI's.
     { edited: 'host_name_label', other: 'lobby_ai_name_label_2', name: 'ai_name_simple' },

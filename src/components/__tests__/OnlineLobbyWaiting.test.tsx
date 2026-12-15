@@ -500,5 +500,24 @@ describe('OnlineLobbyWaiting component', () => {
       expect(within(live).getAllByRole('listitem').map((row) => row.textContent?.trim()))
         .toEqual(['slot_label_2 : Alice', 'slot_label_1 : Robo (slot_ai_expert)']);
     });
+
+    it('shows the names reserved at creation before the first roster update', () => {
+      const slotsInfo: SlotUI[] = [
+        { slot: 0, type: 'ai', aiProfile: 'v4-smart', url: null, name: 'Robo' },
+        { slot: 1, type: 'human', url: 'https://tankwars.pages.dev/?room=R&slot=1', name: 'Alice' },
+        { slot: 2, type: 'human', url: 'https://tankwars.pages.dev/?room=R&slot=2' },
+      ];
+      const { rerender } = render(<OnlineLobbyWaiting {...joining} view="waiting" slotsInfo={slotsInfo} />);
+      const labels = () => within(screen.getByRole('heading', { name: 'room_created' }).parentElement!)
+        .getAllByRole('listitem').map((row) => row.querySelector('.lobby-wait-slot-label')?.textContent);
+      expect(labels()).toEqual([
+        'slot_label_1 — slot_ai_expert : Robo',
+        'slot_label_2 — your_slot : Alice',
+        'slot_label_3 — controller_human',
+      ]);
+      // The room's names, once received, take over.
+      rerender(<OnlineLobbyWaiting {...joining} view="waiting" slotsInfo={slotsInfo} slotNames={['Robo', 'Alice', 'Bob']} />);
+      expect(labels()?.[2]).toBe('slot_label_3 — controller_human : Bob');
+    });
   });
 });

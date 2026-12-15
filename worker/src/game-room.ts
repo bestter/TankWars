@@ -1500,7 +1500,11 @@ export class GameRoom extends DurableObject {
           await this.electEarningsAuthority(next);
           return;
         }
-      } else if (this.state.slotConfigs[slot]?.type === 'human' && this.state.joinedHumans[slot]) {
+      } else if (
+        // A pre-v9 lobby in conflict keeps its humans as saved: it only asks for a new game (#491).
+        !this.state.legacyNameConflict &&
+        this.state.slotConfigs[slot]?.type === 'human' && this.state.joinedHumans[slot]
+      ) {
         delete this.state.joinedHumans[slot];
         await this.saveState();
         this.sendRosterUpdate();

@@ -64,11 +64,16 @@ describe('lobby names', () => {
     expect(resolveGuestName(undefined, null, 'Joueur 3', taken)).toBe('Joueur 3');
   });
 
-  it('derives a free name from the refused one, or falls back to the seat suggestion', () => {
-    expect(suggestionAfterRejection(t, { name: 'Alice', takenNames: ['Alice', 'alice-1'] }, 2)).toBe('Alice-2');
-    expect(suggestionAfterRejection(t, { name: '', takenNames: ['Host'] }, 2)).toBe('default_player_n');
-    expect(suggestionAfterRejection(t, { name: 'X'.repeat(17), takenNames: ['default_player_n'] }, 2))
+  it('derives a free name from a name already taken, or falls back to the seat suggestion', () => {
+    expect(suggestionAfterRejection(t, { reason: 'DUPLICATE', name: 'Alice', takenNames: ['Alice', 'alice-1'] }, 2))
+      .toBe('Alice-2');
+    expect(suggestionAfterRejection(t, { reason: 'EMPTY', name: '', takenNames: ['Host'] }, 2)).toBe('default_player_n');
+    expect(suggestionAfterRejection(t, { reason: 'TOO_LONG', name: 'X'.repeat(17), takenNames: ['default_player_n'] }, 2))
       .toBe('default_player-1');
+    // The echo of a too long name is cut to 64 units, then trimmed: "Bob" + spaces + "x" comes back as "Bob".
+    // That valid-looking echo is not the name the guest typed, so it is not derived into "Bob-1".
+    expect(suggestionAfterRejection(t, { reason: 'TOO_LONG', name: 'Bob', takenNames: ['Host'] }, 2))
+      .toBe('default_player_n');
   });
 
   it('names the refused or taken name in the field error', () => {

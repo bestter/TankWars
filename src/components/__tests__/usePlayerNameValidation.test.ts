@@ -133,6 +133,45 @@ describe("usePlayerNameValidation", () => {
     expect([...result.current.emptyNameErrorIds]).toEqual(["p3"]);
   });
 
+  it("reveals every empty or too long name on request, still preferring a field for a duplicate", () => {
+    const configs = [
+      player("p1", "Patate"),
+      player("p2", ""),
+      player("p3", "ABCDEFGHIJKLMNOPQ"),
+      player("p4", "PATATE"),
+    ];
+    const { result } = renderHook(() => usePlayerNameValidation(configs, { refuseTooLongNames: true }));
+
+    let isValid = true;
+    act(() => {
+      // Without the option, a preferred field hides the other fields' untouched errors.
+      isValid = result.current.validateNames("p1");
+    });
+    expect(isValid).toBe(false);
+    expect([...result.current.visibleErrorIds]).toEqual(["p1"]);
+
+    act(() => {
+      isValid = result.current.validateNames("p1", undefined, { revealAllInvalid: true });
+    });
+    expect(isValid).toBe(false);
+    expect([...result.current.visibleErrorIds].sort()).toEqual(["p1", "p2", "p3"]);
+    expect([...result.current.conflictSourceIds]).toEqual(["p4"]);
+  });
+
+  it("revalidates without a preferred field and without revealing untouched errors on request", () => {
+    const configs = [player("p1", "Patate"), player("p2", ""), player("p3", "PATATE")];
+    const { result } = renderHook(() => usePlayerNameValidation(configs));
+
+    let isValid = true;
+    act(() => {
+      isValid = result.current.validateNames(undefined, undefined, { revealAllInvalid: false });
+    });
+    // The duplicate still gets one error, on the group's last field; the empty name stays quiet.
+    expect(isValid).toBe(false);
+    expect([...result.current.visibleErrorIds]).toEqual(["p3"]);
+    expect(result.current.emptyNameErrorIds.size).toBe(0);
+  });
+
   it("leaves the length alone by default, as the local menu still cuts its input", () => {
     const seventeen = player("p1", "ABCDEFGHIJKLMNOPQ");
     const { result } = renderHook(() => usePlayerNameValidation([seventeen, player("p2", "Patate")]));

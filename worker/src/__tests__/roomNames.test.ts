@@ -366,4 +366,19 @@ describe('waiting lobbies persisted before v9 (#491)', () => {
     expect(room.getRoster()!.joinedHumans).toMatchObject({ 0: { name: 'Alice' }, 1: { name: 'alice' } });
     expect(room.getRoster()!.started).toBe(false);
   });
+
+  it('leaves a legacy lobby in conflict untouched when a socket of that room disconnects', async () => {
+    const { room, storageData } = await legacyLobby({ 0: 'Alice', 1: 'alice' });
+    const socket = await join(room, 1, 'Bob');
+    const disconnect = Reflect.get(room, 'handleSocketDisconnect') as (slot: number, ws: WebSocket) => Promise<void>;
+    await disconnect.call(room, 1, socket as unknown as WebSocket);
+
+    expect(sockets(room).has(1)).toBe(false);
+    // The idle expiry may be refreshed, but neither the room nor its saved copy loses a human.
+    expect(room.getRoster()!.joinedHumans).toMatchObject({ 0: { name: 'Alice' }, 1: { name: 'alice' } });
+    expect((storageData.get('state') as { joinedHumans: unknown }).joinedHumans)
+      .toMatchObject({ 0: { name: 'Alice' }, 1: { name: 'alice' } });
+    expect(room.getRoster()!.legacyNameConflict).toBe(true);
+    expect(socket.messages('ROSTER_UPDATE')).toHaveLength(0);
+  });
 });

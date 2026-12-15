@@ -320,6 +320,11 @@ export function useOnlineLobby({
   const reservedName = invitationSettings?.reservedName;
   const takenNames = guestTakenNames(invitationSettings?.takenNames, rejectedTakenNames);
   const guestName = resolveGuestName(reservedName, guestDraft, guestSuggestion, takenNames);
+  // A name the room reserved for this seat is valid and read-only: an error left on the draft while
+  // the invitation loaded no longer applies, neither in the field nor in the live region, which only
+  // speaks of the guest's name in the join form.
+  const visibleJoinNameError = reservedName === undefined ? joinNameError : null;
+  const visibleAnnouncement = view === 'joining' && reservedName !== undefined ? '' : announcement;
 
   /** A resolved message must not linger in the live region once the field changes or the step ends. */
   const clearAnnouncement = (): void => {
@@ -354,10 +359,13 @@ export function useOnlineLobby({
     }, ANNOUNCEMENT_DELAY_MS);
   };
 
+  const joinNameAnnouncement = (problem: JoinNameError): string =>
+    `${t('join_name_label')} : ${joinNameErrorMessage(t, problem)}`;
+
   const validateGuestName = (): void => {
     const problem = checkGuestName(guestName);
     setJoinNameError(problem);
-    if (problem) announce(`${t('join_name_label')} : ${joinNameErrorMessage(t, problem)}`);
+    if (problem) announce(joinNameAnnouncement(problem));
   };
 
   /** Only an accepted name engages the participation (#491). */
@@ -401,6 +409,14 @@ export function useOnlineLobby({
     focusJoinName();
   }, [focusJoinName, guestSeat, saveParticipation, t]);
 
+  /** A 4409 close without a readable refusal: the guest gets the form back, with their draft. */
+  const handleUnreadableNameRejection = useCallback((): void => {
+    console.error('[OnlineLobby] Join closed with code 4409 without a readable JOIN_NAME_REJECTED message');
+    setError(t('room_error_generic'));
+    setView('joining');
+    focusJoinName();
+  }, [focusJoinName, t]);
+
   const clearReconnectTimer = useCallback((): void => {
     if (reconnectTimerRef.current !== null) {
       clearTimeout(reconnectTimerRef.current);
@@ -435,22 +451,33 @@ export function useOnlineLobby({
     }));
   }, []);
 
+  /** Removes the last seats, or adds AI seats named like the local menu, each with a free color. */
+  const withSeatCount = (configs: LobbySlotConfig[], n: 2 | 3 | 4): LobbySlotConfig[] => {
+    if (configs.length >= n) return configs.slice(0, n);
+    const used = new Set(configs.map((slot) => slot.color));
+    const available = TANK_COLOR_POOL.filter((color) => !used.has(color));
+    const next = [...configs];
+    for (const color of available.slice(0, n - configs.length)) {
+      const index = next.length;
+      next.push({ type: 'ai', aiProfile: DEFAULT_AI_PROFILE, id: `slot-${index}`, color });
+      next[index] = { ...next[index], name: lobbyAiName(t, DEFAULT_AI_PROFILE, next, hostName, index) };
+    }
+    return next;
+  };
+
   // Keep slotConfigs in sync with numPlayers (exact same pattern as local MainMenu — no setState inside effect)
   const changeNumPlayers = (n: 2 | 3 | 4): void => {
     if (n === numPlayers) return;
+    const next = withSeatCount(slotConfigs, n);
     setNumPlayers(n);
-    setSlotConfigs((prev) => {
-      if (prev.length >= n) return prev.slice(0, n);
-      const used = new Set(prev.map((slot) => slot.color));
-      const available = TANK_COLOR_POOL.filter((color) => !used.has(color));
-      const next = [...prev];
-      for (const color of available.slice(0, n - prev.length)) {
-        const index = next.length;
-        next.push({ type: 'ai', aiProfile: DEFAULT_AI_PROFILE, id: `slot-${index}`, color });
-        next[index] = { ...next[index], name: lobbyAiName(t, DEFAULT_AI_PROFILE, next, hostName, index) };
-      }
-      return next;
-    });
+    // The updater reapplies the change to the latest seats: an update batched in the same event is kept.
+    setSlotConfigs((prev) => withSeatCount(prev, n));
+    // Removed seats take their errors along; a duplicate they shared shows on a remaining seat.
+    // No field changed, so no untouched error is revealed.
+    nameValidation.validateNames(undefined, namedLobbySeats(next, hostName), { revealAllInvalid: false });
+    // As when a controller changes, removing the only human seat says so. Seats added or removed
+    // never bring a human seat back, so no earlier announcement needs clearing.
+    if (hostSeatIndex(next) < 0) announce(t('lobby_requires_human'));
   };
 
   /** A new AI profile replaces this seat's name, even a custom one, without renumbering the others. */
@@ -472,10 +499,12 @@ export function useOnlineLobby({
     const current = slotConfigs[idx];
     if (!current) return;
     const next = withController(slotConfigs, idx, controller);
+    // The updater reapplies the change to the latest seats: an update batched in the same event is kept.
     setSlotConfigs((prev) => withController(prev, idx, controller));
-    const named = namedLobbySeats(next, hostName);
-    const changed = named.find((entry) => entry.id === current.id) ?? named.find((entry) => entry.isHuman);
-    nameValidation.validateNames(changed?.id, named);
+    // The changed seat's field: the host's when this seat now holds the host, its own for an AI. A
+    // guest seat has none, so the other fields keep their errors where they were.
+    const changedId = idx === hostSeatIndex(next) ? HOST_NAME_ID : current.id;
+    nameValidation.validateNames(changedId, namedLobbySeats(next, hostName));
     if (hostSeatIndex(next) < 0) announce(t('lobby_requires_human'));
     else clearAnnouncement();
   };
@@ -584,6 +613,8 @@ export function useOnlineLobby({
       const wsUrl = `${getOnlineWsBase()}/api/rooms/${encodeURIComponent(rId)}/ws?protocolVersion=${ONLINE_PROTOCOL_VERSION}&slot=${slot}&token=${encodeURIComponent(token)}${nameParam}`;
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
+      // Set once this connection reads a refusal: its 4409 close then has nothing more to show.
+      let nameRefusalRead = false;
 
       const cleanup = () => {
         if (wsRef.current === ws) {
@@ -625,6 +656,7 @@ export function useOnlineLobby({
           return;
         }
         if (isStrictOnlineMessage(parsed) && parsed.type === 'JOIN_NAME_REJECTED') {
+          nameRefusalRead = true;
           clearReconnectTimer();
           handleNameRejected(parsed);
           return;
@@ -682,6 +714,8 @@ export function useOnlineLobby({
         }
         if (ev.code === JOIN_NAME_REJECTED_CLOSE_CODE) {
           connectionRef.current = null;
+          // A missing or unreadable refusal must not leave the guest waiting on a closed room.
+          if (!nameRefusalRead) handleUnreadableNameRejection();
           return;
         }
         if (ev.code === 4001 || (typeof ev.reason === 'string' && ev.reason.includes('replaced'))) {
@@ -695,8 +729,8 @@ export function useOnlineLobby({
 
       return cleanup;
     },
-    [clearReconnectTimer, handleNameRejected, handleServerGameStart, isRosterReadyToStart,
-      markParticipationAccepted, requestGameStartCatchUp, scheduleReconnect, t],
+    [clearReconnectTimer, handleNameRejected, handleServerGameStart, handleUnreadableNameRejection,
+      isRosterReadyToStart, markParticipationAccepted, requestGameStartCatchUp, scheduleReconnect, t],
   );
 
   useEffect(() => {
@@ -775,8 +809,10 @@ export function useOnlineLobby({
     if (!canCreate || isCreating) return;
     const hostSlot = hostSeatIndex(slotConfigs);
     // Render the errors before moving focus: the focused field must already reference its message.
+    // Every invalid name shows its error, so a blocked attempt always has a field to focus; the
+    // pending field only decides which seat of a duplicate carries it.
     const namesAreValid = flushSync(() =>
-      nameValidation.validateNames(nameValidation.pendingPlayerId(), namedSeats));
+      nameValidation.validateNames(nameValidation.pendingPlayerId(), namedSeats, { revealAllInvalid: true }));
     if (hostSlot < 0 || !namesAreValid) {
       focusFirstInvalidCreateField(hostSlot);
       return;
@@ -873,8 +909,14 @@ export function useOnlineLobby({
     if (!roomId || mySlotRef.current === null || !myTokenRef.current || isJoining) return;
     const problem = checkGuestName(guestName);
     if (problem) {
-      setJoinNameError(problem);
+      const input = joinNameInputRef.current;
+      const hadFocus = input !== null && input.ownerDocument.activeElement === input;
+      // Render the error before moving focus: the focused field must already reference its message.
+      flushSync(() => setJoinNameError(problem));
       focusJoinName();
+      // Focus reads the field's error out. A field that already had focus (Enter) is not read
+      // again, so the live region says it.
+      if (hadFocus) announce(joinNameAnnouncement(problem));
       return;
     }
     const name = guestName.trim();
@@ -980,6 +1022,7 @@ export function useOnlineLobby({
   const leaveRoom = () => {
     connectionRef.current = null;
     clearReconnectTimer();
+    clearAnnouncement();
     for (const timer of copyTimersRef.current.values()) {
       clearTimeout(timer);
     }
@@ -1026,13 +1069,13 @@ export function useOnlineLobby({
     registerCreateField,
     onCreateNameFocus: nameValidation.focusName,
     onCreateNameBlur: handleCreateNameBlur,
-    announcement,
+    announcement: visibleAnnouncement,
     roomId,
     myName: guestName,
     reservedName,
     setMyName: updateName,
     validateMyName: validateGuestName,
-    joinNameError,
+    joinNameError: visibleJoinNameError,
     registerJoinNameInput,
     slotsInfo,
     roster,

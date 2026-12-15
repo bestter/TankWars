@@ -9,13 +9,24 @@ import {
   type NamedPlayerConfig,
 } from "./playerNameUi";
 
+interface ValidateNamesOptions {
+  /**
+   * Shows every empty or too long name, not only the preferred field's or those already shown.
+   * Defaults to true only without a preferred field. A blocked submit turns it on, so that it
+   * always leaves an error to focus; a revalidation after a seat change turns it off.
+   */
+  readonly revealAllInvalid?: boolean;
+}
+
 interface PlayerNameValidation {
   beginNameEdit: (player: NamedPlayerConfig) => void;
   focusName: (playerId: string) => void;
   pendingPlayerId: () => string | undefined;
+  /** The preferred field takes its duplicate group's error; returns whether every name is valid. */
   validateNames: (
     preferredPlayerId?: string,
     overrideConfigs?: readonly NamedPlayerConfig[],
+    options?: ValidateNamesOptions,
   ) => boolean;
   visibleErrorIds: ReadonlySet<string>;
   emptyNameErrorIds: ReadonlySet<string>;
@@ -74,6 +85,7 @@ export function usePlayerNameValidation(
   const validateNames = (
     preferredPlayerId?: string,
     overrideConfigs?: readonly NamedPlayerConfig[],
+    { revealAllInvalid = preferredPlayerId === undefined }: ValidateNamesOptions = {},
   ): boolean => {
     const activeConfigs = overrideConfigs ?? configs;
     const duplicateGroups = getDuplicateNameGroups(activeConfigs);
@@ -93,11 +105,7 @@ export function usePlayerNameValidation(
       }
       // An empty or too long name shows its error on submit, on the field left, or while it persists.
       for (const id of [...emptyIds, ...tooLongIds]) {
-        if (
-          preferredPlayerId === undefined ||
-          preferredPlayerId === id ||
-          prev.has(id)
-        ) {
+        if (revealAllInvalid || preferredPlayerId === id || prev.has(id)) {
           next.add(id);
         }
       }

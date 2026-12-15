@@ -231,6 +231,13 @@ describe('useOnlineLobby', () => {
     expect(colors()).toEqual([NEON_PINK, RED]);
     act(() => result.current.changeNumPlayers(4));
     expect(colors()).toEqual([NEON_PINK, RED, BLUE, ELECTRIC_CYAN]);
+    act(() => result.current.changeNumPlayers(2));
+    // A color change batched in the same event survives the new seat count.
+    act(() => {
+      result.current.updateSlot(1, { color: FLASH_GREEN });
+      result.current.changeNumPlayers(3);
+    });
+    expect(colors()).toEqual([NEON_PINK, FLASH_GREEN, BLUE]);
   });
 
   it('updates slot type and profile with changeSlotController', () => {
@@ -1055,6 +1062,134 @@ describe('useOnlineLobby', () => {
       expect(result.current.announcement).toBe('lobby_ai_name_label : player_name_duplicate_error');
       expect(result.current.createNameErrors[aiId]).toBe('player_name_duplicate_error');
       act(() => result.current.setAiName(1, 'Robo'));
+      expect(result.current.announcement).toBe('');
+    });
+
+    it('drops an error left on the draft while the invitation loads once the seat turns out reserved', async () => {
+      vi.useFakeTimers();
+      let resolvePreview: (value: unknown) => void = () => {};
+      vi.stubGlobal('fetch', vi.fn(() => new Promise((resolve) => { resolvePreview = resolve; })));
+      const { result } = renderHook(() => useOnlineLobby(guestProps));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(result.current.roomSettings).toBeUndefined();
+
+      act(() => result.current.setMyName(''));
+      act(() => result.current.validateMyName());
+      expect(result.current.joinNameError).toEqual({ kind: 'EMPTY' });
+      await act(async () => {
+        resolvePreview({ ok: true, json: async () => ({
+          ok: true, numPlayers: 3, freeWeapons: false, freeAdvisor: true, reservedName: 'Bob', takenNames: ['Host', 'Bob'],
+        }) });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(result.current.reservedName).toBe('Bob');
+      expect(result.current.myName).toBe('Bob');
+      // The read-only reserved name is valid: neither the field nor the live region keeps the old error.
+      expect(result.current.joinNameError).toBeNull();
+      act(() => { vi.advanceTimersByTime(500); });
+      expect(result.current.announcement).toBe('');
+    });
+
+    it('keeps a name error on its own field when a guest seat becomes human', () => {
+      const { result } = renderHook(() => useOnlineLobby({ onStartGame: vi.fn() }));
+      act(() => result.current.changeNumPlayers(3));
+      const aiId = result.current.slotConfigs[1].id;
+      act(() => result.current.onCreateNameFocus(aiId));
+      act(() => result.current.setAiName(1, 'DEFAULT_PLAYER_N'));
+      act(() => result.current.onCreateNameBlur(aiId));
+      expect(result.current.createNameErrors).toEqual({ [aiId]: 'player_name_duplicate_error' });
+
+      // Seat 3 becomes a guest seat, without a name field: the host's untouched field keeps no error.
+      act(() => result.current.changeSlotController(2, 'human'));
+      expect(result.current.hostSlotForCreate).toBe(0);
+      expect(result.current.createNameErrors).toEqual({ [aiId]: 'player_name_duplicate_error' });
+
+      // An empty host name being edited is not revealed by a change on another seat.
+      act(() => result.current.changeSlotController(2, 'v1-random'));
+      act(() => result.current.setHostName(''));
+      act(() => result.current.changeSlotController(2, 'human'));
+      expect(result.current.createNameErrors).toEqual({});
+    });
+
+    it('shows every empty or too long name on a blocked creation, even with a field still pending', async () => {
+      const fetchMock = vi.fn();
+      vi.stubGlobal('fetch', fetchMock);
+      const { result } = renderHook(() => useOnlineLobby({ onStartGame: vi.fn() }));
+      const aiId = result.current.slotConfigs[1].id;
+      // An assistive technology can activate the button without the AI field ever losing focus.
+      act(() => result.current.setAiName(1, ''));
+      act(() => result.current.onCreateNameFocus('host'));
+      await act(async () => result.current.handleCreateRoom());
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(result.current.createNameErrors).toEqual({ [aiId]: 'player_name_empty_error' });
+    });
+
+    it('announces a missing human seat and moves a duplicate error when seats are removed', () => {
+      vi.useFakeTimers();
+      const { result } = renderHook(() => useOnlineLobby({ onStartGame: vi.fn() }));
+      act(() => result.current.changeNumPlayers(4));
+      const [, first, second, third] = result.current.slotConfigs.map((slot) => slot.id);
+      act(() => result.current.setAiName(1, 'Dup'));
+      act(() => result.current.setAiName(2, 'Dup'));
+      act(() => result.current.onCreateNameFocus(third));
+      act(() => result.current.setAiName(3, 'Dup'));
+      act(() => result.current.onCreateNameBlur(third));
+      expect(Object.keys(result.current.createNameErrors)).toEqual([third]);
+
+      // Seats 2 and 3 still share a name once seat 4 is gone: the error moves to one of them.
+      act(() => result.current.changeNumPlayers(3));
+      expect(result.current.createNameErrors).toEqual({ [second]: 'player_name_duplicate_error' });
+      expect(result.current.createNameErrors[first]).toBeUndefined();
+
+      // Removing the only human seat says so, as changing its controller does.
+      act(() => result.current.changeSlotController(2, 'human'));
+      act(() => result.current.changeSlotController(0, 'v3-sniper'));
+      expect(result.current.hostSlotForCreate).toBe(2);
+      act(() => { vi.advanceTimersByTime(500); });
+      expect(result.current.announcement).toBe('');
+      act(() => result.current.changeNumPlayers(2));
+      expect(result.current.hostSlotForCreate).toBe(-1);
+      act(() => { vi.advanceTimersByTime(500); });
+      expect(result.current.announcement).toBe('lobby_requires_human');
+    });
+
+    it('returns to the join form with an error when the room closes with 4409 without a valid refusal', async () => {
+      vi.useFakeTimers();
+      stubPreview({ takenNames: ['Host'] });
+      const { created } = stubSocket();
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { result } = renderHook(() => useOnlineLobby(guestProps));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      act(() => result.current.setMyName('Alice'));
+      await act(async () => result.current.handleJoin());
+      expect(result.current.view).toBe('waiting');
+
+      act(() => {
+        // An unreadable refusal (here, a reserved list with a duplicate) is ignored by the guard.
+        created[0].onmessage?.({ data: JSON.stringify({
+          type: 'JOIN_NAME_REJECTED', reason: 'DUPLICATE', name: 'Alice', takenNames: ['Alice', 'alice'],
+        }) });
+        created[0].onclose?.({ code: 4409, reason: 'name-rejected' });
+      });
+      expect(result.current.view).toBe('joining');
+      expect(result.current.error).toBe('room_error_generic');
+      expect(result.current.myName).toBe('Alice');
+      expect(consoleError).toHaveBeenCalledWith(expect.stringContaining('4409'));
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(created).toHaveLength(1);
+    });
+
+    it('clears a pending name announcement when leaving the room', async () => {
+      vi.useFakeTimers();
+      stubPreview({ takenNames: ['Host'] });
+      const onExitToLocalMenu = vi.fn();
+      const { result } = renderHook(() => useOnlineLobby({ ...guestProps, onExitToLocalMenu }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      act(() => result.current.setMyName(''));
+      act(() => result.current.validateMyName());
+      act(() => result.current.leaveRoom());
+      expect(onExitToLocalMenu).toHaveBeenCalledOnce();
+      act(() => { vi.advanceTimersByTime(500); });
       expect(result.current.announcement).toBe('');
     });
 

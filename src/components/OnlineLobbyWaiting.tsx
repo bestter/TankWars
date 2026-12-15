@@ -180,8 +180,9 @@ function LobbyInvitations({ slotsInfo, slotColors, slotNames, roster, copyFeedba
           const slotLabel = t('slot_label', { num: slot.slot + 1 });
           const restoredColor = colorsInUse.has(slot.color) ? undefined : slot.color;
           const color = slotColors?.[slot.slot] ?? liveColors.get(slot.slot) ?? restoredColor;
-          // A confirmed name stays shown even while its guest is disconnected.
-          const reservedName = slotNames?.[slot.slot] ?? liveNames.get(slot.slot);
+          // A confirmed name stays shown even while its guest is disconnected. The names reserved at
+          // creation (host and AIs) show before the first roster update, as the colors do.
+          const reservedName = slotNames?.[slot.slot] ?? liveNames.get(slot.slot) ?? slot.name;
           return (
             <li key={slot.slot} className="lobby-wait-slot-row">
               <span className="lobby-wait-slot-label" style={{ color: slot.type === 'human' ? VGA_PALETTE.FLASH_GREEN : '#AAAAAA' }}>

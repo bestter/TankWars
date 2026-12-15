@@ -93,15 +93,16 @@ export function resolveGuestName(
 }
 
 /**
- * Free name proposed after a refusal: derived from the refused name (`Alice-1`, `Alice-2`…),
- * or the seat's free suggestion when the refused name was empty or invalid.
+ * Free name proposed after a refusal: derived from a name already taken (`Alice-1`, `Alice-2`…),
+ * otherwise the seat's free suggestion. The echo of a refused name is cut to 64 units then
+ * trimmed, so a too long name can come back looking valid: only a duplicate is derived from it.
  */
 export function suggestionAfterRejection(
   t: TFunction,
-  rejection: Pick<JoinNameRejectedMessage, 'name' | 'takenNames'>,
+  rejection: Pick<JoinNameRejectedMessage, 'reason' | 'name' | 'takenNames'>,
   seatNumber: number,
 ): string {
-  return getPlayerNameIssue(rejection.name) === null
+  return rejection.reason === 'DUPLICATE' && getPlayerNameIssue(rejection.name) === null
     ? findFreePlayerName(rejection.name, rejection.takenNames, 1)
     : getFreeHumanName(t, seatNumber, rejection.takenNames);
 }
