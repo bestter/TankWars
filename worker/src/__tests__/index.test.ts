@@ -286,6 +286,8 @@ describe('Worker Entrypoint', () => {
       ['no human seat', [{ type: 'ai' }, { type: 'ai' }]],
       ['a name on a guest seat', [{ type: 'human', name: 'Host' }, { type: 'human', name: 'Guest' }]],
       ['an empty host name', [{ type: 'human', name: '   ' }, { type: 'ai' }]],
+      ['a host name with a lone surrogate', [{ type: 'human', name: 'A\ud83d' }, { type: 'ai' }]],
+      ['a malformed AI name', [{ type: 'human' }, { type: 'ai', name: 'A\ude00' }]],
       ['a host name over 16 characters', [{ type: 'human', name: 'X'.repeat(17) }, { type: 'ai' }]],
       ['a non-string AI name', [{ type: 'human' }, { type: 'ai', name: 42 }]],
       ['case-insensitive duplicate names', [{ type: 'human', name: 'Alice' }, { type: 'ai', name: ' alice ' }]],

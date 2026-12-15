@@ -23,7 +23,7 @@ import {
 import { reinforcedShieldCapacity } from "../round/shield";
 import { isValidActionId } from "./actionId";
 import { hasUniqueTankColors } from "../tankColors";
-import { hasUniquePlayerNames, isReservedPlayerName } from "../playerNames";
+import { hasUniquePlayerNames, isReservedPlayerName, type PlayerNameIssue } from "../playerNames";
 
 export const ONLINE_PROTOCOL_VERSION = 9 as const;
 export const MINIMUM_CLIENT_PROTOCOL_VERSION = 9 as const;
@@ -335,13 +335,13 @@ export interface ZeusStateMessage {
   lastAppliedStrikeId: number;
 }
 
-export type JoinNameRejectedReason = "EMPTY" | "TOO_LONG" | "DUPLICATE";
+export type JoinNameRejectedReason = PlayerNameIssue | "DUPLICATE";
 
 /** Envoyé juste avant la fermeture `JOIN_NAME_REJECTED_CLOSE_CODE` d’une jonction refusée (#491). */
 export interface JoinNameRejectedMessage {
   type: "JOIN_NAME_REJECTED";
   reason: JoinNameRejectedReason;
-  /** Nom refusé après retrait des espaces extérieurs, borné à `JOIN_NAME_REJECTED_MAX_ECHO_LENGTH`. */
+  /** Nom refusé borné à `JOIN_NAME_REJECTED_MAX_ECHO_LENGTH` unités, vide si l’encodage est invalide. */
   name: string;
   /** Noms réservés dans la salle au moment du refus. */
   takenNames: string[];
@@ -860,7 +860,8 @@ export function isStrictOnlineMessage(value: unknown): value is StrictOnlineMess
       return (value.reason === "EXHAUSTED" || value.reason === "NEW_GAME_REQUIRED") &&
         isSafeNonNegativeInteger(value.roundNumber);
     case "JOIN_NAME_REJECTED":
-      return (value.reason === "EMPTY" || value.reason === "TOO_LONG" || value.reason === "DUPLICATE") &&
+      return (value.reason === "EMPTY" || value.reason === "TOO_LONG" || value.reason === "DUPLICATE" ||
+          (value.reason === "MALFORMED" && value.name === "")) &&
         typeof value.name === "string" && value.name === value.name.trim() &&
         value.name.length <= JOIN_NAME_REJECTED_MAX_ECHO_LENGTH &&
         Array.isArray(value.takenNames) && value.takenNames.length <= 4 &&

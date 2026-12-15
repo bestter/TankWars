@@ -2,7 +2,7 @@ import { planRoomAITurn, type RoomAIDecision } from "./roomAI";
 import type { AimMemory } from "../../src/game/entities/ai/aimMemory";
 import { COMBAT_GRAVITY } from "../../src/game/combatConstants";
 import { tokenMatches } from './tokenComparison';
-import { fillReservedSeatNames, isRequestedRoomSlot, resolveRoomSeatNames } from './roomSlots';
+import { fillReservedSeatNames, isRequestedRoomSlot, recoverSeatNames, resolveRoomSeatNames } from './roomSlots';
 import { getPlayerNameIssue, hasUniquePlayerNames, normalizePlayerName, truncatePlayerName } from '../../src/game/playerNames';
 import { createAdvisorAccount, processAdvisorMessage, refundPendingAdvice, type AdvisorAccount } from './advisorAccount';
 import { isAllowedSiteOrigin, PAGES_ORIGIN } from './siteOrigin';
@@ -477,8 +477,10 @@ export class GameRoom extends DurableObject {
         this.state.joinOrdinals ??= Object.fromEntries(
           Object.entries(this.state.joinedHumans).map(([slot, info]) => [slot, info.joinOrdinal]),
         );
-        if (!Array.isArray(this.state.slotNames)) {
-          this.migrateLegacySeatNames(this.state);
+        const savedNames = Array.isArray(this.state.slotNames) ? this.state.slotNames : undefined;
+        if (!savedNames || (!this.state.started &&
+            savedNames.some(name => typeof name === 'string' && getPlayerNameIssue(name) === 'MALFORMED'))) {
+          this.migrateLegacySeatNames(this.state, savedNames);
           shouldPersistMigration ||= !this.state.started;
         }
         this.state.nextShotId ??= 1;
@@ -1792,7 +1794,7 @@ export class GameRoom extends DurableObject {
     const message: JoinNameRejectedMessage = {
       type: 'JOIN_NAME_REJECTED',
       reason,
-      name: truncatePlayerName(name ?? '', JOIN_NAME_REJECTED_MAX_ECHO_LENGTH),
+      name: reason === 'MALFORMED' ? '' : truncatePlayerName(name ?? '', JOIN_NAME_REJECTED_MAX_ECHO_LENGTH),
       takenNames: this.reservedNames(this.state),
     };
     if (this.sockets.get(slot) === socket) this.sockets.delete(slot);
@@ -1819,26 +1821,28 @@ export class GameRoom extends DurableObject {
    * human names; missing AI names avoid those human names. Duplicate human names require a
    * new room rather than a silent rename. Started legacy rooms are already incompatible.
    */
-  private migrateLegacySeatNames(state: RoomState): void {
+  private migrateLegacySeatNames(state: RoomState, reservations?: ReadonlyArray<string | null>): void {
     if (state.started) {
       state.slotNames = state.slotConfigs.map((_, slot) => state.players[slot]?.name ?? null);
       return;
     }
-    const humanNames = state.slotConfigs.map((cfg, slot) => {
+    // An earlier migration may already have persisted the broken name, even for an absent guest.
+    const savedNames = reservations ?? state.slotConfigs.map((cfg, slot) => {
       const name = cfg.type === 'human' ? state.joinedHumans[slot]?.name : undefined;
       return typeof name === 'string' ? name.trim() : null;
     });
-    const kept = humanNames.filter((name): name is string => name !== null);
+    const names = recoverSeatNames(state.slotConfigs, savedNames);
+    const kept = names.filter((name): name is string => name !== null);
     if (kept.some((name) => getPlayerNameIssue(name) !== null) || !hasUniquePlayerNames(kept)) {
       state.legacyNameConflict = true;
       state.slotNames = state.slotConfigs.map(() => null);
       return;
     }
-    for (const [slot, name] of humanNames.entries()) {
+    for (const [slot, name] of names.entries()) {
       const joined = state.joinedHumans[slot];
       if (joined && name !== null) joined.name = name;
     }
-    state.slotNames = fillReservedSeatNames(state.slotConfigs, humanNames, null);
+    state.slotNames = fillReservedSeatNames(state.slotConfigs, names, null);
   }
 
   private broadcastAuthorityChanged(): void {

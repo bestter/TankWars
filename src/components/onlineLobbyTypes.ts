@@ -4,6 +4,7 @@ import type { Player } from '../types/player';
 import type { RoomSlotConfig, RoomSlotInfo, ServerRosterUpdate } from '../types/room';
 import type { TankColor } from '../game/tankColors';
 import type { JoinNameRejectedReason } from '../game/online/protocol';
+import type { PlayerNameIssue } from '../game/playerNames';
 
 export type LobbyView = 'create' | 'waiting' | 'joining';
 
@@ -18,8 +19,7 @@ export type LobbySlotConfig = RoomSlotConfig & { id: string; color: TankColor };
 
 /** Why the guest's name cannot be sent, or why the room refused it (#491). */
 export type JoinNameError =
-  | { readonly kind: 'EMPTY' }
-  | { readonly kind: 'TOO_LONG' }
+  | { readonly kind: PlayerNameIssue }
   | { readonly kind: 'TAKEN'; readonly name: string }
   | { readonly kind: 'REJECTED'; readonly reason: JoinNameRejectedReason; readonly name: string };
 

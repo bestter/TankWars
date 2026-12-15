@@ -17,7 +17,7 @@ export interface NamedPlayerConfig {
   aiProfile?: AiProfile;
 }
 
-export type PlayerNameIssue = "EMPTY" | "TOO_LONG";
+export type PlayerNameIssue = "EMPTY" | "TOO_LONG" | "MALFORMED";
 
 /** Normalisation déterministe des noms, indépendante de la locale du navigateur ou du serveur. */
 export const normalizePlayerName = (name: string): string =>
@@ -28,6 +28,8 @@ export function getPlayerNameIssue(name: string): PlayerNameIssue | null {
   const trimmed = name.trim();
   if (trimmed.length === 0) return "EMPTY";
   if (trimmed.length > PLAYER_NAME_MAX_LENGTH) return "TOO_LONG";
+  // En mode Unicode, une paire complète forme un point de code, jamais un substitut isolé.
+  if (/\p{Surrogate}/u.test(trimmed)) return "MALFORMED";
   return null;
 }
 

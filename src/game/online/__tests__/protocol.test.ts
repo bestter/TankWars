@@ -437,10 +437,13 @@ describe("strict online protocol", () => {
     const valid = { type: "JOIN_NAME_REJECTED", reason: "DUPLICATE", name: "alice", takenNames: ["Alice", "Robo"] };
     expect(isStrictOnlineMessage(valid)).toBe(true);
     expect(isStrictOnlineMessage({ ...valid, reason: "EMPTY", name: "" })).toBe(true);
+    expect(isStrictOnlineMessage({ ...valid, reason: "MALFORMED", name: "" })).toBe(true);
     expect(isStrictOnlineMessage({ ...valid, reason: "TOO_LONG", name: "X".repeat(64) })).toBe(true);
     expect(isStrictOnlineMessage({ ...valid, takenNames: [] })).toBe(true);
     for (const invalid of [
       { ...valid, reason: "TAKEN" },
+      { ...valid, reason: "MALFORMED", name: "\ud83d" },
+      { ...valid, takenNames: ["A\ud83d"] },
       { ...valid, name: " alice" },
       { ...valid, name: "X".repeat(65) },
       { ...valid, name: 42 },
@@ -462,7 +465,7 @@ describe("strict online protocol", () => {
     const update = { type: "STATE_UPDATE", currentPlayerIndex: 0, roundEnded: false, players };
     expect(hasValidOnlinePlayerNames(players)).toBe(true);
     expect(isStrictOnlineMessage(update)).toBe(true);
-    for (const name of ["ALICE", " Robo", "", "X".repeat(17)]) {
+    for (const name of ["ALICE", " Robo", "", "X".repeat(17), "A\ud83d"]) {
       const renamed = [players[0], { ...players[1], name }];
       expect(hasValidOnlinePlayerNames(renamed)).toBe(false);
       expect(isStrictOnlineMessage({ ...update, players: renamed })).toBe(false);

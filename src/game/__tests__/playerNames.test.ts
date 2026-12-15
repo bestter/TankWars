@@ -22,6 +22,14 @@ describe("player names", () => {
     expect(getPlayerNameIssue("X".repeat(17))).toBe("TOO_LONG");
   });
 
+  it("rejects isolated UTF-16 surrogates but accepts complete pairs", () => {
+    for (const name of ["A\ud83d", "\ude00B", "A\ud83dB", "😀\ude00"]) {
+      expect(getPlayerNameIssue(name)).toBe("MALFORMED");
+      expect(isReservedPlayerName(name)).toBe(false);
+    }
+    expect(isReservedPlayerName("😀".repeat(8))).toBe(true);
+  });
+
   it("lists the names longer than the limit once trimmed, never the empty ones", () => {
     const named = (id: string, name: string) => ({ id, name, isHuman: true });
     expect(getTooLongNamePlayerIds([

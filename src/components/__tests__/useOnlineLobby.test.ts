@@ -917,7 +917,47 @@ describe('useOnlineLobby', () => {
       expect(result.current.myName).toBe('Bob');
       await act(async () => result.current.handleJoin());
       expect(created).toHaveLength(1);
-      expect(urls[0]).toContain('&name=Bob');
+      expect(new URL(urls[0]).searchParams.has('name')).toBe(false);
+    });
+
+    it('restores an engaged v8 seat without encoding its cached half emoji', async () => {
+      const { created, urls } = stubSocket();
+      const session: OnlineParticipation = {
+        version: 1, room: 'room-names', slot: 1, token: 'guest-token',
+        name: 'abcdefghijklmno😀'.slice(0, 16), engaged: true, mode: 'guest', slots: [],
+      };
+      const { result } = renderHook(() => useOnlineLobby({ ...guestProps, initialParticipation: session }));
+      await act(async () => {});
+      expect(new URL(urls[0]).searchParams.has('name')).toBe(false);
+      act(() => created[0].onmessage?.({ data: JSON.stringify({
+        type: 'ROSTER_UPDATE', numPlayers: 3, freeWeapons: false, freeAdvisor: true,
+        roster: [{ slot: 1, type: 'human', name: 'abcdefghijklmno' }],
+        slotNames: [null, 'abcdefghijklmno', null],
+      }) }));
+      expect(result.current.view).toBe('waiting');
+      expect(readParticipation()).toMatchObject({ name: 'abcdefghijklmno', engaged: true });
+    });
+
+    it('sends a free seat name intact until the Worker confirms the reservation', async () => {
+      stubPreview({ takenNames: [] });
+      const { created, urls } = stubSocket();
+      const { result } = renderHook(() => useOnlineLobby(guestProps));
+      await act(async () => {});
+      const name = 'A + B&😀';
+      act(() => result.current.setMyName(name));
+      await act(async () => result.current.handleJoin());
+      vi.useFakeTimers();
+      const reconnect = (index: number) => act(() => {
+        created[index].onclose?.({ code: 1006, reason: '' });
+        vi.advanceTimersByTime(2000);
+      });
+      reconnect(0);
+      act(() => created[1].onmessage?.({ data: JSON.stringify({
+        type: 'ROSTER_UPDATE', numPlayers: 3, freeWeapons: false, freeAdvisor: true,
+        roster: [{ slot: 1, type: 'human', name }], slotNames: [null, name, null],
+      }) }));
+      reconnect(1);
+      expect(urls.map(url => new URL(url).searchParams.get('name'))).toEqual([name, name, null]);
     });
 
     it('engages the participation only once the room accepts the name', async () => {
@@ -1007,6 +1047,7 @@ describe('useOnlineLobby', () => {
       expect(readParticipation()).toMatchObject({ mode: 'host', slot: 1, name: 'Alice', token: 'TOK1', engaged: true });
       expect(created).toHaveLength(1);
       expect(urls[0]).toContain('slot=1');
+      expect(new URL(urls[0]).searchParams.has('name')).toBe(false);
     });
 
     it('blocks creation without a human seat or with a duplicate name, keeping the form', async () => {

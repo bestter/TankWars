@@ -11,7 +11,7 @@ import {
 
 interface ValidateNamesOptions {
   /**
-   * Shows every empty or too long name, not only the preferred field's or those already shown.
+   * Shows every invalid name, not only the preferred field's or those already shown.
    * Defaults to true only without a preferred field. A blocked submit turns it on, so that it
    * always leaves an error to focus; a revalidation after a seat change turns it off.
    */
@@ -37,15 +37,27 @@ interface PlayerNameValidation {
 
 interface PlayerNameValidationOptions {
   /**
-   * Refuses a name longer than the limit once trimmed, instead of shortening it (#491). The online
-   * lobby keeps its fields whole and turns this on; the local menu still cuts its input to 16 units.
+   * The lobby checks the full input before reserving it. The local menu handles length on input.
    */
-  readonly refuseTooLongNames?: boolean;
+  readonly validateOnlineNames?: boolean;
+}
+
+/** Apply the same field rules to the submitted roster and to the fields showing an error. */
+function nameFieldErrors(configs: readonly NamedPlayerConfig[], online: boolean) {
+  const emptyNameErrorIds = new Set(getEmptyNamePlayerIds(configs));
+  const tooLongNameErrorIds = new Set(online ? getTooLongNamePlayerIds(configs) : []);
+  const invalidIds = new Set([...emptyNameErrorIds, ...tooLongNameErrorIds]);
+  if (online) {
+    for (const { id, name } of configs) {
+      if (getPlayerNameIssue(name) === "MALFORMED") invalidIds.add(id);
+    }
+  }
+  return { invalidIds, emptyNameErrorIds, tooLongNameErrorIds };
 }
 
 export function usePlayerNameValidation(
   configs: readonly NamedPlayerConfig[],
-  { refuseTooLongNames = false }: PlayerNameValidationOptions = {},
+  { validateOnlineNames = false }: PlayerNameValidationOptions = {},
 ): PlayerNameValidation {
   const pendingPlayerIdRef = useRef<string | null>(null);
   const [errorIds, setErrorIds] = useState<ReadonlySet<string>>(
@@ -89,8 +101,7 @@ export function usePlayerNameValidation(
   ): boolean => {
     const activeConfigs = overrideConfigs ?? configs;
     const duplicateGroups = getDuplicateNameGroups(activeConfigs);
-    const emptyIds = getEmptyNamePlayerIds(activeConfigs);
-    const tooLongIds = refuseTooLongNames ? getTooLongNamePlayerIds(activeConfigs) : [];
+    const { invalidIds } = nameFieldErrors(activeConfigs, validateOnlineNames);
 
     setErrorIds((prev) => {
       const next = new Set<string>();
@@ -103,8 +114,8 @@ export function usePlayerNameValidation(
           preferredPlayer ?? existingError ?? group[group.length - 1];
         if (errorPlayer) next.add(errorPlayer.id);
       }
-      // An empty or too long name shows its error on submit, on the field left, or while it persists.
-      for (const id of [...emptyIds, ...tooLongIds]) {
+      // Show errors on submit, on the field left, or while they persist.
+      for (const id of invalidIds) {
         if (revealAllInvalid || preferredPlayerId === id || prev.has(id)) {
           next.add(id);
         }
@@ -112,22 +123,15 @@ export function usePlayerNameValidation(
       return next;
     });
     pendingPlayerIdRef.current = null;
-    return duplicateGroups.length === 0 && emptyIds.length === 0 && tooLongIds.length === 0;
+    return duplicateGroups.length === 0 && invalidIds.size === 0;
   };
 
-  const visibleErrorIds = new Set<string>();
-  const emptyNameErrorIds = new Set<string>();
-  const tooLongNameErrorIds = new Set<string>();
+  const fields = configs.filter(({ id }) => errorIds.has(id));
+  const { invalidIds: visibleErrorIds, emptyNameErrorIds, tooLongNameErrorIds } =
+    nameFieldErrors(fields, validateOnlineNames);
   const conflictSourceIds = new Set<string>();
-  for (const playerId of errorIds) {
-    const player = configById.get(playerId);
-    if (!player) continue;
-    const issue = getPlayerNameIssue(player.name);
-    if (issue === "EMPTY" || (issue === "TOO_LONG" && refuseTooLongNames)) {
-      visibleErrorIds.add(playerId);
-      (issue === "EMPTY" ? emptyNameErrorIds : tooLongNameErrorIds).add(playerId);
-      continue;
-    }
+  for (const { id: playerId } of fields) {
+    if (visibleErrorIds.has(playerId)) continue;
     const conflictIds = getNameConflictIds(configs, playerId);
     if (conflictIds.length === 0) continue;
     visibleErrorIds.add(playerId);

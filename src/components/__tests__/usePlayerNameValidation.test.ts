@@ -109,7 +109,7 @@ describe("usePlayerNameValidation", () => {
     const seventeen = player("p2", "ABCDEFGHIJKLMNOPQ");
     const empty = player("p3", "");
     const { result } = renderHook(() =>
-      usePlayerNameValidation([sixteen, seventeen, empty], { refuseTooLongNames: true }));
+      usePlayerNameValidation([sixteen, seventeen, empty], { validateOnlineNames: true }));
 
     let isValid = true;
     act(() => {
@@ -140,7 +140,7 @@ describe("usePlayerNameValidation", () => {
       player("p3", "ABCDEFGHIJKLMNOPQ"),
       player("p4", "PATATE"),
     ];
-    const { result } = renderHook(() => usePlayerNameValidation(configs, { refuseTooLongNames: true }));
+    const { result } = renderHook(() => usePlayerNameValidation(configs, { validateOnlineNames: true }));
 
     let isValid = true;
     act(() => {

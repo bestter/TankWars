@@ -14,10 +14,8 @@ import {
 } from '../game/online/protocol';
 import { hasUniqueTankColors, isTankColor, TANK_COLOR_POOL } from '../game/tankColors';
 import {
-  getEmptyNamePlayerIds,
   getNameConflictIds,
   getPlayerNameIssue,
-  getTooLongNamePlayerIds,
   hasUniquePlayerNames,
   isReservedPlayerName,
 } from '../game/playerNames';
@@ -34,7 +32,7 @@ import {
   joinNameErrorMessage,
   lobbyAiName,
   namedLobbySeats,
-  playerNameTooLongMessage,
+  playerNameIssueMessage,
   readReservedNameList,
   resolveGuestName,
   suggestionAfterRejection,
@@ -183,18 +181,12 @@ function isServerRosterUpdate(value: unknown): value is ServerRosterUpdate {
   }) && hasUniqueTankColors(colors) && hasUniquePlayerNames(names);
 }
 
-/** Name fields whose error is shown, and those among them whose name is empty or too long. */
-interface NameErrorIds {
-  readonly visible: ReadonlySet<string>;
-  readonly empty: ReadonlySet<string>;
-  readonly tooLong: ReadonlySet<string>;
-}
-
+/** Messages for the fields revealed on blur or submit, including duplicate seat numbers. */
 function namesErrorMessages(
   t: ReturnType<typeof useTranslation>['t'],
   named: ReturnType<typeof namedLobbySeats>,
   configs: readonly LobbySlotConfig[],
-  errorIds: NameErrorIds,
+  visible: ReadonlySet<string>,
 ): Record<string, string> {
   const hostSlot = hostSeatIndex(configs);
   const seatNumberById = new Map<string, number>();
@@ -202,13 +194,11 @@ function namesErrorMessages(
     seatNumberById.set(index === hostSlot ? HOST_NAME_ID : cfg.id, index + 1);
   });
   const messages: Record<string, string> = {};
-  for (const id of errorIds.visible) {
-    if (errorIds.empty.has(id)) {
-      messages[id] = t('player_name_empty_error');
-      continue;
-    }
-    if (errorIds.tooLong.has(id)) {
-      messages[id] = playerNameTooLongMessage(t);
+  for (const { id, name } of named) {
+    if (!visible.has(id)) continue;
+    const issue = getPlayerNameIssue(name);
+    if (issue !== null) {
+      messages[id] = playerNameIssueMessage(t, issue);
       continue;
     }
     const seats = getNameConflictIds(named, id)
@@ -258,7 +248,7 @@ export function useOnlineLobby({
   });
   const namedSeats = namedLobbySeats(slotConfigs, hostName);
   // Fields keep the whole input: a name too long once trimmed is refused, never shortened.
-  const nameValidation = usePlayerNameValidation(namedSeats, { refuseTooLongNames: true });
+  const nameValidation = usePlayerNameValidation(namedSeats, { validateOnlineNames: true });
   // Fields focused after a blocked submit: names by validation id, seat selects by `controller-<seat>`.
   const createFieldsRef = useRef(new Map<string, HTMLInputElement | HTMLSelectElement>());
 
@@ -303,7 +293,7 @@ export function useOnlineLobby({
   const serverGameLiveRef = useRef(false);
   const [serverGameLive, setServerGameLive] = useState(false);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const connectionRef = useRef<{ rId: string; slot: number; token: string; name: string } | null>(null);
+  const connectionRef = useRef<{ rId: string; slot: number; token: string; name?: string } | null>(null);
   const [connected, setConnected] = useState(false);
 
   useEffect(() => {
@@ -340,9 +330,8 @@ export function useOnlineLobby({
     setJoinNameError(null);
     clearAnnouncement();
     const value = participationRef.current;
-    // The saved lobby only holds a name within the limit (isParticipation). A longer draft clears the saved
-    // one rather than saving a shortened version: a reload then offers the seat suggestion again.
-    if (value) saveParticipation({ ...value, name: getPlayerNameIssue(name) === 'TOO_LONG' ? '' : name.trim() });
+    // Keep invalid drafts in the field only. A reload offers the seat suggestion again.
+    if (value) saveParticipation({ ...value, name: getPlayerNameIssue(name) === null ? name.trim() : '' });
   };
 
   const checkGuestName = (name: string): JoinNameError | null => {
@@ -370,6 +359,8 @@ export function useOnlineLobby({
 
   /** Only an accepted name engages the participation (#491). */
   const markParticipationAccepted = useCallback((name: string): void => {
+    // Until acceptance a retry must repeat the claim. Afterwards the reservation is authoritative.
+    if (connectionRef.current) connectionRef.current.name = undefined;
     const value = participationRef.current;
     if (!value || (value.engaged && value.name === name)) return;
     saveParticipation({ ...value, name, engaged: true });
@@ -527,21 +518,13 @@ export function useOnlineLobby({
   };
 
   const hostSlotForCreate = hostSeatIndex(slotConfigs);
-  const createNameErrors = namesErrorMessages(t, namedSeats, slotConfigs, {
-    visible: nameValidation.visibleErrorIds,
-    empty: nameValidation.emptyNameErrorIds,
-    tooLong: nameValidation.tooLongNameErrorIds,
-  });
+  const createNameErrors = namesErrorMessages(t, namedSeats, slotConfigs, nameValidation.visibleErrorIds);
 
   /** Validates the field the host leaves and announces its error, as the local menu does. */
   const handleCreateNameBlur = (id: string): void => {
     nameValidation.validateNames(id);
     const seat = id === HOST_NAME_ID ? hostSlotForCreate : slotConfigs.findIndex((cfg) => cfg.id === id);
-    const messages = namesErrorMessages(t, namedSeats, slotConfigs, {
-      visible: new Set([id]),
-      empty: new Set(getEmptyNamePlayerIds(namedSeats)),
-      tooLong: new Set(getTooLongNamePlayerIds(namedSeats)),
-    });
+    const messages = namesErrorMessages(t, namedSeats, slotConfigs, new Set([id]));
     const message = messages[id];
     if (message === undefined || seat < 0) return;
     const label = id === HOST_NAME_ID ? t('host_name_label') : t('lobby_ai_name_label', { num: seat + 1 });
@@ -580,7 +563,7 @@ export function useOnlineLobby({
     [clearReconnectTimer, markParticipationAccepted],
   );
 
-  const connectWebSocketRef = useRef<(rId: string, slot: number, token: string, name: string) => void>(() => {});
+  const connectWebSocketRef = useRef<(rId: string, slot: number, token: string, name?: string) => void>(() => {});
 
   const scheduleReconnect = useCallback(() => {
     if (gameStartedRef.current || !connectionRef.current) return;
@@ -595,7 +578,7 @@ export function useOnlineLobby({
 
   // Core WS connection + protocol handling (MVP)
   const connectWebSocket = useCallback(
-    (rId: string, slot: number, token: string, nameForClaim: string) => {
+    (rId: string, slot: number, token: string, nameForClaim?: string) => {
       connectionRef.current = { rId, slot, token, name: nameForClaim };
       clearReconnectTimer();
 
@@ -609,8 +592,9 @@ export function useOnlineLobby({
         }
       }
 
-      const nameParam = nameForClaim ? `&name=${encodeURIComponent(nameForClaim)}` : '';
-      const wsUrl = `${getOnlineWsBase()}/api/rooms/${encodeURIComponent(rId)}/ws?protocolVersion=${ONLINE_PROTOCOL_VERSION}&slot=${slot}&token=${encodeURIComponent(token)}${nameParam}`;
+      const params = new URLSearchParams({ protocolVersion: String(ONLINE_PROTOCOL_VERSION), slot: String(slot), token });
+      if (nameForClaim !== undefined) params.set('name', nameForClaim);
+      const wsUrl = `${getOnlineWsBase()}/api/rooms/${encodeURIComponent(rId)}/ws?${params}`;
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
       // Set once this connection reads a refusal: its 4409 close then has nothing more to show.
@@ -798,7 +782,7 @@ export function useOnlineLobby({
     const value = initialParticipation;
     let active = true;
     queueMicrotask(() => {
-      if (active) connectWebSocketRef.current(value.room, value.slot, value.token, value.name);
+      if (active) connectWebSocketRef.current(value.room, value.slot, value.token);
     });
     return () => { active = false; };
   }, [initialParticipation]);
@@ -892,7 +876,7 @@ export function useOnlineLobby({
 
       // Switch to waiting view immediately (host also "joins" their slot via WS)
       setView('waiting');
-      connectWebSocket(host.room, host.slot, host.token, host.name);
+      connectWebSocket(host.room, host.slot, host.token);
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);
       console.error('[OnlineLobby] Failed to create room (is the worker running on port 8787?):', errorMessage);
@@ -930,7 +914,7 @@ export function useOnlineLobby({
       saveParticipation({ version: 1, room: roomId, slot: mySlotRef.current,
         token: myTokenRef.current, name, engaged: false,
         mode: initialParticipation?.mode ?? 'guest', slots: slotsInfo });
-      connectWebSocket(roomId, mySlotRef.current, myTokenRef.current, name);
+      connectWebSocket(roomId, mySlotRef.current, myTokenRef.current, reservedName === undefined ? name : undefined);
       setView('waiting');
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);

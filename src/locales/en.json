@@ -162,6 +162,7 @@
   "player_name_conflict_source": "This name conflicts with another player.",
   "player_name_duplicate_error": "Name already used by player(s) {{players}}.",
   "player_name_empty_error": "Name cannot be empty.",
+  "player_name_malformed_error": "The name contains an incomplete character. Retype or remove it.",
   "player_name_too_long_error": "Name cannot be longer than {{max}} characters.",
   "player_name_placeholder": "Player {{num}}",
   "player_status_health": "HP {{current}} / {{max}}",

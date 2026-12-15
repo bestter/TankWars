@@ -41,6 +41,25 @@ function defaultHumanName(slot: number): string {
   return slot === 0 ? 'Joueur-1' : `Joueur ${slot + 1}`;
 }
 
+/** Repair only damaged reservations, keeping all valid names ahead of any repair (#491). */
+export function recoverSeatNames(
+  seats: ReadonlyArray<{ type: 'human' | 'ai'; aiProfile?: string }>,
+  names: ReadonlyArray<string | null>,
+): Array<string | null> {
+  const taken = names.filter((name): name is string => name !== null && getPlayerNameIssue(name) === null);
+  return names.map((name, slot) => {
+    if (name === null || getPlayerNameIssue(name) !== 'MALFORMED') return name;
+    // v8 could slice through an emoji. Drop isolated surrogates, never a complete pair.
+    const base = name.replace(/\p{Surrogate}/gu, '').trim();
+    const fallback = seats[slot].type === 'human'
+      ? defaultHumanName(slot)
+      : AI_BASE_NAMES[seatProfile(seats[slot].aiProfile)];
+    const recovered = findFreePlayerName(base || fallback, taken);
+    taken.push(recovered);
+    return recovered;
+  });
+}
+
 /**
  * Fills the missing names of every AI seat, and of `humanSlot` when given, in seat order.
  * Each generated name avoids every name already reserved, as the local menu does.
@@ -77,8 +96,8 @@ export function fillReservedSeatNames(
 /**
  * Validates the names requested at room creation (#491) and reserves the missing ones.
  * The host occupies the first human seat. Returns null when there is no human seat, when a
- * guest seat carries a name, or when a name is not a string, is empty or longer than 16
- * characters after trim(), or duplicates another one (case-insensitive).
+ * guest seat carries a name, or when a name is malformed, empty, longer than 16 UTF-16
+ * units after trim(), or duplicates another one (case-insensitive).
  */
 export function resolveRoomSeatNames(
   seats: readonly RequestedRoomSlot[],

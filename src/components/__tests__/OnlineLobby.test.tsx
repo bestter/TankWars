@@ -588,6 +588,19 @@ describe('OnlineLobby', () => {
       expect(screen.getByLabelText(other).getAttribute('aria-invalid')).toBe('false');
     });
 
+    it.each(['host_name_label', 'lobby_ai_name_label_2'])('rejects a malformed name in %s before creation', async label => {
+      const create = vi.fn();
+      vi.stubGlobal('fetch', create);
+      render(<OnlineLobby onStartGame={vi.fn()} />);
+      const field = screen.getByLabelText(label) as HTMLInputElement;
+      fireEvent.change(field, { target: { value: 'A\ud83d' } });
+      fireEvent.blur(field);
+      expect(describedText(field)).toBe('player_name_malformed_error');
+      fireEvent.click(screen.getByRole('button', { name: 'create_room_btn' }));
+      expect(document.activeElement).toBe(field);
+      expect(create).not.toHaveBeenCalled();
+    });
+
     function renderGuest() {
       vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({
         ok: true, numPlayers: 2, freeWeapons: false, freeAdvisor: true, takenNames: ['Host'],
@@ -607,6 +620,17 @@ describe('OnlineLobby', () => {
       />);
       return urls;
     }
+
+    it('refuses a malformed guest name without saving it or opening a socket', async () => {
+      const urls = renderGuest();
+      await screen.findByText('lobby_weapons_standard');
+      const field = screen.getByLabelText('join_name_label') as HTMLInputElement;
+      fireEvent.change(field, { target: { value: 'A\ude00' } });
+      fireEvent.submit(field.form!);
+      expect(describedText(field)).toBe('player_name_malformed_error');
+      expect(readParticipation()).toMatchObject({ name: '', engaged: false });
+      expect(urls).toHaveLength(0);
+    });
 
     it('joins with all 16 letters pasted after two spaces, submitted with Enter', async () => {
       const user = userEvent.setup();

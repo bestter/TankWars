@@ -111,7 +111,7 @@ async function upgrade(
   room: GameRoom,
   ctx: { waitUntil: ReturnType<typeof vi.fn> },
   slot: number,
-  name: string,
+  name?: string,
 ): Promise<MockUpgradeWebSocket> {
   let server: MockUpgradeWebSocket | undefined;
   const OriginalResponse = globalThis.Response;
@@ -128,8 +128,9 @@ async function upgrade(
   try {
     const query = new URLSearchParams({
       room: 'names', slot: String(slot), token: room.getRoster()!.tokens[slot],
-      protocolVersion: String(ONLINE_PROTOCOL_VERSION), name,
+      protocolVersion: String(ONLINE_PROTOCOL_VERSION),
     });
+    if (name !== undefined) query.set('name', name);
     const response = await room.fetch(new Request(`http://localhost/ws?${query}`, { headers: { Upgrade: 'websocket' } }));
     expect(response.status).toBe(101);
     await ctx.waitUntil.mock.calls.at(-1)?.[0];
@@ -175,6 +176,8 @@ describe('seat names at room creation (#491)', () => {
     ['no human seat', [{ type: 'ai' }, { type: 'ai' }]],
     ['a name on a guest seat', [{ type: 'human' }, { type: 'human', name: 'Guest' }]],
     ['an empty name', [{ type: 'human', name: ' ' }, { type: 'ai' }]],
+    ['a lone high surrogate in JSON', [{ type: 'human', name: 'A\ud83d' }, { type: 'ai' }]],
+    ['a lone low surrogate in JSON', [{ type: 'human' }, { type: 'ai', name: '\ude00B' }]],
     ['a name over 16 characters', [{ type: 'human', name: 'X'.repeat(17) }, { type: 'ai' }]],
     ['a non-string name', [{ type: 'human', name: ['Alice'] }, { type: 'ai' }]],
     ['a case-insensitive duplicate', [{ type: 'human', name: 'Éric' }, { type: 'ai', name: 'éRIC' }]],
@@ -183,6 +186,13 @@ describe('seat names at room creation (#491)', () => {
     expect(response.status).toBe(400);
     expect(room.getRoster()).toBeNull();
     expect(storage.put).not.toHaveBeenCalled();
+  });
+
+  it('reserves complete emoji up to the UTF-16 limit', async () => {
+    const name = 'A'.repeat(14) + '😀';
+    const { room, response } = await createRoom([{ type: 'human', name }, { type: 'ai', name: '🤖' }]);
+    expect(response.status).toBe(200);
+    expect(room.getRoster()!.slotNames).toEqual([name, '🤖']);
   });
 
   it('resolves names without truncation and fills AI seats like the local menu', () => {
@@ -217,6 +227,7 @@ describe('guest name reservation (#491)', () => {
     ['DUPLICATE', 'ROBO', 'ROBO'],
     ['EMPTY', undefined, ''],
     ['EMPTY', '   ', ''],
+    ['MALFORMED', 'A\ud83d', ''],
     ['TOO_LONG', 'Y'.repeat(17), 'Y'.repeat(17)],
   ])('refuses a %s name with a structured message and the 4409 close, without changing anything', async (reason, name, echoed) => {
     const { room, storage } = await createRoom(seats);
@@ -353,6 +364,37 @@ describe('waiting lobbies persisted before v9 (#491)', () => {
     expect((storageData.get('state') as { slotNames: unknown }).slotNames).toEqual(['Simple', null, 'Simple-1']);
     const guest = await join(room, 1, 'Bob');
     expect(guest.messages('JOIN_NAME_REJECTED')).toHaveLength(0);
+  });
+
+  it('recovers a v8 name cut inside an emoji and reconnects without sending a name', async () => {
+    const prefix = 'abcdefghijklmno';
+    const truncated = (prefix + '😀').slice(0, 16);
+    expect(() => encodeURIComponent(truncated)).toThrow(URIError);
+    const { room, ctx, restart, saved } = await legacyLobby({ 1: truncated });
+    expect(await (await preview(room, 1)).json()).toMatchObject({ reservedName: prefix, takenNames: [prefix, 'Simple'] });
+    const restored = await restart();
+    expect(restored.getRoster()).toMatchObject({ tokens: saved.tokens, joinedHumans: { 1: { name: prefix } } });
+    const back = await upgrade(restored, ctx, 1);
+    expect(back.messages<ServerRosterUpdate>('ROSTER_UPDATE').at(-1)?.slotNames).toEqual([null, prefix, 'Simple']);
+    await upgrade(restored, ctx, 0, 'Pilote😀');
+    const start = back.messages<GameStartMessage>('GAME_START')[0];
+    expect(isStrictOnlineMessage(start)).toBe(true);
+    expect(start.players.map(player => player.name)).toEqual(['Pilote😀', prefix, 'Simple']);
+  });
+
+  it('keeps valid names first when removing a lone surrogate would cause a collision', async () => {
+    const { room } = await legacyLobby({ 0: 'Simple\ud83d', 1: 'SIMPLE' });
+    expect(room.getRoster()!.slotNames).toEqual(['Simple-1', 'SIMPLE', 'Simple-2']);
+  });
+
+  it('repairs an already migrated reservation even if the seat is disconnected', async () => {
+    const { storageData, restart } = await legacyLobby({ 0: 'Pilote😀' });
+    const state = storageData.get('state') as Record<string, unknown>;
+    state.slotNames = ['Pilote😀', '\ud83d', 'Joueur 2'];
+    const restored = await restart();
+    expect(restored.getRoster()!.slotNames).toEqual(['Pilote😀', 'Joueur 2-1', 'Joueur 2']);
+    expect(restored.getRoster()!.joinedHumans[1]).toBeUndefined();
+    expect((await restart()).getRoster()!.slotNames).toEqual(restored.getRoster()!.slotNames);
   });
 
   it('requires a new game for a legacy lobby with duplicate human names, without renaming anyone', async () => {
