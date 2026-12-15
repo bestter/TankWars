@@ -40,3 +40,6 @@ jobs:
 
       - name: Test
         run: npm run test
+
+      - name: Test public discovery probe
+        run: node --test Scripts/test-check-public-discovery.mjs
