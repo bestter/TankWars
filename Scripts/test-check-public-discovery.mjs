@@ -459,6 +459,7 @@ for (const [name, replacement] of [
   ['deleted entry', ''],
   ['comment', '<!-- $& -->'],
   ['multiline comment', '<!--\n$&\n-->'],
+  ['HTML error recovery does not end a Markdown comment block', '<!--\n--!>\n$&\n-->'],
   ['comment between label and destination', (entry) => entry.replace('](', ']<!-- brouillon -->(')],
   ['comment inside the URL', (entry) => entry.replace('/fr/guide/', '/fr/<!-- draft -->guide/')],
   ['comment instead of the label', (entry) => entry.replace(/\[.*?\]/, '[<!-- draft -->]')],
@@ -511,7 +512,7 @@ test('keeps a complete llms.txt entry with trailing comments after a similarly n
 });
 
 test('keeps the visible llms.txt label when a comment contains a closing bracket', async () => {
-  await checkLlms(llms.replace(guideEntry, (entry) => entry.replace('[', '[<!-- ] -->')));
+  await checkLlms(llms.replace(guideEntry, `- [Guide <!-- ] --> FR](${site}/fr/guide/)`));
 });
 
 test('ignores literal markers inside HTML examples, comments and fences in llms.txt', async () => {

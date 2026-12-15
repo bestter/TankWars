@@ -320,12 +320,15 @@ function requireSitemap(text) {
 function* llmsMarkdownLines(text) {
   // CommonMark §§4.5–4.6. A fence or raw HTML block owns its closing line,
   // and markers inside it cannot open a different block.
-  const rawHtmlEnd = /<\/(?:pre|script|style|textarea)>/i;
+  const endsRawHtml = (line) => /<\/(?:pre|script|style|textarea)>/i.test(line);
+  // CommonMark §4.6 (type 2) requires the literal delimiter. HTML parsers
+  // also recover from --!>, but Markdown inside that block is still hidden.
+  const endsComment = (line) => line.includes('-->');
   let fence = '';
-  let htmlEnd;
+  let endsBlock;
   for (const line of text.split(/\r\n?|\n/)) {
-    if (htmlEnd) {
-      if (htmlEnd.test(line)) htmlEnd = undefined;
+    if (endsBlock) {
+      if (endsBlock(line)) endsBlock = undefined;
       continue;
     }
     const [, marker, suffix] = /^ {0,3}(`{3,}|~{3,})(.*)$/s.exec(line) ?? [];
@@ -338,13 +341,13 @@ function* llmsMarkdownLines(text) {
       continue;
     }
     if (/^ {0,3}<(?:pre|script|style|textarea)(?=[ \t>]|$)/i.test(line)) {
-      if (!rawHtmlEnd.test(line)) htmlEnd = rawHtmlEnd;
+      if (!endsRawHtml(line)) endsBlock = endsRawHtml;
       continue;
     }
     // A tab is allowed in labels and after an entry, but cannot join fragments
     // of the exact heading, the "- [" prefix, the "](" delimiter or the URL.
     yield line.replace(/<!--.*?(-->|$)/gs, (_, close) => {
-      if (!close) htmlEnd = /-->/;
+      if (!close) endsBlock = endsComment;
       return '\t';
     });
   }
