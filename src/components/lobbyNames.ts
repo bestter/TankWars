@@ -8,6 +8,7 @@ import {
   hasUniquePlayerNames,
   isReservedPlayerName,
   normalizePlayerName,
+  PLAYER_NAME_MAX_LENGTH,
   type NamedPlayerConfig,
 } from '../game/playerNames';
 import type { AiProfile } from '../types/player';
@@ -105,9 +106,15 @@ export function suggestionAfterRejection(
     : getFreeHumanName(t, seatNumber, rejection.takenNames);
 }
 
+/** Length error of a name typed in the lobby, distinct from the empty-name one. */
+export function playerNameTooLongMessage(t: TFunction): string {
+  return t('player_name_too_long_error', { max: PLAYER_NAME_MAX_LENGTH });
+}
+
 /** The guest's field error, naming the refused or taken name (#491). */
 export function joinNameErrorMessage(t: TFunction, error: JoinNameError): string {
   if (error.kind === 'EMPTY') return t('player_name_empty_error');
+  if (error.kind === 'TOO_LONG') return playerNameTooLongMessage(t);
   if (error.kind === 'TAKEN') return t('join_name_taken_error', { name: error.name });
   if (error.reason === 'DUPLICATE') return t('join_name_rejected_duplicate', { name: error.name });
   return error.name.trim()

@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { OnlineLobby } from '../OnlineLobby';
+import { persistParticipation, readParticipation, type OnlineParticipation } from '../../utils/onlineParticipation';
 
 // Mock react-i18next
 vi.mock('react-i18next', () => ({
@@ -444,5 +445,124 @@ describe('OnlineLobby', () => {
     expect(document.getElementById(field.getAttribute('aria-describedby')!)?.textContent).toBe('player_name_duplicate_error');
     expect(otherField.getAttribute('aria-invalid')).toBe('false');
     expect(otherField.hasAttribute('aria-describedby')).toBe(false);
+  });
+
+  describe('pasted names are validated whole, after trim(), never shortened (#491)', () => {
+    const SIXTEEN = 'ABCDEFGHIJKLMNOP';
+    const SEVENTEEN = `${SIXTEEN}Q`;
+    const describedText = (field: HTMLElement): string | null | undefined =>
+      document.getElementById(field.getAttribute('aria-describedby') ?? '')?.textContent;
+
+    beforeEach(() => {
+      sessionStorage.clear();
+    });
+
+    /** Pastes the text in place of the field's value, as a browser (and user-event) applies `maxlength`. */
+    async function pasteInto(user: ReturnType<typeof userEvent.setup>, field: HTMLInputElement, text: string) {
+      await user.clear(field);
+      await user.paste(text);
+    }
+
+    it.each([
+      { field: 'host_name_label', seat: 0 },
+      { field: 'lobby_ai_name_label_2', seat: 1 },
+    ])('creates the room with all 16 letters pasted after two spaces in $field', async ({ field: label, seat }) => {
+      const create = vi.fn().mockResolvedValue(new Response(null, { status: 503 }));
+      vi.stubGlobal('fetch', create);
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const user = userEvent.setup();
+      render(<OnlineLobby onStartGame={() => {}} onExitToLocalMenu={() => {}} />);
+      const field = screen.getByLabelText(label) as HTMLInputElement;
+
+      await pasteInto(user, field, `  ${SIXTEEN}`);
+      expect(field.value).toBe(`  ${SIXTEEN}`);
+      await user.tab();
+      expect(field.getAttribute('aria-invalid')).toBe('false');
+      screen.getByRole('button', { name: 'create_room_btn' }).focus();
+      await user.keyboard('{Enter}');
+
+      expect(create).toHaveBeenCalledOnce();
+      expect(JSON.parse(String(create.mock.calls[0][1].body)).slots[seat].name).toBe(SIXTEEN);
+    });
+
+    it.each([
+      { field: 'host_name_label', other: 'lobby_ai_name_label_2' },
+      { field: 'lobby_ai_name_label_2', other: 'host_name_label' },
+    ])('refuses 17 letters pasted in $field with the length message and sends nothing', async ({ field: label, other }) => {
+      const create = vi.fn();
+      vi.stubGlobal('fetch', create);
+      const user = userEvent.setup();
+      render(<OnlineLobby onStartGame={() => {}} onExitToLocalMenu={() => {}} />);
+      const field = screen.getByLabelText(label) as HTMLInputElement;
+
+      await pasteInto(user, field, SEVENTEEN);
+      expect(field.value).toBe(SEVENTEEN);
+      await user.tab();
+      // Leaving the field shows the length error, distinct from the empty-name one.
+      expect(field.getAttribute('aria-invalid')).toBe('true');
+      expect(describedText(field)).toBe('player_name_too_long_error');
+      screen.getByRole('button', { name: 'create_room_btn' }).focus();
+      await user.keyboard('{Enter}');
+
+      expect(create).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(field);
+      expect(field.value).toBe(SEVENTEEN);
+      expect(describedText(field)).toBe('player_name_too_long_error');
+      expect(screen.getByLabelText(other).getAttribute('aria-invalid')).toBe('false');
+    });
+
+    function renderGuest() {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({
+        ok: true, numPlayers: 2, freeWeapons: false, freeAdvisor: true, takenNames: ['Host'],
+      })));
+      const urls: string[] = [];
+      vi.stubGlobal('WebSocket', vi.fn(function (url: string) {
+        urls.push(url);
+        return { send: vi.fn(), close: vi.fn(), readyState: 0 };
+      }));
+      const invitation: OnlineParticipation = {
+        version: 1, room: 'room-paste', slot: 1, token: 'guest-token', name: '', engaged: false, mode: 'guest', slots: [],
+      };
+      persistParticipation(invitation);
+      render(<OnlineLobby
+        initialRoomId="room-paste" initialSlot={1} initialToken="guest-token"
+        initialParticipation={invitation} onStartGame={vi.fn()}
+      />);
+      return urls;
+    }
+
+    it('joins with all 16 letters pasted after two spaces, submitted with Enter', async () => {
+      const user = userEvent.setup();
+      const urls = renderGuest();
+      await screen.findByText('lobby_weapons_standard');
+      const input = screen.getByLabelText('join_name_label') as HTMLInputElement;
+
+      await pasteInto(user, input, `  ${SIXTEEN}`);
+      expect(input.value).toBe(`  ${SIXTEEN}`);
+      await user.keyboard('{Enter}');
+
+      expect(urls).toHaveLength(1);
+      expect(new URL(urls[0]).searchParams.get('name')).toBe(SIXTEEN);
+      expect(readParticipation()).toMatchObject({ name: SIXTEEN, engaged: false });
+    });
+
+    it('refuses 17 pasted letters with the length message, without connecting or saving a shortened name', async () => {
+      const user = userEvent.setup();
+      const urls = renderGuest();
+      await screen.findByText('lobby_weapons_standard');
+      const input = screen.getByLabelText('join_name_label') as HTMLInputElement;
+
+      await pasteInto(user, input, SEVENTEEN);
+      expect(input.value).toBe(SEVENTEEN);
+      await user.keyboard('{Enter}');
+
+      expect(urls).toHaveLength(0);
+      expect(document.activeElement).toBe(input);
+      expect(input.value).toBe(SEVENTEEN);
+      expect(input.getAttribute('aria-invalid')).toBe('true');
+      expect(describedText(input)).toBe('player_name_too_long_error');
+      // The saved lobby never keeps a shortened version of the input.
+      expect(readParticipation()).toMatchObject({ name: '', engaged: false });
+    });
   });
 });

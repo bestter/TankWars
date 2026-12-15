@@ -104,6 +104,49 @@ describe("usePlayerNameValidation", () => {
     expect(result.current.conflictSourceIds.size).toBe(0);
   });
 
+  it("marks names too long once trimmed as invalid, apart from empty names, when asked to", () => {
+    const sixteen = player("p1", "  ABCDEFGHIJKLMNOP ");
+    const seventeen = player("p2", "ABCDEFGHIJKLMNOPQ");
+    const empty = player("p3", "");
+    const { result } = renderHook(() =>
+      usePlayerNameValidation([sixteen, seventeen, empty], { refuseTooLongNames: true }));
+
+    let isValid = true;
+    act(() => {
+      isValid = result.current.validateNames("p2");
+    });
+
+    // Leaving the too long field shows only its error.
+    expect(isValid).toBe(false);
+    expect([...result.current.visibleErrorIds]).toEqual(["p2"]);
+    expect([...result.current.tooLongNameErrorIds]).toEqual(["p2"]);
+    expect(result.current.emptyNameErrorIds.size).toBe(0);
+
+    act(() => {
+      isValid = result.current.validateNames();
+    });
+
+    // On submit, every invalid field shows its own kind of error; 16 letters after trim() are valid.
+    expect(isValid).toBe(false);
+    expect([...result.current.visibleErrorIds].sort()).toEqual(["p2", "p3"]);
+    expect([...result.current.tooLongNameErrorIds]).toEqual(["p2"]);
+    expect([...result.current.emptyNameErrorIds]).toEqual(["p3"]);
+  });
+
+  it("leaves the length alone by default, as the local menu still cuts its input", () => {
+    const seventeen = player("p1", "ABCDEFGHIJKLMNOPQ");
+    const { result } = renderHook(() => usePlayerNameValidation([seventeen, player("p2", "Patate")]));
+
+    let isValid = false;
+    act(() => {
+      isValid = result.current.validateNames();
+    });
+
+    expect(isValid).toBe(true);
+    expect(result.current.visibleErrorIds.size).toBe(0);
+    expect(result.current.tooLongNameErrorIds.size).toBe(0);
+  });
+
   it("supports immediate validation with overrideConfigs before state re-renders", () => {
     const p1 = player("p1", "Sniper");
     const p2 = player("p2", "Simple");

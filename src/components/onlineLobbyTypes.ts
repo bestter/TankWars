@@ -19,6 +19,7 @@ export type LobbySlotConfig = RoomSlotConfig & { id: string; color: TankColor };
 /** Why the guest's name cannot be sent, or why the room refused it (#491). */
 export type JoinNameError =
   | { readonly kind: 'EMPTY' }
+  | { readonly kind: 'TOO_LONG' }
   | { readonly kind: 'TAKEN'; readonly name: string }
   | { readonly kind: 'REJECTED'; readonly reason: JoinNameRejectedReason; readonly name: string };
 

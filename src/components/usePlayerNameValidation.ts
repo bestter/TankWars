@@ -1,8 +1,10 @@
 import { useRef, useState } from "react";
+import { getPlayerNameIssue } from "../game/playerNames";
 import {
   getDuplicateNameGroups,
   getEmptyNamePlayerIds,
   getNameConflictIds,
+  getTooLongNamePlayerIds,
   normalizePlayerName,
   type NamedPlayerConfig,
 } from "./playerNameUi";
@@ -17,11 +19,22 @@ interface PlayerNameValidation {
   ) => boolean;
   visibleErrorIds: ReadonlySet<string>;
   emptyNameErrorIds: ReadonlySet<string>;
+  /** Names longer than the limit after trim(): their own message, distinct from the empty one. */
+  tooLongNameErrorIds: ReadonlySet<string>;
   conflictSourceIds: ReadonlySet<string>;
+}
+
+interface PlayerNameValidationOptions {
+  /**
+   * Refuses a name longer than the limit once trimmed, instead of shortening it (#491). The online
+   * lobby keeps its fields whole and turns this on; the local menu still cuts its input to 16 units.
+   */
+  readonly refuseTooLongNames?: boolean;
 }
 
 export function usePlayerNameValidation(
   configs: readonly NamedPlayerConfig[],
+  { refuseTooLongNames = false }: PlayerNameValidationOptions = {},
 ): PlayerNameValidation {
   const pendingPlayerIdRef = useRef<string | null>(null);
   const [errorIds, setErrorIds] = useState<ReadonlySet<string>>(
@@ -65,6 +78,7 @@ export function usePlayerNameValidation(
     const activeConfigs = overrideConfigs ?? configs;
     const duplicateGroups = getDuplicateNameGroups(activeConfigs);
     const emptyIds = getEmptyNamePlayerIds(activeConfigs);
+    const tooLongIds = refuseTooLongNames ? getTooLongNamePlayerIds(activeConfigs) : [];
 
     setErrorIds((prev) => {
       const next = new Set<string>();
@@ -77,7 +91,8 @@ export function usePlayerNameValidation(
           preferredPlayer ?? existingError ?? group[group.length - 1];
         if (errorPlayer) next.add(errorPlayer.id);
       }
-      for (const id of emptyIds) {
+      // An empty or too long name shows its error on submit, on the field left, or while it persists.
+      for (const id of [...emptyIds, ...tooLongIds]) {
         if (
           preferredPlayerId === undefined ||
           preferredPlayerId === id ||
@@ -89,18 +104,20 @@ export function usePlayerNameValidation(
       return next;
     });
     pendingPlayerIdRef.current = null;
-    return duplicateGroups.length === 0 && emptyIds.length === 0;
+    return duplicateGroups.length === 0 && emptyIds.length === 0 && tooLongIds.length === 0;
   };
 
   const visibleErrorIds = new Set<string>();
   const emptyNameErrorIds = new Set<string>();
+  const tooLongNameErrorIds = new Set<string>();
   const conflictSourceIds = new Set<string>();
   for (const playerId of errorIds) {
     const player = configById.get(playerId);
     if (!player) continue;
-    if (normalizePlayerName(player.name).length === 0) {
+    const issue = getPlayerNameIssue(player.name);
+    if (issue === "EMPTY" || (issue === "TOO_LONG" && refuseTooLongNames)) {
       visibleErrorIds.add(playerId);
-      emptyNameErrorIds.add(playerId);
+      (issue === "EMPTY" ? emptyNameErrorIds : tooLongNameErrorIds).add(playerId);
       continue;
     }
     const conflictIds = getNameConflictIds(configs, playerId);
@@ -118,6 +135,7 @@ export function usePlayerNameValidation(
     validateNames,
     visibleErrorIds,
     emptyNameErrorIds,
+    tooLongNameErrorIds,
     conflictSourceIds,
   };
 }

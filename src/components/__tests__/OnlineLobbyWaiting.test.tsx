@@ -118,13 +118,17 @@ describe('OnlineLobbyWaiting component', () => {
     expect(screen.getByText('you_are_player_2')).toBeDefined();
 
     const input = screen.getByLabelText('join_name_label') as HTMLInputElement;
-    expect(input.getAttribute('maxLength')).toBe('16');
+    // No maxlength: a browser would silently cut a pasted name before validation.
+    expect(input.hasAttribute('maxlength')).toBe(false);
     expect(input.getAttribute('autocomplete')).toBe('nickname');
     expect(input.getAttribute('enterkeyhint')).toBe('done');
 
     // Type a name
     fireEvent.change(input, { target: { value: 'Bob Player' } });
     expect(mockSetMyName).toHaveBeenCalledWith('Bob Player');
+    // A name longer than 16 characters reaches validation whole.
+    fireEvent.change(input, { target: { value: '  ABCDEFGHIJKLMNOPQ' } });
+    expect(mockSetMyName).toHaveBeenLastCalledWith('  ABCDEFGHIJKLMNOPQ');
 
     // An empty name is validated on submit (#491): the button stays available once settings are known.
     const joinBtn = screen.getByRole('button', { name: 'join_room_btn' });
@@ -451,6 +455,7 @@ describe('OnlineLobbyWaiting component', () => {
 
     it.each([
       [{ kind: 'EMPTY' } as const, 'player_name_empty_error'],
+      [{ kind: 'TOO_LONG' } as const, 'player_name_too_long_error'],
       [{ kind: 'TAKEN', name: 'Alice' } as const, 'join_name_taken_error'],
       [{ kind: 'REJECTED', reason: 'DUPLICATE', name: 'Alice' } as const, 'join_name_rejected_duplicate'],
       [{ kind: 'REJECTED', reason: 'TOO_LONG', name: 'X'.repeat(17) } as const, 'join_name_rejected_invalid'],

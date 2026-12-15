@@ -4,7 +4,6 @@ import type { TankColor } from '../game/tankColors';
 import { VGA_PALETTE } from '../types/game';
 import type { LobbyRoomSettings } from '../types/room';
 import { getTankColorName } from './accessibleColor';
-import { PLAYER_NAME_MAX_LENGTH } from '../game/playerNames';
 import { joinNameErrorMessage } from './lobbyNames';
 import type { CopySlotFeedback, JoinedInfo, JoinNameError, LobbyView, SlotUI } from './onlineLobbyTypes';
 import { TankPreview } from './TankPreview';
@@ -234,7 +233,8 @@ function LobbyJoinForm({
   const joinNameId = useId();
   const errorId = useId();
   const reservedHintId = useId();
-  // The name is validated on submit; only the pending preview or an attempt in progress blocks it.
+  // The name is validated on blur and submit, whole: no `maxLength`, which would silently cut a paste.
+  // Only the pending preview or an attempt in progress blocks the button.
   const canJoin = roomSettings !== undefined && !isJoining;
   const errorMessage = joinNameError ? joinNameErrorMessage(t, joinNameError) : undefined;
   const describedBy = [reservedName !== undefined ? reservedHintId : '', errorMessage ? errorId : '']
@@ -263,11 +263,10 @@ function LobbyJoinForm({
         enterKeyHint="done"
         spellCheck={false}
         value={myName}
-        maxLength={PLAYER_NAME_MAX_LENGTH}
         readOnly={reservedName !== undefined}
         aria-invalid={errorMessage !== undefined}
         aria-describedby={describedBy}
-        onChange={(event) => setMyName(event.target.value.slice(0, PLAYER_NAME_MAX_LENGTH))}
+        onChange={(event) => setMyName(event.target.value)}
         onBlur={onMyNameBlur}
       />
       {reservedName !== undefined && (

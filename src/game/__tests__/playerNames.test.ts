@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   findFreePlayerName,
   getPlayerNameIssue,
+  getTooLongNamePlayerIds,
   getUniqueAiName,
   hasUniquePlayerNames,
   isReservedPlayerName,
@@ -19,6 +20,16 @@ describe("player names", () => {
     expect(getPlayerNameIssue("")).toBe("EMPTY");
     expect(getPlayerNameIssue(` ${"X".repeat(16)} `)).toBeNull();
     expect(getPlayerNameIssue("X".repeat(17))).toBe("TOO_LONG");
+  });
+
+  it("lists the names longer than the limit once trimmed, never the empty ones", () => {
+    const named = (id: string, name: string) => ({ id, name, isHuman: true });
+    expect(getTooLongNamePlayerIds([
+      named("sixteen", `  ${"X".repeat(16)}`),
+      named("seventeen", "X".repeat(17)),
+      named("empty", "   "),
+      named("emoji", "🎯".repeat(9)),
+    ])).toEqual(["seventeen", "emoji"]);
   });
 
   it("accepts only trimmed, valid names as reserved names", () => {

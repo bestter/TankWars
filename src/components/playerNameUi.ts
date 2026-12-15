@@ -9,6 +9,7 @@ export {
   getDuplicateNameGroups,
   getEmptyNamePlayerIds,
   getNameConflictIds,
+  getTooLongNamePlayerIds,
   getUniqueAiName,
   normalizePlayerName,
   type NamedPlayerConfig,

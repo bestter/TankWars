@@ -278,7 +278,9 @@ describe('OnlineLobbyCreate component', () => {
       const host = screen.getByRole('textbox', { name: 'host_name_label' }) as HTMLInputElement;
       const ai = screen.getByRole('textbox', { name: 'lobby_ai_name_label_1' }) as HTMLInputElement;
       expect(host.value).toBe('Alice');
-      expect(host.maxLength).toBe(16);
+      // No maxlength: a browser would silently cut a pasted name before validation.
+      expect(host.hasAttribute('maxlength')).toBe(false);
+      expect(ai.hasAttribute('maxlength')).toBe(false);
       expect(host.getAttribute('autocomplete')).toBe('nickname');
       expect(host.getAttribute('aria-invalid')).toBe('false');
       expect(ai.value).toBe('Robo');
@@ -288,6 +290,8 @@ describe('OnlineLobbyCreate component', () => {
 
       fireEvent.change(host, { target: { value: 'Alicia' } });
       expect(props.onHostNameChange).toHaveBeenCalledWith('Alicia');
+      fireEvent.change(host, { target: { value: '  ABCDEFGHIJKLMNOPQ' } });
+      expect(props.onHostNameChange).toHaveBeenLastCalledWith('  ABCDEFGHIJKLMNOPQ');
       fireEvent.focus(ai);
       fireEvent.change(ai, { target: { value: 'Robot' } });
       fireEvent.blur(ai);

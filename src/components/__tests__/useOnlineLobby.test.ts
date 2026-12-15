@@ -435,7 +435,8 @@ describe('useOnlineLobby', () => {
     );
 
     await act(async () => {
-      result.current.setMyName('Unmounting Player');
+      // 16 characters at most: a longer name is refused, no longer silently shortened (#491).
+      result.current.setMyName('Leaving Player');
     });
 
     await act(async () => {
@@ -865,6 +866,39 @@ describe('useOnlineLobby', () => {
       expect(result.current.view).toBe('joining');
     });
 
+    it('keeps the guest name whole, refuses it once too long and never saves or sends a shortened one', async () => {
+      stubPreview({ takenNames: ['Host'] });
+      const { created, urls } = stubSocket();
+      const invitation: OnlineParticipation = {
+        version: 1, room: 'room-names', slot: 1, token: 'guest-token', name: '', engaged: false, mode: 'guest', slots: [],
+      };
+      const { result } = renderHook(() => useOnlineLobby({ ...guestProps, initialParticipation: invitation }));
+      await act(async () => {});
+
+      act(() => result.current.setMyName('ABCDEFGHIJKLMNOPQ'));
+      expect(result.current.myName).toBe('ABCDEFGHIJKLMNOPQ');
+      // The saved lobby accepts at most 16 characters: the draft is cleared, not shortened.
+      expect(readParticipation()).toMatchObject({ name: '', engaged: false });
+      act(() => result.current.validateMyName());
+      expect(result.current.joinNameError).toEqual({ kind: 'TOO_LONG' });
+      act(() => result.current.setMyName(''));
+      await act(async () => result.current.handleJoin());
+      expect(result.current.joinNameError).toEqual({ kind: 'EMPTY' });
+      act(() => result.current.setMyName('ABCDEFGHIJKLMNOPQ'));
+      await act(async () => result.current.handleJoin());
+      expect(result.current.joinNameError).toEqual({ kind: 'TOO_LONG' });
+      expect(created).toHaveLength(0);
+      expect(result.current.view).toBe('joining');
+
+      // 16 letters after two spaces: the limit applies after trim().
+      act(() => result.current.setMyName('  ABCDEFGHIJKLMNOP'));
+      expect(result.current.joinNameError).toBeNull();
+      expect(readParticipation()).toMatchObject({ name: 'ABCDEFGHIJKLMNOP', engaged: false });
+      await act(async () => result.current.handleJoin());
+      expect(created).toHaveLength(1);
+      expect(new URL(urls[0], 'http://localhost').searchParams.get('name')).toBe('ABCDEFGHIJKLMNOP');
+    });
+
     it('shows a reserved name read-only and confirms it without retyping', async () => {
       stubPreview({ reservedName: 'Bob', takenNames: ['Host', 'Bob'] });
       const { created, urls } = stubSocket();
@@ -980,6 +1014,32 @@ describe('useOnlineLobby', () => {
       expect(result.current.hostSlotForCreate).toBe(-1);
       await act(async () => result.current.handleCreateRoom());
       expect(fetchMock).not.toHaveBeenCalled();
+      expect(result.current.view).toBe('create');
+    });
+
+    it('refuses a seat name too long once trimmed with the length message, without creating the room', async () => {
+      vi.useFakeTimers();
+      const fetchMock = vi.fn();
+      vi.stubGlobal('fetch', fetchMock);
+      const { result } = renderHook(() => useOnlineLobby({ onStartGame: vi.fn() }));
+      const aiId = result.current.slotConfigs[1].id;
+      act(() => result.current.onCreateNameFocus(aiId));
+      act(() => result.current.setAiName(1, 'ABCDEFGHIJKLMNOPQ'));
+      expect(result.current.slotConfigs[1].name).toBe('ABCDEFGHIJKLMNOPQ');
+      act(() => result.current.onCreateNameBlur(aiId));
+      act(() => { vi.advanceTimersByTime(500); });
+      expect(result.current.announcement).toBe('lobby_ai_name_label : player_name_too_long_error');
+      expect(result.current.createNameErrors).toEqual({ [aiId]: 'player_name_too_long_error' });
+
+      act(() => result.current.setHostName(''));
+      await act(async () => result.current.handleCreateRoom());
+      expect(fetchMock).not.toHaveBeenCalled();
+      // Each field keeps its own kind of error.
+      expect(result.current.createNameErrors).toEqual({
+        host: 'player_name_empty_error',
+        [aiId]: 'player_name_too_long_error',
+      });
+      expect(result.current.slotConfigs[1].name).toBe('ABCDEFGHIJKLMNOPQ');
       expect(result.current.view).toBe('create');
     });
 

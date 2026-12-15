@@ -133,6 +133,12 @@ export const getEmptyNamePlayerIds = (
   return emptyIds;
 };
 
+/** Names longer than the limit once trimmed: a typed name is refused, never shortened. */
+export const getTooLongNamePlayerIds = (
+  configs: readonly NamedPlayerConfig[],
+): string[] =>
+  configs.filter((cfg) => getPlayerNameIssue(cfg.name) === "TOO_LONG").map((cfg) => cfg.id);
+
 /**
  * Compte les autres IA du même profil, même renommées, puis saute les suffixes
  * déjà occupés par n’importe quel siège.

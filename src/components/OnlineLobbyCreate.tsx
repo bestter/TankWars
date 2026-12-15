@@ -1,7 +1,6 @@
 import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isTankColor, TANK_COLOR_POOL } from '../game/tankColors';
-import { PLAYER_NAME_MAX_LENGTH } from '../game/playerNames';
 import { VGA_PALETTE } from '../types/game';
 import type { AiProfile } from '../types/player';
 import { ColorPicker } from './ColorPicker';
@@ -58,7 +57,10 @@ interface SeatNameFieldProps {
   onBlur?: (id: string) => void;
 }
 
-/** A seat's name: visible label, 16-character limit, error linked only while shown. */
+/**
+ * A seat's name: visible label, error linked only while shown. No `maxLength`: a browser would
+ * silently cut a paste, so the whole input is kept and validation checks the limit after trim().
+ */
 function SeatNameField({
   id, label, value, error, isConflictSource, disabled, autoComplete = 'off', registerField, onChange, onFocus, onBlur,
 }: SeatNameFieldProps) {
@@ -74,14 +76,13 @@ function SeatNameField({
         type="text"
         className={`retro-input lobby-name-input${error ? ' retro-input-error' : ''}${isConflictSource ? ' retro-input-conflict-source' : ''}`}
         value={value}
-        maxLength={PLAYER_NAME_MAX_LENGTH}
         autoComplete={autoComplete}
         spellCheck={false}
         disabled={disabled}
         aria-invalid={error !== undefined}
         aria-describedby={error ? errorId : undefined}
         title={isConflictSource ? t('player_name_conflict_source') : undefined}
-        onChange={(event) => onChange(event.currentTarget.value.slice(0, PLAYER_NAME_MAX_LENGTH))}
+        onChange={(event) => onChange(event.currentTarget.value)}
         onFocus={() => onFocus?.(id)}
         onBlur={() => onBlur?.(id)}
       />

@@ -162,6 +162,7 @@
   "player_name_conflict_source": "Ce nom est en conflit avec un autre joueur.",
   "player_name_duplicate_error": "Nom déjà utilisé par le(s) joueur(s) {{players}}.",
   "player_name_empty_error": "Le nom ne peut pas être vide.",
+  "player_name_too_long_error": "Le nom ne peut pas dépasser {{max}} caractères.",
   "player_name_placeholder": "Joueur {{num}}",
   "player_status_health": "PV {{current}} / {{max}}",
   "player_status_lock": "Verrouiller la cible",

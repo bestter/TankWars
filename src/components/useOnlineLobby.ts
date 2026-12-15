@@ -17,9 +17,9 @@ import {
   getEmptyNamePlayerIds,
   getNameConflictIds,
   getPlayerNameIssue,
+  getTooLongNamePlayerIds,
   hasUniquePlayerNames,
   isReservedPlayerName,
-  PLAYER_NAME_MAX_LENGTH,
 } from '../game/playerNames';
 import type { AiProfile } from '../types/player';
 import { DEFAULT_AI_PROFILE } from './playerControllerUi';
@@ -34,6 +34,7 @@ import {
   joinNameErrorMessage,
   lobbyAiName,
   namedLobbySeats,
+  playerNameTooLongMessage,
   readReservedNameList,
   resolveGuestName,
   suggestionAfterRejection,
@@ -182,12 +183,18 @@ function isServerRosterUpdate(value: unknown): value is ServerRosterUpdate {
   }) && hasUniqueTankColors(colors) && hasUniquePlayerNames(names);
 }
 
+/** Name fields whose error is shown, and those among them whose name is empty or too long. */
+interface NameErrorIds {
+  readonly visible: ReadonlySet<string>;
+  readonly empty: ReadonlySet<string>;
+  readonly tooLong: ReadonlySet<string>;
+}
+
 function namesErrorMessages(
   t: ReturnType<typeof useTranslation>['t'],
   named: ReturnType<typeof namedLobbySeats>,
   configs: readonly LobbySlotConfig[],
-  visibleErrorIds: ReadonlySet<string>,
-  emptyNameErrorIds: ReadonlySet<string>,
+  errorIds: NameErrorIds,
 ): Record<string, string> {
   const hostSlot = hostSeatIndex(configs);
   const seatNumberById = new Map<string, number>();
@@ -195,9 +202,13 @@ function namesErrorMessages(
     seatNumberById.set(index === hostSlot ? HOST_NAME_ID : cfg.id, index + 1);
   });
   const messages: Record<string, string> = {};
-  for (const id of visibleErrorIds) {
-    if (emptyNameErrorIds.has(id)) {
+  for (const id of errorIds.visible) {
+    if (errorIds.empty.has(id)) {
       messages[id] = t('player_name_empty_error');
+      continue;
+    }
+    if (errorIds.tooLong.has(id)) {
+      messages[id] = playerNameTooLongMessage(t);
       continue;
     }
     const seats = getNameConflictIds(named, id)
@@ -246,7 +257,8 @@ export function useOnlineLobby({
     return configs;
   });
   const namedSeats = namedLobbySeats(slotConfigs, hostName);
-  const nameValidation = usePlayerNameValidation(namedSeats);
+  // Fields keep the whole input: a name too long once trimmed is refused, never shortened.
+  const nameValidation = usePlayerNameValidation(namedSeats, { refuseTooLongNames: true });
   // Fields focused after a blocked submit: names by validation id, seat selects by `controller-<seat>`.
   const createFieldsRef = useRef(new Map<string, HTMLInputElement | HTMLSelectElement>());
 
@@ -316,18 +328,21 @@ export function useOnlineLobby({
     setAnnouncement('');
   };
 
+  /** The field keeps the whole input: a name too long once trimmed is refused on validation, never shortened. */
   const updateName = (name: string) => {
     if (reservedName !== undefined) return;
-    const draft = name.slice(0, PLAYER_NAME_MAX_LENGTH);
-    setGuestDraft(draft);
+    setGuestDraft(name);
     setJoinNameError(null);
     clearAnnouncement();
     const value = participationRef.current;
-    if (value) saveParticipation({ ...value, name: draft });
+    // The saved lobby only holds a name within the limit (isParticipation). A longer draft clears the saved
+    // one rather than saving a shortened version: a reload then offers the seat suggestion again.
+    if (value) saveParticipation({ ...value, name: getPlayerNameIssue(name) === 'TOO_LONG' ? '' : name.trim() });
   };
 
   const checkGuestName = (name: string): JoinNameError | null => {
-    if (getPlayerNameIssue(name) !== null) return { kind: 'EMPTY' };
+    const issue = getPlayerNameIssue(name);
+    if (issue !== null) return { kind: issue };
     return reservedName === undefined && isNameTaken(name, takenNames) ? { kind: 'TAKEN', name: name.trim() } : null;
   };
 
@@ -469,7 +484,7 @@ export function useOnlineLobby({
     const host = namedSeats.find((entry) => entry.isHuman);
     if (host) nameValidation.beginNameEdit(host);
     clearAnnouncement();
-    setHostNameValue(value.slice(0, PLAYER_NAME_MAX_LENGTH));
+    setHostNameValue(value);
   };
 
   const setAiName = (idx: number, value: string): void => {
@@ -479,19 +494,25 @@ export function useOnlineLobby({
     nameValidation.beginNameEdit(named);
     clearAnnouncement();
     setSlotConfigs((prev) => prev.map((slot, index) =>
-      index === idx ? { ...slot, name: value.slice(0, PLAYER_NAME_MAX_LENGTH) } : slot));
+      index === idx ? { ...slot, name: value } : slot));
   };
 
   const hostSlotForCreate = hostSeatIndex(slotConfigs);
-  const createNameErrors = namesErrorMessages(
-    t, namedSeats, slotConfigs, nameValidation.visibleErrorIds, nameValidation.emptyNameErrorIds,
-  );
+  const createNameErrors = namesErrorMessages(t, namedSeats, slotConfigs, {
+    visible: nameValidation.visibleErrorIds,
+    empty: nameValidation.emptyNameErrorIds,
+    tooLong: nameValidation.tooLongNameErrorIds,
+  });
 
   /** Validates the field the host leaves and announces its error, as the local menu does. */
   const handleCreateNameBlur = (id: string): void => {
     nameValidation.validateNames(id);
     const seat = id === HOST_NAME_ID ? hostSlotForCreate : slotConfigs.findIndex((cfg) => cfg.id === id);
-    const messages = namesErrorMessages(t, namedSeats, slotConfigs, new Set([id]), new Set(getEmptyNamePlayerIds(namedSeats)));
+    const messages = namesErrorMessages(t, namedSeats, slotConfigs, {
+      visible: new Set([id]),
+      empty: new Set(getEmptyNamePlayerIds(namedSeats)),
+      tooLong: new Set(getTooLongNamePlayerIds(namedSeats)),
+    });
     const message = messages[id];
     if (message === undefined || seat < 0) return;
     const label = id === HOST_NAME_ID ? t('host_name_label') : t('lobby_ai_name_label', { num: seat + 1 });

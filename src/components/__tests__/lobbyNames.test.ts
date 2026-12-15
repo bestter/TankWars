@@ -17,7 +17,8 @@ import { VGA_PALETTE } from '../../types/game';
 const t = ((key: string, options?: Record<string, unknown>) =>
   options?.num !== undefined ? `${key}_${String(options.num)}` : key) as unknown as TFunction;
 const tr = (key: string, options?: Record<string, unknown>) =>
-  options?.name !== undefined ? `${key}:${String(options.name)}` : key;
+  options?.name !== undefined ? `${key}:${String(options.name)}`
+    : options?.max !== undefined ? `${key}:${String(options.max)}` : key;
 
 const seats: LobbySlotConfig[] = [
   { id: 's0', type: 'ai', aiProfile: 'v3-sniper', color: VGA_PALETTE.BLUE, name: 'Sniper' },
@@ -73,6 +74,8 @@ describe('lobby names', () => {
   it('names the refused or taken name in the field error', () => {
     const translate = tr as unknown as TFunction;
     expect(joinNameErrorMessage(translate, { kind: 'EMPTY' })).toBe('player_name_empty_error');
+    // A name too long once trimmed has its own message, with the limit, distinct from the empty one.
+    expect(joinNameErrorMessage(translate, { kind: 'TOO_LONG' })).toBe('player_name_too_long_error:16');
     expect(joinNameErrorMessage(translate, { kind: 'TAKEN', name: 'Alice' })).toBe('join_name_taken_error:Alice');
     expect(joinNameErrorMessage(translate, { kind: 'REJECTED', reason: 'DUPLICATE', name: 'Alice' }))
       .toBe('join_name_rejected_duplicate:Alice');
