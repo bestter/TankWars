@@ -23,6 +23,7 @@ const robotMetaNames = new Set(
   ['robots', 'yandex', 'googleother', ...allowedAgents, ...otherAllowedAgents].map((agent) => agent.toLowerCase()),
 );
 const robotsParameters = new Set(['max-snippet', 'max-image-preview', 'max-video-preview', 'unavailable_after']);
+const indexingPermissions = ['index', 'all'];
 const valueRobotsParameter = /(?<=^|[\s:])(?:max-snippet|max-image-preview|max-video-preview)\s*:\s*\S+/g;
 const nextRobotsRule = /(?<!\S)(?:[a-z_-]+\s*:|(?:all|none|index|noindex|follow|nofollow|nosnippet|noimageindex|indexifembedded|notranslate|noarchive|nocache)(?!\S))/;
 
@@ -163,7 +164,7 @@ function expiryTime(value) {
   // Date.parse rolls dates like February 31 into March. Check the calendar
   // day separately so the time zone offset cannot change it.
   const date = value.match(/^(\d{4}-\d{2}-(\d{2}))(?:\b|[t\s])/)
-    ?? value.match(/^(?:[a-z]+,\s*)?((\d{1,2})[ -][a-z]+[ -]\d{2,4})\b/)
+    ?? value.match(/^(?:[a-z]+,[ \t]*)?((\d{1,2})(?:[ \t]+|-)[a-z]+(?:[ \t]+|-)\d{2,4})\b/)
     ?? value.match(/^(?:[a-z]+,\s*)?([a-z]+\s+(\d{1,2}),?\s+\d{2,4})\b/);
   if (!date || new Date(date[1] + ' GMT').getUTCDate() !== Number(date[2])) return NaN;
   // Avoid local timezone dependence when an explicit time has no zone suffix.
@@ -249,7 +250,7 @@ function pageRobots(root) {
 
 function requireRobots({ global, uncertain, ambiguous }, follow, source) {
   // "none" means "noindex, nofollow": it only contradicts an expected follow.
-  const conflict = new Set(['index', 'all', ...(follow === 'follow' ? ['nofollow', 'none'] : ['follow'])]);
+  const conflict = new Set([...indexingPermissions, ...(follow === 'follow' ? ['nofollow', 'none'] : ['follow'])]);
   const hint = ambiguous ? ' (portée globale invérifiable après un préfixe)' : '';
   requireCheck(global.includes('noindex') && global.includes(follow) && !global.some((rule) => conflict.has(rule)),
     `${source} attendu noindex, ${follow}; observé ${global.join(', ') || 'absent'}${hint}`);
@@ -266,8 +267,12 @@ function requirePageRobots(document, headers, follow) {
   requireRobots(page, follow, 'robots HTML');
   requireRobots(pageRobots(document.head), follow, 'robots HTML dans <head>');
   if (follow === 'follow') {
+    // The 404 and mirror need no HTTP exclusion, but a global permission conflicts with the HTML.
+    const http = robotsHeaders(headers);
+    const permission = http.global.find((rule) => indexingPermissions.includes(rule));
+    requireCheck(!permission, `X-Robots-Tag global ${permission} contredit noindex dans le HTML`);
     // A more restrictive crawler-specific rule overrides the global follow.
-    for (const [source, rules] of [['le HTML', page], ['X-Robots-Tag', robotsHeaders(headers)]]) {
+    for (const [source, rules] of [['le HTML', page], ['X-Robots-Tag', http]]) {
       requireCheck(!rules.all.includes('nofollow') && !rules.all.includes('none'), 'nofollow ou none contredit follow dans ' + source);
     }
   }

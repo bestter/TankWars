@@ -470,6 +470,14 @@ for (const [name, meta, header, failure] of [
   ['expired Googlebot meta', { robotsName: 'Googlebot', robotsTag: past }, '', /unavailable_after.*HTML/],
   ['expired Googlebot header', {}, `Googlebot: ${past}`, /unavailable_after.*X-Robots-Tag/],
   ['expired global RFC date', {}, 'unavailable_after: Mon, 21 Sep 2020 12:00:00 GMT', /unavailable_after.*X-Robots-Tag/],
+  ['expired RFC date with two spaces', {}, 'unavailable_after: Mon, 21  Sep 2020 12:00:00 GMT', /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['expired RFC date with tabs in HTML', { robotsTag: 'unavailable_after: Mon, 21\tSep\t2020 12:00:00 GMT' }, '', /unavailable_after échu pour Googlebot dans le HTML/],
+  ['leap day with mixed spacing', {}, 'Googlebot: unavailable_after: Sat, 29 Feb \t 2020 12:00:00 GMT, nosnippet', /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['future RFC date with extra spaces', {}, 'unavailable_after: Tue, 22  Sep  2020 00:00:01 GMT'],
+  ['invalid leap day with tabs', {}, 'unavailable_after: Fri, 29\tFeb\t2019 12:00:00 GMT'],
+  ['invalid RFC separators', { robotsTag: 'unavailable_after: Mon, 21\nSep 2020 12:00:00 GMT' }, 'unavailable_after: 21/Sep/2020'],
+  ['Bingbot date with extra spaces', {}, 'Bingbot: unavailable_after: Mon, 21  Sep 2020 12:00:00 GMT'],
+  ['ambiguous RFC date with tabs', {}, 'Bingbot: nosnippet, unavailable_after: Mon, 21\tSep 2020 12:00:00 GMT', uncertain],
   ['expired RFC 850 date', { robotsTag: 'unavailable_after: Monday, 21-Sep-20 12:00:00 GMT' }, '', /unavailable_after.*HTML/],
   ['earliest Googlebot date', {}, `Bingbot: index, Googlebot: ${past}, ${future}`, /unavailable_after.*X-Robots-Tag/],
   ['future dates', { robotsTag: future }, `Googlebot: ${future}`],
@@ -490,7 +498,9 @@ for (const [name, meta, header, failure] of [
       [site + path]: () => reply(html({ path, ...meta }), 'text/html', { headers }),
     }, { now });
     assert.equal(code, failure ? 1 : 0, report);
-    if (failure) assert.match(report.split('\n').find((line) => line.startsWith(`ERREUR – ${site + path} `)), failure);
+    assert.match(report, failure ? /1 erreur\(s\), 0 avertissement\(s\)/ : /0 erreur\(s\), 0 avertissement\(s\)/);
+    if (failure) assert.match(reportLine(report, 'ERREUR', site + path), failure);
+    else assert.ok(reportLine(report, 'OK', site + path), report);
   });
 }
 
@@ -586,6 +596,46 @@ test('reports conflicting HTTP canonicals, resolving relative URLs on the respon
   assert.equal(code, 1, report);
   assert.equal(report.match(/canonique HTTP divergente/g)?.length, 2, report);
   assert.match(report, /1 erreur\(s\), 1 avertissement\(s\)/);
+});
+
+function withRobotsHeader(url, value) {
+  return () => {
+    const response = fixture(url);
+    response.headers.set('X-Robots-Tag', value);
+    return response;
+  };
+}
+
+for (const [header, directive] of [
+  ['index', 'index'],
+  ['all', 'all'],
+  ['noindex, \tInDeX, follow', 'index'],
+  ['max-image-preview: none, ALL, Bingbot: nosnippet', 'all'],
+]) {
+  test(`rejects global X-Robots-Tag ${header} on the 404`, async () => {
+    const { code, report } = await observe({ [notFound]: withRobotsHeader(notFound, header) });
+    assert.equal(code, 1, report);
+    assert.match(report, /1 erreur\(s\), 0 avertissement\(s\)/);
+    assert.ok(reportLine(report, 'ERREUR', notFound).includes(`X-Robots-Tag global ${directive} contredit noindex`), report);
+  });
+
+  test(`only warns about global X-Robots-Tag ${header} on the mirror`, async () => {
+    const url = mirror + '/guide/';
+    const { code, report } = await observe({ [url]: withRobotsHeader(url, header) });
+    assert.equal(code, 0, report);
+    assert.match(report, /0 erreur\(s\), 1 avertissement\(s\)/);
+    assert.ok(reportLine(report, 'AVERTISSEMENT', url).includes(`X-Robots-Tag global ${directive} contredit noindex`), report);
+  });
+}
+
+test('accepts partial and compatible X-Robots-Tag rules on the 404 and mirror', async () => {
+  const { code, report } = await observe({
+    [notFound]: withRobotsHeader(notFound, 'noindex'),
+    [mirror + '/']: withRobotsHeader(mirror + '/', 'follow'),
+    [mirror + '/guide/']: withRobotsHeader(mirror + '/guide/', 'noindex, follow, max-image-preview: none, Bingbot: nosnippet'),
+  });
+  assert.equal(code, 0, report);
+  assert.match(report, /0 erreur\(s\), 0 avertissement\(s\)/);
 });
 
 for (const [name, meta, header] of [
