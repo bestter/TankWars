@@ -17,7 +17,12 @@ export const contentSignal = 'search=yes, ai-input=yes, ai-train=no';
 
 type Rule = { allow: boolean; path: string };
 type Group = { agents: string[]; rules: Rule[]; signals: string[] };
-type Robots = { groups: Group[]; invalidAgents: string[]; sitemaps: string[]; ungroupedSignals: string[] };
+type MalformedLine = {
+  line: number; reason: 'deux-points absent' | 'nom de champ absent' | 'espace avant les deux-points'; text: string;
+};
+type Robots = {
+  groups: Group[]; invalidAgents: string[]; malformedLines: MalformedLine[]; sitemaps: string[]; ungroupedSignals: string[];
+};
 
 // RFC 9309 §2.2 defines WS as SP / HTAB. Scan from both ends in linear time.
 function trimWhitespace(value: string): string {
@@ -29,24 +34,25 @@ function trimWhitespace(value: string): string {
 }
 
 export function parseRobots(text: string): Robots {
-  const robots: Robots = { groups: [], invalidAgents: [], sitemaps: [], ungroupedSignals: [] };
+  const robots: Robots = { groups: [], invalidAgents: [], malformedLines: [], sitemaps: [], ungroupedSignals: [] };
   let group: Group | undefined;
   let hasRule = false;
-  for (const line of text.replace(/^\uFEFF/, '').split(/\r\n|\n|\r/)) {
-    const entry = line.split('#', 1)[0];
+  for (const [index, line] of text.replace(/^\uFEFF/, '').split(/\r\n|\n|\r/).entries()) {
+    const entry = trimWhitespace(line.split('#', 1)[0]);
+    if (!entry) continue;
     const colon = entry.indexOf(':');
-    let field: string;
-    let value: string;
-    if (colon >= 0 && !/[ \t]/.test(trimWhitespace(entry.slice(0, colon)))) {
-      field = trimWhitespace(entry.slice(0, colon)).toLowerCase();
-      value = trimWhitespace(entry.slice(colon + 1));
-    } else {
-      // Google's parser accepts whitespace as a fallback separator on malformed lines.
-      const fallback = trimWhitespace(entry).match(/^(user-agent|allow|disallow|sitemap|content-signal)[ \t]+(.+)$/i);
-      if (!fallback) continue;
-      field = fallback[1].toLowerCase();
-      value = trimWhitespace(fallback[2]);
+    const name = colon < 0 ? '' : trimWhitespace(entry.slice(0, colon));
+    if (!name || /[ \t]/.test(name)) {
+      // RFC 9309 §2.2 requires "field:" and §2.3.1.5 keeps only parseable lines, while
+      // Google reads "Disallow /" as a rule. Report the line rather than pick one reading.
+      let reason: MalformedLine['reason'] = 'espace avant les deux-points';
+      if (colon < 0) reason = 'deux-points absent';
+      else if (!name) reason = 'nom de champ absent';
+      robots.malformedLines.push({ line: index + 1, reason, text: entry });
+      continue;
     }
+    const field = name.toLowerCase();
+    const value = trimWhitespace(entry.slice(colon + 1));
     switch (field) {
       case 'user-agent':
         // Even an invalid token after a rule closes the preceding group.
@@ -209,12 +215,22 @@ export function signalMatches(value: string): boolean {
   return signalTokens(value).sort().join(',') === expectedSignal;
 }
 
-function invalidAgentProblems(robots: Robots): string[] {
-  return robots.invalidAgents.map((agent) => `User-agent invalide ${JSON.stringify(agent)}`);
+const shownMalformedLines = 5;
+const shownLineLength = 100;
+
+// Even a line that looks harmless fails: crawlers do not agree on its meaning.
+function syntaxProblems({ invalidAgents, malformedLines }: Robots): string[] {
+  const issues = malformedLines.slice(0, shownMalformedLines).map(({ line, reason, text }) => {
+    const shown = text.length > shownLineLength ? text.slice(0, shownLineLength) + '…' : text;
+    return `ligne ${line} mal formée (${reason}) : ${JSON.stringify(shown)}`;
+  });
+  const hidden = malformedLines.length - shownMalformedLines;
+  if (hidden > 0) issues.push(`${hidden} autre(s) ligne(s) mal formée(s)`);
+  return [...issues, ...invalidAgents.map((agent) => `User-agent invalide ${JSON.stringify(agent)}`)];
 }
 
 export function officialRobotsProblems(robots: Robots): string[] {
-  const issues = invalidAgentProblems(robots);
+  const issues = syntaxProblems(robots);
   const permits = ['*', ...allowedAgents];
   const denies = [...deniedAgents, trainingPreferenceToken];
   const expectedAgents = new Set([...permits, ...denies].map((agent) => agent.toLowerCase()));
@@ -251,7 +267,7 @@ export function officialRobotsProblems(robots: Robots): string[] {
 }
 
 export function workerRobotsProblems(robots: Robots): string[] {
-  const issues = invalidAgentProblems(robots);
+  const issues = syntaxProblems(robots);
   // Merge once per group. Scanning the whole file for each published name is quadratic.
   const policies = new Map<string, 'missing' | 'denied' | 'conflict'>([['*', 'missing']]);
   for (const group of robots.groups) {

@@ -323,8 +323,36 @@ function requireIndexable(document, headers, now) {
   verify(robotsHeaders(headers), 'X-Robots-Tag');
 }
 
+// Fetch joins repeated fields with ", ", so the comparison covers every received value.
+function signalHeaderProblem(headers, required) {
+  const value = headers.get('content-signal');
+  if (value === null) return required ? `en-tête HTTP Content-Signal absent (attendu ${contentSignal})` : undefined;
+  if (signalMatches(value)) return undefined;
+  return `en-tête HTTP Content-Signal divergent (attendu ${contentSignal}, observé ${JSON.stringify(value)})`;
+}
+
 function requireSignal(headers) {
-  requireCheck(signalMatches(headers.get('content-signal') ?? ''), `Content-Signal absent ou divergent (attendu ${contentSignal})`);
+  const problem = signalHeaderProblem(headers, true);
+  requireCheck(!problem, problem);
+}
+
+// The global /* rule of public/_headers also covers the discovery documents. A missing
+// field expresses no preference, but another value contradicts the published policy.
+// Report it alongside any body failure so that each layer remains identifiable.
+function withSignalHeader(verify) {
+  return async (text, headers) => {
+    const header = signalHeaderProblem(headers, false);
+    let detail;
+    try {
+      detail = await verify(text, headers);
+    } catch (error) {
+      if (!header) throw error;
+      throw new Error(`${errorMessage(error)} / ${header}`, { cause: error });
+    }
+    requireCheck(!header, header);
+    const missing = headers.has('content-signal') ? undefined : 'en-tête HTTP Content-Signal absent (toléré)';
+    return [detail, missing].filter(Boolean).join(' → ') || undefined;
+  };
 }
 
 function requireSitemap(text) {
@@ -417,6 +445,7 @@ function checks(worker, versions, now) {
   const xml = new Set(['application/xml', 'text/xml']);
   const robots = '/robots.txt';
   const officialRobots = officialOrigin + robots;
+  const signalHeader = 'en-tête Content-Signal absent ou conforme';
   const page = (url, expectation, verify, options = {}) =>
     ({ url, expectation, types: htmlType, verify, ...options });
   const contact = [...contactUrls].map((url) => page(url, '200 HTML Contact, noindex, nofollow HTML et HTTP', (text, headers) => {
@@ -436,11 +465,17 @@ function checks(worker, versions, now) {
   });
   return [
     {
-      url: officialRobots, expectation: '200 texte UTF-8, politique REP, Content-Signal et sitemap conformes', types: plain,
-      limit: robotsLimit, verify: (text) => requireRules(text, officialRobotsProblems),
+      url: officialRobots, expectation: `200 texte UTF-8, politique REP, Content-Signal et sitemap conformes, ${signalHeader}`,
+      types: plain, limit: robotsLimit, verify: withSignalHeader((text) => requireRules(text, officialRobotsProblems)),
     },
-    { url: officialOrigin + '/sitemap.xml', expectation: '200 XML, huit URL officielles uniques', types: xml, verify: requireSitemap },
-    { url: officialOrigin + '/llms.txt', expectation: '200 texte, titre TankWars et huit liens', types: plain, verify: requireLlms },
+    {
+      url: officialOrigin + '/sitemap.xml', expectation: `200 XML, huit URL officielles uniques, ${signalHeader}`,
+      types: xml, verify: withSignalHeader(requireSitemap),
+    },
+    {
+      url: officialOrigin + '/llms.txt', expectation: `200 texte, titre TankWars et huit liens, ${signalHeader}`,
+      types: plain, verify: withSignalHeader(requireLlms),
+    },
     ...officialPaths.map((path) => {
       const lang = path.startsWith('/fr/') ? 'fr' : 'en';
       const url = officialOrigin + path;

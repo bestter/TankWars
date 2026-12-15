@@ -31,9 +31,31 @@ const llms = repoFile('../public/llms.txt');
 const protocol = repoFile('../src/game/online/protocol.ts');
 const protocolVersion = Number(protocol.match(/ONLINE_PROTOCOL_VERSION = (\d+)/)?.[1]);
 const minimumClientProtocolVersion = Number(protocol.match(/MINIMUM_CLIENT_PROTOCOL_VERSION = (\d+)/)?.[1]);
+// Cloudflare Pages applies the global block of public/_headers to the discovery documents too.
+const [globalRule, ...globalLines] = repoFile('../public/_headers').split(/\r?\n[ \t]*\r?\n/)[0].split(/\r?\n/);
+assert.equal(globalRule, '/*');
+const pagesHeaders = Object.fromEntries(globalLines.map((line) => {
+  const colon = line.indexOf(':');
+  return [line.slice(0, colon).trim(), line.slice(colon + 1).trim()];
+}));
+assert.equal(pagesHeaders['Content-Signal'], 'search=yes, ai-input=yes, ai-train=no');
 
 function reply(body, type = 'text/plain; charset=utf-8', { status = 200, headers = {} } = {}) {
   return new Response(body, { status, headers: { 'Content-Type': type, ...headers } });
+}
+
+function siteDocument(body, type = 'text/plain; charset=utf-8', headers = pagesHeaders) {
+  return reply(body, type, { headers });
+}
+
+function reportLine(report, status, url) {
+  return report.split('\n').find((line) => line.startsWith(`${status} – ${url} `)) ?? '';
+}
+
+function lineNumber(text, line) {
+  const number = text.split(/\r\n|\n|\r/).indexOf(line) + 1;
+  assert.ok(number > 0, line);
+  return number;
 }
 
 function redirect(location, status = 301) {
@@ -55,9 +77,9 @@ function health(overrides = {}) {
 }
 
 function fixture(url) {
-  if (url === site + '/robots.txt') return reply(robots);
-  if (url === site + '/sitemap.xml') return reply(sitemap, 'application/xml');
-  if (url === site + '/llms.txt') return reply(llms);
+  if (url === site + '/robots.txt') return siteDocument(robots);
+  if (url === site + '/sitemap.xml') return siteDocument(sitemap, 'application/xml');
+  if (url === site + '/llms.txt') return siteDocument(llms);
   if (url === site + '/contact') return redirect('/contact/', 308);
   if (url === site + '/contact/') {
     return reply(html({ path: '/contact/', robotsTag: exclusions }), 'text/html', { headers: { 'X-Robots-Tag': exclusions } });
@@ -174,6 +196,78 @@ test('reports both missing training refusals on the old published policy', async
   assert.equal(code, 1);
   assert.match(report, /MistralAI-Training.*Amazonbot/);
   assert.match(report, /0 avertissement\(s\)/);
+});
+
+// RFC 9309 parsers ignore these lines while Google reads the space as a colon.
+// A malformed line must never confirm a restriction nor hide an exception.
+const officialRobots = site + '/robots.txt';
+const workerRobotsUrl = worker + '/robots.txt';
+
+async function expectRobotsFailure(url, body, diagnostics, exact = false) {
+  const response = url === officialRobots
+    ? () => siteDocument(body)
+    : () => reply(body, 'text/plain', { headers: { 'X-Robots-Tag': exclusions } });
+  const { code, report } = await observe({ [url]: response });
+  assert.equal(code, 1, report);
+  const entry = reportLine(report, 'ERREUR', url);
+  // The probe ends the line with its failures, joined by " / ". Match whole items.
+  const failures = new Set(entry.split(' · ').at(-1).split(' / '));
+  for (const diagnostic of diagnostics) assert.ok(failures.has(diagnostic), entry);
+  if (exact) assert.ok(entry.endsWith(' · ' + diagnostics.join(' / ')), entry);
+  assert.ok(report.endsWith('contrôles, 1 erreur(s), 0 avertissement(s)'), report);
+}
+
+const malformed = (text, line) => `ligne ${lineNumber(text, line)} mal formée (deux-points absent) : ${JSON.stringify(line)}`;
+
+for (const [valid, consequence] of [
+  ['User-agent: Amazonbot', 'agent absent Amazonbot (accès par le joker)'],
+  ['User-agent: MistralAI-Training', 'agent absent MistralAI-Training (accès par le joker)'],
+  ['Disallow: /', 'règles divergentes pour Amazonbot (attendu Disallow: /)'],
+]) {
+  const invalid = valid.replace(': ', ' ');
+  test(`does not confirm the official refusal from "${invalid}" without a colon`, async () => {
+    const changed = robots.replace(valid, invalid);
+    assert.notEqual(changed, robots);
+    await expectRobotsFailure(officialRobots, changed, [malformed(changed, invalid), consequence]);
+  });
+}
+
+for (const [name, body, consequence] of [
+  ['Disallow /', 'User-agent: *\nDisallow /\n', 'refus intégral manquant ou contredit pour *'],
+  ['User-agent *', 'User-agent *\nDisallow: /\n', 'refus intégral manquant ou contredit pour *'],
+]) {
+  test(`does not confirm the Worker refusal from "${name}" without a colon`, async () => {
+    await expectRobotsFailure(workerRobotsUrl, body, [malformed(body, name), consequence], true);
+  });
+}
+
+test('reports a permissive exception without a colon on both robots files', async () => {
+  const official = robots + '\nAllow /secret\n';
+  await expectRobotsFailure(officialRobots, official, [malformed(official, 'Allow /secret')], true);
+  const workerException = workerRobots + 'Allow /secret\n';
+  await expectRobotsFailure(workerRobotsUrl, workerException, [malformed(workerException, 'Allow /secret')], true);
+});
+
+test('reports a malformed duplicate even when the valid refusal is present', async () => {
+  const changed = robots.replace('User-agent: Amazonbot', '$&\nUser-agent Amazonbot');
+  await expectRobotsFailure(officialRobots, changed, [malformed(changed, 'User-agent Amazonbot')], true);
+});
+
+test('accepts REP field case, SP and HTAB around colons, CRLF, comments and other valid records', async () => {
+  const official = robots
+    .replace('User-agent: Amazonbot', 'USER-AGENT :\tamazonbot # Amazon')
+    .replace('User-agent: MistralAI-Training', '\tuser-agent\t:mistralai-training')
+    .replace('Disallow: /', '# User-agent Amazonbot\n# Disallow /\n  disallow:/  \nCrawl-delay: 10')
+    .replace('Sitemap: ', 'SITEMAP:\t')
+    .replace(/\r?\n/g, '\r\n');
+  const { code, report } = await observe({
+    [officialRobots]: () => siteDocument(official),
+    [workerRobotsUrl]: () => reply('user-agent:*\r\n\tDISALLOW : / # API\r\n', 'text/plain', {
+      headers: { 'X-Robots-Tag': exclusions },
+    }),
+  });
+  assert.equal(code, 0, report);
+  assert.ok(reportLine(report, 'OK', officialRobots), report);
 });
 
 test('accepts exactly 500 KiB for both robots files and keeps the 1 MiB budget for other documents', async () => {
@@ -617,7 +711,9 @@ const requiredFailures = [
   ['HTML noindex on a normal page', site + '/fr/guide/', () => reply(html({ path: '/fr/guide/', robotsTag: 'none' }), 'text/html'), /noindex ou none présent dans le HTML/],
   ['contradictory HTML signal', site + '/guide/', () => reply(html({ path: '/guide/' }), 'text/html', {
     headers: { 'Content-Signal': signal + ', ai-train=yes' },
-  }), /Content-Signal absent ou divergent/],
+  }), /en-tête HTTP Content-Signal divergent \(attendu .*, observé ".*ai-train=yes"\)/],
+  ['missing HTML signal', site + '/faq/', () => reply(html({ path: '/faq/' }), 'text/html'),
+    /en-tête HTTP Content-Signal absent \(attendu search=yes, ai-input=yes, ai-train=no\)$/m],
   ['unexpected www redirect', site + '/weapons/', () => redirect('https://www.tankwars-game.com/weapons/'), /redirection inattendue/],
   ['wrong target for Contact', site + '/contact', () => redirect('/guide/', 308), /redirection Contact hors/],
   ['loop at Contact', site + '/contact', () => redirect('/contact', 308), /boucle de redirection/],
@@ -648,6 +744,87 @@ test('checks the Markdown signal when content negotiation produces Markdown', as
     assert.equal(code, expected, report);
   }
 });
+
+const discoveryUrls = [officialRobots, site + '/sitemap.xml', site + '/llms.txt'];
+const headerSignal = (observed) =>
+  `en-tête HTTP Content-Signal divergent (attendu ${signal}, observé ${JSON.stringify(observed)})`;
+const bodySignal = 'Content-Signal divergent pour *';
+const yesTraining = 'search=yes, ai-input=yes, ai-train=yes';
+
+for (const [name, body, header, diagnostics] of [
+  ['a contradictory HTTP header with an intact body', robots, 'ai-train=yes', [headerSignal('ai-train=yes')]],
+  ['a contradictory body with a conforming header', robots.replace(signal, yesTraining), signal, [bodySignal]],
+  ['contradictions in both the body and the header', robots.replace(signal, yesTraining), 'ai-train=yes',
+    [bodySignal, headerSignal('ai-train=yes')]],
+]) {
+  test(`reports ${name} on the official robots.txt`, async () => {
+    const { code, report } = await observe({
+      [officialRobots]: () => siteDocument(body, undefined, { ...pagesHeaders, 'Content-Signal': header }),
+    });
+    assert.equal(code, 1, report);
+    const entry = reportLine(report, 'ERREUR', officialRobots);
+    assert.ok(entry.endsWith(' · ' + diagnostics.join(' / ')), entry);
+    assert.ok(report.endsWith('contrôles, 1 erreur(s), 0 avertissement(s)'), report);
+  });
+}
+
+test('identifies a contradictory HTTP signal on the sitemap and llms.txt', async () => {
+  const contradicted = (body, type) => siteDocument(body, type, { ...pagesHeaders, 'Content-Signal': 'ai-train=yes' });
+  const { code, report } = await observe({
+    [site + '/sitemap.xml']: () => contradicted(sitemap, 'application/xml'),
+    [site + '/llms.txt']: () => contradicted(llms),
+  });
+  assert.equal(code, 1, report);
+  for (const url of discoveryUrls.slice(1)) {
+    assert.ok(reportLine(report, 'ERREUR', url).endsWith(' · ' + headerSignal('ai-train=yes')), report);
+  }
+  assert.ok(report.endsWith('contrôles, 2 erreur(s), 0 avertissement(s)'), report);
+});
+
+test('tolerates and reports a missing HTTP signal on the discovery documents', async () => {
+  const withoutSignal = { ...pagesHeaders };
+  delete withoutSignal['Content-Signal'];
+  const { code, report } = await observe({
+    [officialRobots]: () => siteDocument(robots, undefined, withoutSignal),
+    [site + '/sitemap.xml']: () => siteDocument(sitemap, 'application/xml', withoutSignal),
+    [site + '/llms.txt']: () => siteDocument(llms, undefined, withoutSignal),
+  });
+  assert.equal(code, 0, report);
+  for (const url of discoveryUrls) {
+    assert.ok(reportLine(report, 'OK', url).endsWith(' → en-tête HTTP Content-Signal absent (toléré)'), report);
+  }
+});
+
+test('accepts HTTP signal case and spacing variants without reporting a missing header', async () => {
+  const { code, report } = await observe({
+    [officialRobots]: () => siteDocument(robots, undefined, {
+      ...pagesHeaders, 'Content-Signal': 'AI-Train=No,search = YES,\tai-input=yes',
+    }),
+  });
+  assert.equal(code, 0, report);
+  assert.ok(reportLine(report, 'OK', officialRobots).endsWith('| observé 200 text/plain'), report);
+});
+
+// Fetch joins repeated fields with ", ". A real HTTP exchange proves both fields are compared.
+for (const [fields, verdict] of [
+  [[signal, 'ai-train=yes'], `${signal}, ai-train=yes`],
+  [['ai-train=yes', signal], `ai-train=yes, ${signal}`],
+  [['search=yes, ai-input=yes', 'ai-train=no'], undefined],
+]) {
+  test(`checks every Content-Signal field of robots.txt (${fields.join(' | ')})`, async (t) => {
+    const server = createServer((_request, response) => {
+      response.writeHead(200, ['Content-Type', 'text/plain; charset=utf-8', ...fields.flatMap((value) => ['Content-Signal', value])]);
+      response.end(robots);
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    t.after(() => server.close());
+    const url = `http://127.0.0.1:${server.address().port}/robots.txt`;
+    const { code, report } = await observe({ [officialRobots]: (request) => fetch(url, request) });
+    assert.equal(code, verdict ? 1 : 0, report);
+    if (verdict) assert.ok(reportLine(report, 'ERREUR', officialRobots).endsWith(' · ' + headerSignal(verdict)), report);
+  });
+}
 
 test('pauses once before retrying a 429 and then accepts a valid response', async (t) => {
   const events = [];

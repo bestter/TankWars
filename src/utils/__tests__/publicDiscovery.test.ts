@@ -220,13 +220,53 @@ describe('Robots Exclusion Protocol', () => {
     expect(mayCrawl(parseRobots('User-agent: *\nDisallow: /\uFFFD'), 'Bot', '/\uD800')).toBe(false);
   });
 
-  it('recognizes whitespace-separated directives as Google fallback and rejects Worker Content-Signal', () => {
+  it('reports lines without a valid field and colon instead of reading them as directives', () => {
+    const policy = parseRobots([
+      'User-agent: *', 'Disallow: /', 'User-agent Bot', 'Allow /', '\tSitemap  https://example.test/map # note',
+      'User agent: Bot', ': orphan', '# User-agent Commented', ' \t ', 'Crawl-delay: 10', 'Host: example.test',
+    ].join('\r\n'));
+    expect(policy.malformedLines).toEqual([
+      { line: 3, reason: 'deux-points absent', text: 'User-agent Bot' },
+      { line: 4, reason: 'deux-points absent', text: 'Allow /' },
+      { line: 5, reason: 'espace avant les deux-points', text: 'Sitemap  https://example.test/map' },
+      { line: 6, reason: 'espace avant les deux-points', text: 'User agent: Bot' },
+      { line: 7, reason: 'nom de champ absent', text: ': orphan' },
+    ]);
+    // RFC 9309 parsers skip those lines: "bot" keeps the wildcard refusal.
+    expect(policy.groups).toEqual([{ agents: ['*'], rules: [{ allow: false, path: '/' }], signals: [] }]);
+    expect(policy.sitemaps).toEqual([]);
+    expect(mayCrawl(policy, 'Bot', '/')).toBe(false);
+    expect(workerRobotsProblems(policy)).toEqual([
+      'ligne 3 mal formée (deux-points absent) : "User-agent Bot"',
+      'ligne 4 mal formée (deux-points absent) : "Allow /"',
+      'ligne 5 mal formée (espace avant les deux-points) : "Sitemap  https://example.test/map"',
+      'ligne 6 mal formée (espace avant les deux-points) : "User agent: Bot"',
+      'ligne 7 mal formée (nom de champ absent) : ": orphan"',
+    ]);
+  });
+
+  it('reports a malformed exception on its own without inventing a policy conflict', () => {
     expect(workerRobotsProblems(parseRobots('User-agent: *\nDisallow: /\nAllow /secret')))
-      .toEqual(['refus intégral manquant ou contredit pour *']);
-    expect(officialRobotsProblems(parseRobots(robotsText + '\nDisallow /secret')))
-      .toContain('règles divergentes pour GPTBot (attendu Disallow: /)');
-    expect(parseRobots('User-agent: *\nDisallow: /\nSitemap https://example.test/map').sitemaps)
-      .toEqual(['https://example.test/map']);
+      .toEqual(['ligne 3 mal formée (deux-points absent) : "Allow /secret"']);
+    const official = robotsText + '\nDisallow /secret';
+    expect(officialRobotsProblems(parseRobots(official)))
+      .toEqual([`ligne ${official.split(/\r\n|\n|\r/).length} mal formée (deux-points absent) : "Disallow /secret"`]);
+  });
+
+  it('bounds the malformed line diagnostics', () => {
+    const long = 'x'.repeat(150);
+    const problems = workerRobotsProblems(parseRobots(['User-agent: *', 'Disallow: /', long, 'a', 'b', 'c', 'd', 'e', 'f'].join('\n')));
+    expect(problems).toEqual([
+      `ligne 3 mal formée (deux-points absent) : "${'x'.repeat(100)}…"`,
+      'ligne 4 mal formée (deux-points absent) : "a"',
+      'ligne 5 mal formée (deux-points absent) : "b"',
+      'ligne 6 mal formée (deux-points absent) : "c"',
+      'ligne 7 mal formée (deux-points absent) : "d"',
+      '2 autre(s) ligne(s) mal formée(s)',
+    ]);
+  });
+
+  it('rejects Content-Signal records in the Worker robots.txt', () => {
     expect(workerRobotsProblems(parseRobots('User-agent: *\nDisallow: /\nContent-Signal: ai-train=yes')))
       .toEqual(['Content-Signal inattendu sur le robots.txt du Worker']);
     expect(workerRobotsProblems(parseRobots('Content-Signal: ai-train=yes\nUser-agent: *\nDisallow: /')))
