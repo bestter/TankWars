@@ -459,6 +459,16 @@ for (const [name, replacement] of [
   ['deleted entry', ''],
   ['comment', '<!-- $& -->'],
   ['multiline comment', '<!--\n$&\n-->'],
+  ['comment between label and destination', (entry) => entry.replace('](', ']<!-- brouillon -->(')],
+  ['comment inside the URL', (entry) => entry.replace('/fr/guide/', '/fr/<!-- draft -->guide/')],
+  ['comment instead of the label', (entry) => entry.replace(/\[.*?\]/, '[<!-- draft -->]')],
+  ['comment instead of the list marker space', '-<!-- draft -->$1'],
+  ['comment before the list item', '<!-- draft -->$&'],
+  ['comment ending before the list item', '<!-- draft\n-->$&'],
+  ['preformatted example', '   <PRE class="example">\r\n\r\n$&\r\n</pRe>'],
+  ['script block', '<script type="text/plain">\n$&\n</script>'],
+  ['style block', '<style>\n$&\n</style>'],
+  ['raw HTML containing a fence and a comment', '<textarea>\n```\n<!--\n$&\n</textarea>'],
   ['image', '- !$1'],
   ['backtick fence', '```\n$&\n```'],
   ['tilde fence', '~~~\n$&\n~~~'],
@@ -481,6 +491,38 @@ test('rejects a fenced llms.txt title even with all eight links outside the bloc
 
 test('rejects an entirely fenced llms.txt document', async () => {
   await checkLlms('```\n' + llms + '\n```', missingTitle);
+});
+
+test('rejects llms.txt served as a preformatted HTML example', async () => {
+  await checkLlms('<pre>\n' + llms + '\n</pre>', missingTitle);
+});
+
+test('ignores the rest of llms.txt after an unclosed pre block', async () => {
+  const [guide] = llms.match(guideEntry);
+  await checkLlms(llms.replace(guideEntry, '') + '\n<pre>\n' + guide, missingGuide);
+});
+
+test('does not reconstruct the llms.txt title across a comment', async () => {
+  await checkLlms(llms.replace(/^# .+$/m, "# Bestter's Tank<!-- draft -->Wars"), missingTitle);
+});
+
+test('keeps a complete llms.txt entry with trailing comments after a similarly named tag', async () => {
+  await checkLlms(llms.replace(guideEntry, '<prefix>\n\n$& <!-- source --> <!-- verified -->'));
+});
+
+test('keeps the visible llms.txt label when a comment contains a closing bracket', async () => {
+  await checkLlms(llms.replace(guideEntry, (entry) => entry.replace('[', '[<!-- ] -->')));
+});
+
+test('ignores literal markers inside HTML examples, comments and fences in llms.txt', async () => {
+  const example = [
+    '<!-- <pre> -->',
+    '~~~html', '<pre>', '~~~',
+    '<pre><code>', '$&', '<!--', '```', '</code></pre>',
+    '<pre>inline</pre>',
+    '$&',
+  ].join('\n');
+  await checkLlms(llms.replace(guideEntry, example));
 });
 
 test('keeps the real llms.txt entry after a fenced copy and ignores markers inside comments and code', async () => {

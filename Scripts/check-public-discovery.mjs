@@ -318,27 +318,34 @@ function requireSitemap(text) {
 }
 
 function* llmsMarkdownLines(text) {
-  // Top-level fences (CommonMark §4.5) and HTML comments are literal inside each other.
+  // CommonMark §§4.5–4.6. A fence or raw HTML block owns its closing line,
+  // and markers inside it cannot open a different block.
+  const rawHtmlEnd = /<\/(?:pre|script|style|textarea)>/i;
   let fence = '';
-  let inComment = false;
-  for (let line of text.split(/\r\n?|\n/)) {
+  let htmlEnd;
+  for (const line of text.split(/\r\n?|\n/)) {
+    if (htmlEnd) {
+      if (htmlEnd.test(line)) htmlEnd = undefined;
+      continue;
+    }
     const [, marker, suffix] = /^ {0,3}(`{3,}|~{3,})(.*)$/s.exec(line) ?? [];
     if (fence) {
       if (marker?.startsWith(fence) && /^[ \t]*$/.test(suffix)) fence = '';
       continue;
     }
-    if (inComment) {
-      const end = line.indexOf('-->');
-      if (end < 0) continue;
-      line = line.slice(end + 3);
-      inComment = false;
-    } else if (marker && (marker[0] === '~' || !suffix.includes('`'))) {
+    if (marker && (marker[0] === '~' || !suffix.includes('`'))) {
       fence = marker;
       continue;
     }
+    if (/^ {0,3}<(?:pre|script|style|textarea)(?=[ \t>]|$)/i.test(line)) {
+      if (!rawHtmlEnd.test(line)) htmlEnd = rawHtmlEnd;
+      continue;
+    }
+    // A tab is allowed in labels and after an entry, but cannot join fragments
+    // of the exact heading, the "- [" prefix, the "](" delimiter or the URL.
     yield line.replace(/<!--.*?(-->|$)/gs, (_, close) => {
-      inComment = !close;
-      return '';
+      if (!close) htmlEnd = /-->/;
+      return '\t';
     });
   }
 }
@@ -348,8 +355,8 @@ function requireLlms(text) {
   const links = new Set();
   for (const line of llmsMarkdownLines(text)) {
     if (/^# Bestter's TankWars\s*$/.test(line)) hasTitle = true;
-    const entry = /^- \[[^\]]+\]\((https:\/\/[^\s)]+)\)[ \t]*$/.exec(line);
-    if (entry) links.add(entry[1]);
+    const entry = /^- \[([^\]]+)\]\((https:\/\/[^\s)]+)\)[ \t]*$/.exec(line);
+    if (entry && entry[1].trim()) links.add(entry[2]);
   }
   requireCheck(hasTitle, 'titre du jeu absent dans llms.txt');
   const missing = [...officialUrls].filter((url) => !links.has(url));
