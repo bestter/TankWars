@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { resolve } from 'node:path';
+import timers from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { JSDOM } from 'jsdom';
 import {
   allowedAgents, contentSignal, officialOrigin, officialPaths, officialRobotsProblems,
   otherAllowedAgents, parseRobots, signalMatches, signalTokens, workerRobotsProblems,
@@ -10,17 +10,17 @@ import {
 const mirror = 'https://bestter.github.io/TankWars';
 const sitemapNamespace = 'http://www.sitemaps.org/schemas/sitemap/0.9';
 const officialUrls = new Set(officialPaths.map((path) => officialOrigin + path));
-const { DOMParser } = new JSDOM().window;
-// DOMParser builds inert documents and does not request page assets.
-const documents = new DOMParser();
+let documents;
 const redirects = new Set([301, 302, 303, 307, 308]);
 const retryable = new Set([429, 500, 502, 503, 504]);
+const retryDelayMs = 250;
 const contactUrls = new Set(['/contact', '/contact/'].map((path) => officialOrigin + path));
 const timeoutMs = 6_000;
 const bodyLimit = 1024 * 1024;
 const robotsLimit = 500 * 1024;
 const robotMetaNames = new Set(['robots', ...allowedAgents, ...otherAllowedAgents].map((agent) => agent.toLowerCase()));
 const robotsParameters = new Set(['max-snippet', 'max-image-preview', 'max-video-preview', 'unavailable_after']);
+const nextRobotsRule = /(?<!\S)(?:[a-z_-]+\s*:|(?:all|none|index|noindex|follow|nofollow|nosnippet|noimageindex|indexifembedded|notranslate|noarchive|nocache)(?!\S))/;
 
 function requireCheck(condition, message) {
   if (!condition) throw new Error(message);
@@ -84,7 +84,8 @@ async function readBody(stream, limit = bodyLimit) {
   }
 }
 
-async function get(fetcher, url, accept, deadline, limit) {
+async function get(fetcher, url, spec, deadline) {
+  const accept = spec.accept ?? (spec.types ? [...spec.types].join(', ') : '*/*');
   for (let attempt = 1; ; attempt++) {
     const signal = AbortSignal.timeout(deadline);
     try {
@@ -92,12 +93,17 @@ async function get(fetcher, url, accept, deadline, limit) {
         method: 'GET', redirect: 'manual', signal,
         headers: { Accept: accept, 'Cache-Control': 'no-cache' },
       });
-      if (redirects.has(response.status) || retryable.has(response.status)) {
-        await response.body?.cancel();
-        if (attempt === 1 && retryable.has(response.status)) continue;
-        return { status: response.status, headers: response.headers, body: new Uint8Array() };
+      const { status, headers } = response;
+      const mime = mediaType(headers);
+      if (status === (spec.status ?? 200) && spec.types?.has(mime)) {
+        return { status, headers, mime, body: await readBody(response.body, spec.limit) };
       }
-      return { status: response.status, headers: response.headers, body: await readBody(response.body, limit) };
+      await response.body?.cancel();
+      if (attempt === 1 && retryable.has(status)) {
+        if (status === 429 || status === 503) await timers.setTimeout(retryDelayMs);
+        continue;
+      }
+      return { status, headers, mime };
     } catch (error) {
       if (error instanceof BodyLimitError) throw error;
       if (attempt === 2) {
@@ -112,12 +118,13 @@ function mediaType(headers) {
   return headers.get('content-type')?.split(';')[0].trim().toLowerCase() ?? '';
 }
 
-function utf8(body, headers) {
+function utf8(body, headers, isRobots) {
   const type = headers.get('content-type') ?? '';
-  for (const [, charset] of type.matchAll(/;\s*charset\s*=\s*"?([^";\s]+)"?/gi)) {
-    requireCheck(/^utf-8$/i.test(charset), 'encodage annoncé différent de UTF-8');
+  for (const [, charset] of type.matchAll(/;\s*charset\s*=\s*([^;]*)/gi)) {
+    requireCheck(/^(?:utf-8|"utf-8")$/i.test(charset.trim()), 'encodage annoncé différent de UTF-8');
   }
-  return new TextDecoder('utf-8', { fatal: true }).decode(body);
+  // Leave the initial BOM for parseRobots so it is stripped exactly once.
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: isRobots }).decode(body);
 }
 
 function redirectDestination(response, from) {
@@ -145,21 +152,28 @@ function expiryTime(value) {
 }
 
 function addRobotsRules(result, value, agent, ambiguous = false) {
-  const expiry = value.match(/^unavailable_after\s*:\s*(.*)$/s);
-  if (expiry) {
-    const timestamp = expiryTime(expiry[1]);
-    if (!agent || agent === 'googlebot' || agent === '*') {
-      if (timestamp < result.expiresAt) result.expiresAt = timestamp;
-    } else if (ambiguous && timestamp < result.ambiguousExpiry) {
-      result.ambiguousExpiry = timestamp;
+  // Keep multiword dates together, but stop at a new parameter or standalone rule.
+  const parts = value.split(/(?<!\S)unavailable_after\s*:\s*/);
+  for (const [index, part] of parts.entries()) {
+    let rules = part;
+    if (index > 0) {
+      const next = part.search(nextRobotsRule);
+      const date = next < 0 ? part : part.slice(0, next);
+      const timestamp = expiryTime(date.trimEnd());
+      if (!agent || agent === 'googlebot') {
+        if (timestamp < result.expiresAt) result.expiresAt = timestamp;
+      } else if (ambiguous && timestamp < result.ambiguousExpiry) {
+        result.ambiguousExpiry = timestamp;
+      }
+      if (next < 0) continue;
+      rules = part.slice(next);
     }
-    return;
-  }
-  // Keep parameters such as "max-image-preview: none" out of the standalone rules.
-  for (const rule of value.replace(/:\s+/g, ':').split(/\s+/)) {
-    if (!rule || rule.includes(':')) continue;
-    result.all.push(rule);
-    if (!agent) result.global.push(rule);
+    // Keep parameters such as "max-image-preview: none" out of the standalone rules.
+    for (const rule of rules.replace(/:\s+/g, ':').split(/\s+/)) {
+      if (!rule || rule.includes(':')) continue;
+      result.all.push(rule);
+      if (!agent) result.global.push(rule);
+    }
   }
 }
 
@@ -177,16 +191,17 @@ function robotsHeaders(headers) {
     }
     // Fetch merges repeated fields. Only an unprefixed continuation could
     // also be a new global field. An explicit agent resolves its own scope.
-    const ambiguous = !explicitAgent && Boolean(agent && value);
+    // Google documents global rules without a prefix, not a "*:" scope.
+    const ambiguous = agent === '*' || (!explicitAgent && Boolean(agent && value));
     if (ambiguous) result.ambiguous = true;
     addRobotsRules(result, value, agent, ambiguous);
   }
   return result;
 }
 
-function pageRobots(document) {
+function pageRobots(root) {
   const result = robotsRules();
-  for (const meta of document.querySelectorAll('meta[name][content]')) {
+  for (const meta of root.querySelectorAll('meta[name][content]')) {
     const name = meta.getAttribute('name').trim().toLowerCase();
     if (!robotMetaNames.has(name) && !/bot(?:-.+)?$/.test(name)) continue;
     for (const part of robotsParts(meta.content)) {
@@ -198,9 +213,15 @@ function pageRobots(document) {
 
 function requireRobots({ global, ambiguous }, follow, source) {
   const conflict = ['index', 'all', 'none', follow === 'follow' ? 'nofollow' : 'follow'];
-  const hint = ambiguous ? ' (portée globale invérifiable après un agent ciblé)' : '';
+  const hint = ambiguous ? ' (portée globale invérifiable après un préfixe)' : '';
   requireCheck(global.includes('noindex') && global.includes(follow) && !conflict.some((rule) => global.includes(rule)),
     `${source} attendu noindex, ${follow}; observé ${global.join(', ') || 'absent'}${hint}`);
+}
+
+function requirePageRobots(document, follow) {
+  // Google also reads body tags. Reject conflicts anywhere but require a complete head.
+  requireRobots(pageRobots(document), follow, 'robots HTML');
+  requireRobots(pageRobots(document.head), follow, 'robots HTML dans <head>');
 }
 
 function requireCanonical(document, url) {
@@ -267,12 +288,12 @@ function checks(worker, versions, now) {
   const contact = [...contactUrls].map((url) => page(url, '200 HTML Contact, noindex, nofollow HTML et HTTP', (text, headers) => {
     const document = html(text);
     requireCheck(/contact/i.test(document.title) && /tankwars/i.test(document.title), 'titre de la page Contact absent');
-    requireRobots(pageRobots(document), 'nofollow', 'robots HTML');
+    requirePageRobots(document, 'nofollow');
     requireRobots(robotsHeaders(headers), 'nofollow', 'X-Robots-Tag');
   }, { contact: true }));
   const mirrorPage = (path, canonical) => page(mirror + path, `200 HTML, noindex, follow, canonique ${canonical}`, (text) => {
     const document = html(text);
-    requireRobots(pageRobots(document), 'follow', 'robots HTML');
+    requirePageRobots(document, 'follow');
     requireCanonical(document, canonical);
   }, { warning: true });
   const redirect = (url) => ({
@@ -311,7 +332,7 @@ function checks(worker, versions, now) {
     }, { accept: 'text/markdown', types: new Set(['text/markdown', ...htmlType]) }),
     ...contact,
     page(officialOrigin + '/_tankwars-publication-check-not-found_', '404 HTML, noindex, follow', (text) => {
-      requireRobots(pageRobots(html(text)), 'follow', 'robots HTML');
+      requirePageRobots(html(text), 'follow');
     }, { status: 404 }),
     {
       url: worker + robots, expectation: '200 texte UTF-8, refus REP intégral, noindex, nofollow HTTP', types: plain,
@@ -343,15 +364,14 @@ function checks(worker, versions, now) {
 }
 
 async function check(spec, fetcher, deadline) {
-  const { url, accept, types, status = 200 } = spec;
-  const requestedType = accept ?? (types ? [...types].join(', ') : '*/*');
+  const { url, types, status = 200 } = spec;
   const history = [];
   let current = url;
   const visited = new Set([url]);
   try {
     for (;;) {
-      const response = await get(fetcher, current, requestedType, deadline, spec.limit);
-      const mime = mediaType(response.headers);
+      const response = await get(fetcher, current, spec, deadline);
+      const { mime } = response;
       history.push(`${response.status}${mime ? ' ' + mime : ''}`);
       if (spec.contact && redirects.has(response.status)) {
         const next = redirectDestination(response, current);
@@ -369,7 +389,7 @@ async function check(spec, fetcher, deadline) {
       }
       if (types) {
         requireCheck(types.has(mime), 'type de contenu divergent');
-        const detail = spec.verify(utf8(response.body, response.headers), response.headers);
+        const detail = spec.verify(utf8(response.body, response.headers, url.endsWith('/robots.txt')), response.headers);
         if (detail) history.push(detail);
       }
       return { status: 'OK', observed: history.join(' → ') };
@@ -383,6 +403,12 @@ export async function runPublicChecks({ worker, fetcher = fetch, deadline = time
   let specs;
   try {
     specs = checks(workerOrigin(worker), protocolVersions(), now);
+    if (!documents) {
+      // DOMParser builds inert documents without requesting page assets.
+      const { JSDOM } = await import('jsdom');
+      const { DOMParser } = new JSDOM().window;
+      documents = new DOMParser();
+    }
   } catch (error) {
     log(`ERREUR – ${errorMessage(error)}`);
     return 1;

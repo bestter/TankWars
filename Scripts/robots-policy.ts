@@ -19,16 +19,25 @@ type Rule = { allow: boolean; path: string };
 type Group = { agents: string[]; rules: Rule[]; signals: string[] };
 type Robots = { groups: Group[]; invalidAgents: string[]; sitemaps: string[]; ungroupedSignals: string[] };
 
+// RFC 9309 §2.2 defines WS as SP / HTAB. Scan from both ends in linear time.
+function trimWhitespace(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (value[start] === ' ' || value[start] === '\t') start++;
+  while (end > start && (value[end - 1] === ' ' || value[end - 1] === '\t')) end--;
+  return value.slice(start, end);
+}
+
 export function parseRobots(text: string): Robots {
   const robots: Robots = { groups: [], invalidAgents: [], sitemaps: [], ungroupedSignals: [] };
   let group: Group | undefined;
   let hasRule = false;
-  for (const line of text.split(/\r\n|\n|\r/)) {
+  for (const line of text.replace(/^\uFEFF/, '').split(/\r\n|\n|\r/)) {
     const entry = line.split('#', 1)[0];
     const colon = entry.indexOf(':');
     if (colon < 0) continue;
-    const field = entry.slice(0, colon).trim().toLowerCase();
-    const value = entry.slice(colon + 1).trim();
+    const field = trimWhitespace(entry.slice(0, colon)).toLowerCase();
+    const value = trimWhitespace(entry.slice(colon + 1));
     switch (field) {
       case 'user-agent':
         // Even an invalid token after a rule closes the preceding group.
@@ -64,7 +73,7 @@ function namedGroups({ groups }: Robots, agent: string): Group[] {
 // RFC 9309 sections 2.2.2–3. Keep reserved escapes such as %2F distinct from separators.
 // Only an unescaped * or a final $ in the rule can act as an operator.
 function normalizePath(value: string, pattern: boolean): string {
-  return value.replace(/%[\da-f]{2}|[%*$]|[^\x21-\x7e]+/gi, (part, offset: number) => {
+  return value.replace(/%[\da-f]{2}|[%*$]|[^\x21-\x7e]+|["<>\\^`{|}]/gi, (part, offset: number) => {
     if (part === '*') return pattern ? '*' : '%2A';
     if (part === '$') return pattern && offset === value.length - 1 ? '$' : '%24';
     if (part.startsWith('%') && part.length === 3) {
@@ -91,31 +100,36 @@ function matchesPath(path: string, pattern: string): boolean {
   return !suffix || (start <= path.length - suffix.length && path.endsWith(suffix));
 }
 
-export function mayCrawl(robots: Robots, agent: string, path: string): boolean {
-  const target = normalizePath(path, false);
-  if (target === '/robots.txt') return true;
-  const named = namedGroups(robots, agent);
-  const groups = named.length ? named : namedGroups(robots, '*');
+function matchingRule(groups: Group[], target: string): Rule | undefined {
   let longest = -1;
-  let allowed = true;
+  let best: Rule | undefined;
   for (const { rules } of groups) {
     for (const rule of rules) {
       const pattern = normalizePath(rule.path, true);
-      // Normalized patterns are ASCII, so each character is one octet.
-      if (pattern.length < longest || (pattern.length === longest && !rule.allow)) continue;
+      // Each %HH represents one octet, including literal $ and UTF-8 bytes.
+      const length = pattern.replace(/%[\dA-F]{2}/g, '_').length;
+      if (length < longest || (length === longest && !rule.allow)) continue;
       if (matchesPath(target, pattern)) {
-        longest = pattern.length;
-        allowed = rule.allow;
+        longest = length;
+        best = rule;
       }
     }
   }
-  return allowed;
+  return best;
+}
+
+export function mayCrawl(robots: Robots, agent: string, path: string): boolean {
+  const [resource] = path.split('#', 1);
+  const target = normalizePath(resource.startsWith('?') ? '/' + resource : resource || '/', false);
+  if (target === '/robots.txt') return true;
+  const named = namedGroups(robots, agent);
+  return matchingRule(named.length ? named : namedGroups(robots, '*'), target)?.allow ?? true;
 }
 
 export function trainingPreference(robots: Robots): 'allowed' | 'denied' | 'unspecified' {
-  const explicit = namedGroups(robots, trainingPreferenceToken);
-  if (!explicit.some(({ rules }) => rules.some(({ path }) => path === '/'))) return 'unspecified';
-  return mayCrawl(robots, trainingPreferenceToken, '/') ? 'allowed' : 'denied';
+  const rule = matchingRule(namedGroups(robots, trainingPreferenceToken), '/');
+  if (!rule) return 'unspecified';
+  return rule.allow ? 'allowed' : 'denied';
 }
 
 function hasRootPolicy(groups: Group[], allow: boolean): boolean {
@@ -124,11 +138,13 @@ function hasRootPolicy(groups: Group[], allow: boolean): boolean {
 }
 
 export function signalTokens(value: string): string[] {
-  return value.toLowerCase().split(',').map((token) => token.split('=').map((part) => part.trim()).join('='));
+  return value.toLowerCase().split(',').map((token) => token.split('=').map(trimWhitespace).join('='));
 }
 
+const expectedSignal = signalTokens(contentSignal).sort().join(',');
+
 export function signalMatches(value: string): boolean {
-  return signalTokens(value).sort().join(',') === signalTokens(contentSignal).sort().join(',');
+  return signalTokens(value).sort().join(',') === expectedSignal;
 }
 
 function invalidAgentProblems(robots: Robots): string[] {

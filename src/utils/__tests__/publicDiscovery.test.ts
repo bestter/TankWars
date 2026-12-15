@@ -15,6 +15,23 @@ const robotsText = readFileSync('public/robots.txt', 'utf8');
 const robots = parseRobots(robotsText);
 
 describe('Robots Exclusion Protocol', () => {
+  it('ignores one initial BOM and trims only SP and HTAB around fields and values', () => {
+    const source = '\t User-agent \t: *\t \n\tDisallow\t: \t/ \t# comment';
+    expect(workerRobotsProblems(parseRobots('\uFEFF' + source))).toEqual([]);
+    expect(workerRobotsProblems(parseRobots('\uFEFF\uFEFF' + source))).not.toEqual([]);
+    expect(workerRobotsProblems(parseRobots('User-agent: *\n\uFEFFDisallow: /'))).not.toEqual([]);
+    expect(parseRobots('User-agent: Bot\u00a0').invalidAgents).toEqual(['Bot\u00a0']);
+    expect(signalMatches('ai-train=no,\tsearch = yes, ai-input=yes')).toBe(true);
+    expect(signalMatches('ai-train=no, search=yes, ai-input=yes\u00a0')).toBe(false);
+  });
+
+  it.each(['\u00a0', '\u202f', '\v', '\f', '\uFEFF'])('keeps %j distinct from REP whitespace', (suffix) => {
+    const policy = parseRobots('User-agent: *\nDisallow: /' + suffix);
+    expect(workerRobotsProblems(policy)).toEqual(['refus intégral manquant ou contredit pour *']);
+    expect(mayCrawl(policy, 'Bot', '/')).toBe(true);
+    expect(mayCrawl(policy, 'Bot', '/' + encodeURIComponent(suffix))).toBe(false);
+  });
+
   it('handles long whitespace runs and preserves colons inside values', () => {
     const spaces = ' '.repeat(100_000);
     const policy = parseRobots(
@@ -114,6 +131,35 @@ describe('Robots Exclusion Protocol', () => {
     expect(mayCrawl(policy, 'Bot', '/tankwars')).toBe(true);
   });
 
+  it('drops only the fragment and uses / for an empty path, including before a query', () => {
+    const policy = parseRobots('User-agent: *\nDisallow: /$\nDisallow: /?x$\nDisallow: /a%23b$');
+    for (const path of ['', '#section', '/#section', '?x#section', '/?x#section', '/a%23b#section']) {
+      expect(mayCrawl(policy, 'Bot', path), path).toBe(false);
+    }
+    expect(mayCrawl(policy, 'Bot', '/?other#section')).toBe(true);
+    expect(mayCrawl(policy, 'Bot', '/a#b')).toBe(true);
+    expect(mayCrawl(robots, 'GPTBot', '/robots.txt#section')).toBe(true);
+  });
+
+  it('matches raw ASCII outside the URI character set against escaped octets in both directions', () => {
+    for (const char of '"<>\\^`{|}') {
+      const raw = '/a' + char + 'b';
+      const escaped = '/a' + encodeURIComponent(char) + 'b';
+      for (const [pattern, target] of [[raw, escaped], [escaped, raw]]) {
+        const policy = parseRobots('User-agent: *\nDisallow: ' + pattern);
+        expect(mayCrawl(policy, 'Bot', target), pattern).toBe(false);
+      }
+    }
+  });
+
+  it('does not inflate the specificity of literal dollar signs during escaping', () => {
+    for (const literal of ['$', '%24']) {
+      const policy = parseRobots('User-agent: *\nDisallow: /a' + literal + 'b\nAllow: /a*bc');
+      expect(mayCrawl(policy, 'Bot', '/a$bc')).toBe(true);
+      expect(mayCrawl(policy, 'Bot', '/a%24b')).toBe(false);
+    }
+  });
+
   it.each([
     ['*', '/any', false],
     ['/a*b*.php$', '/ab.php', false],
@@ -135,6 +181,9 @@ describe('Robots Exclusion Protocol', () => {
   });
 
   it('compares normalized pattern lengths and prefers Allow for equivalent rules', () => {
+    const utf8 = parseRobots('User-agent: *\nDisallow: /éx\nAllow: /*x');
+    expect(mayCrawl(utf8, 'Bot', '/%C3%A9x')).toBe(false);
+    expect(mayCrawl(parseRobots('User-agent: *\nDisallow: /é\nAllow: /*xy'), 'Bot', '/éxy')).toBe(true);
     const policy = parseRobots('User-agent: *\nAllow: /café\nDisallow: /caf%C3%A9\nDisallow: /*.htm\nAllow: /page');
     expect(mayCrawl(policy, 'Bot', '/caf%C3%A9')).toBe(true);
     expect(mayCrawl(policy, 'Bot', '/page.htm')).toBe(false);
@@ -145,6 +194,16 @@ describe('Robots Exclusion Protocol', () => {
     expect(trainingPreference(parseRobots('User-agent: *\nDisallow: /'))).toBe('unspecified');
     expect(trainingPreference(parseRobots('User-agent: *\nDisallow: /\nUser-agent: __usage_ai-training\nAllow: /'))).toBe('allowed');
     expect(trainingPreference(robots)).toBe('denied');
+  });
+
+  it('uses matching rules of the named token at / without relaxing the site-wide policy', () => {
+    const preference = (rules: string) => trainingPreference(parseRobots('User-agent: __usage_ai-training\n' + rules));
+    expect(preference('Disallow: /*')).toBe('denied');
+    expect(preference('Disallow: /$')).toBe('denied');
+    expect(preference('Disallow: /private')).toBe('unspecified');
+    expect(preference('Disallow: /\nAllow: /$')).toBe('allowed');
+    expect(officialRobotsProblems(parseRobots(robotsText.replace('Disallow: /', 'Disallow: /$'))))
+      .toContain('règles divergentes pour __usage_ai-training (attendu Disallow: /)');
   });
 });
 

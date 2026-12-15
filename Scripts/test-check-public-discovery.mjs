@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import fs, { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
-import { setTimeout as wait } from 'node:timers/promises';
+import timers, { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { runPublicChecks } from './check-public-discovery.mjs';
 
@@ -40,11 +40,12 @@ function redirect(location, status = 301) {
   return new Response(null, { status, headers: { Location: location } });
 }
 
-function html({ path = '/', robotsTag, robotsName = 'robots', canonical = site + path } = {}) {
+function html({ path = '/', robotsTag, robotsName = 'robots', bodyRobots, canonical = site + path } = {}) {
   const lang = path.startsWith('/fr/') ? 'fr' : 'en';
   const title = path === '/contact/' ? 'Contact us | TankWars' : 'Bestter’s TankWars';
   return `<!DOCTYPE html><html lang="${lang}"><head><title>${title}</title><link rel="canonical" href="${canonical}">` +
-    (robotsTag ? `<meta content="${robotsTag}" name="${robotsName}">` : '') + '</head><body>TankWars</body></html>';
+    (robotsTag ? `<meta content="${robotsTag}" name="${robotsName}">` : '') + '</head><body>TankWars' +
+    (bodyRobots ? `<meta name="robots" content="${bodyRobots}">` : '') + '</body></html>';
 }
 
 function health(overrides = {}) {
@@ -106,8 +107,37 @@ test('checks all published URLs over GET, accepts the HTML fallback and treats t
 test('accepts harmless comments and Content-Signal field order in robots.txt', async () => {
   const changed = robots.replace('User-agent: Bingbot', '# harmless\n\nUser-agent: Bingbot # comment')
     .replaceAll(signal, 'ai-train=no, search=yes, ai-input=yes');
-  const { code, report } = await observe({ [site + '/robots.txt']: () => reply(changed) });
+  const { code, report } = await observe({
+    [site + '/robots.txt']: () => reply(changed, 'text/plain; charset="UTF-8"'),
+    [worker + '/robots.txt']: () => reply('\uFEFF' + workerRobots, 'text/plain', { headers: { 'X-Robots-Tag': exclusions } }),
+  });
   assert.equal(code, 0, report);
+});
+
+test('cancels unused bodies without reading them or obscuring status and MIME errors', async () => {
+  const overrides = {};
+  const cancelled = [];
+  const reads = [];
+  for (const [url, status, type] of [
+    ['https://bestter.github.io/robots.txt', 404, 'text/html'],
+    [site + '/llms.txt', 404, 'text/plain'],
+    [site + '/robots.txt', 200, 'text/html'],
+  ]) {
+    overrides[url] = () => reply(new ReadableStream({
+      pull(controller) {
+        reads.push(url);
+        controller.enqueue(new Uint8Array(1024 * 1024 + 1));
+      },
+      cancel() { cancelled.push(url); },
+    }, { highWaterMark: 0 }), type, { status });
+  }
+  const { code, report } = await observe(overrides);
+  assert.equal(code, 1, report);
+  assert.deepEqual(reads, []);
+  assert.deepEqual(cancelled.sort(), Object.keys(overrides).sort());
+  assert.match(report, /404 text\/plain · statut divergent/);
+  assert.match(report, /200 text\/html · type de contenu divergent/);
+  assert.match(report, /2 erreur\(s\), 0 avertissement\(s\)/);
 });
 
 test('reports both missing training refusals on the old published policy', async () => {
@@ -216,6 +246,19 @@ for (const [name, meta, header, failure] of [
   ['standalone none', { robotsTag: 'max-image-preview: none, none' }, '', /noindex ou none présent dans le HTML/],
   ['standalone noindex', { robotsTag: 'max-image-preview: none, noindex' }, '', /noindex ou none présent dans le HTML/],
   ['expired robots meta', { robotsTag: past }, '', /unavailable_after.*HTML/],
+  ['noindex in body', { bodyRobots: 'noindex' }, '', /noindex ou none présent dans le HTML/],
+  ['expired date in body', { bodyRobots: past }, '', /unavailable_after.*HTML/],
+  ['unsupported wildcard prefix', {}, '*: ' + past, uncertain],
+  ['date after index', { robotsTag: 'index ' + past }, '', /unavailable_after.*HTML/],
+  ['date before noindex', {}, past + ' noindex', /noindex ou none présent dans X-Robots-Tag/],
+  ['invalid date before none', { robotsTag: 'unavailable_after: invalid none' }, '', /noindex ou none présent dans le HTML/],
+  ['date without a value before noindex', {}, 'unavailable_after: noindex', /noindex ou none présent/],
+  ['future date before a preview parameter', {}, future + ' max-image-preview: none follow'],
+  ['multiple dates without commas', {}, 'Googlebot: index ' + future + ' ' + past, /unavailable_after.*X-Robots-Tag/],
+  ['expired instant before a future date', { robotsTag: 'unavailable_after: 2020-09-21T23:00:00Z ' + future }, '', /unavailable_after.*HTML/],
+  ['scoped RFC date between rules', {}, 'Googlebot: follow unavailable_after : Mon, 21 Sep 2020 12:00:00 GMT nosnippet', /unavailable_after.*X-Robots-Tag/],
+  ['Bingbot date between rules', {}, 'Bingbot: index ' + past + ' follow'],
+  ['ambiguous date between rules', {}, 'Bingbot: index, follow ' + past + ' nosnippet', uncertain],
   ['expired Googlebot meta', { robotsName: 'Googlebot', robotsTag: past }, '', /unavailable_after.*HTML/],
   ['expired Googlebot header', {}, `Googlebot: ${past}`, /unavailable_after.*X-Robots-Tag/],
   ['expired global RFC date', {}, 'unavailable_after: Mon, 21 Sep 2020 12:00:00 GMT', /unavailable_after.*X-Robots-Tag/],
@@ -278,7 +321,33 @@ test('does not certify global exclusions if Fetch merged them after a targeted h
   assert.match(report, /X-Robots-Tag.*portée globale invérifiable/);
 });
 
+test('requires complete exclusions in the head on Contact, the 404 and the mirror', async () => {
+  const { code, report } = await observe({
+    [site + '/contact']: () => reply(html({ path: '/contact/', bodyRobots: exclusions }), 'text/html', {
+      headers: { 'X-Robots-Tag': exclusions },
+    }),
+    [notFound]: () => reply(html({ robotsTag: 'follow', bodyRobots: 'noindex' }), 'text/html', { status: 404 }),
+    [mirror + '/']: () => reply(html({ bodyRobots: 'noindex, follow' }), 'text/html'),
+  });
+  assert.equal(code, 1, report);
+  assert.match(report, /2 erreur\(s\), 1 avertissement\(s\)/);
+  assert.equal(report.match(/<head>/g)?.length, 3, report);
+});
+
 const requiredFailures = [
+  ['body contradicting the head', notFound, () => reply(html({
+    robotsTag: 'noindex, follow', bodyRobots: 'nofollow',
+  }), 'text/html', { status: 404 }), /robots HTML attendu noindex, follow/],
+  ['wildcard exclusions', worker + '/robots.txt', () => reply(workerRobots, 'text/plain', {
+    headers: { 'X-Robots-Tag': '*: noindex nofollow' },
+  }), /X-Robots-Tag attendu noindex, nofollow/],
+  ['empty charset', site + '/robots.txt', () => reply(robots, 'text/plain; charset=""'), /encodage annoncé différent/],
+  ['second BOM', worker + '/robots.txt', () => reply('\uFEFF\uFEFF' + workerRobots, 'text/plain', {
+    headers: { 'X-Robots-Tag': exclusions },
+  }), /contredit pour \*/],
+  ['nonbreaking space in the Worker refusal', worker + '/robots.txt', () => reply('User-agent: *\nDisallow: /\u00a0', 'text/plain', {
+    headers: { 'X-Robots-Tag': exclusions },
+  }), /contredit pour \*/],
   ['invalid agent on the official site', site + '/robots.txt', () => reply(robots + '\nUser-agent: Bot2\nDisallow: /'), /User-agent invalide "Bot2"/],
   ['wildcard Worker exception', worker + '/robots.txt', () => reply(workerRobots + 'Allow: *'), /contredit pour \*/],
   ['non-Error rejection', site + '/robots.txt', () => Promise.reject('connexion interrompue'), /observé connexion interrompue/],
@@ -336,7 +405,21 @@ test('checks the Markdown signal when content negotiation produces Markdown', as
   }
 });
 
-test('reports bounded timeout and Worker failure separately, with at most two attempts per URL', async () => {
+test('pauses once before retrying a 429 and then accepts a valid response', async (t) => {
+  const events = [];
+  t.mock.method(timers, 'setTimeout', async (ms) => { events.push(ms); });
+  const { code, report } = await observe({
+    [site + '/robots.txt']: () => {
+      events.push('GET');
+      return events.length === 1 ? reply('', 'text/plain', { status: 429 }) : reply(robots);
+    },
+  });
+  assert.equal(code, 0, report);
+  assert.deepEqual(events, ['GET', 250, 'GET']);
+});
+
+test('reports bounded timeout and Worker failure separately, with at most two attempts per URL', async (t) => {
+  const pause = t.mock.method(timers, 'setTimeout', async () => {});
   const { code, calls, report } = await observe({
     [site + '/robots.txt']: async ({ signal: abort }) => {
       await wait(300, undefined, { signal: abort });
@@ -347,6 +430,7 @@ test('reports bounded timeout and Worker failure separately, with at most two at
   assert.equal(code, 1);
   assert.match(report, /délai de 10 ms dépassé \(2 essais\)/);
   assert.match(report, /503 text\/html · statut divergent/);
+  assert.equal(pause.mock.callCount(), 1);
   assert.equal(calls.filter(({ url }) => url === worker + '/api/health').length, 2);
   assert.equal(calls.filter(({ url }) => url === site + '/robots.txt').length, 2);
   assert.match(report, /2 erreur\(s\), 0 avertissement\(s\)/);
@@ -373,6 +457,15 @@ test('checks local protocol constants before sending any requests', async (t) =>
   assert.match(report, /Constante de protocole illisible/);
 });
 
+// Fail on an eager import without relying on machine-dependent startup timings.
+const blockJsdom = 'data:text/javascript,' + encodeURIComponent(`
+  import { registerHooks } from 'node:module';
+  registerHooks({ resolve(name, context, next) {
+    if (name === 'jsdom') throw new Error('Unexpected jsdom import');
+    return next(name, context);
+  } });
+`);
+
 test('rejects missing or invalid Worker origins without network calls', async () => {
   for (const invalid of [
     undefined, 'http://tankwars-api.example.workers.dev', 'https://user@tankwars-api.example.workers.dev',
@@ -384,13 +477,13 @@ test('rejects missing or invalid Worker origins without network calls', async ()
     assert.deepEqual(calls, []);
     assert.match(report, /Origine du Worker (?:requise|invalide)/);
   }
-  const result = spawnSync(process.execPath, [script, '--worker-origin', 'https://example.test'], { encoding: 'utf8' });
+  const result = spawnSync(process.execPath, ['--import', blockJsdom, script, '--worker-origin', 'https://example.test'], { encoding: 'utf8' });
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stdout, /Origine du Worker invalide/);
 });
 
-test('prints usage when invoked as the CLI', () => {
-  const result = spawnSync(process.execPath, [script, '--help'], { encoding: 'utf8' });
+test('prints usage without loading jsdom', () => {
+  const result = spawnSync(process.execPath, ['--import', blockJsdom, script, '--help'], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /--worker-origin.*\n.*WORKER_API_URL/);
 });
