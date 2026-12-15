@@ -88,6 +88,7 @@ describe('OnlineLobbyCreate component', () => {
   });
 
   it('renders slot rows and updates controller type on select change', () => {
+    const onControllerChange = vi.fn();
     render(
       <OnlineLobbyCreate
         numPlayers={2}
@@ -102,6 +103,7 @@ describe('OnlineLobbyCreate component', () => {
         onUpdateSlot={mockOnUpdateSlot}
         onCreateRoom={mockOnCreateRoom}
         onExitToLocalMenu={mockOnExitToLocalMenu}
+        onControllerChange={onControllerChange}
       />
     );
 
@@ -121,11 +123,12 @@ describe('OnlineLobbyCreate component', () => {
 
     // Change slot 1 from AI to human
     fireEvent.change(selects[1], { target: { value: 'human' } });
-    expect(mockOnUpdateSlot).toHaveBeenCalledWith(1, { type: 'human', aiProfile: undefined });
+    expect(onControllerChange).toHaveBeenCalledWith(1, 'human');
 
-    // Change slot 0 from human to AI sniper
+    // Change slot 0 from human to AI sniper; unknown values are ignored.
     fireEvent.change(selects[0], { target: { value: 'ai:v3-sniper' } });
-    expect(mockOnUpdateSlot).toHaveBeenCalledWith(0, { type: 'ai', aiProfile: 'v3-sniper' });
+    expect(onControllerChange).toHaveBeenCalledWith(0, 'v3-sniper');
+    expect(mockOnUpdateSlot).not.toHaveBeenCalledWith(0, expect.objectContaining({ type: expect.anything() }));
   });
 
   it('displays link instructions for human slot with index > 0', () => {
@@ -248,5 +251,75 @@ describe('OnlineLobbyCreate component', () => {
     const backBtn = screen.getByRole('button', { name: 'online_back_to_local' });
     fireEvent.click(backBtn);
     expect(mockOnExitToLocalMenu).toHaveBeenCalledTimes(1);
+  });
+
+  describe('seat names (#491)', () => {
+    const renderNames = (overrides: Partial<Parameters<typeof OnlineLobbyCreate>[0]> = {}) => {
+      const props = {
+        numPlayers: 3 as const, freeAdvisor: true, freeWeapons: false,
+        onFreeWeaponsChange: vi.fn(), onFreeAdvisorChange: vi.fn(),
+        slotConfigs: [
+          { id: 's0', type: 'ai' as const, aiProfile: 'v4-smart' as const, color: VGA_PALETTE.BLUE, name: 'Robo' },
+          { id: 's1', type: 'human' as const, color: VGA_PALETTE.RED },
+          { id: 's2', type: 'human' as const, color: VGA_PALETTE.ELECTRIC_CYAN },
+        ],
+        canCreate: true, isCreating: false,
+        onChangeNumPlayers: vi.fn(), onUpdateSlot: vi.fn(), onCreateRoom: vi.fn(), onExitToLocalMenu: vi.fn(),
+        hostSlot: 1, hostName: 'Alice', onHostNameChange: vi.fn(), onAiNameChange: vi.fn(),
+        onNameFocus: vi.fn(), onNameBlur: vi.fn(),
+        ...overrides,
+      };
+      render(<OnlineLobbyCreate {...props} />);
+      return props;
+    };
+
+    it('lets the host name themselves on the first human seat and name each AI', () => {
+      const props = renderNames();
+      const host = screen.getByRole('textbox', { name: 'host_name_label' }) as HTMLInputElement;
+      const ai = screen.getByRole('textbox', { name: 'lobby_ai_name_label_1' }) as HTMLInputElement;
+      expect(host.value).toBe('Alice');
+      expect(host.maxLength).toBe(16);
+      expect(host.getAttribute('autocomplete')).toBe('nickname');
+      expect(host.getAttribute('aria-invalid')).toBe('false');
+      expect(ai.value).toBe('Robo');
+      expect(screen.getAllByRole('textbox')).toHaveLength(2);
+      // Only the other human seat shows the link hint: the host names no guest.
+      expect(screen.getAllByText('link_instructions')).toHaveLength(1);
+
+      fireEvent.change(host, { target: { value: 'Alicia' } });
+      expect(props.onHostNameChange).toHaveBeenCalledWith('Alicia');
+      fireEvent.focus(ai);
+      fireEvent.change(ai, { target: { value: 'Robot' } });
+      fireEvent.blur(ai);
+      expect(props.onNameFocus).toHaveBeenCalledWith('s0');
+      expect(props.onAiNameChange).toHaveBeenCalledWith(0, 'Robot');
+      expect(props.onNameBlur).toHaveBeenCalledWith('s0');
+    });
+
+    it('links a visible error to its field only while it is shown', () => {
+      renderNames({ nameErrors: { host: 'player_name_duplicate_error' }, nameConflictSourceIds: new Set(['s0']) });
+      const host = screen.getByRole('textbox', { name: 'host_name_label' });
+      expect(host.getAttribute('aria-invalid')).toBe('true');
+      const errorId = host.getAttribute('aria-describedby')!;
+      expect(document.getElementById(errorId)?.textContent).toBe('player_name_duplicate_error');
+      const ai = screen.getByRole('textbox', { name: 'lobby_ai_name_label_1' });
+      expect(ai.hasAttribute('aria-describedby')).toBe(false);
+      expect(ai.className).toContain('retro-input-conflict-source');
+    });
+
+    it('explains that one seat must stay human, without disabling the create button', () => {
+      renderNames({
+        hostSlot: -1,
+        slotConfigs: [
+          { id: 's0', type: 'ai', aiProfile: 'v4-smart', color: VGA_PALETTE.BLUE, name: 'Robo' },
+          { id: 's1', type: 'ai', aiProfile: 'v1-random', color: VGA_PALETTE.RED, name: 'Simple' },
+        ],
+      });
+      expect(screen.queryByRole('textbox', { name: 'host_name_label' })).toBeNull();
+      const first = screen.getAllByRole('combobox')[0];
+      expect(first.getAttribute('aria-invalid')).toBe('true');
+      expect(document.getElementById(first.getAttribute('aria-describedby')!)?.textContent).toBe('lobby_requires_human');
+      expect(screen.getByRole('button', { name: 'create_room_btn' }).hasAttribute('disabled')).toBe(false);
+    });
   });
 });

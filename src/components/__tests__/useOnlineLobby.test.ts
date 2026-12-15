@@ -19,7 +19,7 @@ describe('useOnlineLobby', () => {
     vi.clearAllMocks();
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
       ok: true,
-      json: async () => ({ ok: true, numPlayers: 2, freeWeapons: false, freeAdvisor: true }),
+      json: async () => ({ ok: true, numPlayers: 2, freeWeapons: false, freeAdvisor: true, takenNames: [] }),
     }));
   });
 
@@ -153,6 +153,7 @@ describe('useOnlineLobby', () => {
     vi.useFakeTimers();
     const invitedSettings = {
       ok: true, numPlayers: 4 as const, freeWeapons: true, freeAdvisor: true, color: VGA_PALETTE.VOLT_PURPLE,
+      takenNames: ['Host', 'Simple'],
     };
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
       ok: true,
@@ -218,7 +219,7 @@ describe('useOnlineLobby', () => {
     const colors = () => result.current.slotConfigs.map((slot) => slot.color);
     expect(colors()).toEqual([BLUE, RED]);
     act(() => result.current.updateSlot(0, { color: NEON_PINK }));
-    act(() => result.current.updateSlot(0, { color: undefined }));
+    act(() => result.current.updateSlot(0, { color: undefined as unknown as typeof NEON_PINK }));
     act(() => result.current.updateSlot(1, { color: NEON_PINK }));
     act(() => result.current.changeNumPlayers(4));
     expect(result.current.numPlayers).toBe(4);
@@ -232,7 +233,7 @@ describe('useOnlineLobby', () => {
     expect(colors()).toEqual([NEON_PINK, RED, BLUE, ELECTRIC_CYAN]);
   });
 
-  it('updates slot type and profile with onUpdateSlot', () => {
+  it('updates slot type and profile with changeSlotController', () => {
     const { result } = renderHook(() =>
       useOnlineLobby({
         onStartGame: vi.fn(),
@@ -240,18 +241,20 @@ describe('useOnlineLobby', () => {
     );
 
     act(() => {
-      result.current.updateSlot(1, { type: 'human', aiProfile: undefined });
+      result.current.changeSlotController(1, 'human');
     });
 
     expect(result.current.slotConfigs[1].type).toBe('human');
     expect(result.current.slotConfigs[1].aiProfile).toBeUndefined();
+    expect(result.current.slotConfigs[1].name).toBeUndefined();
 
     act(() => {
-      result.current.updateSlot(1, { type: 'ai', aiProfile: 'v3-sniper' });
+      result.current.changeSlotController(1, 'v3-sniper');
     });
 
     expect(result.current.slotConfigs[1].type).toBe('ai');
     expect(result.current.slotConfigs[1].aiProfile).toBe('v3-sniper');
+    expect(result.current.slotConfigs[1].name).toBe('ai_name_sniper');
     expect(result.current.slotConfigs[1].color).toBe(VGA_PALETTE.RED);
   });
 
@@ -264,7 +267,8 @@ describe('useOnlineLobby', () => {
       freeWeapons: true,
       freeAdvisor: true,
       slots: [
-        { slot: 0, type: 'human', color: VGA_PALETTE.VOLT_PURPLE, url: 'http://localhost/?room=room-xyz&slot=0&token=TOK0' },
+        { slot: 0, type: 'human', color: VGA_PALETTE.VOLT_PURPLE, name: 'Host',
+          url: 'http://localhost/?room=room-xyz&slot=0&token=TOK0' },
         { slot: 1, type: 'human', color: VGA_PALETTE.RED, url: 'http://localhost/?room=room-xyz&slot=1&token=TOK1' },
       ],
     };
@@ -299,7 +303,8 @@ describe('useOnlineLobby', () => {
       result.current.setFreeAdvisorPreference(false);
       result.current.setFreeWeapons(true);
       result.current.updateSlot(0, { color: VGA_PALETTE.VOLT_PURPLE });
-      result.current.updateSlot(1, { type: 'human', aiProfile: undefined });
+      result.current.changeSlotController(1, 'human');
+      result.current.setHostName(' Host ');
     });
 
     await act(async () => {
@@ -316,6 +321,10 @@ describe('useOnlineLobby', () => {
     expect(vi.mocked(fetch).mock.calls[0]?.[1]?.body).toContain('"color":"#B300FF"');
     expect(vi.mocked(fetch).mock.calls[0]?.[1]?.body).toContain('"freeWeapons":true');
     expect(vi.mocked(fetch).mock.calls[0]?.[1]?.body).toContain('"freeAdvisor":true');
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[0]?.[1]?.body)).slots).toEqual([
+      { type: 'human', color: VGA_PALETTE.VOLT_PURPLE, name: 'Host' },
+      { type: 'human', color: VGA_PALETTE.RED },
+    ]);
     expect(result.current.roomSettings).toEqual({ numPlayers: 2, freeWeapons: true, freeAdvisor: true });
     expect(result.current.view).toBe('waiting');
     expect(result.current.roomId).toBe('room-xyz');
@@ -776,6 +785,10 @@ describe('useOnlineLobby', () => {
           [{ slot: 0, type: 'human', name: 'A', color: '#000000' }],
           [{ slot: 0, type: 'human', name: 'A', color: null }],
           [{ slot: 0, type: 'human', name: 'A', color: '#5555FF' }, { slot: 1, type: 'ai', name: 'B', color: '#5555FF' }],
+          // Names stay valid, trimmed and unique (#491).
+          [{ slot: 0, type: 'human', name: 'X'.repeat(17) }],
+          [{ slot: 0, type: 'human', name: ' Host' }],
+          [{ slot: 0, type: 'human', name: 'Host' }, { slot: 1, type: 'ai', name: 'host' }],
         ];
         for (const roster of invalidRosters) {
           mockWs.onmessage?.({ data: JSON.stringify({ ...settings, roster }) });
@@ -785,6 +798,9 @@ describe('useOnlineLobby', () => {
         mockWs.onmessage?.({ data: JSON.stringify({ ...settings, roster, freeWeapons: true, freeAdvisor: false }) });
         mockWs.onmessage?.({ data: JSON.stringify({ ...settings, roster, slotColors: ['#5555FF', '#5555FF'] }) });
         mockWs.onmessage?.({ data: JSON.stringify({ ...settings, roster, slotColors: ['#5555FF', null] }) });
+        mockWs.onmessage?.({ data: JSON.stringify({ ...settings, roster, slotNames: ['Other', null] }) });
+        mockWs.onmessage?.({ data: JSON.stringify({ ...settings, roster, slotNames: ['Host', 'host'] }) });
+        mockWs.onmessage?.({ data: JSON.stringify({ ...settings, roster, slotNames: ['Host'] }) });
         mockWs.onmessage?.({ data: JSON.stringify({
           ...settings, slotColors: ['#FF5555', '#5555FF'],
           roster: [{ ...roster[0], color: '#5555FF' }],
@@ -794,5 +810,205 @@ describe('useOnlineLobby', () => {
     expect(result.current.roster).toEqual([]);
     expect(result.current.roomSettings).toBeUndefined();
     vi.unstubAllGlobals();
+  });
+
+  describe('names in the lobby (#491)', () => {
+    type Socket = {
+      send: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn>; readyState: number;
+      onopen: (() => void) | null; onmessage: ((ev: { data: string }) => void) | null;
+      onerror: (() => void) | null; onclose: ((ev: { code: number; reason: string }) => void) | null;
+    };
+    function stubSocket() {
+      const created: Socket[] = [];
+      const urls: string[] = [];
+      vi.stubGlobal('WebSocket', vi.fn(function (url: string) {
+        const socket: Socket = { send: vi.fn(), close: vi.fn(), readyState: 1, onopen: null, onmessage: null, onerror: null, onclose: null };
+        created.push(socket);
+        urls.push(url);
+        return socket;
+      }));
+      return { created, urls };
+    }
+    function stubPreview(body: Record<string, unknown>) {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+        ok: true, json: async () => ({ ok: true, numPlayers: 3, freeWeapons: false, freeAdvisor: true, ...body }),
+      }));
+    }
+    const guestProps = { initialRoomId: 'room-names', initialSlot: 1, initialToken: 'guest-token', onStartGame: vi.fn() };
+
+    it('suggests a name for the seat and replaces an intact suggestion that the preview shows as taken', async () => {
+      stubPreview({ takenNames: ['Host', 'default_player_n'] });
+      const { result } = renderHook(() => useOnlineLobby(guestProps));
+      expect(result.current.myName).toBe('default_player_n');
+      await act(async () => {});
+      expect(result.current.myName).toBe('default_player-1');
+      // A draft typed during loading or afterwards is never replaced.
+      act(() => result.current.setMyName('Host'));
+      expect(result.current.myName).toBe('Host');
+    });
+
+    it('checks the name against the reserved names before opening the WebSocket', async () => {
+      stubPreview({ takenNames: ['Host', 'Simple'] });
+      const { created } = stubSocket();
+      const { result } = renderHook(() => useOnlineLobby(guestProps));
+      await act(async () => {});
+      act(() => result.current.setMyName(' host '));
+      act(() => result.current.validateMyName());
+      expect(result.current.joinNameError).toEqual({ kind: 'TAKEN', name: 'host' });
+      await act(async () => result.current.handleJoin());
+      expect(created).toHaveLength(0);
+      act(() => result.current.setMyName('   '));
+      expect(result.current.joinNameError).toBeNull();
+      await act(async () => result.current.handleJoin());
+      expect(result.current.joinNameError).toEqual({ kind: 'EMPTY' });
+      expect(created).toHaveLength(0);
+      expect(result.current.view).toBe('joining');
+    });
+
+    it('shows a reserved name read-only and confirms it without retyping', async () => {
+      stubPreview({ reservedName: 'Bob', takenNames: ['Host', 'Bob'] });
+      const { created, urls } = stubSocket();
+      const { result } = renderHook(() => useOnlineLobby(guestProps));
+      await act(async () => {});
+      expect(result.current.reservedName).toBe('Bob');
+      expect(result.current.myName).toBe('Bob');
+      act(() => result.current.setMyName('Other'));
+      expect(result.current.myName).toBe('Bob');
+      await act(async () => result.current.handleJoin());
+      expect(created).toHaveLength(1);
+      expect(urls[0]).toContain('&name=Bob');
+    });
+
+    it('engages the participation only once the room accepts the name', async () => {
+      stubPreview({ takenNames: ['Host'] });
+      const { created } = stubSocket();
+      const { result } = renderHook(() => useOnlineLobby(guestProps));
+      await act(async () => {});
+      act(() => result.current.setMyName('Bob'));
+      await act(async () => result.current.handleJoin());
+      expect(readParticipation()).toMatchObject({ name: 'Bob', engaged: false, slot: 1 });
+      // Another guest's presence does not engage this one.
+      act(() => created[0].onmessage?.({ data: JSON.stringify({
+        type: 'ROSTER_UPDATE', numPlayers: 3, freeWeapons: false, freeAdvisor: true,
+        roster: [{ slot: 0, type: 'human', name: 'Host' }], slotNames: ['Host', null, null],
+      }) }));
+      expect(readParticipation()).toMatchObject({ engaged: false });
+      act(() => created[0].onmessage?.({ data: JSON.stringify({
+        type: 'ROSTER_UPDATE', numPlayers: 3, freeWeapons: false, freeAdvisor: true,
+        roster: [{ slot: 0, type: 'human', name: 'Host' }, { slot: 1, type: 'human', name: 'Bob' }],
+        slotNames: ['Host', 'Bob', null],
+      }) }));
+      expect(readParticipation()).toMatchObject({ name: 'Bob', engaged: true });
+      expect(result.current.slotNames).toEqual(['Host', 'Bob', null]);
+      // IDENTIFY is no longer sent: the name travels only with the join claim.
+      vi.useFakeTimers();
+      act(() => created[0].onopen?.());
+      act(() => { vi.advanceTimersByTime(100); });
+      expect(created[0].send.mock.calls.some(([raw]) => String(raw).includes('IDENTIFY'))).toBe(false);
+    });
+
+    it('returns to the join form on a refusal, keeps the invitation and proposes a free derived name', async () => {
+      vi.useFakeTimers();
+      stubPreview({ takenNames: ['Host'] });
+      const { created } = stubSocket();
+      const { result } = renderHook(() => useOnlineLobby(guestProps));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      act(() => result.current.setMyName('Alice'));
+      await act(async () => result.current.handleJoin());
+      expect(result.current.view).toBe('waiting');
+
+      act(() => {
+        created[0].onmessage?.({ data: JSON.stringify({
+          type: 'JOIN_NAME_REJECTED', reason: 'DUPLICATE', name: 'Alice', takenNames: ['Host', 'Alice', 'Alice-1'],
+        }) });
+        created[0].onclose?.({ code: 4409, reason: 'name-rejected' });
+      });
+      expect(result.current.view).toBe('joining');
+      expect(result.current.joinNameError).toEqual({ kind: 'REJECTED', reason: 'DUPLICATE', name: 'Alice' });
+      expect(result.current.myName).toBe('Alice-2');
+      expect(readParticipation()).toMatchObject({ room: 'room-names', slot: 1, token: 'guest-token', name: 'Alice-2', engaged: false });
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(created).toHaveLength(1);
+
+      // An empty or invalid refused name falls back to the seat suggestion.
+      act(() => result.current.setMyName('default_player_n'));
+      await act(async () => result.current.handleJoin());
+      expect(created).toHaveLength(2);
+      act(() => created[1].onmessage?.({ data: JSON.stringify({
+        type: 'JOIN_NAME_REJECTED', reason: 'EMPTY', name: '', takenNames: ['Host', 'Alice', 'Alice-1', 'default_player_n'],
+      }) }));
+      expect(result.current.myName).toBe('default_player-1');
+    });
+
+    it('creates the room with the host on the first human seat when an AI plays first', async () => {
+      const { created, urls } = stubSocket();
+      const response: CreateRoomResponse = {
+        ok: true, roomId: 'room-ai-first', numPlayers: 2, freeWeapons: false, freeAdvisor: true,
+        slots: [
+          { slot: 0, type: 'ai', aiProfile: 'v4-smart', color: VGA_PALETTE.BLUE, url: null, name: 'Robo' },
+          { slot: 1, type: 'human', color: VGA_PALETTE.RED, name: 'Alice', url: 'http://localhost/?room=room-ai-first&slot=1&token=TOK1' },
+        ],
+      };
+      const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => response });
+      vi.stubGlobal('fetch', fetchMock);
+      const { result } = renderHook(() => useOnlineLobby({ onStartGame: vi.fn() }));
+      act(() => result.current.changeSlotController(0, 'v4-smart'));
+      act(() => result.current.changeSlotController(1, 'human'));
+      expect(result.current.hostSlotForCreate).toBe(1);
+      expect(result.current.hostName).toBe('default_player_n');
+      act(() => result.current.setAiName(0, 'Robo'));
+      act(() => result.current.setHostName('Alice'));
+      await act(async () => result.current.handleCreateRoom());
+      expect(JSON.parse(String(fetchMock.mock.calls[0][1].body)).slots).toEqual([
+        { type: 'ai', aiProfile: 'v4-smart', color: VGA_PALETTE.BLUE, name: 'Robo' },
+        { type: 'human', color: VGA_PALETTE.RED, name: 'Alice' },
+      ]);
+      expect(readParticipation()).toMatchObject({ mode: 'host', slot: 1, name: 'Alice', token: 'TOK1', engaged: true });
+      expect(created).toHaveLength(1);
+      expect(urls[0]).toContain('slot=1');
+    });
+
+    it('blocks creation without a human seat or with a duplicate name, keeping the form', async () => {
+      const fetchMock = vi.fn();
+      vi.stubGlobal('fetch', fetchMock);
+      const { result } = renderHook(() => useOnlineLobby({ onStartGame: vi.fn() }));
+      act(() => result.current.setAiName(1, 'DEFAULT_PLAYER_N'));
+      await act(async () => result.current.handleCreateRoom());
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(Object.values(result.current.createNameErrors)).toEqual(['player_name_duplicate_error']);
+      act(() => result.current.changeSlotController(0, 'v3-sniper'));
+      expect(result.current.hostSlotForCreate).toBe(-1);
+      await act(async () => result.current.handleCreateRoom());
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(result.current.view).toBe('create');
+    });
+
+    it('announces a name error when the host leaves the field and clears it once edited', () => {
+      vi.useFakeTimers();
+      const { result } = renderHook(() => useOnlineLobby({ onStartGame: vi.fn() }));
+      const aiId = result.current.slotConfigs[1].id;
+      act(() => result.current.onCreateNameFocus(aiId));
+      act(() => result.current.setAiName(1, 'default_player_n'));
+      act(() => result.current.onCreateNameBlur(aiId));
+      expect(result.current.announcement).toBe('');
+      act(() => { vi.advanceTimersByTime(500); });
+      expect(result.current.announcement).toBe('lobby_ai_name_label : player_name_duplicate_error');
+      expect(result.current.createNameErrors[aiId]).toBe('player_name_duplicate_error');
+      act(() => result.current.setAiName(1, 'Robo'));
+      expect(result.current.announcement).toBe('');
+    });
+
+    it('names AI seats like the local menu and replaces only the changed seat\'s name', () => {
+      const { result } = renderHook(() => useOnlineLobby({ onStartGame: vi.fn() }));
+      expect(result.current.slotConfigs[1].name).toBe('ai_name_simple');
+      act(() => result.current.changeNumPlayers(4));
+      expect(result.current.slotConfigs.map((slot) => slot.name)).toEqual([undefined, 'ai_name_simple', 'ai_name_simple-1', 'ai_name_simple-2']);
+      act(() => result.current.setAiName(1, 'Custom'));
+      act(() => result.current.changeSlotController(3, 'v3-sniper'));
+      expect(result.current.slotConfigs.map((slot) => slot.name)).toEqual([undefined, 'Custom', 'ai_name_simple-1', 'ai_name_sniper']);
+      act(() => result.current.changeSlotController(1, 'v1-random'));
+      // One other Simple AI, even renamed: the suffix starts at 1 and skips the taken "-1".
+      expect(result.current.slotConfigs.map((slot) => slot.name)).toEqual([undefined, 'ai_name_simple-2', 'ai_name_simple-1', 'ai_name_sniper']);
+    });
   });
 });

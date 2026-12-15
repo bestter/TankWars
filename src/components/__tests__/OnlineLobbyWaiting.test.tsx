@@ -126,10 +126,12 @@ describe('OnlineLobbyWaiting component', () => {
     fireEvent.change(input, { target: { value: 'Bob Player' } });
     expect(mockSetMyName).toHaveBeenCalledWith('Bob Player');
 
-    // Join button disabled because myName is empty
+    // An empty name is validated on submit (#491): the button stays available once settings are known.
     const joinBtn = screen.getByRole('button', { name: 'join_room_btn' });
-    expect(joinBtn.hasAttribute('disabled')).toBe(true);
+    expect(joinBtn.hasAttribute('disabled')).toBe(false);
     expect(joinBtn.getAttribute('type')).toBe('submit');
+    expect(input.getAttribute('aria-invalid')).toBe('false');
+    expect(input.hasAttribute('aria-describedby')).toBe(false);
 
     // A valid name alone cannot submit while the invitation is loading.
     rerender(<OnlineLobbyWaiting {...props} roomSettings={undefined} />);
@@ -360,9 +362,9 @@ describe('OnlineLobbyWaiting component', () => {
     );
 
     expect(screen.getByText(/players_connected_3_3/i)).toBeDefined();
-    expect(screen.getByText(/slot_label_1 : Alice/i)).toBeDefined();
-    expect(screen.getByText(/slot_label_2 : Bob/i)).toBeDefined();
-    expect(screen.getByText(/slot_label_3 : CPU Smart/i)).toBeDefined();
+    const liveRoster = screen.getByRole('heading', { name: /players_connected_3_3/ }).nextElementSibling as HTMLElement;
+    expect(within(liveRoster).getAllByRole('listitem').map((row) => row.textContent?.trim()))
+      .toEqual(['slot_label_1 : Alice', 'slot_label_2 : Bob', 'slot_label_3 : CPU Smart (slot_status_ai)']);
 
     // Server game live indicator
     expect(screen.getByText('all_ready_auto_start')).toBeDefined();
@@ -426,5 +428,72 @@ describe('OnlineLobbyWaiting component', () => {
 
     expect(screen.getByText(/slot_label_2 — lobby_slot_ai_constructor/)).toBeDefined();
     expect(screen.getByText(/slot_label_3 — lobby_slot_ai_toString/)).toBeDefined();
+  });
+
+  describe('names (#491)', () => {
+    const joining: OnlineLobbyWaitingProps = {
+      view: 'joining', roomId: 'ROOM-NAMES', numPlayers: 3, initialSlot: 1,
+      roomSettings: { numPlayers: 3, freeWeapons: false, freeAdvisor: true },
+      myName: 'Bob', setMyName: vi.fn(), slotsInfo: [], roster: [],
+      isJoining: false, copyFeedback: {}, serverGameLive: false, connected: false,
+      onJoin: vi.fn(), onCopyLink: vi.fn(), onDismissCopyFeedback: vi.fn(), onLeaveRoom: vi.fn(),
+    };
+
+    it('shows a reserved name read-only and lets the guest confirm it', () => {
+      const onJoin = vi.fn();
+      render(<OnlineLobbyWaiting {...joining} myName="Bob" reservedName="Bob" onJoin={onJoin} />);
+      const input = screen.getByLabelText('join_name_label') as HTMLInputElement;
+      expect(input.readOnly).toBe(true);
+      expect(document.getElementById(input.getAttribute('aria-describedby')!)?.textContent).toBe('join_name_reserved_hint');
+      fireEvent.click(screen.getByRole('button', { name: 'join_room_btn' }));
+      expect(onJoin).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      [{ kind: 'EMPTY' } as const, 'player_name_empty_error'],
+      [{ kind: 'TAKEN', name: 'Alice' } as const, 'join_name_taken_error'],
+      [{ kind: 'REJECTED', reason: 'DUPLICATE', name: 'Alice' } as const, 'join_name_rejected_duplicate'],
+      [{ kind: 'REJECTED', reason: 'TOO_LONG', name: 'X'.repeat(17) } as const, 'join_name_rejected_invalid'],
+      [{ kind: 'REJECTED', reason: 'EMPTY', name: '' } as const, 'join_name_rejected_empty'],
+    ])('ties the %j error to the name field', (error, message) => {
+      const onBlur = vi.fn();
+      render(<OnlineLobbyWaiting {...joining} joinNameError={error} onMyNameBlur={onBlur} />);
+      const input = screen.getByLabelText('join_name_label');
+      expect(input.getAttribute('aria-invalid')).toBe('true');
+      expect(document.getElementById(input.getAttribute('aria-describedby')!)?.textContent).toBe(message);
+      fireEvent.blur(input);
+      expect(onBlur).toHaveBeenCalledOnce();
+    });
+
+    it('lists reserved names per seat, marks the real host seat and separates AI profile from tank name', () => {
+      const slotsInfo: SlotUI[] = [
+        { slot: 0, type: 'ai', aiProfile: 'v4-smart', url: null },
+        { slot: 1, type: 'human', url: 'https://tankwars.pages.dev/?room=R&slot=1' },
+        { slot: 2, type: 'human', url: 'https://tankwars.pages.dev/?room=R&slot=2' },
+      ];
+      render(
+        <OnlineLobbyWaiting
+          {...joining}
+          view="waiting"
+          slotsInfo={slotsInfo}
+          slotNames={['Robo', 'Alice', 'Bob']}
+          roster={[
+            { slot: 1, type: 'human', name: 'Alice' },
+            { slot: 0, type: 'ai', name: 'Robo', aiProfile: 'v4-smart' },
+          ]}
+        />,
+      );
+      const invitations = within(screen.getByRole('heading', { name: 'room_created' }).parentElement!).getAllByRole('listitem')
+        .map((row) => row.querySelector('.lobby-wait-slot-label')?.textContent);
+      // Bob reserved seat 3 then left: his name stays shown, his presence does not.
+      expect(invitations).toEqual([
+        'slot_label_1 — slot_ai_expert : Robo',
+        'slot_label_2 — your_slot : Alice',
+        'slot_label_3 — controller_human : Bob',
+      ]);
+      const live = screen.getByRole('heading', { name: /players_connected_2_3/ }).nextElementSibling as HTMLElement;
+      expect(within(live).getAllByRole('listitem').map((row) => row.textContent?.trim()))
+        .toEqual(['slot_label_2 : Alice', 'slot_label_1 : Robo (slot_ai_expert)']);
+    });
   });
 });

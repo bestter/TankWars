@@ -1673,6 +1673,29 @@ progress.retro-spinner:indeterminate::-moz-progress-bar {
   font-family: monospace;
 }
 
+.lobby-seat-name {
+  flex: 1 1 100%;
+  min-inline-size: 0;
+}
+
+.lobby-name-hint {
+  display: block;
+  margin-top: 3px;
+  color: #aaaaaa;
+  font-size: 11px;
+  line-height: 1.25;
+}
+
+.lobby-requires-human {
+  margin: 4px 0 0;
+  text-align: left;
+}
+
+.lobby-name-input:read-only {
+  color: #aaaaaa;
+  border-style: dashed;
+}
+
 .lobby-section-heading {
   margin: 0 0 8px;
   font-family: inherit;

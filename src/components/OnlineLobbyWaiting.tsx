@@ -4,7 +4,9 @@ import type { TankColor } from '../game/tankColors';
 import { VGA_PALETTE } from '../types/game';
 import type { LobbyRoomSettings } from '../types/room';
 import { getTankColorName } from './accessibleColor';
-import type { CopySlotFeedback, JoinedInfo, LobbyView, SlotUI } from './onlineLobbyTypes';
+import { PLAYER_NAME_MAX_LENGTH } from '../game/playerNames';
+import { joinNameErrorMessage } from './lobbyNames';
+import type { CopySlotFeedback, JoinedInfo, JoinNameError, LobbyView, SlotUI } from './onlineLobbyTypes';
 import { TankPreview } from './TankPreview';
 
 const AI_SLOT_KEYS = {
@@ -22,9 +24,16 @@ export interface OnlineLobbyWaitingProps {
   invitationColor?: TankColor;
   myName: string;
   setMyName: (name: string) => void;
+  /** Name the room already reserved for this seat: shown read-only, confirmed without retyping. */
+  reservedName?: string;
+  joinNameError?: JoinNameError | null;
+  onMyNameBlur?: () => void;
+  registerNameInput?: (el: HTMLInputElement | null) => void;
   slotsInfo: SlotUI[];
   roster: JoinedInfo[];
   slotColors?: readonly TankColor[];
+  /** Reserved name per seat (null while a guest seat is free). */
+  slotNames?: ReadonlyArray<string | null>;
   isJoining: boolean;
   copyFeedback: Record<number, CopySlotFeedback | undefined>;
   serverGameLive: boolean;
@@ -139,23 +148,29 @@ function LobbyTankColor({ color, preview = false }: { color: TankColor; preview?
 }
 
 type LobbyInvitationsProps = Pick<OnlineLobbyWaitingProps,
-  'slotsInfo' | 'slotColors' | 'roster' | 'copyFeedback' | 'onCopyLink' | 'onDismissCopyFeedback'
+  'slotsInfo' | 'slotColors' | 'slotNames' | 'roster' | 'copyFeedback' | 'onCopyLink' | 'onDismissCopyFeedback'
 >;
 
-function LobbyInvitations({ slotsInfo, slotColors, roster, copyFeedback, onCopyLink, onDismissCopyFeedback }: LobbyInvitationsProps) {
+function aiProfileLabel(t: ReturnType<typeof useTranslation>['t'], profile: string | undefined): string {
+  if (profile && Object.hasOwn(AI_SLOT_KEYS, profile)) {
+    return t(AI_SLOT_KEYS[profile as keyof typeof AI_SLOT_KEYS]);
+  }
+  return t('lobby_slot_ai', { profile: profile ?? '' }).trim();
+}
+
+function LobbyInvitations({ slotsInfo, slotColors, slotNames, roster, copyFeedback, onCopyLink, onDismissCopyFeedback }: LobbyInvitationsProps) {
   const { t } = useTranslation();
   const liveColors = new Map(roster.map((entry) => [entry.slot, entry.color]));
+  const liveNames = new Map(roster.map((entry) => [entry.slot, entry.name]));
   const colorsInUse = new Set(liveColors.values());
+  // The host occupies the first human seat (#491).
+  const hostSlot = slotsInfo.find((slot) => slot.type === 'human')?.slot;
 
   const formatSlotRole = (slot: SlotUI): string => {
     if (slot.type === 'human') {
-      return slot.slot === 0 ? t('your_slot') : t('controller_human');
+      return slot.slot === hostSlot ? t('your_slot') : t('controller_human');
     }
-    const profile = slot.aiProfile;
-    if (profile && Object.hasOwn(AI_SLOT_KEYS, profile)) {
-      return t(AI_SLOT_KEYS[profile as keyof typeof AI_SLOT_KEYS]);
-    }
-    return t('lobby_slot_ai', { profile: profile ?? '' }).trim();
+    return aiProfileLabel(t, slot.aiProfile);
   };
 
   return (
@@ -166,10 +181,13 @@ function LobbyInvitations({ slotsInfo, slotColors, roster, copyFeedback, onCopyL
           const slotLabel = t('slot_label', { num: slot.slot + 1 });
           const restoredColor = colorsInUse.has(slot.color) ? undefined : slot.color;
           const color = slotColors?.[slot.slot] ?? liveColors.get(slot.slot) ?? restoredColor;
+          // A confirmed name stays shown even while its guest is disconnected.
+          const reservedName = slotNames?.[slot.slot] ?? liveNames.get(slot.slot);
           return (
             <li key={slot.slot} className="lobby-wait-slot-row">
               <span className="lobby-wait-slot-label" style={{ color: slot.type === 'human' ? VGA_PALETTE.FLASH_GREEN : '#AAAAAA' }}>
                 {slotLabel} — {formatSlotRole(slot)}
+                {reservedName && <> : <bdi>{reservedName}</bdi></>}
               </span>
               {color && <LobbyTankColor color={color} />}
               {slot.url ? (
@@ -205,12 +223,22 @@ function LobbyGuestPreview({ initialSlot, invitationColor, slotColors, roster }:
 
 type LobbyJoinFormProps = Pick<OnlineLobbyWaitingProps,
   'initialSlot' | 'roomSettings' | 'myName' | 'setMyName' | 'isJoining' | 'onJoin'
+  | 'reservedName' | 'joinNameError' | 'onMyNameBlur' | 'registerNameInput'
 >;
 
-function LobbyJoinForm({ initialSlot = 0, roomSettings, myName, setMyName, isJoining, onJoin }: LobbyJoinFormProps) {
+function LobbyJoinForm({
+  initialSlot = 0, roomSettings, myName, setMyName, isJoining, onJoin,
+  reservedName, joinNameError, onMyNameBlur, registerNameInput,
+}: LobbyJoinFormProps) {
   const { t } = useTranslation();
   const joinNameId = useId();
-  const canJoin = roomSettings !== undefined && Boolean(myName.trim()) && !isJoining;
+  const errorId = useId();
+  const reservedHintId = useId();
+  // The name is validated on submit; only the pending preview or an attempt in progress blocks it.
+  const canJoin = roomSettings !== undefined && !isJoining;
+  const errorMessage = joinNameError ? joinNameErrorMessage(t, joinNameError) : undefined;
+  const describedBy = [reservedName !== undefined ? reservedHintId : '', errorMessage ? errorId : '']
+    .filter(Boolean).join(' ') || undefined;
 
   return (
     <form
@@ -225,17 +253,27 @@ function LobbyJoinForm({ initialSlot = 0, roomSettings, myName, setMyName, isJoi
         {t('join_name_label')}
       </label>
       <input
+        ref={registerNameInput}
         id={joinNameId}
         name="playerName"
         type="text"
-        className="lobby-name-input"
+        className={`lobby-name-input${errorMessage ? ' retro-input-error' : ''}`}
         placeholder={t('enter_name_placeholder')}
         autoComplete="nickname"
         enterKeyHint="done"
+        spellCheck={false}
         value={myName}
-        maxLength={16}
-        onChange={(event) => setMyName(event.target.value.slice(0, 16))}
+        maxLength={PLAYER_NAME_MAX_LENGTH}
+        readOnly={reservedName !== undefined}
+        aria-invalid={errorMessage !== undefined}
+        aria-describedby={describedBy}
+        onChange={(event) => setMyName(event.target.value.slice(0, PLAYER_NAME_MAX_LENGTH))}
+        onBlur={onMyNameBlur}
       />
+      {reservedName !== undefined && (
+        <span id={reservedHintId} className="lobby-name-hint">{t('join_name_reserved_hint')}</span>
+      )}
+      {errorMessage && <span id={errorId} className="retro-player-name-error">{errorMessage}</span>}
       <button type="submit" className="retro-start-btn" style={{ marginTop: 8, width: '100%' }} disabled={!canJoin}>
         {isJoining ? t('joining') : t('join_room_btn')}
       </button>
@@ -257,9 +295,11 @@ function LobbyRoster({ roster, slotColors, numPlayers }: Pick<OnlineLobbyWaiting
           <ul className="lobby-list" role="list">
             {roster.map((entry) => {
               const color = slotColors?.[entry.slot] ?? entry.color;
+              // The AI's profile is shown apart from its custom tank name.
+              const aiRole = entry.aiProfile === undefined ? t('slot_status_ai') : aiProfileLabel(t, entry.aiProfile);
               return (
                 <li key={entry.slot} style={{ color: entry.type === 'ai' ? '#AAAAAA' : '#fff' }}>
-                  {t('slot_label', { num: entry.slot + 1 })} : {entry.name} {entry.type === 'ai' ? `(${t('slot_status_ai')})` : ''}
+                  {t('slot_label', { num: entry.slot + 1 })} : <bdi>{entry.name}</bdi> {entry.type === 'ai' ? `(${aiRole})` : ''}
                   {color && <> <LobbyTankColor color={color} /></>}
                 </li>
               );
@@ -279,9 +319,14 @@ export function OnlineLobbyWaiting({
   invitationColor,
   myName,
   setMyName,
+  reservedName,
+  joinNameError,
+  onMyNameBlur,
+  registerNameInput,
   slotsInfo,
   roster,
   slotColors,
+  slotNames,
   isJoining,
   copyFeedback,
   serverGameLive,
@@ -313,6 +358,10 @@ export function OnlineLobbyWaiting({
           roomSettings={roomSettings}
           myName={myName}
           setMyName={setMyName}
+          reservedName={reservedName}
+          joinNameError={joinNameError}
+          onMyNameBlur={onMyNameBlur}
+          registerNameInput={registerNameInput}
           isJoining={isJoining}
           onJoin={onJoin}
         />
@@ -322,6 +371,7 @@ export function OnlineLobbyWaiting({
         <LobbyInvitations
           slotsInfo={slotsInfo}
           slotColors={slotColors}
+          slotNames={slotNames}
           roster={roster}
           copyFeedback={copyFeedback}
           onCopyLink={onCopyLink}

@@ -74,7 +74,7 @@ describe('OnlineLobby', () => {
   it('shows the settings for an invitation before claiming its seat', async () => {
     const lookup = vi.fn().mockResolvedValue({
       ok: true,
-      json: async () => ({ ok: true, numPlayers: 4, freeWeapons: true, freeAdvisor: true, color: '#B300FF' }),
+      json: async () => ({ ok: true, numPlayers: 4, freeWeapons: true, freeAdvisor: true, color: '#B300FF', takenNames: ['Host'] }),
     });
     const openSocket = vi.fn();
     vi.stubGlobal('fetch', lookup);
@@ -93,10 +93,12 @@ describe('OnlineLobby', () => {
     expect(screen.getByPlaceholderText('enter_name_placeholder')).toBeDefined();
 
     const joinBtn = screen.getByRole('button', { name: 'join_room_btn' });
-    // Empty name disables join button
+    // The pending preview blocks Join; the seat already carries an editable suggestion.
     expect(joinBtn.hasAttribute('disabled')).toBe(true);
 
     const nameInput = screen.getByLabelText('join_name_label');
+    // The mocked key is longer than 16 characters: the suggestion is bounded like any name.
+    expect((nameInput as HTMLInputElement).value).toBe('default_player_n');
     fireEvent.change(nameInput, { target: { value: 'Pilot X' } });
     expect(joinBtn.hasAttribute('disabled')).toBe(true);
 
@@ -147,7 +149,7 @@ describe('OnlineLobby', () => {
     expect(document.activeElement).toBe(input);
 
     await act(async () => {
-      respond(Response.json({ ok: true, numPlayers: 2, freeWeapons: false, freeAdvisor: true, color }));
+      respond(Response.json({ ok: true, numPlayers: 2, freeWeapons: false, freeAdvisor: true, color, takenNames: ['Host'] }));
     });
     expect(screen.getByRole('status', { name: 'lobby_room_settings' })).toBe(status);
     expect(status.textContent).toContain('lobby_weapons_standard');
@@ -192,7 +194,7 @@ describe('OnlineLobby', () => {
     expect(errorSpy).toHaveBeenCalledOnce();
     expect(JSON.stringify(errorSpy.mock.calls)).not.toContain('test-token');
     await act(async () => {
-      respond(Response.json({ ok: true, numPlayers: 2, freeWeapons: false, freeAdvisor: true, color: '#B300FF' }));
+      respond(Response.json({ ok: true, numPlayers: 2, freeWeapons: false, freeAdvisor: true, color: '#B300FF', takenNames: [] }));
     });
     expect(screen.getByText('lobby_settings_unavailable')).toBeDefined();
     expect(screen.queryByText(/^tank_color_/)).toBeNull();
@@ -371,5 +373,50 @@ describe('OnlineLobby', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('announces a name error on blur, moves focus back after a refusal and proposes a free name (#491)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({
+      ok: true, numPlayers: 2, freeWeapons: false, freeAdvisor: true, takenNames: ['Host'],
+    })));
+    const socket = { send: vi.fn(), close: vi.fn(), readyState: 1,
+      onopen: null as (() => void) | null, onmessage: null as ((ev: { data: string }) => void) | null,
+      onerror: null as (() => void) | null, onclose: null as ((ev: { code: number; reason: string }) => void) | null };
+    const connect = vi.fn(function () { return socket; });
+    vi.stubGlobal('WebSocket', connect);
+    const { container } = render(<OnlineLobby
+      initialRoomId="room-names" initialSlot={1} initialToken="guest-token" onStartGame={vi.fn()}
+    />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    const liveRegion = container.querySelector('[aria-live="polite"]')!;
+
+    const input = screen.getByLabelText('join_name_label') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'host' } });
+    fireEvent.blur(input);
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(liveRegion.textContent).toBe('');
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(liveRegion.textContent).toBe('join_name_label : join_name_taken_error');
+    expect(connect).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: 'Alice' } });
+    expect(input.getAttribute('aria-invalid')).toBe('false');
+    // A resolved error does not linger in the live region.
+    expect(liveRegion.textContent).toBe('');
+    fireEvent.submit(input.closest('form')!);
+    expect(connect).toHaveBeenCalledOnce();
+    act(() => {
+      socket.onmessage?.({ data: JSON.stringify({
+        type: 'JOIN_NAME_REJECTED', reason: 'DUPLICATE', name: 'Alice', takenNames: ['Host', 'Alice'],
+      }) });
+      socket.onclose?.({ code: 4409, reason: 'name-rejected' });
+    });
+    const again = screen.getByLabelText('join_name_label') as HTMLInputElement;
+    expect(again.value).toBe('Alice-1');
+    expect(document.activeElement).toBe(again);
+    expect(document.getElementById(again.getAttribute('aria-describedby')!)?.textContent).toBe('join_name_rejected_duplicate');
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(connect).toHaveBeenCalledOnce();
   });
 });

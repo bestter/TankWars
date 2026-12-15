@@ -54,12 +54,41 @@ describe('isParticipation', () => {
   });
 });
 
+describe('host seat (#491)', () => {
+  const aiFirst = [
+    { slot: 0, type: 'ai', aiProfile: 'v1-random', url: null, name: 'Simple' },
+    { slot: 1, type: 'human', name: 'Host', url: 'https://example.test/?room=synthetic-room&slot=1&token=synthetic-host' },
+    { slot: 2, type: 'human', url: 'https://example.test/?room=synthetic-room&slot=2&token=synthetic-guest' },
+  ];
+  it('accepts a host on the first human seat when an AI plays first', () => {
+    expect(isParticipation({ ...host, slot: 1, slots: aiFirst })).toBe(true);
+    expect(isParticipation({ ...host, slot: 0, slots: aiFirst })).toBe(false);
+    expect(isParticipation({ ...host, slot: 2, slots: aiFirst })).toBe(false);
+  });
+  it('rejects names on guest seats, invalid names and duplicates', () => {
+    const withGuestName = aiFirst.map((entry) => entry.slot === 2 ? { ...entry, name: 'Guest' } : entry);
+    expect(isParticipation({ ...host, slot: 1, slots: withGuestName })).toBe(false);
+    for (const name of ['', ' Host', 'X'.repeat(17), 42, 'simple']) {
+      const slots = aiFirst.map((entry) => entry.slot === 1 ? { ...entry, name } : entry);
+      expect(isParticipation({ ...host, slot: 1, slots })).toBe(false);
+    }
+  });
+});
+
 describe('parseCreatedParticipation', () => {
   it('extracts the host credentials and preserves every invitation without mutating the response', () => {
-    const response = { roomId: host.room, slots: structuredClone(host.slots) };
+    const slots = [{ ...host.slots[0], name: 'Host' }, host.slots[1]];
+    const response = { roomId: host.room, slots: structuredClone(slots) };
     const before = structuredClone(response);
-    expect(parseCreatedParticipation(response, 'Host')).toEqual(host);
+    expect(parseCreatedParticipation(response)).toEqual({ ...host, slots });
     expect(response).toEqual(before);
+  });
+  it('takes the first human seat and its reserved name when an AI plays first', () => {
+    const slots = [
+      { slot: 0, type: 'ai', aiProfile: 'v4-smart', url: null, name: 'Expert' },
+      { slot: 1, type: 'human', name: 'Alice', url: 'https://example.test/?room=synthetic-room&slot=1&token=synthetic-host' },
+    ];
+    expect(parseCreatedParticipation({ roomId: host.room, slots })).toMatchObject({ slot: 1, name: 'Alice', token: 'synthetic-host' });
   });
   it.each([
     null, [], {}, { roomId: host.room, slots: null }, { roomId: host.room, slots: [] },
@@ -69,9 +98,10 @@ describe('parseCreatedParticipation', () => {
     { roomId: host.room, slots: [{ slot: 0, type: 'human', url: 'https://example.test/?room=synthetic-room&slot=0' }, host.slots[1]] },
     { roomId: host.room, slots: [host.slots[0], { ...host.slots[1], slot: 3 }] },
   ])('rejects invalid external room responses without throwing %#', response => {
-    expect(parseCreatedParticipation(response, 'Host')).toBeNull();
+    expect(parseCreatedParticipation(response)).toBeNull();
   });
-  it.each(['', ' ', 'X'.repeat(17)])('rejects a name that cannot be restored %#', name => {
-    expect(parseCreatedParticipation({ roomId: host.room, slots: host.slots }, name)).toBeNull();
+  it.each([undefined, '', ' ', ' Host', 'X'.repeat(17)])('rejects a host name that cannot be restored %#', name => {
+    const slots = [{ ...host.slots[0], name }, host.slots[1]];
+    expect(parseCreatedParticipation({ roomId: host.room, slots })).toBeNull();
   });
 });

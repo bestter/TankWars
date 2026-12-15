@@ -7,8 +7,8 @@ import { initialRoomScene } from "../roomPhysics";
 import { isStrictOnlineMessage, type ShotEarningsMessage } from "../protocol";
 
 function fixture(): { roster: ReturnType<typeof makePlayer>[]; report: ShotEarningsMessage } {
-  const roster = [makePlayer({ id: "a", tank: makeTank("a", 100, 300, { color: "#5555FF" }) }),
-    makePlayer({ id: "b", tank: makeTank("b", 650, 300, { color: "#FF5555", maxShield: 50, shield: 20 }) })];
+  const roster = [makePlayer({ id: "a", name: "Player a", tank: makeTank("a", 100, 300, { color: "#5555FF" }) }),
+    makePlayer({ id: "b", name: "Player b", tank: makeTank("b", 650, 300, { color: "#FF5555", maxShield: 50, shield: 20 }) })];
   return { roster, report: { type: "SHOT_EARNINGS", shotId: 1, authorityEpoch: 1,
     players: earningsPlayers(roster), awards: [{ playerId: "a", amount: 5 }],
     deadSlots: [false, false], directHitVictimIds: [],

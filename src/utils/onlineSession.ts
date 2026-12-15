@@ -23,6 +23,7 @@ import {
 } from '../components/gameCanvasReducer';
 import { reinforcedShieldCapacity } from '../game/round/shield';
 import {
+  hasValidOnlinePlayerNames,
   isFireRejectedReason as isProtocolFireRejectedReason,
   isSafeRecordKey,
   isSafeRoomId,
@@ -239,7 +240,9 @@ export function readOnlineSession(): PersistedOnlineSession | null {
       meta.initialMap.roundNumber !== canvas.map.roundNumber) return null;
     const players = parsed.players;
     const uiPlayers = canvas.uiPlayers;
+    // Names stay valid, unique and fixed per seat for the whole game (#491).
     if (!hasValidCombatRoster(canvas.map, players) || !hasValidCombatRoster(canvas.map, uiPlayers) ||
+      !hasValidOnlinePlayerNames(players) ||
       !hasUniqueTankColors(players.map(player => player.tank.color)) ||
       !hasSameTankSeats(players, uiPlayers) ||
       (canvas.shopPlayers.length > 0 && !hasSameTankSeats(players, canvas.shopPlayers))) return null;

@@ -128,8 +128,8 @@ describe('Worker Entrypoint', () => {
       };
       expect(data.ok).toBe(true);
       expect(data.service).toBe('tankwars-api');
-      expect(data.protocolVersion).toBe(8);
-      expect(data.minimumClientProtocolVersion).toBe(8);
+      expect(data.protocolVersion).toBe(9);
+      expect(data.minimumClientProtocolVersion).toBe(9);
       expectSecurityHeaders(response);
     });
   });
@@ -280,6 +280,43 @@ describe('Worker Entrypoint', () => {
       expect(response.status).toBe(400);
       expect(mockNamespace.idFromName).not.toHaveBeenCalled();
       expect(mockStub.fetch).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['no human seat', [{ type: 'ai' }, { type: 'ai' }]],
+      ['a name on a guest seat', [{ type: 'human', name: 'Host' }, { type: 'human', name: 'Guest' }]],
+      ['an empty host name', [{ type: 'human', name: '   ' }, { type: 'ai' }]],
+      ['a host name over 16 characters', [{ type: 'human', name: 'X'.repeat(17) }, { type: 'ai' }]],
+      ['a non-string AI name', [{ type: 'human' }, { type: 'ai', name: 42 }]],
+      ['case-insensitive duplicate names', [{ type: 'human', name: 'Alice' }, { type: 'ai', name: ' alice ' }]],
+    ])('rejects %s with HTTP 400 before creating the room (#491)', async (_label, slots) => {
+      const { env, mockNamespace, mockStub } = createMockEnv();
+      const response = await worker.fetch(new Request('https://tankwars.pages.dev/api/rooms', {
+        method: 'POST',
+        body: JSON.stringify({ numPlayers: 2, slots }),
+      }), env);
+      await expectBodyRejection(response, 400);
+      expect(mockNamespace.idFromName).not.toHaveBeenCalled();
+      expect(mockStub.fetch).not.toHaveBeenCalled();
+    });
+
+    it('forwards the host and AI names chosen at creation, with an AI playing first (#491)', async () => {
+      const { env, mockStub } = createMockEnv();
+      const response = await worker.fetch(new Request('https://tankwars.pages.dev/api/rooms', {
+        method: 'POST',
+        body: JSON.stringify({ numPlayers: 3, slots: [
+          { type: 'ai', aiProfile: 'v4-smart', name: 'Robo' },
+          { type: 'human', name: ' Alice ' },
+          { type: 'human' },
+        ] }),
+      }), env);
+      expect(response.status).toBe(200);
+      const forwarded = JSON.parse(String((mockStub.fetch.mock.calls[0]?.[1] as RequestInit).body)) as {
+        slotConfigs: Array<{ type: string; name?: string }>;
+      };
+      expect(forwarded.slotConfigs.map(({ type, name }) => ({ type, name }))).toEqual([
+        { type: 'ai', name: 'Robo' }, { type: 'human', name: ' Alice ' }, { type: 'human', name: undefined },
+      ]);
     });
 
     it.each([

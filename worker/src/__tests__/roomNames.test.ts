@@ -1,0 +1,298 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { GameRoom } from '../game-room';
+import { fillReservedSeatNames, resolveRoomSeatNames } from '../roomSlots';
+import {
+  JOIN_NAME_REJECTED_CLOSE_CODE,
+  ONLINE_PROTOCOL_VERSION,
+  isStrictOnlineMessage,
+  type GameStartMessage,
+  type JoinNameRejectedMessage,
+} from '../../../src/game/online/protocol';
+import type { CreateRoomResponse, ServerRosterUpdate } from '../../../src/types/room';
+
+// Unique and reserved names per seat in the online lobby (#491).
+
+beforeEach(() => {
+  Object.defineProperty(crypto.subtle, 'timingSafeEqual', {
+    configurable: true,
+    value: (a: Uint8Array, b: Uint8Array) => a.byteLength === b.byteLength && a.every((byte, index) => byte === b[index]),
+  });
+});
+afterEach(() => { vi.restoreAllMocks(); });
+
+class MockWebSocket {
+  public sent: string[] = [];
+  public readyState = 1;
+  public closeCode: number | undefined;
+  public send(data: string): void { this.sent.push(data); }
+  public close(code?: number): void { this.closeCode = code; this.readyState = 3; }
+  public messages<T extends { type: string }>(type: T['type']): T[] {
+    return this.sent.map((raw) => JSON.parse(raw) as T).filter((message) => message.type === type);
+  }
+}
+
+type Seat = { type: 'human' | 'ai'; aiProfile?: string; name?: unknown };
+
+function createMockCtx() {
+  const storageData = new Map<string, unknown>();
+  let activeData = storageData;
+  const ops = {
+    get: vi.fn(async (key: string) => structuredClone(activeData.get(key))),
+    put: vi.fn(async (key: string | Record<string, unknown>, value?: unknown) => {
+      if (typeof key === 'string') activeData.set(key, structuredClone(value));
+      else for (const [entryKey, entryValue] of Object.entries(key)) activeData.set(entryKey, structuredClone(entryValue));
+    }),
+    delete: vi.fn(async (key: string | string[]) => {
+      if (typeof key === 'string') return activeData.delete(key);
+      return key.reduce((count, entry) => count + Number(activeData.delete(entry)), 0);
+    }),
+    list: vi.fn(async (options: { prefix: string }) =>
+      new Map([...activeData].filter(([key]) => key.startsWith(options.prefix)))),
+  };
+  const storage = {
+    ...ops,
+    deleteAll: vi.fn(async () => { activeData.clear(); }),
+    getAlarm: vi.fn(async () => null),
+    setAlarm: vi.fn(async () => {}),
+    transaction: vi.fn(async (callback: (txn: typeof ops & { setAlarm: () => Promise<void>; deleteAlarm: () => Promise<void> }) => Promise<void>) => {
+      const staged = structuredClone(storageData);
+      activeData = staged;
+      try {
+        await callback({ ...ops, setAlarm: async () => {}, deleteAlarm: async () => {} });
+        storageData.clear();
+        for (const [key, value] of staged) storageData.set(key, value);
+      } finally { activeData = storageData; }
+    }),
+  };
+  const ctx = { blockConcurrencyWhile: vi.fn(async (cb: () => Promise<void>) => { await cb(); }), waitUntil: vi.fn(), storage };
+  return { ctx, storage, storageData };
+}
+
+async function createRoom(slotConfigs: Seat[], extra: Record<string, unknown> = {}) {
+  const setup = createMockCtx();
+  const room = new GameRoom(setup.ctx as unknown as DurableObjectState, {});
+  Object.defineProperty(room, 'ctx', { value: setup.ctx });
+  const response = await room.fetchCreate(new Request('http://localhost/internal/create', {
+    method: 'POST',
+    body: JSON.stringify({ roomId: 'names', numPlayers: slotConfigs.length, slotConfigs, origin: 'http://localhost:5173', ...extra }),
+  }));
+  const restart = async (): Promise<GameRoom> => {
+    const restored = new GameRoom(setup.ctx as unknown as DurableObjectState, {});
+    Object.defineProperty(restored, 'ctx', { value: setup.ctx });
+    await setup.ctx.blockConcurrencyWhile.mock.results.at(-1)!.value;
+    return restored;
+  };
+  return { room, response, restart, ...setup };
+}
+
+function sockets(room: GameRoom): Map<number, WebSocket> {
+  return Reflect.get(room, 'sockets') as Map<number, WebSocket>;
+}
+
+/** Connects a socket to the seat, then lets the room check its name as the deferred claim does. */
+async function join(room: GameRoom, slot: number, name: string | undefined): Promise<MockWebSocket> {
+  const socket = new MockWebSocket();
+  sockets(room).set(slot, socket as unknown as WebSocket);
+  const claim = Reflect.get(room, 'claimHumanSlot') as (slot: number, name: string | undefined, ws: WebSocket) => Promise<void>;
+  await claim.call(room, slot, name, socket as unknown as WebSocket);
+  return socket;
+}
+
+function preview(room: GameRoom, slot: number) {
+  return room.fetch(new Request('http://localhost/api/rooms/names/join', {
+    method: 'POST', body: JSON.stringify({ slot, token: room.getRoster()!.tokens[slot] }),
+  }));
+}
+
+describe('seat names at room creation (#491)', () => {
+  it('reserves the host and AI names, trims them and keeps seat order', async () => {
+    const { room, response } = await createRoom([
+      { type: 'ai', aiProfile: 'v4-smart', name: 'Robo' },
+      { type: 'human', name: ' Alice ' },
+      { type: 'human' },
+    ]);
+    expect(response.status).toBe(200);
+    const created = await response.json() as CreateRoomResponse;
+    expect(created.slots.map(({ slot, type, name }) => ({ slot, type, name }))).toEqual([
+      { slot: 0, type: 'ai', name: 'Robo' },
+      { slot: 1, type: 'human', name: 'Alice' },
+      { slot: 2, type: 'human', name: undefined },
+    ]);
+    expect(room.getRoster()!.slotNames).toEqual(['Robo', 'Alice', null]);
+  });
+
+  it('generates the names a historical request omits, avoiding every reserved name', async () => {
+    const { room } = await createRoom([
+      { type: 'ai' }, { type: 'human' }, { type: 'ai', aiProfile: 'v1-random', name: 'Joueur 2' }, { type: 'ai' },
+    ]);
+    // Seat 1 would be "Joueur 2", already taken by an AI; both unnamed AIs count the Simple profile.
+    expect(room.getRoster()!.slotNames).toEqual(['Simple-1', 'Joueur 2-1', 'Joueur 2', 'Simple-2']);
+  });
+
+  it.each([
+    ['no human seat', [{ type: 'ai' }, { type: 'ai' }]],
+    ['a name on a guest seat', [{ type: 'human' }, { type: 'human', name: 'Guest' }]],
+    ['an empty name', [{ type: 'human', name: ' ' }, { type: 'ai' }]],
+    ['a name over 16 characters', [{ type: 'human', name: 'X'.repeat(17) }, { type: 'ai' }]],
+    ['a non-string name', [{ type: 'human', name: ['Alice'] }, { type: 'ai' }]],
+    ['a case-insensitive duplicate', [{ type: 'human', name: 'Éric' }, { type: 'ai', name: 'éRIC' }]],
+  ] as Array<[string, Seat[]]>)('refuses %s with HTTP 400 without creating the room', async (_label, seats) => {
+    const { room, response, storage } = await createRoom(seats);
+    expect(response.status).toBe(400);
+    expect(room.getRoster()).toBeNull();
+    expect(storage.put).not.toHaveBeenCalled();
+  });
+
+  it('resolves names without truncation and fills AI seats like the local menu', () => {
+    expect(resolveRoomSeatNames([{ type: 'human', name: 'X'.repeat(16) }, { type: 'ai' }]))
+      .toEqual({ hostSlot: 0, names: ['X'.repeat(16), 'Simple'] });
+    expect(fillReservedSeatNames(
+      [{ type: 'human' }, { type: 'ai', aiProfile: 'v3-sniper' }, { type: 'ai', aiProfile: 'v3-sniper' }],
+      ['Sniper-1', null, null],
+      null,
+    )).toEqual(['Sniper-1', 'Sniper', 'Sniper-2']);
+  });
+});
+
+describe('join preview (#491)', () => {
+  it('stays read-only and lists the reserved names, with the seat\'s own reservation', async () => {
+    const { room, storage } = await createRoom([{ type: 'human', name: 'Alice' }, { type: 'human' }, { type: 'ai', name: 'Robo' }]);
+    storage.transaction.mockClear();
+    const guest = await preview(room, 1);
+    expect(await guest.json()).toMatchObject({ takenNames: ['Alice', 'Robo'] });
+    const host = await preview(room, 0);
+    expect(await host.json()).toMatchObject({ reservedName: 'Alice', takenNames: ['Alice', 'Robo'] });
+    expect(storage.transaction).not.toHaveBeenCalled();
+    expect(room.getRoster()!.slotNames).toEqual(['Alice', null, 'Robo']);
+  });
+});
+
+describe('guest name reservation (#491)', () => {
+  const seats: Seat[] = [{ type: 'human', name: 'Alice' }, { type: 'human' }, { type: 'human' }, { type: 'ai', name: 'Robo' }];
+
+  it.each([
+    ['DUPLICATE', ' alice ', 'alice'],
+    ['DUPLICATE', 'ROBO', 'ROBO'],
+    ['EMPTY', undefined, ''],
+    ['EMPTY', '   ', ''],
+    ['TOO_LONG', 'Y'.repeat(17), 'Y'.repeat(17)],
+  ])('refuses a %s name with a structured message and the 4409 close, without changing anything', async (reason, name, echoed) => {
+    const { room, storage } = await createRoom(seats);
+    const host = await join(room, 0, 'Alice');
+    const hostMessages = host.sent.length;
+    storage.transaction.mockClear();
+    const guest = await join(room, 1, name);
+    const [rejection] = guest.messages<JoinNameRejectedMessage>('JOIN_NAME_REJECTED');
+    expect(rejection).toEqual({ type: 'JOIN_NAME_REJECTED', reason, name: echoed, takenNames: ['Alice', 'Robo'] });
+    expect(isStrictOnlineMessage(rejection)).toBe(true);
+    expect(guest.closeCode).toBe(JOIN_NAME_REJECTED_CLOSE_CODE);
+    expect(sockets(room).has(1)).toBe(false);
+    expect(room.getRoster()!.slotNames).toEqual(['Alice', null, null, 'Robo']);
+    expect(room.getRoster()!.joinedHumans[1]).toBeUndefined();
+    expect(storage.transaction).not.toHaveBeenCalled();
+    expect(host.sent).toHaveLength(hostMessages);
+  });
+
+  it('accepts the first claim of a name and refuses the concurrent one', async () => {
+    const { room } = await createRoom(seats);
+    const [first, second] = await Promise.all([join(room, 1, 'Bob'), join(room, 2, ' BOB ')]);
+    expect(first.messages('JOIN_NAME_REJECTED')).toHaveLength(0);
+    expect(second.messages<JoinNameRejectedMessage>('JOIN_NAME_REJECTED')[0]).toMatchObject({
+      reason: 'DUPLICATE', name: 'BOB', takenNames: ['Alice', 'Bob', 'Robo'],
+    });
+    expect(room.getRoster()!.slotNames).toEqual(['Alice', 'Bob', null, 'Robo']);
+    expect(room.getRoster()!.started).toBe(false);
+  });
+
+  it('keeps a reservation through a disconnect: presence leaves, the name stays and wins on reconnect', async () => {
+    const { room } = await createRoom(seats);
+    const host = await join(room, 0, 'Alice');
+    const bob = await join(room, 1, 'Bob');
+    const roster = () => host.messages<ServerRosterUpdate>('ROSTER_UPDATE').at(-1)!;
+    expect(roster().roster.map(({ slot, name }) => [slot, name])).toEqual([[0, 'Alice'], [1, 'Bob'], [3, 'Robo']]);
+    const ai = roster().roster.find(({ slot }) => slot === 3)!;
+    expect(ai.type).toBe('ai');
+    expect('aiProfile' in ai).toBe(false);
+
+    const disconnect = Reflect.get(room, 'handleSocketDisconnect') as (slot: number, ws: WebSocket) => Promise<void>;
+    await disconnect.call(room, 1, bob as unknown as WebSocket);
+    expect(room.getRoster()!.joinedHumans[1]).toBeUndefined();
+    expect(roster().roster.map(({ slot }) => slot)).toEqual([0, 3]);
+    expect(roster().slotNames).toEqual(['Alice', 'Bob', null, 'Robo']);
+    expect(await (await preview(room, 1)).json()).toMatchObject({ reservedName: 'Bob' });
+
+    // Another name, or none, never renames the seat.
+    const back = await join(room, 1, 'Mallory');
+    expect(back.messages('JOIN_NAME_REJECTED')).toHaveLength(0);
+    expect(room.getRoster()!.joinedHumans[1].name).toBe('Bob');
+    const handle = Reflect.get(room, 'handleClientMessage') as (slot: number, raw: string, ws?: WebSocket) => Promise<void>;
+    await handle.call(room, 1, JSON.stringify({ type: 'IDENTIFY', name: 'Eve' }), back as unknown as WebSocket);
+    expect(room.getRoster()!.slotNames).toEqual(['Alice', 'Bob', null, 'Robo']);
+  });
+
+  it('refuses a REQUEST_GAME_START that tries to claim a taken name before the deferred claim', async () => {
+    const { room } = await createRoom(seats);
+    const socket = new MockWebSocket();
+    sockets(room).set(1, socket as unknown as WebSocket);
+    (Reflect.get(room, 'pendingClaimNames') as WeakMap<WebSocket, string | undefined>).set(socket as unknown as WebSocket, 'Alice');
+    const handle = Reflect.get(room, 'handleClientMessage') as (slot: number, raw: string, ws?: WebSocket) => Promise<void>;
+    await handle.call(room, 1, JSON.stringify({
+      type: 'REQUEST_GAME_START', protocolVersion: ONLINE_PROTOCOL_VERSION, roundNumber: 0, lastSeenShotId: 0, lastAppliedShopEpoch: 0,
+    }), socket as unknown as WebSocket);
+    expect(socket.messages('JOIN_NAME_REJECTED')).toHaveLength(1);
+    expect(socket.messages('GAME_START')).toHaveLength(0);
+    expect(room.getRoster()!.slotNames[1]).toBeNull();
+  });
+
+  it('starts once every human seat is reserved and connected, with the reserved names, and lets an AI on seat 0 play first', async () => {
+    const { room } = await createRoom([{ type: 'ai', aiProfile: 'v4-smart', name: 'Robo' }, { type: 'human', name: 'Alice' }, { type: 'human' }]);
+    const host = await join(room, 1, 'Alice');
+    expect(room.getRoster()!.started).toBe(false);
+    await join(room, 2, 'Bob');
+    // The room broadcasts GAME_START and resends it to each human socket (missed-broadcast recovery).
+    const starts = host.messages<GameStartMessage>('GAME_START');
+    expect(starts.length).toBeGreaterThan(0);
+    expect(new Set(starts.map((start) => JSON.stringify(start))).size).toBe(1);
+    expect(room.getRoster()!.started).toBe(true);
+    expect(starts[0].players.map(({ name, isHuman }) => [name, isHuman])).toEqual([['Robo', false], ['Alice', true], ['Bob', true]]);
+    expect(starts[0].currentPlayerIndex).toBe(0);
+    expect(isStrictOnlineMessage(starts[0])).toBe(true);
+  });
+});
+
+describe('waiting lobbies persisted before v9 (#491)', () => {
+  async function legacyLobby(joined: Record<number, string>, freeWeapons = true) {
+    const setup = await createRoom([{ type: 'human' }, { type: 'human' }, { type: 'ai' }], { freeWeapons: true, freeAdvisor: true });
+    const saved = structuredClone(setup.storageData.get('state')) as Record<string, unknown>;
+    delete saved.slotNames;
+    saved.combatSchemaVersion = 8;
+    saved.freeWeapons = freeWeapons;
+    saved.joinedHumans = Object.fromEntries(Object.entries(joined).map(([slot, name], index) =>
+      [slot, { name, joinedAt: 1, joinOrdinal: index }]));
+    setup.storageData.set('state', saved);
+    return { ...setup, room: await setup.restart(), saved };
+  }
+
+  it('keeps invitations, settings, colors and distinct human names, and names the AIs around them', async () => {
+    const { room, saved, storageData } = await legacyLobby({ 0: ' Simple ' });
+    const state = room.getRoster()!;
+    expect(state.slotNames).toEqual(['Simple', null, 'Simple-1']);
+    expect(state.joinedHumans[0].name).toBe('Simple');
+    expect(state).toMatchObject({ freeWeapons: true, freeAdvisor: true, tokens: saved.tokens, slotConfigs: saved.slotConfigs });
+    expect((storageData.get('state') as { slotNames: unknown }).slotNames).toEqual(['Simple', null, 'Simple-1']);
+    const guest = await join(room, 1, 'Bob');
+    expect(guest.messages('JOIN_NAME_REJECTED')).toHaveLength(0);
+  });
+
+  it('requires a new game for a legacy lobby with duplicate human names, without renaming anyone', async () => {
+    const { room } = await legacyLobby({ 0: 'Alice', 1: 'alice' });
+    expect(room.getRoster()!.legacyNameConflict).toBe(true);
+    const socket = await join(room, 1, 'Bob');
+    expect(socket.messages('ROUND_PREPARATION_FAILED')).toEqual([
+      { type: 'ROUND_PREPARATION_FAILED', reason: 'NEW_GAME_REQUIRED', roundNumber: 1 },
+    ]);
+    expect(socket.messages('ROSTER_UPDATE')).toHaveLength(0);
+    expect(room.getRoster()!.joinedHumans).toMatchObject({ 0: { name: 'Alice' }, 1: { name: 'alice' } });
+    expect(room.getRoster()!.started).toBe(false);
+  });
+});

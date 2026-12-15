@@ -1,96 +1,35 @@
+import type { TFunction } from "i18next";
 import type { AiProfile } from "../types/player";
-import { DEFAULT_AI_PROFILE } from "./playerControllerUi";
+import { findFreePlayerName, truncatePlayerName } from "../game/playerNames";
+import { AI_PROFILE_UI } from "./playerControllerUi";
 
-export interface NamedPlayerConfig {
-  id: string;
-  name: string;
-  isHuman: boolean;
-  aiProfile?: AiProfile;
+// La règle pure des noms vit dans src/game/playerNames.ts (#491) pour que le
+// Worker l’applique sans importer src/components/.
+export {
+  getDuplicateNameGroups,
+  getEmptyNamePlayerIds,
+  getNameConflictIds,
+  getUniqueAiName,
+  normalizePlayerName,
+  type NamedPlayerConfig,
+} from "../game/playerNames";
+
+/** Suggestion d’un humain selon la langue et le numéro de siège affiché (`Joueur-1`, `Joueur 2`…). */
+export function getDefaultHumanName(t: TFunction, seatNumber: number): string {
+  return truncatePlayerName(seatNumber === 1
+    ? t("default_player_name_1")
+    : t("default_player_name_n", { num: seatNumber }));
 }
 
-/** Normalisation déterministe des noms, indépendante de la locale du navigateur. */
-export const normalizePlayerName = (name: string): string =>
-  name.trim().toLowerCase();
+/** Suggestion libre pour un siège humain, en sautant les noms déjà réservés. */
+export function getFreeHumanName(
+  t: TFunction,
+  seatNumber: number,
+  takenNames: Iterable<string>,
+): string {
+  return findFreePlayerName(getDefaultHumanName(t, seatNumber), takenNames);
+}
 
-export const getNameConflictIds = (
-  configs: readonly NamedPlayerConfig[],
-  playerId: string,
-): string[] => {
-  const player = configs.find((cfg) => cfg.id === playerId);
-  if (!player) return [];
-
-  const normalizedName = normalizePlayerName(player.name);
-  if (normalizedName.length === 0) return [];
-
-  const conflictIds: string[] = [];
-  for (const cfg of configs) {
-    if (
-      cfg.id !== playerId &&
-      normalizePlayerName(cfg.name) === normalizedName
-    ) {
-      conflictIds.push(cfg.id);
-    }
-  }
-  return conflictIds;
-};
-
-export const getDuplicateNameGroups = (
-  configs: readonly NamedPlayerConfig[],
-): NamedPlayerConfig[][] => {
-  const groups = new Map<string, NamedPlayerConfig[]>();
-  for (const cfg of configs) {
-    const normalizedName = normalizePlayerName(cfg.name);
-    if (normalizedName.length === 0) continue;
-    const group = groups.get(normalizedName) ?? [];
-    group.push(cfg);
-    groups.set(normalizedName, group);
-  }
-
-  const duplicateGroups: NamedPlayerConfig[][] = [];
-  for (const group of groups.values()) {
-    if (group.length > 1) duplicateGroups.push(group);
-  }
-  return duplicateGroups;
-};
-
-export const getEmptyNamePlayerIds = (
-  configs: readonly NamedPlayerConfig[],
-): string[] => {
-  const emptyIds: string[] = [];
-  for (const cfg of configs) {
-    if (normalizePlayerName(cfg.name).length === 0) {
-      emptyIds.push(cfg.id);
-    }
-  }
-  return emptyIds;
-};
-
-export const getUniqueAiName = (
-  baseName: string,
-  profile: AiProfile,
-  configs: readonly NamedPlayerConfig[],
-  index: number,
-): string => {
-  let matchingProfileCount = 0;
-  const usedNames = new Set<string>();
-  for (let configIndex = 0; configIndex < configs.length; configIndex += 1) {
-    if (configIndex === index) continue;
-    const cfg = configs[configIndex];
-    if (!cfg) continue;
-    usedNames.add(normalizePlayerName(cfg.name));
-    if (
-      !cfg.isHuman &&
-      (cfg.aiProfile ?? DEFAULT_AI_PROFILE) === profile
-    ) {
-      matchingProfileCount += 1;
-    }
-  }
-
-  let suffix = matchingProfileCount;
-  let candidate = suffix === 0 ? baseName : `${baseName}-${suffix}`;
-  while (usedNames.has(normalizePlayerName(candidate))) {
-    suffix += 1;
-    candidate = `${baseName}-${suffix}`;
-  }
-  return candidate;
-};
+export function getAiBaseName(t: TFunction, profile: AiProfile): string {
+  return truncatePlayerName(t(AI_PROFILE_UI[profile].nameKey));
+}

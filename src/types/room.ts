@@ -19,6 +19,11 @@ export interface RoomSlotConfig {
   aiProfile?: 'v1-random' | 'v2-heuristic' | 'v3-sniper' | 'v4-smart';
   color?: TankColor;
   id?: string;
+  /**
+   * Reserved tank name (#491). Only the host's seat (the first human seat) and AI seats
+   * may carry one; each guest chooses their own name when joining.
+   */
+  name?: string;
 }
 
 export interface CreateRoomRequest {
@@ -34,6 +39,8 @@ export interface RoomSlotInfo {
   type: 'human' | 'ai';
   aiProfile?: string;
   color?: TankColor;
+  /** Name reserved at creation: the host's seat and every AI seat (#491). */
+  name?: string;
   /** Full absolute URL the player must open (only present for human slots) */
   url: string | null;
 }
@@ -44,6 +51,10 @@ export interface LobbyRoomSettings extends RoomSettings {
 
 export interface LobbyInvitationSettings extends LobbyRoomSettings {
   color?: TankColor;
+  /** Name already reserved for this seat; the join form then shows it read-only. */
+  reservedName?: string;
+  /** Every name already reserved in the room, used to pre-validate the guest's choice. */
+  takenNames: string[];
 }
 
 export interface CreateRoomResponse extends LobbyRoomSettings {
@@ -62,12 +73,14 @@ export type ServerStateUpdate = StateUpdateMessage;
 /** Sent once when the lobby is full and the game begins. */
 export type ServerGameStartMessage = GameStartMessage;
 
-/** Roster update while still in the waiting lobby (human names + AI placeholders). */
+/** Roster update while still in the waiting lobby: present seats (connected humans + AI). */
 export interface ServerRosterUpdate extends LobbyRoomSettings {
   type: 'ROSTER_UPDATE';
-  roster: Array<{ slot: number; name: string; type: 'human' | 'ai'; color?: TankColor }>;
+  roster: Array<{ slot: number; name: string; type: 'human' | 'ai'; color?: TankColor; aiProfile?: string }>;
   /** Authoritative colors indexed by seat, including humans who have yet to connect. */
   slotColors?: TankColor[];
+  /** Reserved names indexed by seat (null until a guest's name is accepted), kept across disconnections. */
+  slotNames?: Array<string | null>;
   /** True when the match has already started (late reconnect / catch-up). */
   gameStarted?: boolean;
 }

@@ -5,7 +5,7 @@ import { encodedCombatBytes, MAX_COMBAT_MESSAGE_BYTES, utf8Bytes } from "../comb
 import { isStrictOnlineMessage, parseStrictOnlineMessage } from "../protocol";
 
 function snapshot(count = 0): CombatSnapshot {
-  const players = [makePlayer({ id: "a", tank: makeTank("a", 120, 300, { color: "#5555FF" }) }), makePlayer({ id: "b", tank: makeTank("b", 650, 300, { color: "#FF5555" }) })];
+  const players = [makePlayer({ id: "a", name: "Player a", tank: makeTank("a", 120, 300, { color: "#5555FF" }) }), makePlayer({ id: "b", name: "Player b", tank: makeTank("b", 650, 300, { color: "#FF5555" }) })];
   return { freeWeapons: false, freeAdvisor: true, roundNumber: 1, map: makeRoundMap(), initialPlayers: players, players,
     currentPlayerIndex: 0, economicRevision: 12, roundEarningsByPlayer: { a: 20, b: 0 },
     activeShotId: null, activeShot: null, authoritySlot: 0, authorityEpoch: 2,

@@ -1,6 +1,7 @@
 import type { SlotUI } from '../components/onlineLobbyTypes';
 import { isSafeRoomId } from '../game/online/protocol';
 import { hasUniqueTankColors } from '../game/tankColors';
+import { hasUniquePlayerNames, isReservedPlayerName } from '../game/playerNames';
 import { clearOnlineSession, readOnlineSession } from './onlineSession';
 
 const KEY = 'tankwars-online-participation-v1';
@@ -38,17 +39,21 @@ export function isParticipation(value: unknown): value is OnlineParticipation {
     typeof value.engaged !== 'boolean' || (value.engaged && !value.name.trim()) ||
     (value.mode !== 'host' && value.mode !== 'guest') || !Array.isArray(value.slots)) return false;
   if (value.mode === 'guest') return value.slots.length === 0;
-  return value.slot === 0 && value.engaged && value.slots.length >= 2 && value.slots.length <= 4 &&
+  // The host occupies the first human seat (#491); reserved names are valid and unique.
+  const hostSlot = value.slots.findIndex((entry: unknown) => record(entry) && entry.type === 'human');
+  const names = value.slots.flatMap((entry: unknown) => record(entry) && entry.name !== undefined ? [entry.name] : []);
+  if (!names.every(isReservedPlayerName) || !hasUniquePlayerNames(names)) return false;
+  return value.slot === hostSlot && value.engaged && value.slots.length >= 2 && value.slots.length <= 4 &&
     hasUniqueTankColors(value.slots.map((entry: unknown) => record(entry) ? entry.color : undefined)) &&
     value.slots.every((entry: unknown, index: number) => {
       if (!record(entry) || entry.slot !== index || !['human', 'ai'].includes(String(entry.type))) return false;
       if (entry.type === 'ai') return entry.url === null && typeof entry.aiProfile === 'string';
-      if (typeof entry.url !== 'string') return false;
+      if (typeof entry.url !== 'string' || (index !== hostSlot && entry.name !== undefined)) return false;
       try {
         const url = new URL(entry.url);
         return ['http:', 'https:'].includes(url.protocol) && url.searchParams.get('room') === value.room &&
           url.searchParams.get('slot') === String(index) && nonempty(url.searchParams.get('token')) &&
-          (index !== 0 || url.searchParams.get('token') === value.token);
+          (index !== hostSlot || url.searchParams.get('token') === value.token);
       } catch { return false; }
     });
 }
@@ -56,13 +61,15 @@ export function persistParticipation(value: OnlineParticipation): boolean {
   try { sessionStorage.setItem(KEY, JSON.stringify(value)); return true; }
   catch { return false; }
 }
-export function parseCreatedParticipation(value: unknown, name: string): OnlineParticipation | null {
+/** The room created for the host: their seat is the first human one, named at creation (#491). */
+export function parseCreatedParticipation(value: unknown): OnlineParticipation | null {
   if (!record(value) || !Array.isArray(value.slots)) return null;
-  const first: unknown = value.slots[0];
-  if (!record(first) || typeof first.url !== 'string') return null;
+  const slot = value.slots.findIndex((entry: unknown) => record(entry) && entry.type === 'human');
+  const host: unknown = value.slots[slot];
+  if (!record(host) || typeof host.url !== 'string' || !isReservedPlayerName(host.name)) return null;
   try {
-    const candidate = { version: 1, room: value.roomId, slot: 0,
-      token: new URL(first.url).searchParams.get('token'), name, engaged: true,
+    const candidate = { version: 1, room: value.roomId, slot,
+      token: new URL(host.url).searchParams.get('token'), name: host.name, engaged: true,
       mode: 'host', slots: value.slots };
     return isParticipation(candidate) ? candidate : null;
   } catch { return null; }

@@ -32,10 +32,11 @@ export function hasUniqueTankColors(colors: readonly unknown[]): boolean {
   return collectExplicitColors(colors) !== undefined;
 }
 
-/** A saved or replayed roster must keep each player and color in the same seat. */
+/** A saved or replayed online roster must keep each player, name and color in the same seat. */
 export function hasSameTankSeats(reference: readonly Player[], players: readonly Player[]): boolean {
   return players.length === reference.length && players.every((player, slot) =>
-    player.id === reference[slot].id && player.tank.color === reference[slot].tank.color);
+    player.id === reference[slot].id && player.name === reference[slot].name &&
+    player.tank.color === reference[slot].tank.color);
 }
 
 /** Explicit choices take priority over any earlier seats that need a default. */

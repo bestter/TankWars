@@ -1,10 +1,21 @@
 import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isTankColor, TANK_COLOR_POOL } from '../game/tankColors';
+import { PLAYER_NAME_MAX_LENGTH } from '../game/playerNames';
 import { VGA_PALETTE } from '../types/game';
+import type { AiProfile } from '../types/player';
 import { ColorPicker } from './ColorPicker';
 import { TankPreview } from './TankPreview';
+import { HOST_NAME_ID } from './lobbyNames';
 import type { LobbySlotConfig } from './onlineLobbyTypes';
+import { AI_PROFILE_IDS, isAiProfile } from './playerControllerUi';
+
+const AI_OPTION_KEYS = {
+  'v1-random': 'slot_ai_simple',
+  'v2-heuristic': 'slot_ai_ok',
+  'v3-sniper': 'slot_ai_sniper',
+  'v4-smart': 'slot_ai_expert',
+} as const satisfies Record<AiProfile, string>;
 
 export interface OnlineLobbyCreateProps {
   numPlayers: 2 | 3 | 4;
@@ -16,9 +27,67 @@ export interface OnlineLobbyCreateProps {
   onFreeAdvisorChange: (enabled: boolean) => void;
   isCreating: boolean;
   onChangeNumPlayers: (n: 2 | 3 | 4) => void;
-  onUpdateSlot: (idx: number, patch: Partial<LobbySlotConfig>) => void;
+  onUpdateSlot: (idx: number, patch: Pick<LobbySlotConfig, 'color'>) => void;
   onCreateRoom: () => void;
   onExitToLocalMenu?: () => void;
+  /** The host's seat: the first human one, or -1 when every seat is an AI. */
+  hostSlot?: number;
+  hostName?: string;
+  onHostNameChange?: (name: string) => void;
+  onAiNameChange?: (idx: number, name: string) => void;
+  onControllerChange?: (idx: number, controller: 'human' | AiProfile) => void;
+  /** Error message by name field: `host` for the host, the seat id for an AI. */
+  nameErrors?: Readonly<Record<string, string>>;
+  nameConflictSourceIds?: ReadonlySet<string>;
+  registerField?: (id: string, el: HTMLInputElement | HTMLSelectElement | null) => void;
+  onNameFocus?: (id: string) => void;
+  onNameBlur?: (id: string) => void;
+}
+
+interface SeatNameFieldProps {
+  id: string;
+  label: string;
+  value: string;
+  error?: string;
+  isConflictSource: boolean;
+  disabled: boolean;
+  autoComplete?: string;
+  registerField?: OnlineLobbyCreateProps['registerField'];
+  onChange: (value: string) => void;
+  onFocus?: (id: string) => void;
+  onBlur?: (id: string) => void;
+}
+
+/** A seat's name: visible label, 16-character limit, error linked only while shown. */
+function SeatNameField({
+  id, label, value, error, isConflictSource, disabled, autoComplete = 'off', registerField, onChange, onFocus, onBlur,
+}: SeatNameFieldProps) {
+  const { t } = useTranslation();
+  const inputId = useId();
+  const errorId = useId();
+  return (
+    <div className="lobby-seat-name">
+      <label htmlFor={inputId} className="lobby-name-label">{label}</label>
+      <input
+        ref={(el) => registerField?.(id, el)}
+        id={inputId}
+        type="text"
+        className={`retro-input lobby-name-input${error ? ' retro-input-error' : ''}${isConflictSource ? ' retro-input-conflict-source' : ''}`}
+        value={value}
+        maxLength={PLAYER_NAME_MAX_LENGTH}
+        autoComplete={autoComplete}
+        spellCheck={false}
+        disabled={disabled}
+        aria-invalid={error !== undefined}
+        aria-describedby={error ? errorId : undefined}
+        title={isConflictSource ? t('player_name_conflict_source') : undefined}
+        onChange={(event) => onChange(event.currentTarget.value.slice(0, PLAYER_NAME_MAX_LENGTH))}
+        onFocus={() => onFocus?.(id)}
+        onBlur={() => onBlur?.(id)}
+      />
+      {error && <span id={errorId} className="retro-player-name-error">{error}</span>}
+    </div>
+  );
 }
 
 export function OnlineLobbyCreate({
@@ -34,13 +103,25 @@ export function OnlineLobbyCreate({
   onUpdateSlot,
   onCreateRoom,
   onExitToLocalMenu,
+  hostSlot = slotConfigs.findIndex((cfg) => cfg.type === 'human'),
+  hostName = '',
+  onHostNameChange,
+  onAiNameChange,
+  onControllerChange,
+  nameErrors = {},
+  nameConflictSourceIds,
+  registerField,
+  onNameFocus,
+  onNameBlur,
 }: OnlineLobbyCreateProps) {
   const { t } = useTranslation();
   const numPlayersLabelId = useId();
   const advisorDescriptionId = useId();
   const advisorDisabled = isCreating || freeWeapons;
   const freeWeaponsDescriptionId = useId();
+  const requiresHumanId = useId();
   const unavailableColors = new Set(slotConfigs.map((slot) => slot.color));
+  const needsHuman = hostSlot < 0;
 
   return (
     <>
@@ -106,31 +187,62 @@ export function OnlineLobbyCreate({
           </span>
 
           <select
+            ref={(el) => registerField?.(`controller-${idx}`, el)}
             className="lobby-slot-select"
             aria-label={t('controller_type_aria_label', { num: idx + 1 })}
             disabled={isCreating}
+            aria-invalid={needsHuman && idx === 0}
+            aria-describedby={needsHuman && idx === 0 ? requiresHumanId : undefined}
             value={cfg.type === 'human' ? 'human' : `ai:${cfg.aiProfile}`}
             onChange={(e) => {
               const v = e.target.value;
               if (v === 'human') {
-                onUpdateSlot(idx, { type: 'human', aiProfile: undefined });
-              } else {
-                const prof = v.split(':')[1] as 'v1-random' | 'v2-heuristic' | 'v3-sniper' | 'v4-smart' | undefined;
-                onUpdateSlot(idx, { type: 'ai', aiProfile: prof });
+                onControllerChange?.(idx, 'human');
+                return;
               }
+              const profile = v.slice('ai:'.length);
+              if (isAiProfile(profile)) onControllerChange?.(idx, profile);
             }}
           >
             <option value="human">{t('slot_human')}</option>
-            <option value="ai:v1-random">{t('slot_ai_simple')}</option>
-            <option value="ai:v2-heuristic">{t('slot_ai_ok')}</option>
-            <option value="ai:v3-sniper">{t('slot_ai_sniper')}</option>
-            <option value="ai:v4-smart">{t('slot_ai_expert')}</option>
+            {AI_PROFILE_IDS.map((profile) => (
+              <option key={profile} value={`ai:${profile}`}>{t(AI_OPTION_KEYS[profile])}</option>
+            ))}
           </select>
 
-          {cfg.type === 'human' && idx > 0 && (
+          {idx === hostSlot && (
+            <SeatNameField
+              id={HOST_NAME_ID}
+              label={t('host_name_label')}
+              value={hostName}
+              error={nameErrors[HOST_NAME_ID]}
+              isConflictSource={nameConflictSourceIds?.has(HOST_NAME_ID) ?? false}
+              disabled={isCreating}
+              autoComplete="nickname"
+              registerField={registerField}
+              onChange={(value) => onHostNameChange?.(value)}
+              onFocus={onNameFocus}
+              onBlur={onNameBlur}
+            />
+          )}
+          {cfg.type === 'human' && idx !== hostSlot && (
             <span className="lobby-slot-hint" style={{ fontSize: 12, color: '#AAAAAA' }}>
               {t('link_instructions')}
             </span>
+          )}
+          {cfg.type === 'ai' && (
+            <SeatNameField
+              id={cfg.id}
+              label={t('lobby_ai_name_label', { num: idx + 1 })}
+              value={cfg.name ?? ''}
+              error={nameErrors[cfg.id]}
+              isConflictSource={nameConflictSourceIds?.has(cfg.id) ?? false}
+              disabled={isCreating}
+              registerField={registerField}
+              onChange={(value) => onAiNameChange?.(idx, value)}
+              onFocus={onNameFocus}
+              onBlur={onNameBlur}
+            />
           )}
           <div className="lobby-slot-colors">
             <TankPreview color={cfg.color} />
@@ -147,6 +259,12 @@ export function OnlineLobbyCreate({
           </div>
         </div>
       ))}
+
+      {needsHuman && (
+        <p id={requiresHumanId} className="retro-player-name-error lobby-requires-human">
+          {t('lobby_requires_human')}
+        </p>
+      )}
 
       <div style={{ marginTop: 14, textAlign: 'center' }}>
         <button

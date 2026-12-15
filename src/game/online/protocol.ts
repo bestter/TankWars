@@ -23,10 +23,15 @@ import {
 import { reinforcedShieldCapacity } from "../round/shield";
 import { isValidActionId } from "./actionId";
 import { hasUniqueTankColors } from "../tankColors";
+import { hasUniquePlayerNames, isReservedPlayerName } from "../playerNames";
 
-export const ONLINE_PROTOCOL_VERSION = 8 as const;
-export const MINIMUM_CLIENT_PROTOCOL_VERSION = 8 as const;
+export const ONLINE_PROTOCOL_VERSION = 9 as const;
+export const MINIMUM_CLIENT_PROTOCOL_VERSION = 9 as const;
 export const PROTOCOL_MISMATCH_CLOSE_CODE = 4402 as const;
+/** Refus d’un nom à la jonction : le client revient au formulaire sans reconnexion automatique. */
+export const JOIN_NAME_REJECTED_CLOSE_CODE = 4409 as const;
+/** Borne du nom refusé renvoyé au client (un nom refusé peut dépasser la limite de 16). */
+export const JOIN_NAME_REJECTED_MAX_ECHO_LENGTH = 64;
 
 export interface RequestGameStartMessage {
   type: "REQUEST_GAME_START";
@@ -330,6 +335,18 @@ export interface ZeusStateMessage {
   lastAppliedStrikeId: number;
 }
 
+export type JoinNameRejectedReason = "EMPTY" | "TOO_LONG" | "DUPLICATE";
+
+/** Envoyé juste avant la fermeture `JOIN_NAME_REJECTED_CLOSE_CODE` d’une jonction refusée (#491). */
+export interface JoinNameRejectedMessage {
+  type: "JOIN_NAME_REJECTED";
+  reason: JoinNameRejectedReason;
+  /** Nom refusé après retrait des espaces extérieurs, borné à `JOIN_NAME_REJECTED_MAX_ECHO_LENGTH`. */
+  name: string;
+  /** Noms réservés dans la salle au moment du refus. */
+  takenNames: string[];
+}
+
 export interface RoundPreparationFailedMessage {
   type: "ROUND_PREPARATION_FAILED";
   reason: "EXHAUSTED" | "NEW_GAME_REQUIRED";
@@ -339,6 +356,7 @@ export interface RoundPreparationFailedMessage {
 export type StrictOnlineMessage =
   | CombatCatchUpMessage
   | RoundPreparationFailedMessage
+  | JoinNameRejectedMessage
   | RequestGameStartMessage
   | ProtocolMismatchMessage
   | GameStartMessage
@@ -662,9 +680,16 @@ export function isPlayers(value: unknown, earnings = false, allowAdvisorTokens =
   );
 }
 
-// Local diagnostics and endurance also use isPlayers and accept the full VGA palette.
+/** Noms réservés d’une salle : 1 à 16 caractères sans espaces extérieurs, uniques sans égard à la casse. */
+export function hasValidOnlinePlayerNames(players: readonly Player[]): boolean {
+  return players.every((player) => isReservedPlayerName(player.name)) &&
+    hasUniquePlayerNames(players.map((player) => player.name));
+}
+
+// Local diagnostics and endurance also use isPlayers and accept the full VGA palette and any name.
 function isOnlinePlayers(value: unknown, earnings = false): value is Player[] {
-  return isPlayers(value, earnings, false) && hasUniqueTankColors(value.map(player => player.tank.color));
+  return isPlayers(value, earnings, false) && hasUniqueTankColors(value.map(player => player.tank.color)) &&
+    hasValidOnlinePlayerNames(value);
 }
 
 function isShotMessage(value: unknown): value is ShotMessage {
@@ -834,6 +859,12 @@ export function isStrictOnlineMessage(value: unknown): value is StrictOnlineMess
     case "ROUND_PREPARATION_FAILED":
       return (value.reason === "EXHAUSTED" || value.reason === "NEW_GAME_REQUIRED") &&
         isSafeNonNegativeInteger(value.roundNumber);
+    case "JOIN_NAME_REJECTED":
+      return (value.reason === "EMPTY" || value.reason === "TOO_LONG" || value.reason === "DUPLICATE") &&
+        typeof value.name === "string" && value.name === value.name.trim() &&
+        value.name.length <= JOIN_NAME_REJECTED_MAX_ECHO_LENGTH &&
+        Array.isArray(value.takenNames) && value.takenNames.length <= 4 &&
+        value.takenNames.every(isReservedPlayerName) && hasUniquePlayerNames(value.takenNames);
     case "SHOP_FINISH":
       return (
         isSafeNonNegativeInteger(value.shopEpoch) &&

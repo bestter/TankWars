@@ -23,7 +23,7 @@ import { CONTACT_RATE_LIMIT_PATH, ROOM_RATE_LIMIT_PATH, WEBSOCKET_RATE_LIMIT_PAT
 import { handleContact, type ContactEmailEnv } from './contact';
 import { isAllowedSiteOrigin, PAGES_ORIGIN } from './siteOrigin';
 import { hasUniqueTankColors } from '../../src/game/tankColors';
-import { isRequestedRoomSlot } from './roomSlots';
+import { isRequestedRoomSlot, resolveRoomSeatNames } from './roomSlots';
 import { isInitialPlayerCount } from '../../src/game/entities/ai/aiShopHelper';
 
 // Env bindings injected by wrangler (see wrangler.toml)
@@ -346,13 +346,16 @@ export default {
         const rawSlots: unknown[] = body.slots ?? Array.from({ length: numPlayers }, (_, i) => ({
           type: i === 0 ? 'human' : 'ai',
         }));
-        if (!rawSlots.every(isRequestedRoomSlot) || !hasUniqueTankColors(rawSlots.map((slot) => slot.color))) {
+        // At least one human (the host, on the first human seat) and valid, unique names (#491).
+        if (!rawSlots.every(isRequestedRoomSlot) || !hasUniqueTankColors(rawSlots.map((slot) => slot.color)) ||
+            !resolveRoomSeatNames(rawSlots)) {
           return rejectBody(400);
         }
-        const slotConfigs = rawSlots.map(({ type, aiProfile, color }) => ({
+        const slotConfigs = rawSlots.map(({ type, aiProfile, color, name }) => ({
           type,
           aiProfile: type === 'ai' && isSlotAiProfile(aiProfile) ? aiProfile : undefined,
           color,
+          name,
         }));
 
         // Create a room code. Real token/secret is generated inside the DO.
