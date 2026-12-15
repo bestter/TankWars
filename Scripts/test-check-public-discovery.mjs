@@ -439,19 +439,62 @@ test('warns when the mirror serves its home page for Contact', async () => {
   assert.match(report, /1 avertissement\(s\)/);
 });
 
+const guideEntry = /^- (\[[^\r\n]+\]\(https:\/\/tankwars-game\.com\/fr\/guide\/\))$/m;
+const missingGuide = 'liens llms.txt manquants : ' + site + '/fr/guide/';
+const missingTitle = 'titre du jeu absent dans llms.txt';
+
+async function checkLlms(body, diagnostic) {
+  assert.notEqual(body, llms);
+  const url = site + '/llms.txt';
+  const { code, report } = await observe({ [url]: () => reply(body) });
+  const verdict = diagnostic ? 'ERREUR' : 'OK';
+  assert.equal(code, diagnostic ? 1 : 0, report);
+  const line = report.split('\n').find((entry) => entry.startsWith(`${verdict} – ${url} |`));
+  assert.ok(line, report);
+  if (diagnostic) assert.ok(line.endsWith(' · ' + diagnostic), line);
+  assert.ok(report.endsWith(`contrôles, ${diagnostic ? 1 : 0} erreur(s), 0 avertissement(s)`), report);
+}
+
 for (const [name, replacement] of [
+  ['deleted entry', ''],
   ['comment', '<!-- $& -->'],
   ['multiline comment', '<!--\n$&\n-->'],
   ['image', '- !$1'],
+  ['backtick fence', '```\n$&\n```'],
+  ['tilde fence', '~~~\n$&\n~~~'],
+  ['long fence with invalid closers', '````md\n```\n~~~~\n````text\n    ````\n$&\n`````'],
+  ['second block after a comment', '~~~\n~~~\n<!-- example -->\n   ```markdown\r\n$&\r\n  ```\t'],
 ]) {
-  test(`ignores a link inside a Markdown ${name} in llms.txt`, async () => {
-    const changed = llms.replace(/^- (\[[^\r\n]+\]\(https:\/\/tankwars-game\.com\/fr\/guide\/\))$/m, replacement);
-    assert.notEqual(changed, llms);
-    const { code, report } = await observe({ [site + '/llms.txt']: () => reply(changed) });
-    assert.equal(code, 1, report);
-    assert.match(report, /liens llms.txt manquants .*\/fr\/guide\//);
+  test(`rejects a missing llms.txt guide link (${name})`, async () => {
+    await checkLlms(llms.replace(guideEntry, replacement), missingGuide);
   });
 }
+
+test('ignores the rest of llms.txt after an unclosed fence', async () => {
+  const [guide] = llms.match(guideEntry);
+  await checkLlms(llms.replace(guideEntry, '') + '\n~~~~md\n' + guide, missingGuide);
+});
+
+test('rejects a fenced llms.txt title even with all eight links outside the block', async () => {
+  await checkLlms(llms.replace(/^# .+$/m, '~~~\n$&\n~~~'), missingTitle);
+});
+
+test('rejects an entirely fenced llms.txt document', async () => {
+  await checkLlms('```\n' + llms + '\n```', missingTitle);
+});
+
+test('keeps the real llms.txt entry after a fenced copy and ignores markers inside comments and code', async () => {
+  const example = [
+    '<!--', '```', '-->',
+    '~~~md', '$&', '<!--', '   ~~~~ \t',
+    '$&',
+  ].join('\n');
+  await checkLlms(llms.replace(guideEntry, example));
+});
+
+test('does not open a fence for inline code, short markers or four spaces of indentation in llms.txt', async () => {
+  await checkLlms(llms.replace(guideEntry, '\n    ~~~\n\n~~\n```inline```\n\n$&'));
+});
 
 const requiredFailures = [
   ['body contradicting the head', notFound, () => reply(html({

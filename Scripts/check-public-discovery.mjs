@@ -317,12 +317,41 @@ function requireSitemap(text) {
     `sitemap divergent (URL manquantes : ${missing.join(', ') || 'aucune'}, inattendues : ${extras}, doublons : ${duplicates})`);
 }
 
+function* llmsMarkdownLines(text) {
+  // Top-level fences (CommonMark §4.5) and HTML comments are literal inside each other.
+  let fence = '';
+  let inComment = false;
+  for (let line of text.split(/\r\n?|\n/)) {
+    const [, marker, suffix] = /^ {0,3}(`{3,}|~{3,})(.*)$/s.exec(line) ?? [];
+    if (fence) {
+      if (marker?.startsWith(fence) && /^[ \t]*$/.test(suffix)) fence = '';
+      continue;
+    }
+    if (inComment) {
+      const end = line.indexOf('-->');
+      if (end < 0) continue;
+      line = line.slice(end + 3);
+      inComment = false;
+    } else if (marker && (marker[0] === '~' || !suffix.includes('`'))) {
+      fence = marker;
+      continue;
+    }
+    yield line.replace(/<!--.*?(-->|$)/gs, (_, close) => {
+      inComment = !close;
+      return '';
+    });
+  }
+}
+
 function requireLlms(text) {
-  // Match the repository's list of links, excluding images and commented-out entries.
-  const visible = text.replace(/<!--[\s\S]*?(?:-->|$)/g, '');
-  requireCheck(/^# Bestter's TankWars\s*$/m.test(visible), 'titre du jeu absent dans llms.txt');
-  const entries = visible.matchAll(/^- \[[^\]\r\n]+\]\((https:\/\/[^\s)]+)\)[ \t]*$/gm);
-  const links = new Set([...entries].map(([, href]) => href));
+  let hasTitle = false;
+  const links = new Set();
+  for (const line of llmsMarkdownLines(text)) {
+    if (/^# Bestter's TankWars\s*$/.test(line)) hasTitle = true;
+    const entry = /^- \[[^\]]+\]\((https:\/\/[^\s)]+)\)[ \t]*$/.exec(line);
+    if (entry) links.add(entry[1]);
+  }
+  requireCheck(hasTitle, 'titre du jeu absent dans llms.txt');
   const missing = [...officialUrls].filter((url) => !links.has(url));
   requireCheck(!missing.length, `liens llms.txt manquants : ${missing.join(', ')}`);
 }
