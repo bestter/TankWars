@@ -317,49 +317,53 @@ function requireSitemap(text) {
     `sitemap divergent (URL manquantes : ${missing.join(', ') || 'aucune'}, inattendues : ${extras}, doublons : ${duplicates})`);
 }
 
-function* llmsMarkdownLines(text) {
-  // CommonMark §§4.5–4.6. A fence or raw HTML block owns its closing line,
-  // and markers inside it cannot open a different block.
-  const endsRawHtml = (line) => /<\/(?:pre|script|style|textarea)>/i.test(line);
-  // CommonMark §4.6 (type 2) requires the literal delimiter. HTML parsers
-  // also recover from --!>, but Markdown inside that block is still hidden.
-  const endsComment = (line) => line.includes('-->');
-  let fence = '';
-  let endsBlock;
-  for (const line of text.split(/\r\n?|\n/)) {
-    if (endsBlock) {
-      if (endsBlock(line)) endsBlock = undefined;
-      continue;
-    }
-    const [, marker, suffix] = /^ {0,3}(`{3,}|~{3,})(.*)$/s.exec(line) ?? [];
-    if (fence) {
-      if (marker?.startsWith(fence) && /^[ \t]*$/.test(suffix)) fence = '';
-      continue;
-    }
-    if (marker && (marker[0] === '~' || !suffix.includes('`'))) {
-      fence = marker;
-      continue;
-    }
-    if (/^ {0,3}<(?:pre|script|style|textarea)(?=[ \t>]|$)/i.test(line)) {
-      if (!endsRawHtml(line)) endsBlock = endsRawHtml;
-      continue;
-    }
-    // A tab is allowed in labels and after an entry, but cannot join fragments
-    // of the exact heading, the "- [" prefix, the "](" delimiter or the URL.
-    yield line.replace(/<!--.*?(-->|$)/gs, (_, close) => {
-      if (!close) endsBlock = endsComment;
-      return '\t';
-    });
+// CommonMark decides which nodes are headings and links. Check the original
+// line as well for the repository's exact title and "- [label](URL)" format.
+function llmsSourceLine(block, lines) {
+  let line = lines[block.sourcepos[0][0] - 1].trimEnd();
+  // An unrelated continuation line can belong to the same paragraph.
+  let tail = block.firstChild;
+  while (tail?.next && tail.next.type !== 'softbreak' && tail.next.type !== 'linebreak') tail = tail.next;
+  for (; tail !== block.firstChild; tail = tail.prev) {
+    if (tail.type === 'text' && !tail.literal.trim()) continue;
+    if (tail.type !== 'html_inline' || !tail.literal.startsWith('<!--') || !line.endsWith(tail.literal)) break;
+    line = line.slice(0, -tail.literal.length).trimEnd();
   }
+  // Only whitespace and comments may follow the link on its line.
+  if (block.type === 'paragraph' && tail !== block.firstChild) return '';
+  return line;
 }
 
-function requireLlms(text) {
+function hasLinkLabel(link) {
+  const walker = link.walker();
+  for (let event = walker.next(); event; event = walker.next()) {
+    const { type, literal } = event.node;
+    if ((type === 'text' || type === 'code') && literal.trim()) return true;
+  }
+  return false;
+}
+
+async function requireLlms(text) {
+  const { Parser } = await import('commonmark');
+  const document = new Parser().parse(text);
+  const lines = text.split(/\r\n?|\n/);
   let hasTitle = false;
   const links = new Set();
-  for (const line of llmsMarkdownLines(text)) {
-    if (/^# Bestter's TankWars\s*$/.test(line)) hasTitle = true;
-    const entry = /^- \[([^\]]+)\]\((https:\/\/[^\s)]+)\)[ \t]*$/.exec(line);
-    if (entry && entry[1].trim()) links.add(entry[2]);
+  for (let block = document.firstChild; block; block = block.next) {
+    if (block.type === 'heading' && block.level === 1 && llmsSourceLine(block, lines) === "# Bestter's TankWars") {
+      hasTitle = true;
+    }
+    if (block.type !== 'list') continue;
+    for (let item = block.firstChild; item; item = item.next) {
+      const paragraph = item.firstChild;
+      if (paragraph?.type !== 'paragraph') continue;
+      const link = paragraph.firstChild;
+      if (link?.type !== 'link' || !officialUrls.has(link.destination)) continue;
+      const line = llmsSourceLine(paragraph, lines);
+      if (line.startsWith('- [') && line.endsWith(`](${link.destination})`) && hasLinkLabel(link)) {
+        links.add(link.destination);
+      }
+    }
   }
   requireCheck(hasTitle, 'titre du jeu absent dans llms.txt');
   const missing = [...officialUrls].filter((url) => !links.has(url));
@@ -492,7 +496,7 @@ async function check(spec, fetcher, deadline) {
       }
       if (types) {
         requireCheck(types.has(mime), 'type de contenu divergent');
-        const detail = spec.verify(utf8(response.body, response.headers, url.endsWith('/robots.txt')), response.headers);
+        const detail = await spec.verify(utf8(response.body, response.headers, url.endsWith('/robots.txt')), response.headers);
         if (detail) history.push(detail);
       }
       return { status: 'OK', observed: history.join(' → ') };

@@ -466,10 +466,16 @@ for (const [name, replacement] of [
   ['comment instead of the list marker space', '-<!-- draft -->$1'],
   ['comment before the list item', '<!-- draft -->$&'],
   ['comment ending before the list item', '<!-- draft\n-->$&'],
-  ['preformatted example', '   <PRE class="example">\r\n\r\n$&\r\n</pRe>'],
+  ['preformatted example', '<pre>\n$&\n</pre>'],
+  // End the previous list so the indented PRE is a top-level block, not part of its last item.
+  ['indented preformatted example', '<!-- end list -->\r\n   <PRE class="example">\r\n\r\n$&\r\n</pRe>'],
   ['script block', '<script type="text/plain">\n$&\n</script>'],
   ['style block', '<style>\n$&\n</style>'],
   ['raw HTML containing a fence and a comment', '<textarea>\n```\n<!--\n$&\n</textarea>'],
+  ['HTML table block', '<table>\n$&\n</table>\n'],
+  ['escaped closing bracket', `- [Guide\\](${site}/fr/guide/)`],
+  ['inline code instead of a link', '- `$1`'],
+  ['two links on one line with the same destination', '$& extra $1'],
   ['image', '- !$1'],
   ['backtick fence', '```\n$&\n```'],
   ['tilde fence', '~~~\n$&\n~~~'],
@@ -496,6 +502,28 @@ test('rejects an entirely fenced llms.txt document', async () => {
 
 test('rejects llms.txt served as a preformatted HTML example', async () => {
   await checkLlms('<pre>\n' + llms + '\n</pre>', missingTitle);
+});
+
+test('reports all eight missing links when a div turns the llms.txt list into raw HTML', async () => {
+  const wrapped = llms.replace('## Links\n\n', '## Links\n\n<div class="links">\n') + '\n</div>';
+  assert.ok(wrapped.includes('<div class="links">'));
+  await checkLlms(wrapped, 'liens llms.txt manquants : ' + pages.map((path) => site + path).join(', '));
+});
+
+test('accepts Markdown after a blank line ends a div block in llms.txt', async () => {
+  await checkLlms(llms.replace(guideEntry, '<div>\n\n$&\n\n</div>\n'));
+});
+
+test('an unindented llms.txt item ends a pre block nested in the preceding list item', async () => {
+  await checkLlms(llms.replace(guideEntry, '   <PRE class="example">\r\n\r\n$&\r\n</pRe>'));
+});
+
+test('accepts an escaped bracket inside a properly closed llms.txt link label', async () => {
+  await checkLlms(llms.replace(guideEntry, `- [Guide \\] FR](${site}/fr/guide/)`));
+});
+
+test('accepts an escaped backslash before the closing bracket in llms.txt', async () => {
+  await checkLlms(llms.replace(guideEntry, `- [Guide\\\\](${site}/fr/guide/)`));
 });
 
 test('ignores the rest of llms.txt after an unclosed pre block', async () => {
@@ -663,10 +691,10 @@ test('checks local protocol constants before sending any requests', async (t) =>
 });
 
 // Fail on an eager import without relying on machine-dependent startup timings.
-const blockJsdom = 'data:text/javascript,' + encodeURIComponent(`
+const blockParsers = 'data:text/javascript,' + encodeURIComponent(`
   import { registerHooks } from 'node:module';
   registerHooks({ resolve(name, context, next) {
-    if (name === 'jsdom') throw new Error('Unexpected jsdom import');
+    if (name === 'jsdom' || name === 'commonmark') throw new Error('Unexpected parser import: ' + name);
     return next(name, context);
   } });
 `);
@@ -700,13 +728,13 @@ test('rejects missing or invalid Worker origins without network calls', async ()
     assert.deepEqual(calls, []);
     assert.match(report, /Origine du Worker (?:requise|invalide)/);
   }
-  const result = spawnSync(process.execPath, ['--import', blockJsdom, script, '--worker-origin', 'https://example.test'], { encoding: 'utf8' });
+  const result = spawnSync(process.execPath, ['--import', blockParsers, script, '--worker-origin', 'https://example.test'], { encoding: 'utf8' });
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stdout, /Origine du Worker invalide/);
 });
 
-test('prints usage without loading jsdom', () => {
-  const result = spawnSync(process.execPath, ['--import', blockJsdom, script, '--help'], { encoding: 'utf8' });
+test('prints usage without loading document parsers', () => {
+  const result = spawnSync(process.execPath, ['--import', blockParsers, script, '--help'], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /--worker-origin.*\n.*WORKER_API_URL/);
 });
