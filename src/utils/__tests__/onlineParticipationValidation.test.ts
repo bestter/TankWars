@@ -33,7 +33,7 @@ describe('isParticipation', () => {
     { ...host, name: ' ' }, { ...host, engaged: 'true' }, { ...host, mode: 'unknown' },
     { ...host, slots: null }, { ...host, slots: [] }, { ...host, slots: [host.slots[0]] },
     { ...host, slots: [...host.slots, ...host.slots, host.slots[0]] },
-    { ...host, mode: 'guest' }, { ...host, engaged: false }, { ...host, slot: 1 },
+    { ...host, mode: 'guest' }, { ...host, slot: 1 },
   ])('rejects malformed or incompatible participation %#', value => {
     expect(isParticipation(value)).toBe(false);
   });
@@ -64,6 +64,19 @@ describe('host seat (#491)', () => {
     expect(isParticipation({ ...host, slot: 1, slots: aiFirst })).toBe(true);
     expect(isParticipation({ ...host, slot: 0, slots: aiFirst })).toBe(false);
     expect(isParticipation({ ...host, slot: 2, slots: aiFirst })).toBe(false);
+  });
+  it('keeps the invitations of a refused v8 host and rejects inconsistent reservations', () => {
+    expect(isParticipation({ ...host, engaged: false })).toBe(true);
+    const named = { ...host, slot: 1, slots: aiFirst };
+    expect(isParticipation({ ...named, name: 'Other' })).toBe(false);
+    expect(isParticipation({ ...named, slotNames: ['Simple', 'Host', 'Bob'] })).toBe(true);
+    for (const slotNames of [['Simple', 'Host'], ['Simple', 'Host', 'host'], ['Simple', 'Host', '\ud83d'],
+      ['Other', 'Host', null], ['Simple', null, null], ['Simple', 'Other', null]]) {
+      expect(isParticipation({ ...named, slotNames })).toBe(false);
+    }
+    const guest = { ...host, mode: 'guest', slots: [] };
+    expect(isParticipation({ ...guest, slotNames: ['Other', null] })).toBe(false);
+    expect(isParticipation({ ...guest, slotNames: ['Host', null] })).toBe(true);
   });
   it('rejects names on guest seats, invalid names and duplicates', () => {
     const withGuestName = aiFirst.map((entry) => entry.slot === 2 ? { ...entry, name: 'Guest' } : entry);

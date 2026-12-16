@@ -5,10 +5,15 @@ import userEvent from '@testing-library/user-event';
 import { OnlineLobby } from '../OnlineLobby';
 import { persistParticipation, readParticipation, type OnlineParticipation } from '../../utils/onlineParticipation';
 
+const defaultHumanName = vi.hoisted(() => vi.fn((seat: number): string =>
+  seat === 1 ? 'default_player_name_1' : 'default_player_name_n'));
+
 // Mock react-i18next
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, options?: Record<string, unknown>) => {
+      if (key === 'default_player_name_1') return defaultHumanName(1);
+      if (key === 'default_player_name_n') return defaultHumanName(Number(options?.num));
       if (options && options.num !== undefined) {
         return `${key}_${options.num}`;
       }
@@ -67,6 +72,7 @@ describe('OnlineLobby', () => {
   });
 
   afterEach(() => {
+    defaultHumanName.mockReset();
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -289,7 +295,7 @@ describe('OnlineLobby', () => {
             engaged: true,
             mode: 'host',
             slots: [
-              { slot: 0, type: 'human', url: 'https://tankwars.pages.dev/?room=ROOM-ABA&slot=0&token=TOK0' },
+              { slot: 0, type: 'human', name: 'Host', url: 'https://tankwars.pages.dev/?room=ROOM-ABA&slot=0&token=TOK0' },
               { slot: 1, type: 'human', url: 'https://tankwars.pages.dev/?room=ROOM-ABA&slot=1&token=TOK1' },
             ],
           }}
@@ -346,7 +352,7 @@ describe('OnlineLobby', () => {
             engaged: true,
             mode: 'host',
             slots: [
-              { slot: 0, type: 'human', url: 'https://tankwars.pages.dev/?room=ROOM-ERR&slot=0&token=TOK0' },
+              { slot: 0, type: 'human', name: 'Host', url: 'https://tankwars.pages.dev/?room=ROOM-ERR&slot=0&token=TOK0' },
               { slot: 1, type: 'human', url: 'https://tankwars.pages.dev/?room=ROOM-ERR&slot=1&token=TOK1' },
             ],
           }}
@@ -419,6 +425,12 @@ describe('OnlineLobby', () => {
     expect(document.getElementById(again.getAttribute('aria-describedby')!)?.textContent).toBe('join_name_rejected_duplicate');
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     expect(connect).toHaveBeenCalledOnce();
+    // Blurring the valid suggestion on pointer down must not move the button before pointer up.
+    fireEvent.blur(again);
+    expect(screen.getByText('join_name_rejected_duplicate')).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: 'join_room_btn' }));
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('join_name_rejected_duplicate')).toBeNull();
   });
 
   describe('a blocked join reads the name error out (#491)', () => {
@@ -477,6 +489,55 @@ describe('OnlineLobby', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(500); });
       expect(liveRegion()).toBe('join_name_label : player_name_empty_error');
     });
+  });
+
+  it.each([0, 500])('clears the name announcement when its seat is removed after %i ms (#491)', (delay) => {
+    vi.useFakeTimers();
+    const { container } = render(<OnlineLobby onStartGame={vi.fn()} />);
+    const liveRegion = container.querySelector('[aria-live="polite"]')!;
+    fireEvent.click(screen.getByRole('button', { name: '3' }));
+    const field = screen.getByLabelText('lobby_ai_name_label_3');
+    fireEvent.change(field, { target: { value: '' } });
+    fireEvent.blur(field);
+    expect(field.getAttribute('aria-invalid')).toBe('true');
+    act(() => { vi.advanceTimersByTime(delay); });
+    if (delay === 500) expect(liveRegion.textContent).toContain('player_name_empty_error');
+
+    fireEvent.click(screen.getByRole('button', { name: '2' }));
+    act(() => { vi.advanceTimersByTime(500); });
+    expect(screen.queryByText('player_name_empty_error')).toBeNull();
+    expect(liveRegion.textContent).toBe('');
+  });
+
+  it('moves an untouched host suggestion to the first human seat, preserving edits and language changes (#491)', () => {
+    defaultHumanName.mockImplementation((seat) => seat === 1 ? 'Joueur-1' : `Joueur ${seat}`);
+    const { rerender } = render(<OnlineLobby onStartGame={vi.fn()} />);
+    const host = () => screen.getByLabelText('host_name_label') as HTMLInputElement;
+    const [first, second] = screen.getAllByRole('combobox');
+    expect(host().value).toBe('Joueur-1');
+    fireEvent.change(second, { target: { value: 'human' } });
+    fireEvent.change(first, { target: { value: 'ai:v1-random' } });
+    expect(host().value).toBe('Joueur 2');
+    defaultHumanName.mockImplementation((seat) => seat === 1 ? 'Player-1' : `Player ${seat}`);
+    rerender(<OnlineLobby onStartGame={vi.fn()} />);
+    expect(host().value).toBe('Joueur 2');
+    fireEvent.change(host(), { target: { value: 'Alice' } });
+    fireEvent.change(second, { target: { value: 'ai:v1-random' } });
+    expect(screen.queryByLabelText('host_name_label')).toBeNull();
+    fireEvent.change(first, { target: { value: 'human' } });
+    expect(host().value).toBe('Alice');
+  });
+
+  it('skips names already taken by an AI when suggesting a name for the new host seat (#491)', () => {
+    defaultHumanName.mockImplementation((seat) => seat === 1 ? 'Player-1' : `Player ${seat}`);
+    render(<OnlineLobby onStartGame={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: '3' }));
+    fireEvent.change(screen.getByLabelText('lobby_ai_name_label_3'), { target: { value: ' PLAYER 2 ' } });
+    const [first, second] = screen.getAllByRole('combobox');
+    fireEvent.change(first, { target: { value: 'ai:v1-random' } });
+    fireEvent.change(second, { target: { value: 'human' } });
+    expect((screen.getByLabelText('host_name_label') as HTMLInputElement).value).toBe('Player 2-1');
+    expect(screen.queryByText('player_name_duplicate_error')).toBeNull();
   });
 
   it('focuses an empty name on a blocked creation even when another field is still pending (#491)', () => {

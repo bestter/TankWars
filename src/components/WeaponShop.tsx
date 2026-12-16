@@ -583,6 +583,7 @@ export function WeaponShop({
           }}
         />
         <span
+          className="weapon-shop-player-name"
           style={{
             color: getAccessibleTankTextColor(player.tank.color),
             fontWeight: "bold",

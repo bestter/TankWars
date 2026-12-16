@@ -2,6 +2,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import { WeaponShop } from '../WeaponShop';
+import { GameShopOverlay } from '../GameShopOverlay';
+import { createEmptyShopSession } from '../gameCanvasReducer';
 import { makePlayer, makeTank } from '../../game/__tests__/helpers';
 import { VGA_PALETTE } from '../../types/game';
 
@@ -73,6 +75,17 @@ describe('WeaponShop', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     cleanup();
+  });
+
+  it('numbers the online host among human shoppers when an AI has the first seat', () => {
+    const host = makePlayer({ id: 'host', name: 'Bob   Lee' });
+    const ai = makePlayer({ id: 'ai', isHuman: false });
+    render(<GameShopOverlay gameMode="online" shopPlayers={[ai, host]} currentShopIndex={1}
+      shopDisplayPlayer={host} isLocalShopTurn localShopDone={false}
+      shopSession={{ ...createEmptyShopSession(), authoritativeReceived: true }}
+      onBuySell={vi.fn()} onReady={vi.fn()} />);
+    expect(screen.getByRole('heading', { name: 'shop_header 1/1' })).toBeDefined();
+    expect(screen.getByText('Bob Lee').textContent).toBe(host.name);
   });
 
   it('puts reinforcement first and exposes purchase, cancellation and the spent quota', () => {

@@ -1,5 +1,8 @@
-import { parseCreatedParticipation, persistParticipation, type OnlineEntryMessage, type OnlineParticipation } from '../utils/onlineParticipation';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  isSlotNameList, knownSlotNames, parseCreatedParticipation, persistParticipation, reconcileSlotNames,
+  type OnlineEntryMessage, type OnlineParticipation,
+} from '../utils/onlineParticipation';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { LobbyInvitationSettings, LobbyRoomSettings, ServerGameMessage, ServerRosterUpdate } from '../types/room';
@@ -21,7 +24,7 @@ import {
 } from '../game/playerNames';
 import type { AiProfile } from '../types/player';
 import { DEFAULT_AI_PROFILE } from './playerControllerUi';
-import { getDefaultHumanName } from './playerNameUi';
+import { getDefaultHumanName, getFreeHumanName } from './playerNameUi';
 import { usePlayerNameValidation } from './usePlayerNameValidation';
 import {
   guestSeatNumber,
@@ -75,7 +78,7 @@ async function fetchInvitationSettings(
   const invitation: LobbyInvitationSettings = { ...settings, takenNames };
   if ('reservedName' in payload && payload.reservedName !== undefined) {
     const reservedName = payload.reservedName;
-    if (!isReservedPlayerName(reservedName) || !isNameTaken(reservedName, takenNames)) {
+    if (!isReservedPlayerName(reservedName) || !takenNames.includes(reservedName) || slot >= settings.numPlayers) {
       throw new Error('Invalid reserved name');
     }
     invitation.reservedName = reservedName;
@@ -134,6 +137,26 @@ function subscribeToNoSettings() {
   return () => {};
 }
 
+function useLobbyInvitation(
+  participation?: OnlineParticipation,
+  roomId?: string,
+  slot?: number,
+  token?: string,
+) {
+  const isJoinMode = !!roomId && slot !== undefined;
+  const [view, setView] = useState<LobbyView>(participation?.engaged ? 'waiting' : isJoinMode ? 'joining' : 'create');
+  const saved = participation && knownSlotNames(participation)[participation.slot];
+  // In v8 disconnecting before game start freed the seat, even for an engaged host.
+  const checkReservation = participation?.engaged && !saved;
+  const source = useMemo(() => createInvitationSettingsSource(roomId, slot, token), [roomId, slot, token]);
+  const invitationSettings = useSyncExternalStore(
+    view === 'joining' || checkReservation ? source.subscribe : subscribeToNoSettings,
+    source.getSnapshot,
+  );
+  const reservedName = saved ?? invitationSettings?.reservedName;
+  return { view, setView, isJoinMode, checkReservation, invitationSettings, reservedName };
+}
+
 function resolveLobbyRoomSettings(
   view: LobbyView,
   roomSettings: LobbyRoomSettings | undefined,
@@ -151,9 +174,7 @@ function isServerRosterUpdate(value: unknown): value is ServerRosterUpdate {
   if (slotColors !== undefined && (!Array.isArray(slotColors) || slotColors.length !== value.numPlayers
     || !slotColors.every(isTankColor) || !hasUniqueTankColors(slotColors))) return false;
   const slotNames = 'slotNames' in value ? value.slotNames : undefined;
-  if (slotNames !== undefined && (!Array.isArray(slotNames) || slotNames.length !== value.numPlayers
-    || !slotNames.every((name) => name === null || isReservedPlayerName(name))
-    || !hasUniquePlayerNames(slotNames.filter(isReservedPlayerName)))) return false;
+  if (slotNames !== undefined && (!isSlotNameList(slotNames) || slotNames.length !== value.numPlayers)) return false;
   const seenSlots = new Set<number>();
   const colors: unknown[] = [];
   const names: string[] = [];
@@ -211,41 +232,39 @@ function namesErrorMessages(
 
 export function useOnlineLobby({
   initialParticipation,
-  initialRoomId,
-  initialSlot,
-  initialToken,
+  initialRoomId = initialParticipation?.room,
+  initialSlot = initialParticipation?.slot,
+  initialToken = initialParticipation?.token,
   onPersistenceWarning,
   onStartGame,
   onExitToLocalMenu,
 }: OnlineLobbyProps) {
   const { t } = useTranslation();
 
-  const [view, setView] = useState<LobbyView>(initialParticipation?.engaged ? 'waiting' : initialRoomId && initialSlot !== undefined ? 'joining' : 'create');
+  const { view, setView, isJoinMode, checkReservation, invitationSettings, reservedName } =
+    useLobbyInvitation(initialParticipation, initialRoomId, initialSlot, initialToken);
   const [freeWeapons, setFreeWeapons] = useState(false);
   const [freeAdvisorPreference, setFreeAdvisorPreference] = useState(true);
   const freeAdvisor = freeWeapons || freeAdvisorPreference;
-  const invitationSource = useMemo(
-    () => createInvitationSettingsSource(initialRoomId, initialSlot, initialToken),
-    [initialRoomId, initialSlot, initialToken],
-  );
-  const invitationSettings = useSyncExternalStore(
-    view === 'joining' ? invitationSource.subscribe : subscribeToNoSettings,
-    invitationSource.getSnapshot,
-  );
   const [roomSettings, setRoomSettings] = useState<LobbyRoomSettings>();
   const [numPlayers, setNumPlayers] = useState<2 | 3 | 4>(initialParticipation?.mode === 'host' ? initialParticipation.slots.length as 2 | 3 | 4 : 2);
 
   // Host creation config (per slot). The host types their own name and may rename each AI (#491).
-  const [hostName, setHostNameValue] = useState(() =>
-    initialParticipation?.mode === 'host' ? initialParticipation.name : getDefaultHumanName(t, 1));
-  const [slotConfigs, setSlotConfigs] = useState<LobbySlotConfig[]>(() => {
+  const [creation, setCreation] = useState(() => {
+    const restoredHost = initialParticipation?.mode === 'host' ? initialParticipation.name : undefined;
+    const hostName = restoredHost ?? getDefaultHumanName(t, 1);
     const configs: LobbySlotConfig[] = [
       { type: 'human', id: 'slot-0', color: TANK_COLOR_POOL[0] },
       { type: 'ai', aiProfile: DEFAULT_AI_PROFILE, id: 'slot-1', color: TANK_COLOR_POOL[1] },
     ];
     configs[1] = { ...configs[1], name: lobbyAiName(t, DEFAULT_AI_PROFILE, configs, hostName, 1) };
-    return configs;
+    return { slotConfigs: configs, hostName, hostNameEdited: restoredHost !== undefined };
   });
+  const { slotConfigs, hostName } = creation;
+  const setSlotConfigs = (update: (slots: LobbySlotConfig[], host: string) => LobbySlotConfig[]) =>
+    setCreation((prev) => ({ ...prev, slotConfigs: update(prev.slotConfigs, prev.hostName) }));
+  const setHostNameValue = (name: string) =>
+    setCreation((prev) => ({ ...prev, hostName: name, hostNameEdited: true }));
   const namedSeats = namedLobbySeats(slotConfigs, hostName);
   // Fields keep the whole input: a name too long once trimmed is refused, never shortened.
   const nameValidation = usePlayerNameValidation(namedSeats, { validateOnlineNames: true });
@@ -270,7 +289,7 @@ export function useOnlineLobby({
   const [slotsInfo, setSlotsInfo] = useState<SlotUI[]>(initialParticipation?.slots ?? []);
   const [roster, setRoster] = useState<JoinedInfo[]>([]);
   const [slotColors, setSlotColors] = useState<ServerRosterUpdate['slotColors']>();
-  const [slotNames, setSlotNames] = useState<ServerRosterUpdate['slotNames']>();
+  const [slotNames, setSlotNames] = useState<ServerRosterUpdate['slotNames']>(initialParticipation?.slotNames);
   const [isCreating, setIsCreating] = useState(false);
   const [isJoining, setIsJoining] = useState(false);
   const [roundPreparationFailed, setRoundPreparationFailed] = useState(false);
@@ -307,7 +326,6 @@ export function useOnlineLobby({
     else setStorageWarning('online_restore_unavailable');
   }, [onPersistenceWarning]);
 
-  const reservedName = invitationSettings?.reservedName;
   const takenNames = guestTakenNames(invitationSettings?.takenNames, rejectedTakenNames);
   const guestName = resolveGuestName(reservedName, guestDraft, guestSuggestion, takenNames);
   // A name the room reserved for this seat is valid and read-only: an error left on the draft while
@@ -352,19 +370,34 @@ export function useOnlineLobby({
     `${t('join_name_label')} : ${joinNameErrorMessage(t, problem)}`;
 
   const validateGuestName = (): void => {
+    // Keep the refusal in place on pointer down. Removing it on blur moves the submit button.
+    if (joinNameError?.kind === 'REJECTED') return;
     const problem = checkGuestName(guestName);
     setJoinNameError(problem);
     if (problem) announce(joinNameAnnouncement(problem));
   };
 
-  /** Only an accepted name engages the participation (#491). */
-  const markParticipationAccepted = useCallback((name: string): void => {
-    // Until acceptance a retry must repeat the claim. Afterwards the reservation is authoritative.
-    if (connectionRef.current) connectionRef.current.name = undefined;
+  /** Validate the entire update before changing the UI, cache, retry or game state. */
+  const acceptReservations = useCallback((
+    count: number, reservations: ServerRosterUpdate['slotNames'], present: JoinedInfo[], accepted: boolean,
+  ): boolean => {
     const value = participationRef.current;
-    if (!value || (value.engaged && value.name === name)) return;
-    saveParticipation({ ...value, name, engaged: true });
-  }, [saveParticipation]);
+    if (!value) return false;
+    const next = reconcileSlotNames(value, count, reservations, present);
+    if (!next) {
+      console.error('[OnlineLobby] Inconsistent seat reservations');
+      setError(t('round_new_game_required'));
+      return false;
+    }
+    const name = next[value.slot] ?? value.name;
+    if (next[value.slot] && connectionRef.current) connectionRef.current.name = undefined;
+    const engaged = value.engaged || accepted;
+    if (engaged !== value.engaged || next.some((entry, i) => entry !== value.slotNames?.[i])) {
+      saveParticipation({ ...value, slotNames: next, name, engaged });
+      setSlotNames(next);
+    }
+    return true;
+  }, [saveParticipation, t]);
 
   /** Focuses the guest's name field now, or as soon as the join form mounts again. */
   const focusJoinName = useCallback((): void => {
@@ -396,17 +429,19 @@ export function useOnlineLobby({
     setConnected(false);
     setView('joining');
     const value = participationRef.current;
-    if (value) saveParticipation({ ...value, name: suggestion, engaged: false });
+    if (value) saveParticipation({ ...value, name: knownSlotNames(value)[value.slot] ?? suggestion, engaged: false });
     focusJoinName();
-  }, [focusJoinName, guestSeat, saveParticipation, t]);
+  }, [focusJoinName, guestSeat, saveParticipation, setView, t]);
 
   /** A 4409 close without a readable refusal: the guest gets the form back, with their draft. */
   const handleUnreadableNameRejection = useCallback((): void => {
     console.error('[OnlineLobby] Join closed with code 4409 without a readable JOIN_NAME_REJECTED message');
+    const value = participationRef.current;
+    if (value?.engaged) saveParticipation({ ...value, engaged: false });
     setError(t('room_error_generic'));
     setView('joining');
     focusJoinName();
-  }, [focusJoinName, t]);
+  }, [focusJoinName, saveParticipation, setView, t]);
 
   const clearReconnectTimer = useCallback((): void => {
     if (reconnectTimerRef.current !== null) {
@@ -443,7 +478,7 @@ export function useOnlineLobby({
   }, []);
 
   /** Removes the last seats, or adds AI seats named like the local menu, each with a free color. */
-  const withSeatCount = (configs: LobbySlotConfig[], n: 2 | 3 | 4): LobbySlotConfig[] => {
+  const withSeatCount = (configs: LobbySlotConfig[], host: string, n: 2 | 3 | 4): LobbySlotConfig[] => {
     if (configs.length >= n) return configs.slice(0, n);
     const used = new Set(configs.map((slot) => slot.color));
     const available = TANK_COLOR_POOL.filter((color) => !used.has(color));
@@ -451,7 +486,7 @@ export function useOnlineLobby({
     for (const color of available.slice(0, n - configs.length)) {
       const index = next.length;
       next.push({ type: 'ai', aiProfile: DEFAULT_AI_PROFILE, id: `slot-${index}`, color });
-      next[index] = { ...next[index], name: lobbyAiName(t, DEFAULT_AI_PROFILE, next, hostName, index) };
+      next[index] = { ...next[index], name: lobbyAiName(t, DEFAULT_AI_PROFILE, next, host, index) };
     }
     return next;
   };
@@ -459,44 +494,56 @@ export function useOnlineLobby({
   // Keep slotConfigs in sync with numPlayers (exact same pattern as local MainMenu — no setState inside effect)
   const changeNumPlayers = (n: 2 | 3 | 4): void => {
     if (n === numPlayers) return;
-    const next = withSeatCount(slotConfigs, n);
+    const next = withSeatCount(slotConfigs, hostName, n);
     setNumPlayers(n);
     // The updater reapplies the change to the latest seats: an update batched in the same event is kept.
-    setSlotConfigs((prev) => withSeatCount(prev, n));
+    setSlotConfigs((prev, host) => withSeatCount(prev, host, n));
     // Removed seats take their errors along; a duplicate they shared shows on a remaining seat.
     // No field changed, so no untouched error is revealed.
     nameValidation.validateNames(undefined, namedLobbySeats(next, hostName), { revealAllInvalid: false });
-    // As when a controller changes, removing the only human seat says so. Seats added or removed
-    // never bring a human seat back, so no earlier announcement needs clearing.
+    // An error announced on blur may refer to a seat that was just removed.
     if (hostSeatIndex(next) < 0) announce(t('lobby_requires_human'));
+    else if (n < numPlayers) clearAnnouncement();
   };
 
   /** A new AI profile replaces this seat's name, even a custom one, without renumbering the others. */
   const withController = (
-    configs: LobbySlotConfig[],
+    prev: typeof creation,
     idx: number,
     controller: 'human' | AiProfile,
-  ): LobbySlotConfig[] => {
+  ): typeof creation => {
+    const current = prev.slotConfigs[idx];
+    if (!current) return prev;
+    const configs = [...prev.slotConfigs];
+    const seat = { id: current.id, color: current.color };
     if (controller === 'human') {
-      return configs.map((slot, index) => index === idx ? { id: slot.id, color: slot.color, type: 'human' } : slot);
+      configs[idx] = { ...seat, type: 'human' };
+    } else {
+      configs[idx] = { ...seat, type: 'ai', aiProfile: controller };
+      const name = lobbyAiName(t, controller, configs, prev.hostName, idx);
+      configs[idx] = { ...configs[idx], name };
     }
-    const reset = configs.map((slot, index): LobbySlotConfig =>
-      index === idx ? { id: slot.id, color: slot.color, type: 'ai', aiProfile: controller } : slot);
-    const name = lobbyAiName(t, controller, reset, hostName, idx);
-    return reset.map((slot, index) => index === idx ? { ...slot, name } : slot);
+    // Only a move generates a new suggestion. Keep edits even across a period with no human seats.
+    const host = hostSeatIndex(configs);
+    const suggest = !prev.hostNameEdited && host >= 0 && host !== hostSeatIndex(prev.slotConfigs);
+    const name = suggest
+      ? getFreeHumanName(t, host + 1, configs.map((seat) => seat.name ?? ''))
+      : prev.hostName;
+    return { ...prev, slotConfigs: configs, hostName: name };
   };
 
   const changeSlotController = (idx: number, controller: 'human' | AiProfile): void => {
     const current = slotConfigs[idx];
     if (!current) return;
-    const next = withController(slotConfigs, idx, controller);
+    const next = withController(creation, idx, controller);
     // The updater reapplies the change to the latest seats: an update batched in the same event is kept.
-    setSlotConfigs((prev) => withController(prev, idx, controller));
+    setCreation((prev) => withController(prev, idx, controller));
     // The changed seat's field: the host's when this seat now holds the host, its own for an AI. A
     // guest seat has none, so the other fields keep their errors where they were.
-    const changedId = idx === hostSeatIndex(next) ? HOST_NAME_ID : current.id;
-    nameValidation.validateNames(changedId, namedLobbySeats(next, hostName));
-    if (hostSeatIndex(next) < 0) announce(t('lobby_requires_human'));
+    const host = hostSeatIndex(next.slotConfigs);
+    const changedId = idx === host ? HOST_NAME_ID : current.id;
+    nameValidation.validateNames(changedId, namedLobbySeats(next.slotConfigs, next.hostName));
+    if (host < 0) announce(t('lobby_requires_human'));
     else clearAnnouncement();
   };
 
@@ -536,12 +583,12 @@ export function useOnlineLobby({
   const handleServerGameStart = useCallback(
     (start: Extract<ServerGameMessage, { type: 'GAME_START' }>, rId: string, slot: number, token: string, ws: WebSocket) => {
       if (gameStartedRef.current) return;
+      const names = start.players.map(player => player.name);
+      if (!acceptReservations(names.length, names, [], true)) return;
       gameStartedRef.current = true;
       clearReconnectTimer();
 
-      const localPlayer = start.players[slot];
-      const localPlayerId = localPlayer ? localPlayer.id : `player-${slot + 1}`;
-      if (localPlayer) markParticipationAccepted(localPlayer.name);
+      const localPlayerId = start.players[slot].id;
 
       onStartGameRef.current(start.players as Player[], {
         roomId: rId,
@@ -560,7 +607,7 @@ export function useOnlineLobby({
         wsRef.current = null;
       }
     },
-    [clearReconnectTimer, markParticipationAccepted],
+    [acceptReservations, clearReconnectTimer],
   );
 
   const connectWebSocketRef = useRef<(rId: string, slot: number, token: string, name?: string) => void>(() => {});
@@ -647,11 +694,10 @@ export function useOnlineLobby({
         }
         if (parsed.type === 'ROSTER_UPDATE') {
           if (!isServerRosterUpdate(parsed)) return;
+          const accepted = parsed.roster.some((entry) => entry.slot === slot && entry.type === 'human');
+          if (!acceptReservations(parsed.numPlayers, parsed.slotNames, parsed.roster, accepted)) return;
           setRoster(parsed.roster);
           setSlotColors(parsed.slotColors);
-          setSlotNames(parsed.slotNames);
-          const accepted = parsed.roster.find((entry) => entry.slot === slot && entry.type === 'human');
-          if (accepted) markParticipationAccepted(accepted.name);
           rosterRef.current = parsed.roster;
           serverNumPlayersRef.current = parsed.numPlayers;
           setRoomSettings({
@@ -714,7 +760,7 @@ export function useOnlineLobby({
       return cleanup;
     },
     [clearReconnectTimer, handleNameRejected, handleServerGameStart, handleUnreadableNameRejection,
-      isRosterReadyToStart, markParticipationAccepted, requestGameStartCatchUp, scheduleReconnect, t],
+      isRosterReadyToStart, acceptReservations, requestGameStartCatchUp, scheduleReconnect, t],
   );
 
   useEffect(() => {
@@ -777,15 +823,23 @@ export function useOnlineLobby({
     };
   }, [clearReconnectTimer]);
 
+  const restorePreview = checkReservation ? invitationSettings : null;
+  const restoreSeat = useEffectEvent((value: OnlineParticipation) => {
+    const confirmed = restorePreview?.reservedName;
+    if (confirmed && !acceptReservations(restorePreview.numPlayers, undefined,
+      [{ slot: value.slot, name: confirmed, type: 'human' }], true)) return;
+    const claim = checkReservation && !confirmed && getPlayerNameIssue(value.name) === null
+      ? value.name.trim() : undefined;
+    connectWebSocketRef.current(value.room, value.slot, value.token, claim);
+  });
   useEffect(() => {
-    if (!initialParticipation?.engaged) return;
-    const value = initialParticipation;
+    if (!initialParticipation?.engaged || restorePreview === undefined) return;
     let active = true;
     queueMicrotask(() => {
-      if (active) connectWebSocketRef.current(value.room, value.slot, value.token);
+      if (active) restoreSeat(initialParticipation);
     });
     return () => { active = false; };
-  }, [initialParticipation]);
+  }, [initialParticipation, restorePreview]);
 
   // --- Create room (host) ---
   /** Validates the host's choices, then creates the room; a blocked attempt moves focus to the problem. */
@@ -911,9 +965,11 @@ export function useOnlineLobby({
 
     try {
       // Engaged only once the room accepts the name (ROSTER_UPDATE or GAME_START).
-      saveParticipation({ version: 1, room: roomId, slot: mySlotRef.current,
+      saveParticipation({ ...participationRef.current, version: 1, room: roomId, slot: mySlotRef.current,
         token: myTokenRef.current, name, engaged: false,
         mode: initialParticipation?.mode ?? 'guest', slots: slotsInfo });
+      if (invitationSettings?.reservedName && !acceptReservations(invitationSettings.numPlayers, undefined,
+        [{ slot: mySlotRef.current, name: invitationSettings.reservedName, type: 'human' }], false)) return;
       connectWebSocket(roomId, mySlotRef.current, myTokenRef.current, reservedName === undefined ? name : undefined);
       setView('waiting');
     } catch (err) {
@@ -1022,8 +1078,6 @@ export function useOnlineLobby({
     onExitToLocalMenu?.();
   };
 
-  const isJoinMode = !!initialRoomId && initialSlot !== undefined;
-
   return {
     view,
     roundPreparationFailed,
@@ -1040,7 +1094,8 @@ export function useOnlineLobby({
     freeWeapons,
     setFreeAdvisorPreference,
     setFreeWeapons,
-    roomSettings: resolveLobbyRoomSettings(view, roomSettings, invitationSettings),
+    roomSettings: resolveLobbyRoomSettings(view, roomSettings,
+      checkReservation && view === 'waiting' ? undefined : invitationSettings),
     invitationColor: invitationSettings?.color,
     slotConfigs,
     hostName,

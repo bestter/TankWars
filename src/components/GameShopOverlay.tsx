@@ -60,14 +60,15 @@ function OnlineShopView(props: ShopViewProps) {
     return <WaitingForOpponent {...props} />;
   }
 
+  const shoppers = shopPlayers.filter((player) => player.isHuman);
   return (
     <WeaponShop
       player={props.advisorWallet ? { ...shopDisplayPlayer, advisorTokens: props.advisorWallet.tokens } : shopDisplayPlayer}
       shopIndex={Math.max(
         0,
-        shopPlayers.findIndex((player) => player.id === shopDisplayPlayer.id),
+        shoppers.findIndex((player) => player.id === shopDisplayPlayer.id),
       )}
-      totalShoppers={shopPlayers.filter((player) => player.isHuman).length}
+      totalShoppers={shoppers.length}
       onBuySell={onBuySell}
       onReady={onReady}
       purchaseCounters={{ ...shopSession.counters[shopDisplayPlayer.id], ADVISOR_TOKEN: props.advisorWallet?.purchasedThisVisit ?? 0 }}

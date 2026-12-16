@@ -1,5 +1,6 @@
 import { CombatCatchUpAssembler, type CombatEvent, type CombatSnapshot } from "../../game/online/combatCatchUp";
 import { earningsPlayers } from "../../game/online/earningsValidation";
+import { hasSameTankSeats } from "../../game/tankColors";
 import { randomUUID } from "../../utils/randomUUID";
 import { createSeededRNG, seedFromRoomRound, setRNG } from "../../utils/random";
 import type { RoundMap } from "../../game/round/prepareRound";
@@ -881,8 +882,20 @@ export function attachOnlineCombat(
     retryPendingShopAction();
   };
 
+  // A valid roster can still contradict the seats established by GAME_START or the restored game.
+  function assertSameSeats(players: readonly Player[]): void {
+    if (!hasSameTankSeats(engine.getTankManager().getPlayers(), players)) {
+      throw new Error("Inconsistent combat seats");
+    }
+  }
+
   function dispatchMessage(parsed: unknown): void {
     const strict = isStrictOnlineMessage(parsed) ? parsed : null;
+    if (strict && (strict.type === "GAME_START" || strict.type === "STATE_UPDATE" ||
+        strict.type === "ROUND_END" || strict.type === "SHOP_STATE" ||
+        strict.type === "SHOP_FINISH" || strict.type === "FREE_ROUND_START") && strict.players) {
+      assertSameSeats(strict.players);
+    }
     if (opts.freeWeapons && strict) {
       // FREE_ROUND_START precedes the new round's live messages. Keep their wire
       // order while the previous round is still replaying, including settlements
@@ -1000,6 +1013,7 @@ export function attachOnlineCombat(
             if (snapshot.freeWeapons !== Boolean(opts.freeWeapons)) {
               throw new Error("Unexpected room settings in combat snapshot");
             }
+            assertSameSeats(snapshot.players);
             opts.advisor?.setFreeAdvisor(snapshot.freeAdvisor);
             opts.advisor?.reconcile(snapshot.roundNumber, snapshot.players);
             synchronized = true;

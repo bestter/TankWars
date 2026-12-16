@@ -145,6 +145,7 @@ export function RoundSummary({
         {t("round_summary_title", { round })}
       </h2>
       <div
+        className="round-summary-outcome"
         style={{
           fontSize: "13px",
           color: roundOutcome?.winner

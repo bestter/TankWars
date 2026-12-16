@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { StrictMode } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
 import { render, screen, fireEvent, cleanup, within } from '@testing-library/react';
@@ -499,6 +501,24 @@ describe('OnlineLobbyWaiting component', () => {
       const live = screen.getByRole('heading', { name: /players_connected_2_3/ }).nextElementSibling as HTMLElement;
       expect(within(live).getAllByRole('listitem').map((row) => row.textContent?.trim()))
         .toEqual(['slot_label_2 : Alice', 'slot_label_1 : Robo (slot_ai_expert)']);
+    });
+
+    it('preserves the spaces distinguishing two names in invitations and the live roster', () => {
+      const names = ['Bob Lee', 'Bob   Lee'];
+      const { container } = render(
+        <>
+          <style>{readFileSync(resolve(__dirname, '../../App.css'), 'utf8')}</style>
+          <OnlineLobbyWaiting
+            {...joining} view="waiting" slotsInfo={defaultSlotsInfo} slotNames={[...names, null]}
+            roster={names.map((name, slot) => ({ slot, type: 'human', name }))}
+          />
+        </>,
+      );
+      for (const selector of ['.lobby-wait-slot-label bdi', '.lobby-roster bdi']) {
+        const labels = Array.from(container.querySelectorAll(selector));
+        expect(labels.map((label) => label.textContent)).toEqual(names);
+        for (const label of labels) expect(getComputedStyle(label).whiteSpace).toBe('pre-wrap');
+      }
     });
 
     it('shows the names reserved at creation before the first roster update', () => {

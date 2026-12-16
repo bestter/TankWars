@@ -1732,6 +1732,19 @@ progress.retro-spinner:indeterminate::-moz-progress-bar {
   overflow-wrap: break-word;
 }
 
+/* Internal spaces distinguish valid names throughout the match. */
+.lobby-wait-slot-label bdi,
+.lobby-roster bdi,
+.retro-hud-player-name,
+.player-status-name,
+.round-summary-name,
+.round-summary-outcome,
+.weapon-shop-player-name,
+.retro-ai-overlay,
+.game-over-winner {
+  white-space: pre-wrap;
+}
+
 .lobby-wait-slot-actions {
   display: inline-flex;
   flex-wrap: wrap;

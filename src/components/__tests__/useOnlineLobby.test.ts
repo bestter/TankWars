@@ -2,7 +2,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { StrictMode } from 'react';
-import { readParticipation, type OnlineParticipation } from '../../utils/onlineParticipation';
+import { readOnlineEntry, readParticipation, type OnlineParticipation } from '../../utils/onlineParticipation';
+import { makeOnlineTank, makePlayer, makeRoundMap } from '../../game/__tests__/helpers';
+import { ONLINE_PROTOCOL_VERSION } from '../../game/online/protocol';
 import { useOnlineLobby } from '../useOnlineLobby';
 import type { CreateRoomResponse } from '../../types/room';
 import { VGA_PALETTE } from '../../types/game';
@@ -52,7 +54,7 @@ describe('useOnlineLobby', () => {
   it('restores an engaged host and reads the current settings from the room roster', async () => {
     const session: OnlineParticipation = { version: 1, room: 'synthetic-room', slot: 0,
       token: 'synthetic-token', name: 'Host', engaged: true, mode: 'host', slots: [
-        { slot: 0, type: 'human', url: 'http://localhost/?room=synthetic-room&slot=0&token=synthetic-token' },
+        { slot: 0, type: 'human', name: 'Host', url: 'http://localhost/?room=synthetic-room&slot=0&token=synthetic-token' },
         { slot: 1, type: 'human', url: 'http://localhost/?room=synthetic-room&slot=1&token=synthetic-guest' },
       ] };
     const socket = { close: vi.fn(), send: vi.fn(), readyState: 0,
@@ -843,6 +845,125 @@ describe('useOnlineLobby', () => {
       }));
     }
     const guestProps = { initialRoomId: 'room-names', initialSlot: 1, initialToken: 'guest-token', onStartGame: vi.fn() };
+    const legacyHost: OnlineParticipation = {
+      version: 1, room: 'room-names', slot: 0, token: 'host-token', name: 'Alice', engaged: true, mode: 'host',
+      slots: [
+        { slot: 0, type: 'human', url: 'https://example.test/?room=room-names&slot=0&token=host-token' },
+        { slot: 1, type: 'human', url: 'https://example.test/?room=room-names&slot=1&token=guest-token' },
+      ],
+    };
+    const restore = (initialParticipation: OnlineParticipation) => renderHook(() => useOnlineLobby({
+      initialParticipation, initialRoomId: initialParticipation.room, initialToken: initialParticipation.token,
+      initialSlot: initialParticipation.slot, onStartGame: guestProps.onStartGame,
+    }), { wrapper: StrictMode });
+    const rosterMessage = (first: string, second: string) => ({
+      type: 'ROSTER_UPDATE', numPlayers: 2, freeWeapons: false, freeAdvisor: true, slotNames: [first, second],
+      roster: [{ slot: 0, type: 'human', name: first }, { slot: 1, type: 'human', name: second }],
+    });
+
+    it.each(['host', 'guest'] as const)('reclaims a disconnected v8 %s seat once, then uses its reservation', async mode => {
+      stubPreview({ numPlayers: 2, takenNames: [] });
+      const { created, urls } = stubSocket();
+      const seat = mode === 'host' ? legacyHost : { ...legacyHost, mode, slot: 1, slots: [], name: 'Bob' };
+      const first = restore(seat);
+      await act(async () => {});
+      expect(new URL(urls[0]).searchParams.get('name')).toBe(seat.name);
+      act(() => created[0].onmessage?.({ data: JSON.stringify(rosterMessage('Alice', 'Bob')) }));
+      first.unmount();
+      const restored = readOnlineEntry(true).participation;
+      expect(restored).toMatchObject({ mode, name: seat.name, engaged: true, slots: seat.slots });
+      restore(restored!);
+      await act(async () => {});
+      expect(urls.map(url => new URL(url).searchParams.get('name'))).toEqual([seat.name, null]);
+      expect(fetch).toHaveBeenCalledOnce();
+    });
+
+    it('uses the migrated reservation over a legacy draft, including on the first roster', async () => {
+      stubPreview({ numPlayers: 2, reservedName: 'Alice-1', takenNames: ['Alice-1'] });
+      const { created, urls } = stubSocket();
+      const { result } = restore(legacyHost);
+      await act(async () => {});
+      expect(new URL(urls[0]).searchParams.has('name')).toBe(false);
+      expect(readParticipation()).toMatchObject({ name: 'Alice-1', slots: legacyHost.slots });
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      act(() => created[0].onmessage?.({ data: JSON.stringify(rosterMessage('Alice', 'Bob')) }));
+      expect(result.current.roster).toEqual([]);
+      expect(result.current.error).toBe('round_new_game_required');
+    });
+
+    it('falls back to a valid legacy claim after the five-second preview timeout', async () => {
+      vi.useFakeTimers();
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.stubGlobal('fetch', vi.fn().mockReturnValue(new Promise<Response>(() => {})));
+      const { urls } = stubSocket();
+      restore(legacyHost);
+      await act(async () => { await vi.advanceTimersByTimeAsync(4999); });
+      expect(urls).toHaveLength(0);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(urls.map(url => new URL(url).searchParams.get('name'))).toEqual(['Alice']);
+    });
+
+    it.each([true, false])('keeps every host invitation across a 4409 and a reload (readable refusal: %s)', async readable => {
+      stubPreview({ numPlayers: 2, takenNames: ['Alice'] });
+      const { created, urls } = stubSocket();
+      const first = restore(legacyHost);
+      await act(async () => {});
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      act(() => {
+        if (readable) created[0].onmessage?.({ data: JSON.stringify({
+          type: 'JOIN_NAME_REJECTED', reason: 'DUPLICATE', name: 'Alice', takenNames: ['Alice'],
+        }) });
+        created[0].onclose?.({ code: 4409, reason: 'name-rejected' });
+      });
+      first.unmount();
+      const saved = readOnlineEntry(true).participation;
+      expect(saved).toEqual(expect.objectContaining({ ...legacyHost, engaged: false, name: readable ? 'Alice-1' : 'Alice' }));
+      const { result } = restore(saved!);
+      await act(async () => {});
+      expect(result.current.view).toBe('joining');
+      expect(urls).toHaveLength(1);
+      act(() => result.current.setMyName('Alice-2'));
+      await act(async () => result.current.handleJoin());
+      expect(readParticipation()).toMatchObject({ engaged: false, slots: legacyHost.slots });
+      act(() => created[1].onmessage?.({ data: JSON.stringify(rosterMessage('Alice-2', 'Alice')) }));
+      expect(readParticipation()).toMatchObject({ ...legacyHost, name: 'Alice-2' });
+    });
+
+    it('rejects a seat swap or removal across rosters, a reload and GAME_START', async () => {
+      const { created } = stubSocket();
+      const host = { ...legacyHost, slots: [{ ...legacyHost.slots[0], name: 'Alice' }, legacyHost.slots[1]] };
+      const first = restore(host);
+      await act(async () => {});
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const send = (message: unknown) => act(() => created.at(-1)?.onmessage?.({ data: JSON.stringify(message) }));
+      const valid = rosterMessage('Alice', 'Bob');
+      send(valid);
+      send(rosterMessage('Bob', 'Alice'));
+      expect(first.result.current.roster).toEqual(valid.roster);
+      send({ ...valid, roster: valid.roster.slice(0, 1), slotNames: undefined });
+      expect(first.result.current.roster).toHaveLength(1);
+      send({ ...valid, roster: [], slotNames: ['Alice', null] });
+      expect(first.result.current.slotNames).toEqual(valid.slotNames);
+      first.unmount();
+      const saved = readParticipation();
+      expect(saved).toMatchObject({ ...host, slotNames: valid.slotNames });
+      const { result } = restore(saved!);
+      await act(async () => {});
+      send(rosterMessage('Alice', 'Other'));
+      expect(result.current.roster).toEqual([]);
+      const start = (second: string) => ({
+        type: 'GAME_START', protocolVersion: ONLINE_PROTOCOL_VERSION, currentPlayerIndex: 0,
+        freeWeapons: false, freeAdvisor: true, map: makeRoundMap(), players: [
+          makePlayer({ name: 'Alice', tank: makeOnlineTank(0, 120) }),
+          makePlayer({ name: second, id: 'player-2', tank: makeOnlineTank(1, 620) }),
+        ],
+      });
+      send(start('Other'));
+      expect(guestProps.onStartGame).not.toHaveBeenCalled();
+      expect(readParticipation()).toEqual(saved);
+      send(start('Bob'));
+      expect(guestProps.onStartGame).toHaveBeenCalledOnce();
+    });
 
     it('suggests a name for the seat and replaces an intact suggestion that the preview shows as taken', async () => {
       stubPreview({ takenNames: ['Host', 'default_player_n'] });

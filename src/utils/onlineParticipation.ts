@@ -19,6 +19,37 @@ export interface OnlineParticipation {
   engaged: boolean;
   mode: 'host' | 'guest';
   slots: SlotUI[];
+  /** Confirmed reservations, including disconnected seats. Older saves only have invitation links. */
+  slotNames?: Array<string | null>;
+}
+
+export function isSlotNameList(value: unknown): value is Array<string | null> {
+  return Array.isArray(value) && value.length >= 2 && value.length <= 4 &&
+    value.every(name => name === null || isReservedPlayerName(name)) &&
+    hasUniquePlayerNames(value.filter(isReservedPlayerName));
+}
+
+/** A host knows the names reserved at creation even before the first roster arrives. */
+export function knownSlotNames(value: OnlineParticipation): Array<string | null> {
+  return value.slotNames ?? value.slots.map(entry => entry.name ?? null);
+}
+
+/** A roster without slotNames only reports presence. Missing seats retain their reservations. */
+export function reconcileSlotNames(
+  value: OnlineParticipation,
+  count: number,
+  reservations: Array<string | null> | undefined,
+  present: ReadonlyArray<{ slot: number; name: string }>,
+): Array<string | null> | null {
+  const known = knownSlotNames(value);
+  if (value.slot >= count || (known.length && known.length !== count)) return null;
+  const next = reservations ?? Array.from({ length: count }, (_, index) => known[index] ?? null);
+  if (!reservations) {
+    for (const entry of present) next[entry.slot] = entry.name;
+  }
+  if (known.some((name, index) => name !== null && name !== next[index]) ||
+      !hasUniquePlayerNames(next.filter(isReservedPlayerName))) return null;
+  return next;
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -38,17 +69,24 @@ export function isParticipation(value: unknown): value is OnlineParticipation {
     !nonempty(value.token) || typeof value.name !== 'string' || value.name.length > 16 ||
     typeof value.engaged !== 'boolean' || (value.engaged && !value.name.trim()) ||
     (value.mode !== 'host' && value.mode !== 'guest') || !Array.isArray(value.slots)) return false;
+  const slotNames = value.slotNames;
+  if (slotNames !== undefined && (!isSlotNameList(slotNames) || value.slot >= slotNames.length ||
+    (slotNames[value.slot] !== null && slotNames[value.slot] !== value.name))) return false;
   if (value.mode === 'guest') return value.slots.length === 0;
   // The host occupies the first human seat (#491); reserved names are valid and unique.
   const hostSlot = value.slots.findIndex((entry: unknown) => record(entry) && entry.type === 'human');
   const names = value.slots.flatMap((entry: unknown) => record(entry) && entry.name !== undefined ? [entry.name] : []);
   if (!names.every(isReservedPlayerName) || !hasUniquePlayerNames(names)) return false;
-  return value.slot === hostSlot && value.engaged && value.slots.length >= 2 && value.slots.length <= 4 &&
+  // A v8 host whose claim was refused must be able to reopen the form with all links intact.
+  return value.slot === hostSlot && value.slots.length >= 2 && value.slots.length <= 4 &&
+    (!slotNames || slotNames.length === value.slots.length) &&
     hasUniqueTankColors(value.slots.map((entry: unknown) => record(entry) ? entry.color : undefined)) &&
     value.slots.every((entry: unknown, index: number) => {
       if (!record(entry) || entry.slot !== index || !['human', 'ai'].includes(String(entry.type))) return false;
+      if (slotNames && entry.name !== undefined && slotNames[index] !== entry.name) return false;
       if (entry.type === 'ai') return entry.url === null && typeof entry.aiProfile === 'string';
-      if (typeof entry.url !== 'string' || (index !== hostSlot && entry.name !== undefined)) return false;
+      if (typeof entry.url !== 'string' ||
+        (entry.name !== undefined && (index !== hostSlot || entry.name !== value.name))) return false;
       try {
         const url = new URL(entry.url);
         return ['http:', 'https:'].includes(url.protocol) && url.searchParams.get('room') === value.room &&
