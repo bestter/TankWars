@@ -106,7 +106,7 @@ export class EnduranceSession implements CombatObserver {
   get busy(): boolean { return this.working || this.finalizing; }
   phase = "PREPARATION";
   latestIncident: Incident | null = null;
-  private savedIncidentId: string | null = null;
+  private savedIncident: { id: string; sequence: number } | null = null;
   private host: EnduranceHost | null = null;
   private active = false;
   private started: number;
@@ -211,7 +211,9 @@ export class EnduranceSession implements CombatObserver {
     const mutable = {
       blocks: this.block ? structuredClone(this.block) : null,
       rounds: this.collector && this.block ? this.roundRecord(false, []) : null,
-      incidents: this.storageUnavailable && this.latestIncident && this.latestIncident.id !== this.savedIncidentId
+      // The incident checkpoint can commit even when its journal batch fails.
+      incidents: status.error !== null && this.latestIncident &&
+        (this.latestIncident.id !== this.savedIncident?.id || this.savedIncident.sequence > status.persisted)
         ? structuredClone(this.latestIncident) : null,
     };
     if (this.collector) {
@@ -466,7 +468,9 @@ export class EnduranceSession implements CombatObserver {
           await Promise.race([this.storage.save(checkpoint), new Promise<never>((_resolve, reject) => {
             timer = setTimeout(() => reject(new Error("STORAGE_TIMEOUT")), 10000);
           })]);
-          if (checkpoint.incident) this.savedIncidentId = checkpoint.incident.id;
+          if (checkpoint.incident && checkpoint.journalSequence !== undefined) {
+            this.savedIncident = { id: checkpoint.incident.id, sequence: checkpoint.journalSequence };
+          }
         } finally { if (timer !== undefined) clearTimeout(timer); }
       }
       catch (error) { this.storageFailed(error); }

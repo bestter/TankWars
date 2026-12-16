@@ -121,9 +121,13 @@ Rotation avant dépassement, limite exacte acceptée, octets multioctets et LF i
 
 Rotation occurs before exceeding the byte limit; equality is allowed. UTF-8 bytes and LF count, without BOM or normalization. Oversized records remain alone and flagged. Reference pages hold at most 256 entries; HTML views at most 200. Closed parts are immutable. Catalogs record paths, kinds, order, byte sizes, SHA-256, counts and sequence ranges. Session collections retain revisions and capture boundaries. A running session may be fully exported to a confirmed boundary. Recoverable RAM suffixes remain explicitly unconfirmed and cannot be recovered after reopening.
 
-Même si la première écriture du journal échoue, le bundle partiel conserve le journal en attente et le terrain initial personnalisé sous `unconfirmed/`, tant que la séance demeure en mémoire. La borne confirmée reste inchangée. Après rechargement, seules les données confirmées sont récupérables.
+Même si la première écriture du journal échoue, le bundle partiel conserve le journal en attente et le terrain initial personnalisé sous `unconfirmed/`, tant que la séance demeure en mémoire. Après rechargement, seuls les enregistrements sauvegardés dans IndexedDB sont récupérables.
 
-Even if the first journal write fails, the partial bundle preserves the pending journal and custom initial terrain under `unconfirmed/` while the session remains in memory. The confirmed boundary stays unchanged. After reopening, only confirmed data can be recovered.
+Even if the first journal write fails, the partial bundle preserves the pending journal and custom initial terrain under `unconfirmed/` while the session remains in memory. After reopening, only records saved in IndexedDB can be recovered.
+
+Si le point de contrôle du dernier incident dépasse la borne confirmée du journal, le ZIP actif et le ZIP récupéré conservent cet incident une seule fois dans `session/incidents/` avec `capturedAtSequence: null`. La borne `exportedAtSequence` reste inchangée. Un incident déjà confirmé garde sa séquence d’origine. Si l’écriture de l’incident lui-même échoue, seule la séance en mémoire peut encore le fournir.
+
+If the last incident checkpoint exceeds the confirmed journal boundary, both live and recovered ZIPs include that incident once in `session/incidents/` with `capturedAtSequence: null`. The `exportedAtSequence` boundary stays unchanged. An already confirmed incident retains its original sequence. If the incident write itself fails, only the in-memory session can still supply it.
 
 Le navigateur prépare le ZIP64 en OPFS, sans Blob de séance construit en RAM ni export de secours monolithique. Le pilote consomme directement des morceaux natifs bornés, sans ZIP par bloc ni sérialisation métier Python. Les index et tris utilisent IndexedDB ou SQLite sur disque. Prévoir l’espace pour source, parties temporaires, index et ZIP; les quotas d’export ne changent pas le budget du jeu. Annuler nettoie les temporaires de l’export manuel et conserve la source.
 

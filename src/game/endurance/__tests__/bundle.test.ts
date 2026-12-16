@@ -1,6 +1,7 @@
+import { Buffer } from "node:buffer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryDisk } from "./bundleMemory";
-import { buildBundle, type BundleSource } from "../bundle/build";
+import { buildBundle, storedBundleSource, type BundleSource } from "../bundle/build";
 import { exportOptions, PartWriter, type FileReference } from "../bundle/format";
 import { encoder, identity, jsonBytes, one, readBytes, readJson, safePath, safeRelativeHref, sha256 } from "../bundle/io";
 import { extractShot, extractShotByHash, readManifest, validateBundle } from "../bundle/read";
@@ -66,16 +67,107 @@ describe("progressive endurance bundle", () => {
     vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);
     const storage = new IndexedEnduranceStorage(), f = fixture(), run = new EnduranceSession(f.config, storage);
     await run.start(); const snapshot = await run.bundleSource(), upper = snapshot.status.persisted;
+    run.incident("warning", "AFTER_SNAPSHOT");
     await run.stop("manual");
     const first = await snapshot.collection("blocks");
     expect(first).toHaveLength(1); expect(first[0].value).toMatchObject({ status: "running", reason: null });
     expect(await snapshot.collection("blocks", first[0].key)).toEqual([]);
     const disk = new MemoryDisk(), manifest = await buildBundle(snapshot, disk);
     expect(manifest.journal.persisted).toBe(upper); expect(manifest.session.status).toBe("running");
+    expect([...disk.files.keys()].some(path => path.startsWith("session/incidents/"))).toBe(false);
     const html = [...disk.files].filter(([path]) => path.endsWith(".html")).map(([, bytes]) => new TextDecoder().decode(bytes)).join("");
     expect(html).toContain("Recorded state"); expect(html).toContain("Configuration"); expect(html).toContain("running");
     expect(new TextDecoder().decode(await readBytes(disk, "journal/part-000001.jsonl"))).not.toContain('"kind":"session-stop"');
     storage.close();
+  });
+  it.each(["live", "recovered"] as const)("keeps a saved incident beyond the confirmed journal exactly once in the %s ZIP", async mode => {
+    vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    const storage = new IndexedEnduranceStorage(), f = fixture(), run = new EnduranceSession(f.config, storage, f.clock);
+    const reopened = new IndexedEnduranceStorage();
+    try {
+      await run.start();
+      const before = await run.bundleSource(), upper = before.status.persisted;
+      const confirmed = new MemoryDisk();
+      await buildBundle(before, confirmed);
+      const save = storage.save.bind(storage);
+      vi.spyOn(storage, "appendJournal").mockRejectedValue(new Error("journal quota"));
+      vi.spyOn(storage, "save").mockImplementation(checkpoint => {
+        if (checkpoint.incident) return save(checkpoint);
+        throw new Error("checkpoint quota");
+      });
+      run.incident("warning", "ÉCHEC_TARDIF");
+      await vi.waitFor(() => expect(run.running || run.busy).toBe(false));
+      expect(run.session.storageError).toContain("checkpoint quota");
+      const saved = await storage.collectionPage("incidents", run.session.id);
+      expect(saved).toMatchObject([{ capturedAtSequence: upper + 2, value: run.latestIncident }]);
+      let input = await run.bundleSource();
+      expect(input.pending).toContainEqual(expect.objectContaining({ sequence: upper + 2,
+        event: { kind: "incident", incident: run.latestIncident } }));
+      if (mode === "recovered") {
+        storage.close();
+        const session = await reopened.latest(), status = await reopened.journalStatus(run.session.id);
+        if (!session || !status) throw new Error("MISSING_RECOVERY_DATA");
+        input = storedBundleSource(reopened, session, status);
+      }
+      const disk = new MemoryDisk(), manifest = await buildBundle(input, disk);
+      await writeZip(disk);
+      const expected = jsonBytes({ capturedAtSequence: null, exportedAtSequence: upper, record: saved[0].value });
+      expect(disk.files.get("session/incidents/part-000001.jsonl")).toEqual(expected);
+      // ZIP64 STORE embeds each JSONL part verbatim.
+      const zip = Buffer.from(await readBytes(disk, "bundle.zip"));
+      expect(zip.indexOf(expected)).toBeGreaterThan(0);
+      expect(zip.lastIndexOf(expected)).toBe(zip.indexOf(expected));
+      expect(manifest).toMatchObject({ complete: false, summaryAtSequence: upper, journal: { persisted: upper, complete: false },
+        session: { collection: "incomplete" } });
+      for (const path of ["journal/part-000001.jsonl", "captures/part-000001.jsonl"]) {
+        expect(disk.files.get(path)).toEqual(confirmed.files.get(path));
+      }
+      expect(disk.files.get("unconfirmed/journal/part-000001.jsonl")).toEqual(
+        input.pending && encoder.encode(input.pending.map(row => JSON.stringify(row) + "\n").join("")));
+      expect(await validateBundle(disk)).toEqual(manifest);
+      expect(await reopened.collectionPage("incidents", run.session.id)).toEqual(saved);
+    } finally { await run.stop(); storage.close(); reopened.close(); }
+  });
+  it("keeps the original checkpoint of an already confirmed incident after a later failure", async () => {
+    vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    const storage = new IndexedEnduranceStorage(), run = new EnduranceSession(fixture().config, storage);
+    try {
+      await run.start();
+      run.incident("warning", "CONFIRMED");
+      const before = await run.bundleSource();
+      vi.spyOn(storage, "save").mockRejectedValueOnce(new Error("checkpoint quota"));
+      await run.stop();
+      const disk = new MemoryDisk(), manifest = await buildBundle(await run.bundleSource(), disk);
+      expect(manifest.complete).toBe(false);
+      expect(await readBytes(disk, "session/incidents/part-000001.jsonl")).toEqual(jsonBytes({
+        capturedAtSequence: before.status.persisted, exportedAtSequence: manifest.journal.persisted, record: run.latestIncident,
+      }));
+    } finally { storage.close(); }
+  });
+  it("retains only the latest out-of-bounds incident across pages and skips writes newer than the snapshot", async () => {
+    const input = source([entry(1)]);
+    input.status.complete = false;
+    input.session.incidents = 3;
+    const rows = [
+      { key: "a", capturedAtSequence: 7, value: { id: "a" } },
+      { key: "b", capturedAtSequence: 1, value: { id: "b" } },
+      { key: "c", capturedAtSequence: 5, value: { id: "c" } },
+    ];
+    input.collection = async (name, after) => name === "incidents"
+      ? rows.filter(row => after === undefined || row.key > String(after)).slice(0, 1) : [];
+    const disk = new MemoryDisk();
+    await buildBundle(input, disk);
+    await buildBundle(input, disk);
+    const path = "session/incidents/part-000001.jsonl";
+    expect([...disk.files.keys()].filter(key => key.startsWith("session/incidents/"))).toEqual([path]);
+    expect(new TextDecoder().decode(await readBytes(disk, path))).toBe(
+      '{"capturedAtSequence":1,"exportedAtSequence":1,"record":{"id":"b"}}\n' +
+      '{"capturedAtSequence":null,"exportedAtSequence":1,"record":{"id":"a"}}\n');
+
+    rows.push({ key: "d", capturedAtSequence: 9, value: { id: "d" } });
+    const stale = new MemoryDisk();
+    await buildBundle(input, stale);
+    expect(await readBytes(stale, path)).toEqual(jsonBytes({ capturedAtSequence: 1, exportedAtSequence: 1, record: { id: "b" } }));
   });
   it("keeps partial metrics and the latest unsaved incident in an incomplete bundle", async () => {
     vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);

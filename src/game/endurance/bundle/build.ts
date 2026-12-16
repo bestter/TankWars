@@ -107,21 +107,39 @@ export async function buildBundle(source: BundleSource, disk: BundleDisk, input:
   for (const name of ["blocks", "rounds", "incidents"] as const) {
     const writer = new PartWriter(disk, `session/${name}`, limit, publish);
     let cursor: IDBValidKey | undefined;
+    let seen = 0;
+    let latest: { sequence: number; key: IDBValidKey; value: unknown } | undefined;
+    const append = async (row: { key: IDBValidKey; value: unknown }, capturedAtSequence: number | null) => {
+      const key = typeof row.value === "object" && row.value !== null && "id" in row.value ? String(row.value.id) : JSON.stringify(row.key);
+      const signature = await identity(JSON.stringify(row.value));
+      if (await disk.get(`collection-${name}`, key) === signature) return;
+      const location = await writer.append(jsonBytes({ capturedAtSequence, exportedAtSequence: source.status.persisted, record: row.value }));
+      await indexCollection(disk, name, row.value, location, capturedAtSequence);
+      await disk.put(`collection-${name}`, key, signature);
+    };
     for (;;) {
       signal?.throwIfAborted();
       const rows = await source.collection(name, cursor); if (!rows.length) break;
+      seen += rows.length;
       for (const row of rows) {
-        const key = typeof row.value === "object" && row.value !== null && "id" in row.value ? String(row.value.id) : JSON.stringify(row.key);
+        const sequence = row.capturedAtSequence ?? null;
+        if (sequence !== null && sequence > source.status.persisted) {
+          // The final journal error itself may not have reached IndexedDB. Keys are UUIDs, not chronological.
+          if (name === "incidents" && !source.status.complete && (!latest || sequence > latest.sequence)) {
+            latest = { sequence, key: row.key, value: row.value };
+          }
+          continue;
+        }
         // Each row advances the same bounded writer and its publication cursor.
         // react-doctor-disable-next-line react-doctor/async-await-in-loop
-        const signature = await identity(JSON.stringify(row.value));
-        if (await disk.get(`collection-${name}`, key) === signature) continue;
-        if (row.capturedAtSequence !== undefined && row.capturedAtSequence !== null && row.capturedAtSequence > source.status.persisted) continue;
-        const location = await writer.append(jsonBytes({ capturedAtSequence: row.capturedAtSequence ?? null, exportedAtSequence: source.status.persisted, record: row.value }));
-        await indexCollection(disk, name, row.value, location, row.capturedAtSequence ?? null);
-        await disk.put(`collection-${name}`, key, signature);
+        await append(row, sequence);
       }
       cursor = rows[rows.length - 1].key;
+    }
+    // A later checkpoint in another tab can add incidents after the session snapshot was frozen.
+    if (latest && seen === source.session.incidents) {
+      manifest.complete = false;
+      await append(latest, null);
     }
     await writer.flush();
   }
