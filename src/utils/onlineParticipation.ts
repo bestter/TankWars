@@ -45,7 +45,9 @@ export function reconcileSlotNames(
   const known = knownSlotNames(value);
   if (known.length && known.length !== count) return null;
   if (reservations !== undefined && reservations.length !== count) return null;
-  const next = reservations ?? Array.from({ length: count }, (_, index) => known[index] ?? null);
+  const next = reservations !== undefined
+    ? [...reservations]
+    : Array.from({ length: count }, (_, index) => known[index] ?? null);
   const occupied = new Set<number>();
   for (const { slot, name } of present) {
     if (!validSlot(slot) || slot >= count || !isReservedPlayerName(name) || occupied.has(slot)) return null;

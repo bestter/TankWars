@@ -125,8 +125,13 @@ describe('reconcileSlotNames', () => {
     const restored = { ...guest, slotNames: ['Host', null, null] };
     const presence = [{ slot: 1, name: 'Pilot😀' }];
     const updated = ['Host', 'Pilot😀', null];
-    expect(reconcileSlotNames(restored, 3, undefined, presence)).toEqual(updated);
-    expect(reconcileSlotNames(restored, 3, updated, presence)).toEqual(updated);
+    const fromPresence = reconcileSlotNames(restored, 3, undefined, presence);
+    const fromReservations = reconcileSlotNames(restored, 3, updated, presence);
+    expect(fromPresence).toEqual(updated);
+    expect(fromReservations).toEqual(updated);
+    expect(fromReservations).not.toBe(updated);
+    updated[2] = 'Late';
+    expect(fromReservations).toEqual(['Host', 'Pilot😀', null]);
     expect(restored.slotNames).toEqual(['Host', null, null]);
   });
 });

@@ -772,5 +772,54 @@ describe('OnlineLobby', () => {
       // The saved lobby never keeps a shortened version of the input.
       expect(readParticipation()).toMatchObject({ name: '', engaged: false });
     });
+
+    it('keeps the guest name field focused until a pointer click on Join completes, and still validates on Tab', async () => {
+      const user = userEvent.setup();
+      const urls = renderGuest();
+      await screen.findByText('lobby_weapons_standard');
+      const field = screen.getByLabelText('join_name_label') as HTMLInputElement;
+      const button = screen.getByRole('button', { name: 'join_room_btn' });
+      const blur = vi.fn();
+      field.addEventListener('blur', blur);
+      await user.clear(field);
+
+      await user.pointer({ target: button, keys: '[MouseLeft>]' });
+      expect(document.activeElement).toBe(field);
+      expect(field.getAttribute('aria-invalid')).toBe('false');
+      expect(blur).not.toHaveBeenCalled();
+      await user.pointer({ target: button, keys: '[/MouseLeft]' });
+      expect(field.getAttribute('aria-invalid')).toBe('true');
+      expect(describedText(field)).toBe('player_name_empty_error');
+      expect(urls).toHaveLength(0);
+
+      await user.type(field, SEVENTEEN);
+      expect(field.getAttribute('aria-invalid')).toBe('false');
+      await user.tab();
+      expect(blur).toHaveBeenCalledOnce();
+      expect(field.getAttribute('aria-invalid')).toBe('true');
+      expect(describedText(field)).toBe('player_name_too_long_error');
+    });
+
+    it.each([true, false])('uses live feedback only when the invalid guest field keeps focus on Join (%s)', async (keepsFocus) => {
+      const urls = renderGuest();
+      await screen.findByText('lobby_weapons_standard');
+      vi.useFakeTimers();
+      const liveRegion = document.querySelector('[aria-live="polite"]')!;
+      const field = screen.getByLabelText('join_name_label') as HTMLInputElement;
+      const button = screen.getByRole('button', { name: 'join_room_btn' });
+      act(() => field.focus());
+      fireEvent.change(field, { target: { value: '' } });
+      if (!keepsFocus) {
+        fireEvent.blur(field);
+        act(() => button.focus());
+      }
+      fireEvent.click(button);
+
+      expect(urls).toHaveLength(0);
+      expect(document.activeElement).toBe(field);
+      expect(describedText(field)).toBe('player_name_empty_error');
+      act(() => { vi.advanceTimersByTime(500); });
+      expect(liveRegion.textContent).toBe(keepsFocus ? 'join_name_label : player_name_empty_error' : '');
+    });
   });
 });

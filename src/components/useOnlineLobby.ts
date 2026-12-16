@@ -894,10 +894,10 @@ export function useOnlineLobby({
     if (target instanceof HTMLInputElement) target.select();
   };
 
-  const registerCreateField = (id: string, el: HTMLInputElement | HTMLSelectElement | null): void => {
+  const registerCreateField = useCallback((id: string, el: HTMLInputElement | HTMLSelectElement | null): void => {
     if (el) createFieldsRef.current.set(id, el);
     else createFieldsRef.current.delete(id);
-  };
+  }, []);
 
   const createRoom = async (hostSlot: number) => {
     setIsCreating(true);
@@ -974,9 +974,11 @@ export function useOnlineLobby({
       // Render the error before moving focus: the focused field must already reference its message.
       flushSync(() => setJoinNameError(problem));
       focusJoinName();
-      // Focus reads the field's error out. A field that already had focus (Enter) is not read
-      // again, so the live region says it.
+      // Focus reads the field's error out. A field that already had focus (Enter or pointer click
+      // kept on the field) is not read again, so the live region says it; moving focus cancels any
+      // pending blur announcement.
       if (hadFocus) announce(joinNameAnnouncement(problem));
+      else clearAnnouncement();
       return;
     }
     const name = guestName.trim();

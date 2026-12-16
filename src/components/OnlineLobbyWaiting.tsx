@@ -274,7 +274,18 @@ function LobbyJoinForm({
         <span id={reservedHintId} className="lobby-name-hint">{t('join_name_reserved_hint')}</span>
       )}
       {errorMessage && <span id={errorId} className="retro-player-name-error">{errorMessage}</span>}
-      <button type="submit" className="retro-start-btn" style={{ marginTop: 8, width: '100%' }} disabled={!canJoin}>
+      <button
+        type="submit"
+        className="retro-start-btn"
+        style={{ marginTop: 8, width: '100%' }}
+        disabled={!canJoin}
+        onMouseDown={(event) => {
+          // Revealing a name error on blur could move this button before the click completes.
+          if (event.button === 0 && event.currentTarget.ownerDocument.activeElement?.id === joinNameId) {
+            event.preventDefault();
+          }
+        }}
+      >
         {isJoining ? t('joining') : t('join_room_btn')}
       </button>
     </form>
