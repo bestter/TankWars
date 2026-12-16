@@ -9,7 +9,7 @@ import { createEmptyShopSession } from '../../components/gameCanvasReducer';
 const guest: OnlineParticipation = { version: 1, room: 'synthetic-room', slot: 1,
   token: 'synthetic-token', name: '', engaged: false, mode: 'guest', slots: [] };
 function saveCombat(gamePhase: 'COMBAT' | 'GAME_OVER' = 'COMBAT'): PersistedOnlineSession {
-  const players = [makePlayer({ id: 'p1', tank: makeOnlineTank(0, 120) }), makePlayer({ id: 'p2', tank: makeOnlineTank(1, 620) })];
+  const players = [makePlayer({ id: 'p1', name: 'Player p1', tank: makeOnlineTank(0, 120) }), makePlayer({ id: 'p2', name: 'Player p2', tank: makeOnlineTank(1, 620) })];
   const session: PersistedOnlineSession = {
     meta: { roomId: guest.room, slot: 1, token: guest.token, localPlayerId: 'p2', initialMap: makeRoundMap() }, players,
     canvas: { map: makeRoundMap(), gamePhase, currentManche: 1, uiPlayers: players, shopPlayers: players,

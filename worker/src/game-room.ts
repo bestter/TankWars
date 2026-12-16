@@ -2,7 +2,8 @@ import { planRoomAITurn, type RoomAIDecision } from "./roomAI";
 import type { AimMemory } from "../../src/game/entities/ai/aimMemory";
 import { COMBAT_GRAVITY } from "../../src/game/combatConstants";
 import { tokenMatches } from './tokenComparison';
-import { isRequestedRoomSlot } from './roomSlots';
+import { fillReservedSeatNames, isRequestedRoomSlot, recoverSeatNames, resolveRoomSeatNames } from './roomSlots';
+import { getPlayerNameIssue, hasUniquePlayerNames, normalizePlayerName, truncatePlayerName } from '../../src/game/playerNames';
 import { createAdvisorAccount, processAdvisorMessage, refundPendingAdvice, type AdvisorAccount } from './advisorAccount';
 import { isAllowedSiteOrigin, PAGES_ORIGIN } from './siteOrigin';
 import { fragmentCombat, type ActiveCombatShot, type CombatEvent, type CombatSnapshot, type FreeRoundEnd } from "../../src/game/online/combatCatchUp";
@@ -54,9 +55,13 @@ import {
   isRoomSettings,
   isStrictOnlineMessage,
   parseRoomSettings,
+  JOIN_NAME_REJECTED_CLOSE_CODE,
+  JOIN_NAME_REJECTED_MAX_ECHO_LENGTH,
   ONLINE_PROTOCOL_VERSION,
   PROTOCOL_MISMATCH_CLOSE_CODE,
   type GameStartMessage,
+  type JoinNameRejectedMessage,
+  type JoinNameRejectedReason,
   type AdvisorRequestMessage,
   type AdvisorSettleMessage,
   type AdvisorStateMessage,
@@ -209,6 +214,14 @@ interface RoomState {
   slotConfigs: Array<{ type: 'human' | 'ai'; aiProfile?: string; color?: TankColor }>;
   // secrets per slot (the "token" part of the join URL)
   tokens: string[];
+  /**
+   * Reserved tank names by seat (#491): the host and AI seats from creation, each guest once
+   * their name is accepted. A reservation is kept until the room ends, even while disconnected.
+   */
+  slotNames: Array<string | null>;
+  /** A waiting lobby with inconsistent persisted names: only a new room can continue. */
+  legacyNameConflict?: boolean;
+  /** Presence of accepted humans in the waiting lobby; the name always mirrors `slotNames`. */
   joinedHumans: Record<number, { name: string; joinedAt: number; joinOrdinal: number }>;
   // When game has started
   started: boolean;
@@ -420,7 +433,11 @@ export class GameRoom extends DurableObject {
       if (stored) {
         this.state = stored;
         if (this.state.combatSchemaVersion !== ONLINE_PROTOCOL_VERSION) {
-          this.state.freeWeapons = false;
+          // Free weapons exist since v8: a waiting v8 lobby keeps its setting (#491).
+          if (this.state.started || !(this.state.combatSchemaVersion >= 8) ||
+              typeof this.state.freeWeapons !== 'boolean') {
+            this.state.freeWeapons = false;
+          }
           if (this.state.freeAdvisor === undefined) this.state.freeAdvisor = true;
         }
         this.state.advisorAccounts ??= {};
@@ -460,6 +477,12 @@ export class GameRoom extends DurableObject {
         this.state.joinOrdinals ??= Object.fromEntries(
           Object.entries(this.state.joinedHumans).map(([slot, info]) => [slot, info.joinOrdinal]),
         );
+        const savedNames = Array.isArray(this.state.slotNames) ? this.state.slotNames : undefined;
+        if (!savedNames || (!this.state.started && (savedNames.length !== this.state.slotConfigs.length ||
+            savedNames.some(name => typeof name === 'string' && getPlayerNameIssue(name) === 'MALFORMED')))) {
+          this.migrateLegacySeatNames(this.state, savedNames);
+          shouldPersistMigration ||= !this.state.started;
+        }
         this.state.nextShotId ??= 1;
         this.state.roundNumber ??= 1;
         this.state.shotNumberInRound ??= 0;
@@ -849,7 +872,9 @@ export class GameRoom extends DurableObject {
       return new Response(JSON.stringify({ error: 'Invalid create payload' }), { status: 400 });
     }
     const colors = resolveTankColors(requestedSlots.map((slot) => slot.color));
-    if (!colors) {
+    // The host takes the first human seat; host and AI names are reserved right away (#491).
+    const seatNames = resolveRoomSeatNames(requestedSlots);
+    if (!colors || !seatNames) {
       return new Response(JSON.stringify({ error: 'Invalid create payload' }), { status: 400 });
     }
     const slotConfigs: RoomState['slotConfigs'] = requestedSlots.map((slot, index) => ({
@@ -876,6 +901,7 @@ export class GameRoom extends DurableObject {
       numPlayers,
       slotConfigs,
       tokens,
+      slotNames: seatNames.names,
       joinedHumans: {},
       started: false,
       lastActivityAt: Date.now(),
@@ -921,6 +947,7 @@ export class GameRoom extends DurableObject {
       type: cfg.type,
       aiProfile: cfg.aiProfile,
       color: cfg.color,
+      ...(seatNames.names[idx] !== null ? { name: seatNames.names[idx] } : {}),
       // Full join URL for humans (host also gets one)
       url: cfg.type === 'human'
         ? `${origin}/?room=${encodeURIComponent(roomId)}&slot=${encodeURIComponent(idx)}&token=${encodeURIComponent(tokens[idx])}`
@@ -991,11 +1018,12 @@ export class GameRoom extends DurableObject {
         return new Response(null, { status: 101, webSocket: pair[0] });
       }
       // Clean any previous connection for this slot (prevents ghost connections and multiple "lost" during lobby->game transition or re-joins)
-      if (this.sockets.has(slot)) {
-        const old = this.sockets.get(slot);
+      const old = this.sockets.get(slot);
+      if (old) {
         this.sockets.delete(slot);
+        this.pendingClaimNames.delete(old);
         try {
-          old?.close(4001, 'replaced by new connection for same slot');
+          old.close(4001, 'replaced by new connection for same slot');
         } catch (error: unknown) {
           console.warn('[GameRoom] Failed to close replaced socket', { slot, error });
         }
@@ -1036,8 +1064,10 @@ export class GameRoom extends DurableObject {
         // This ensures we return the 101 Switching Protocols response first, letting the runtime
         // complete the WebSocket handshake before we try to perform any async database transactions
         // or send data down the socket. Prevents segment faults/unhandled errors in workerd.
-        const rawName = url.searchParams.get('name');
-        const name = rawName ? rawName.trim().slice(0, 16) || undefined : undefined;
+        // Keep the whole name (its size is bounded by the request URL): cutting it first, then
+        // trimming, could shorten a too long name into a valid one. The claim validates it in
+        // full and rejectJoinName bounds only the refusal echo (#491).
+        const name = url.searchParams.get('name') ?? undefined;
         this.pendingClaimNames.set(server, name);
         const postSetupPromise = new Promise<void>((resolve) => {
           setTimeout(() => {
@@ -1097,8 +1127,10 @@ export class GameRoom extends DurableObject {
     }
     if (!isRoomSettings(state)) return new Response('Room settings unavailable', { status: 503 });
 
+    const reservedName = state.slotNames[body.slot] ?? null;
     return Response.json({ ok: true, numPlayers: state.numPlayers, freeWeapons: state.freeWeapons,
-      freeAdvisor: state.freeAdvisor, color: this.getSlotColor(state, body.slot) });
+      freeAdvisor: state.freeAdvisor, color: this.getSlotColor(state, body.slot),
+      ...(reservedName !== null ? { reservedName } : {}), takenNames: this.reservedNames(state) });
   }
 
   private isSlotMessageRateLimited(slot: number): boolean {
@@ -1217,6 +1249,8 @@ export class GameRoom extends DurableObject {
             deferCatchUp ? undefined : strictMessage,
             deferCatchUp,
           );
+          // A refused name closed this socket: the request cannot bypass the claim (#491).
+          if (this.sockets.get(slot) !== wsConn) return;
           handledInitialCatchUp = hadStarted && !deferCatchUp;
         }
         if (!this.state.started) await this.maybeAutoStart();
@@ -1245,19 +1279,8 @@ export class GameRoom extends DurableObject {
       return;
     }
 
-    // Handle name identification / update (sent by client after WS open)
-    if (msg && msg.type === 'IDENTIFY' && msg.name && typeof msg.name === 'string') {
-      const name = msg.name.trim().slice(0, 16) || `Joueur-${slot + 1}`;
-      await this.runShotOperation(async () => {
-        if (!this.state || (this.state.started && !this.buildGameStartMessage())) return;
-        const joined = this.state.joinedHumans[slot];
-        if (!joined || joined.name === name) return;
-        joined.name = name;
-        await this.saveState();
-        this.sendRosterUpdate();
-      });
-      return;
-    }
+    // A seat's name is reserved once by the join claim and never renamed (#491).
+    if (msg.type === 'IDENTIFY') return;
 
     if (this.state.freeWeapons &&
         (msg.type === 'SHOP_ENTER' || msg.type === 'SHOP_BUY_SELL' || msg.type === 'SHOP_READY')) {
@@ -1420,23 +1443,26 @@ export class GameRoom extends DurableObject {
 
   private sendRosterUpdate() {
     const state = this.state;
-    if (!state) return;
+    if (!state || state.legacyNameConflict) return;
     const slotColors = state.slotConfigs.map((_, slot) => this.getSlotColor(state, slot));
-    const roster: ServerRosterUpdate['roster'] = Object.entries(state.joinedHumans).map(([s, info]) => {
-      const slot = Number(s);
-      return { slot, name: info.name, type: 'human', color: slotColors[slot] };
-    });
-    // Add AI slots for UI display
-    const humanSlots = new Set(roster.map((r) => r.slot));
-    state.slotConfigs.forEach((c, i) => {
-      if (c.type === 'ai' && !humanSlots.has(i)) {
-        roster.push({ slot: i, name: `IA ${c.aiProfile || ''}`.trim(), type: 'ai', color: slotColors[i] });
-      }
-    });
+    const slotNames = state.slotConfigs.map((_, slot) => state.slotNames[slot] ?? null);
+    // Only present seats (#491): accepted humans who are still connected, then the AI seats.
+    const roster: ServerRosterUpdate['roster'] = [];
+    for (const type of ['human', 'ai'] as const) {
+      state.slotConfigs.forEach((cfg, slot) => {
+        const name = slotNames[slot];
+        if (cfg.type !== type || name === null || (type === 'human' && !this.isHumanPresent(slot))) return;
+        roster.push({
+          slot, name, type, color: slotColors[slot],
+          ...(type === 'ai' && cfg.aiProfile !== undefined ? { aiProfile: cfg.aiProfile } : {}),
+        });
+      });
+    }
     this.broadcast({
       type: 'ROSTER_UPDATE',
       roster,
       slotColors,
+      slotNames,
       numPlayers: state.numPlayers,
       freeWeapons: state.freeWeapons,
       freeAdvisor: state.freeAdvisor,
@@ -1477,7 +1503,11 @@ export class GameRoom extends DurableObject {
           await this.electEarningsAuthority(next);
           return;
         }
-      } else if (this.state.slotConfigs[slot]?.type === 'human' && this.state.joinedHumans[slot]) {
+      } else if (
+        // A pre-v9 lobby in conflict keeps its humans as saved: it only asks for a new game (#491).
+        !this.state.legacyNameConflict &&
+        this.state.slotConfigs[slot]?.type === 'human' && this.state.joinedHumans[slot]
+      ) {
         delete this.state.joinedHumans[slot];
         await this.saveState();
         this.sendRosterUpdate();
@@ -1581,17 +1611,33 @@ export class GameRoom extends DurableObject {
       if (socket) this.sendGameStartToSocket(socket);
       return;
     }
+    if (!this.state.started && this.state.legacyNameConflict) {
+      if (socket) this.sendNewGameRequired(socket);
+      return;
+    }
+
+    // A reserved seat keeps its name whatever the claim carries. Otherwise the name is
+    // checked and reserved here, atomically within runShotOperation (#491).
+    let acceptedName = this.state.slotNames[slot] ?? (this.state.started ? this.state.players[slot]?.name : undefined);
+    if (acceptedName === undefined) {
+      const reason = this.validateRequestedName(slot, name);
+      if (reason !== null) {
+        this.rejectJoinName(slot, reason, name, socket);
+        return;
+      }
+      acceptedName = (name ?? '').trim();
+      this.state.slotNames[slot] = acceptedName;
+    }
 
     if (socket && refundPendingAdvice(this.state.advisorAccounts[slot])) await this.saveState();
 
     const existing = this.state.joinedHumans[slot];
-    const normalizedName = name?.trim().slice(0, 16) || existing?.name || `Joueur-${slot + 1}`;
-    const rosterChanged = existing?.name !== normalizedName || this.state.joinOrdinals[slot] === undefined;
+    const rosterChanged = existing?.name !== acceptedName || this.state.joinOrdinals[slot] === undefined;
     if (rosterChanged) {
       const joinOrdinal = this.state.joinOrdinals[slot] ?? this.state.nextJoinOrdinal++;
       this.state.joinOrdinals[slot] = joinOrdinal;
       this.state.joinedHumans[slot] = {
-        name: normalizedName, joinedAt: existing?.joinedAt ?? Date.now(), joinOrdinal: existing?.joinOrdinal ?? joinOrdinal,
+        name: acceptedName, joinedAt: existing?.joinedAt ?? Date.now(), joinOrdinal: existing?.joinOrdinal ?? joinOrdinal,
       };
     }
 
@@ -1626,19 +1672,18 @@ export class GameRoom extends DurableObject {
     }
   }
 
-  // Auto-start when every human-configured slot has a joined human
+  // Auto-start once every human seat is both reserved and connected (#491)
   private async maybeAutoStart(): Promise<void> {
-    if (!this.state || this.state.started) return;
+    if (!this.state || this.state.started || this.state.legacyNameConflict) return;
     const state = this.state;
 
     const humanSlots = this.getHumanSlots();
 
-    // Require a live WebSocket for every human slot — prevents ghost entries in joinedHumans
-    // from starting the match while the host tab is disconnected.
-    const allHumansJoined = humanSlots.every(
-      (s) => !!state.joinedHumans[s] && this.sockets.has(s),
-    );
-    if (!allHumansJoined) return;
+    // Require a live, accepted WebSocket for every human slot — prevents ghost entries in
+    // joinedHumans from starting the match while the host tab is disconnected.
+    const allHumansJoined = humanSlots.every((s) => this.isHumanPresent(s));
+    const names = state.slotConfigs.map((_, slot) => state.slotNames[slot] ?? null);
+    if (!allHumansJoined || names.some((name) => name === null)) return;
 
     // Build the initial authoritative roster (same shape the local MainMenu produces)
     const players: Player[] = state.slotConfigs.map((cfg, idx) => {
@@ -1646,8 +1691,8 @@ export class GameRoom extends DurableObject {
       const configProfile = resolveAiProfileForFreeWeapons(cfg.aiProfile);
       // The free supply accepts unknown profiles, while the roster only carries recognized profiles.
       const profile = configProfile === cfg.aiProfile ? configProfile : undefined;
-      const joinedName = state.joinedHumans[idx]?.name || `Joueur-${idx + 1}`;
-      const name = isHuman ? joinedName : `IA-${idx + 1}`;
+      // The reserved names stay the same from the lobby to the last round.
+      const name = names[idx] ?? '';
 
       return {
         id: `player-${idx + 1}`,
@@ -1718,6 +1763,88 @@ export class GameRoom extends DurableObject {
 
     // If the very first player is an AI, the server immediately plays it (MVP)
     this.maybeRunAIServerTurn();
+  }
+
+  /** An accepted human whose current WebSocket has finished its join claim. */
+  private isHumanPresent(slot: number): boolean {
+    const socket = this.sockets.get(slot);
+    return Boolean(this.state?.joinedHumans[slot] && socket && !this.pendingClaimNames.has(socket));
+  }
+
+  private reservedNames(state: RoomState): string[] {
+    return state.slotNames.filter((name): name is string => typeof name === 'string');
+  }
+
+  private validateRequestedName(slot: number, name: string | undefined): JoinNameRejectedReason | null {
+    const issue = getPlayerNameIssue(name ?? '');
+    if (issue !== null) return issue;
+    const normalized = normalizePlayerName(name ?? '');
+    const taken = this.state?.slotNames.some((reserved, other) =>
+      other !== slot && reserved !== null && normalizePlayerName(reserved) === normalized);
+    return taken ? 'DUPLICATE' : null;
+  }
+
+  /** Leaves every reservation untouched and closes the socket with a code the client never retries. */
+  private rejectJoinName(
+    slot: number,
+    reason: JoinNameRejectedReason,
+    name: string | undefined,
+    socket: WebSocket | undefined,
+  ): void {
+    if (!this.state || !socket) return;
+    const message: JoinNameRejectedMessage = {
+      type: 'JOIN_NAME_REJECTED',
+      reason,
+      name: reason === 'EMPTY' || reason === 'MALFORMED'
+        ? '' : truncatePlayerName(name ?? '', JOIN_NAME_REJECTED_MAX_ECHO_LENGTH),
+      takenNames: this.reservedNames(this.state),
+    };
+    if (this.sockets.get(slot) === socket) this.sockets.delete(slot);
+    try {
+      socket.send(JSON.stringify(message));
+      socket.close(JOIN_NAME_REJECTED_CLOSE_CODE, 'name-rejected');
+    } catch {
+      // ignore stale socket
+    }
+  }
+
+  private sendNewGameRequired(socket: WebSocket): void {
+    try {
+      socket.send(JSON.stringify({
+        type: 'ROUND_PREPARATION_FAILED', reason: 'NEW_GAME_REQUIRED', roundNumber: this.state?.roundNumber ?? 1,
+      }));
+    } catch {
+      // ignore stale socket
+    }
+  }
+
+  /**
+   * Waiting lobbies persisted before v9 keep their invitations, settings, colors and distinct
+   * human names; missing AI names avoid those human names. Duplicate human names require a
+   * new room rather than a silent rename. Started legacy rooms are already incompatible.
+   */
+  private migrateLegacySeatNames(state: RoomState, reservations?: ReadonlyArray<string | null>): void {
+    if (state.started) {
+      state.slotNames = state.slotConfigs.map((_, slot) => state.players[slot]?.name ?? null);
+      return;
+    }
+    // An earlier migration may already have persisted the broken name, even for an absent guest.
+    const savedNames = reservations ?? state.slotConfigs.map((cfg, slot) => {
+      const name = cfg.type === 'human' ? state.joinedHumans[slot]?.name : undefined;
+      return typeof name === 'string' ? name.trim() : null;
+    });
+    const names = recoverSeatNames(state.slotConfigs, savedNames);
+    const kept = names?.filter((name): name is string => name !== null) ?? [];
+    if (!names || kept.some((name) => getPlayerNameIssue(name) !== null) || !hasUniquePlayerNames(kept)) {
+      state.legacyNameConflict = true;
+      state.slotNames = state.slotConfigs.map(() => null);
+      return;
+    }
+    for (const [slot, name] of names.entries()) {
+      const joined = state.joinedHumans[slot];
+      if (joined && name !== null) joined.name = name;
+    }
+    state.slotNames = fillReservedSeatNames(state.slotConfigs, names, null);
   }
 
   private broadcastAuthorityChanged(): void {

@@ -1,6 +1,7 @@
 import type { AiProfile } from "../types/player";
+import { DEFAULT_AI_PROFILE } from "../game/playerNames";
 
-export const DEFAULT_AI_PROFILE: AiProfile = "v1-random";
+export { DEFAULT_AI_PROFILE };
 export type PlayerController = "human" | AiProfile;
 
 export const AI_PROFILE_UI = {

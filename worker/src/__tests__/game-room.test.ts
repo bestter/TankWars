@@ -305,7 +305,9 @@ describe('Zeus v3 durable settlement', () => {
     Object.defineProperty(room, 'ctx', { value: setup.ctx });
     await room.fetchCreate(new Request('http://localhost/create', { method: 'POST', body: JSON.stringify({
       roomId: 'zeus-v3', numPlayers: count, origin: 'http://localhost:5173',
-      slotConfigs: Array.from({ length: count }, (_, i) => mixed && i > 0 ? { type: 'ai', aiProfile: 'v1-random' } : { type: 'human' }),
+      slotConfigs: Array.from({ length: count }, (_, i) => mixed && i > 0
+        ? { type: 'ai', aiProfile: 'v1-random' }
+        : { type: 'human', ...(i === 0 ? { name: 'Human 0' } : {}) }),
     }) }));
     const sockets = Array.from({ length: count }, () => new MockWebSocket());
     const connections = Reflect.get(room, 'sockets') as Map<number, WebSocket>;
@@ -920,9 +922,10 @@ describe('Zeus v3 durable settlement', () => {
     release();
     await Promise.all([firing, reconnecting, identifying, catchingUp]);
     expect(transactionsDuringFire).toBe(1);
+    // Neither a reconnect nor IDENTIFY renames a reserved seat (#491).
     expect(setup.mockStorage.storageData.get('state')).toMatchObject({
       activeShot: null,
-      joinedHumans: { 1: { name: 'Identified' } },
+      joinedHumans: { 1: { name: 'Human 1' } },
     });
     expect(room.getRoster()!.shotHistory).toEqual([]);
     expect(catchUpSnapshot(sockets[1])).toMatchObject({ activeShotId: null, events: [] });
@@ -1190,14 +1193,14 @@ describe('Zeus v3 durable settlement', () => {
     const state = room.getRoster()!;
     expect(state.roundNumber).toBe(2);
     expect(state.shopSession).toBeNull();
-    expect(state.joinedHumans[1].name).toBe('UpdatedBob');
+    expect(state.joinedHumans[1].name).toBe('Human 1');
     expect(state.players[1].inventory.GRENADE).toBe(grenadesBefore + 1);
     expect(sockets[0].getAllMessages<ShopFinishMessage>().some((m) => m.type === 'SHOP_FINISH' && m.nextRoundNumber === 2)).toBe(true);
     expect(catchUpSnapshot(sockets[0])?.roundNumber).toBe(2);
   });
 
   it('serializes completeZeusStrike behind in-flight shot transactions', async () => {
-    const { room, setup, fire, send, report } = await boot(2);
+    const { room, setup, sockets, fire, send, report } = await boot(2);
     room.getRoster()!.zeusState.shotsWithoutEarnings = 9;
     const shot = await fire();
     await send(0, { type: 'SHOT_SETTLED', shotId: shot.shotId, slot: 0, deadSlots: [false, false] });
@@ -1210,28 +1213,31 @@ describe('Zeus v3 durable settlement', () => {
     const storage = (setup.ctx as { storage: { transaction: ReturnType<typeof vi.fn> } }).storage;
     const originalTransaction = storage.transaction.getMockImplementation()! as (cb: unknown) => Promise<void>;
     storage.transaction.mockClear();
-    let enteredIdentify!: () => void;
-    let releaseIdentify!: () => void;
-    const identifyEntered = new Promise<void>((resolve) => { enteredIdentify = resolve; });
-    const identifyReleased = new Promise<void>((resolve) => { releaseIdentify = resolve; });
+    let enteredHandoff!: () => void;
+    let releaseHandoff!: () => void;
+    const handoffEntered = new Promise<void>((resolve) => { enteredHandoff = resolve; });
+    const handoffReleased = new Promise<void>((resolve) => { releaseHandoff = resolve; });
     storage.transaction.mockImplementationOnce(async (callback) => {
-      enteredIdentify();
-      await identifyReleased;
+      enteredHandoff();
+      await handoffReleased;
       await originalTransaction(callback);
     });
 
-    const identifying = send(0, { type: 'IDENTIFY', name: 'ZeusWatcher' });
-    await identifyEntered;
+    // The authority's disconnect persists a handoff (IDENTIFY no longer writes, #491).
+    const authority = room.getRoster()!.earningsAuthoritySlot!;
+    const disconnect = Reflect.get(room, 'handleSocketDisconnect') as (slot: number, ws: MockWebSocket) => Promise<void>;
+    const handingOff = disconnect.call(room, authority, sockets[authority]);
+    await handoffEntered;
     await vi.advanceTimersByTimeAsync(1);
     const transactionsWhilePaused = storage.transaction.mock.calls.length;
 
-    releaseIdentify();
-    await identifying;
+    releaseHandoff();
+    await handingOff;
     await (Reflect.get(room, 'shotOperation') as Promise<void>);
 
     expect(transactionsWhilePaused).toBe(1);
     const state = room.getRoster()!;
-    expect(state.joinedHumans[0].name).toBe('ZeusWatcher');
+    expect(state.earningsAuthoritySlot).toBe(1 - authority);
     expect(state.activeZeusStrike).toBeNull();
     expect(state.combatJournal.filter((e) => e.type === 'ZEUS_STRIKE_APPLIED')).toHaveLength(1);
   });
@@ -1274,7 +1280,7 @@ describe('Zeus v3 durable settlement', () => {
     expect(room.getRoster()!.roundClosedWithoutReport).toBeUndefined();
   });
 
-  it('coordinates fetch WebSocket upgrades with IDENTIFY and REQUEST_GAME_START without duplicate writes or catch-ups', async () => {
+  it('coordinates fetch WebSocket upgrades with an ignored IDENTIFY and REQUEST_GAME_START without duplicate writes or catch-ups', async () => {
     class MockUpgradeWebSocket extends MockWebSocket {
       private listeners = new Map<string, Array<(event: { data?: unknown }) => void>>();
       public accept = vi.fn();
@@ -1328,13 +1334,14 @@ describe('Zeus v3 durable settlement', () => {
     const storage = (setup.ctx as { storage: { transaction: ReturnType<typeof vi.fn> } }).storage;
     const disconnect = Reflect.get(room, 'handleSocketDisconnect') as (slot: number, ws: MockWebSocket) => Promise<void>;
 
-    // 1. Reconnect without ?name= keeps 'Ace' and skips redundant saveState().
+    // 1. IDENTIFY never renames; a reconnect without ?name= keeps the reserved name and skips saveState().
+    expect(room.getRoster()!.joinedHumans[0].name).toBe('Human 0');
     await disconnect.call(room, 0, sockets[0]);
     storage.transaction.mockClear();
     const aceWs = await connectViaFetch(room, 0);
     await vi.advanceTimersByTimeAsync(0);
     await (Reflect.get(room, 'shotOperation') as Promise<void>);
-    expect(room.getRoster()!.joinedHumans[0].name).toBe('Ace');
+    expect(room.getRoster()!.joinedHumans[0].name).toBe('Human 0');
     expect(storage.transaction).not.toHaveBeenCalled();
 
     // 2. REQUEST_GAME_START arriving before setTimeout(0) claims once, elects authority, and suppresses setTimeout duplicate.
@@ -2268,7 +2275,11 @@ describe('Authoritative free-weapon rounds', () => {
     ))).status).toBe(400);
     const response = await read('free-rounds', 0, token);
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ ok: true, numPlayers: 2, freeWeapons: true, freeAdvisor: true, color: blue });
+    // The host seat was named at creation (a generated name for a historical request, #491).
+    expect(await response.json()).toEqual({
+      ok: true, numPlayers: 2, freeWeapons: true, freeAdvisor: true, color: blue,
+      reservedName: 'Joueur-1', takenNames: ['Joueur-1', 'Simple'],
+    });
     expect(room.getRoster()).toMatchObject({ joinedHumans: {}, started: false });
     expect(storage.transaction).not.toHaveBeenCalled();
   });
@@ -3154,26 +3165,27 @@ describe('GameRoom Durable Object', () => {
       await room.fetchCreate(req);
     });
 
-    it('handles IDENTIFY message to update human player name', async () => {
-      const ws0 = new MockWebSocket();
+    it('ignores IDENTIFY: an accepted name stays bound to its seat (#491)', async () => {
+      const ws1 = new MockWebSocket();
       const internalSockets = Reflect.get(room, 'sockets') as Map<number, WebSocket>;
-      internalSockets.set(0, ws0 as unknown as WebSocket);
+      internalSockets.set(1, ws1 as unknown as WebSocket);
 
-      // Claim human slot 0
       const claimMethod = Reflect.get(room, 'claimHumanSlot') as (s: number, n: string) => Promise<void>;
-      await claimMethod.call(room, 0, 'InitialName');
+      await claimMethod.call(room, 1, 'InitialName');
+      const lastMsg = ws1.getLastMessage<{ type: string; roster: Array<{ name: string; slot: number }> }>();
+      expect(lastMsg?.type).toBe('ROSTER_UPDATE');
+      expect(lastMsg?.roster.find((r) => r.slot === 1)?.name).toBe('InitialName');
+      const sent = ws1.sent.length;
 
-      // Send IDENTIFY message
       const handleClientMessage = Reflect.get(room, 'handleClientMessage') as (
         slot: number,
         raw: string
       ) => Promise<void>;
+      await handleClientMessage.call(room, 1, JSON.stringify({ type: 'IDENTIFY', name: 'AceShooter' }));
 
-      await handleClientMessage.call(room, 0, JSON.stringify({ type: 'IDENTIFY', name: 'AceShooter' }));
-
-      const lastMsg = ws0.getLastMessage<{ type: string; roster: Array<{ name: string; slot: number }> }>();
-      expect(lastMsg?.type).toBe('ROSTER_UPDATE');
-      expect(lastMsg?.roster.find((r) => r.slot === 0)?.name).toBe('AceShooter');
+      expect(ws1.sent).toHaveLength(sent);
+      expect(room.getRoster()!.joinedHumans[1].name).toBe('InitialName');
+      expect(room.getRoster()!.slotNames).toEqual(['Joueur-1', 'InitialName']);
     });
 
     it('auto-starts game when all human slots are connected and sends GAME_START', async () => {
@@ -3258,31 +3270,31 @@ describe('GameRoom Durable Object', () => {
     });
 
     it('does not clean up slot when an old replaced socket disconnects after a new socket joined', async () => {
-      const wsHost = new MockWebSocket();
+      const wsGuest = new MockWebSocket();
       const internalSockets = Reflect.get(room, 'sockets') as Map<number, WebSocket>;
-      internalSockets.set(0, wsHost as unknown as WebSocket);
+      internalSockets.set(1, wsGuest as unknown as WebSocket);
 
       const claimMethod = Reflect.get(room, 'claimHumanSlot') as (s: number, n: string) => Promise<void>;
-      await claimMethod.call(room, 0, 'HostPlayer');
+      await claimMethod.call(room, 1, 'GuestPlayer');
 
-      // New player connects to slot 0 (replacing host)
+      // The same invitation reconnects from another tab: the reserved name wins over the new one.
       const wsNew = new MockWebSocket();
-      internalSockets.set(0, wsNew as unknown as WebSocket);
-      await claimMethod.call(room, 0, 'FirefoxPlayer');
+      internalSockets.set(1, wsNew as unknown as WebSocket);
+      await claimMethod.call(room, 1, 'FirefoxPlayer');
 
-      // Now old host socket fires disconnect
+      // Now old guest socket fires disconnect
       const disconnectMethod = Reflect.get(room, 'handleSocketDisconnect') as (
         slot: number,
         ws: WebSocket
       ) => Promise<void>;
 
-      await disconnectMethod.call(room, 0, wsHost as unknown as WebSocket);
+      await disconnectMethod.call(room, 1, wsGuest as unknown as WebSocket);
 
       // Active socket must remain intact
-      expect(internalSockets.get(0)).toBe(wsNew as unknown as WebSocket);
+      expect(internalSockets.get(1)).toBe(wsNew as unknown as WebSocket);
       const roomState = Reflect.get(room, 'state') as { joinedHumans: Record<number, { name: string }> };
-      expect(roomState.joinedHumans[0]).toBeDefined();
-      expect(roomState.joinedHumans[0].name).toBe('FirefoxPlayer');
+      expect(roomState.joinedHumans[1]).toBeDefined();
+      expect(roomState.joinedHumans[1].name).toBe('GuestPlayer');
     });
   });
 
@@ -6329,7 +6341,7 @@ describe('GameRoom Durable Object', () => {
           body: JSON.stringify({
             roomId: 'rate-close-room',
             numPlayers: 2,
-            slotConfigs: [{ type: 'human' }, { type: 'human' }],
+            slotConfigs: [{ type: 'human', name: 'Alice' }, { type: 'human' }],
             origin: 'http://localhost:5173',
           }),
         }));

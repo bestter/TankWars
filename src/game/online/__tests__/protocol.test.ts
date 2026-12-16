@@ -3,6 +3,7 @@ import {
   decodeFireMessage,
   decodeShopBuySellMessage,
   decodeShopReadyMessage,
+  hasValidOnlinePlayerNames,
   isShopVisitCounters,
   isStrictOnlineMessage,
   parseStrictOnlineMessage,
@@ -432,6 +433,50 @@ describe("strict online protocol", () => {
     ).toBe(false);
   });
 
+  it("valide JOIN_NAME_REJECTED : motif, nom renvoyé borné et noms réservés uniques (#491)", () => {
+    const valid = { type: "JOIN_NAME_REJECTED", reason: "DUPLICATE", name: "alice", takenNames: ["Alice", "Robo"] };
+    expect(isStrictOnlineMessage(valid)).toBe(true);
+    expect(isStrictOnlineMessage({ ...valid, reason: "EMPTY", name: "" })).toBe(true);
+    expect(isStrictOnlineMessage({ ...valid, reason: "MALFORMED", name: "" })).toBe(true);
+    expect(isStrictOnlineMessage({ ...valid, reason: "TOO_LONG", name: "X".repeat(64) })).toBe(true);
+    expect(isStrictOnlineMessage({ ...valid, reason: "TOO_LONG", name: "Bob" })).toBe(true);
+    expect(isStrictOnlineMessage({ ...valid, name: "😀" })).toBe(true);
+    expect(isStrictOnlineMessage({ ...valid, takenNames: [] })).toBe(true);
+    for (const invalid of [
+      { ...valid, reason: "TAKEN" },
+      { ...valid, reason: "EMPTY", name: "Alice" },
+      { ...valid, reason: "MALFORMED", name: "\ud83d" },
+      { ...valid, reason: "TOO_LONG", name: `${"X".repeat(17)}\ude00` },
+      { ...valid, name: "Alice\ud83d" },
+      { ...valid, takenNames: ["A\ud83d"] },
+      { ...valid, name: " alice" },
+      { ...valid, name: "X".repeat(65) },
+      { ...valid, name: 42 },
+      { ...valid, takenNames: ["Alice", "alice"] },
+      { ...valid, takenNames: [" Alice"] },
+      { ...valid, takenNames: ["X".repeat(17)] },
+      { ...valid, takenNames: ["A", "B", "C", "D", "E"] },
+      { ...valid, takenNames: "Alice" },
+    ]) {
+      expect(isStrictOnlineMessage(invalid)).toBe(false);
+    }
+  });
+
+  it("exige des noms valides et uniques dans les rosters en ligne (#491)", () => {
+    const players = [
+      makePlayer({ id: "p1", name: "Alice", tank: makeOnlineTank(0, 120) }),
+      makePlayer({ id: "p2", name: "Robo", isHuman: false, tank: makeOnlineTank(1, 620) }),
+    ];
+    const update = { type: "STATE_UPDATE", currentPlayerIndex: 0, roundEnded: false, players };
+    expect(hasValidOnlinePlayerNames(players)).toBe(true);
+    expect(isStrictOnlineMessage(update)).toBe(true);
+    for (const name of ["ALICE", " Robo", "", "X".repeat(17), "A\ud83d"]) {
+      const renamed = [players[0], { ...players[1], name }];
+      expect(hasValidOnlinePlayerNames(renamed)).toBe(false);
+      expect(isStrictOnlineMessage({ ...update, players: renamed })).toBe(false);
+    }
+  });
+
   it("exige protocolVersion sur REQUEST_GAME_START et accepte PROTOCOL_MISMATCH", () => {
     expect(
       isStrictOnlineMessage({
@@ -454,6 +499,15 @@ describe("strict online protocol", () => {
       isStrictOnlineMessage({
         type: "REQUEST_GAME_START",
         protocolVersion: 8,
+        roundNumber: 1,
+        lastSeenShotId: 0,
+        lastAppliedShopEpoch: 0,
+      }),
+    ).toBe(false);
+    expect(
+      isStrictOnlineMessage({
+        type: "REQUEST_GAME_START",
+        protocolVersion: 9,
         roundNumber: 1,
         lastSeenShotId: 0,
         lastAppliedShopEpoch: 0,

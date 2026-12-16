@@ -36,6 +36,9 @@ export function OnlineLobby(props: OnlineLobbyProps) {
 
           {!props.onPersistenceWarning && <OnlinePersistenceAlerts messages={lobby.storageWarning ? [lobby.storageWarning] : []} />}
 
+          {/* One polite live region announces a name error that appears when a field is left. */}
+          <div className="visually-hidden" aria-live="polite">{lobby.announcement}</div>
+
           {error && (
             <div style={{ color: VGA_PALETTE.RED, marginBottom: 10, fontSize: 13 }}>
               <span role="alert">{error}</span>
@@ -64,6 +67,16 @@ export function OnlineLobby(props: OnlineLobbyProps) {
               onUpdateSlot={lobby.updateSlot}
               onCreateRoom={lobby.handleCreateRoom}
               onExitToLocalMenu={lobby.onExitToLocalMenu}
+              hostSlot={lobby.hostSlotForCreate}
+              hostName={lobby.hostName}
+              onHostNameChange={lobby.setHostName}
+              onAiNameChange={lobby.setAiName}
+              onControllerChange={lobby.changeSlotController}
+              nameErrors={lobby.createNameErrors}
+              nameConflictSourceIds={lobby.createConflictSourceIds}
+              registerField={lobby.registerCreateField}
+              onNameFocus={lobby.onCreateNameFocus}
+              onNameBlur={lobby.onCreateNameBlur}
             />
           )}
 
@@ -76,14 +89,19 @@ export function OnlineLobby(props: OnlineLobbyProps) {
               invitationColor={lobby.invitationColor}
               myName={lobby.myName}
               setMyName={lobby.setMyName}
+              reservedName={lobby.reservedName}
+              joinNameError={lobby.joinNameError}
+              onMyNameBlur={lobby.validateMyName}
+              registerNameInput={lobby.registerJoinNameInput}
               slotsInfo={lobby.slotsInfo}
               roster={lobby.roster}
               slotColors={lobby.slotColors}
+              slotNames={lobby.slotNames}
               isJoining={lobby.isJoining}
               copyFeedback={lobby.copyFeedback}
               serverGameLive={lobby.serverGameLive}
               connected={lobby.connected}
-              initialSlot={props.initialSlot}
+              initialSlot={lobby.initialSlot}
               onJoin={lobby.handleJoin}
               onCopyLink={lobby.copyLink}
               onDismissCopyFeedback={lobby.dismissCopyFeedback}

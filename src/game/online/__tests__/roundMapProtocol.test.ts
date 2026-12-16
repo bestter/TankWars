@@ -4,9 +4,9 @@ import { isPlayers, isStrictOnlineMessage, type GameStartMessage } from "../prot
 import { VGA_PALETTE } from "../../../types/game";
 
 function start(): GameStartMessage {
-  return { type: "GAME_START", protocolVersion: 8, freeWeapons: false, freeAdvisor: true, currentPlayerIndex: 0, map: makeRoundMap(),
+  return { type: "GAME_START", protocolVersion: 9, freeWeapons: false, freeAdvisor: true, currentPlayerIndex: 0, map: makeRoundMap(),
     players: [makePlayer({ tank: makeTank("t1", 120, 300, { color: VGA_PALETTE.BLUE }) }),
-      makePlayer({ id: "p2", tank: makeTank("t2", 620, 300, { color: VGA_PALETTE.RED }) })] };
+      makePlayer({ id: "p2", name: "Player 2", tank: makeTank("t2", 620, 300, { color: VGA_PALETTE.RED }) })] };
 }
 
 describe("mandatory v2 round maps", () => {

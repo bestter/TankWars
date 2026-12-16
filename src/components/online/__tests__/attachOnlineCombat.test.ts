@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GameEngine, type ResolvedShotPreview } from "../../../game/engine/GameEngine";
 import { makePlayer, makeRoundMap, makeOnlineTank, makeTank } from "../../../game/__tests__/helpers";
 import { fragmentCombat, type CombatSnapshot } from "../../../game/online/combatCatchUp";
-import { isStrictOnlineMessage, type ShotEarningsAppliedMessage, type ShotMessage } from "../../../game/online/protocol";
+import { isStrictOnlineMessage, ONLINE_PROTOCOL_VERSION, type ShotEarningsAppliedMessage, type ShotMessage } from "../../../game/online/protocol";
 import { createEmptyShopSession, gameCanvasReducer, INITIAL_STATE, type GameCanvasAction } from "../../gameCanvasReducer";
 import { getHudWaitCauseKey, getTerrainCursor } from "../../combatWaitStatus";
 import { attachOnlineCombat, type AttachOnlineCombatOptions } from "../attachOnlineCombat";
@@ -30,8 +30,8 @@ describe("online authoritative economy updates", () => {
   function setup(advisor?: OnlineAdvisorClient, freeWeapons = false, displayedRoundResult?: RoundResult, slot = 0) {
     const engine = new GameEngine(800, 480);
     const players = [
-      makePlayer({ id: "a", money: 1000, tank: makeOnlineTank(0, 120) }),
-      makePlayer({ id: "b", money: 800, tank: makeOnlineTank(1, 620) }),
+      makePlayer({ id: "a", name: "Player a", money: 1000, tank: makeOnlineTank(0, 120) }),
+      makePlayer({ id: "b", name: "Player b", money: 800, tank: makeOnlineTank(1, 620) }),
     ];
     engine.getTankManager().setPlayers(players);
     if (freeWeapons) {
@@ -78,10 +78,13 @@ describe("online authoritative economy updates", () => {
       engine.getTurnManager().removeInputListeners();
     });
 
-    const receive = (message: object): void => {
+    const deliver = (message: object): void => {
       expect(isStrictOnlineMessage(message)).toBe(true);
       const activeWs = opts.gameWsRef.current;
       activeWs?.onmessage?.call(activeWs, { data: JSON.stringify(message) } as MessageEvent<string>);
+    };
+    const receive = (message: object): void => {
+      deliver(message);
       expect(dispatch).not.toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
     };
     receive({ type: "STATE_UPDATE", currentPlayerIndex: 0, roundEnded: false, players });
@@ -93,7 +96,7 @@ describe("online authoritative economy updates", () => {
       receive(shot(2, 1, 1));
       opts.submitShotEarningsRef.current(preview(2));
     };
-    return { engine, players, dispatch, receive, reapplyEconomy, opts, send: vi.mocked(ws.send), handle };
+    return { engine, players, dispatch, receive, deliver, reapplyEconomy, opts, send: vi.mocked(ws.send), handle };
   }
 
   function shot(shotId: number, roundNumber = 1, eventSequence = shotId): ShotMessage {
@@ -114,6 +117,48 @@ describe("online authoritative economy updates", () => {
       zeus: { type: "ZEUS_STATE", activeZeusId: null, currentPlayerIndex: 0, rotationSlots: [], deadSlots: [false, false], activeStrike: null, lastAppliedStrikeId: 0 },
     };
   }
+
+  it.each(["GAME_START", "STATE_UPDATE", "ROUND_END", "SHOP_STATE", "SHOP_FINISH", "FREE_ROUND_START", "CATCH_UP"])(
+    "rejects swapped names before applying %s, even if the message is internally consistent", (type) => {
+      const f = setup(undefined, type === "FREE_ROUND_START");
+      const players = f.players.map((player, index) => ({ ...player, name: f.players[1 - index].name }));
+      const transition = { type, players, completedRoundNumber: 1, nextRoundNumber: 2, map: makeRoundMap(2) };
+      const reconstruct = vi.spyOn(f.engine, "reconstructCombat");
+      const advance = vi.spyOn(f.engine, "startNextRound");
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      switch (type) {
+        case "CATCH_UP":
+          for (const part of fragmentCombat(relaySnapshot(players, [shot(1)]), "swapped")) f.deliver(part);
+          break;
+        case "GAME_START":
+          f.deliver({ type, players, map: makeRoundMap(), protocolVersion: ONLINE_PROTOCOL_VERSION,
+            currentPlayerIndex: 0, freeAdvisor: true, freeWeapons: false });
+          break;
+        case "STATE_UPDATE":
+          f.deliver({ type, players, currentPlayerIndex: 1, roundEnded: false });
+          break;
+        case "ROUND_END":
+          f.deliver({ type, players, roundNumber: 1, roundWinnerId: "a", isDraw: false });
+          break;
+        case "SHOP_STATE":
+          f.deliver({ type, players, shopEpoch: 1, roundNumber: 1, readySlots: [], purchasesByPlayerId: {}, aiShopApplied: true });
+          break;
+        case "SHOP_FINISH":
+          f.deliver({ ...transition, shopEpoch: 1 });
+          break;
+        case "FREE_ROUND_START":
+          f.opts.lastCompletedRoundNumberRef.current = 1;
+          f.deliver(transition);
+          break;
+      }
+      expect(f.dispatch).toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
+      expect(f.opts.applyShopFinish).not.toHaveBeenCalled();
+      expect(reconstruct).not.toHaveBeenCalled();
+      expect(advance).not.toHaveBeenCalled();
+      expect(f.opts.gamePhaseRef.current).toBe("COMBAT");
+      expect(f.engine.getTankManager().getPlayers().map(player => player.name)).toEqual(["Player a", "Player b"]);
+    },
+  );
 
   function readyState(readySlots: number[]) {
     return { type: "ROUND_READY_STATE" as const, roundNumber: 1, humanSlots: [0, 1], readySlots, preparationFailed: false };
@@ -643,8 +688,8 @@ describe("online authoritative economy updates", () => {
   it("retains a lock on a surviving target across a verified round end only", () => {
     const saved = { roundNumber: 2, objective: "SURVIE" as const, lockedTargetId: "b" };
     const advisor = new OnlineAdvisorClient("a", saved);
-    const deadOwner = makePlayer({ id: "a", tank: makeTank("a", 80, 300, { isDead: true, health: 0 }) });
-    const living = makePlayer({ id: "b" });
+    const deadOwner = makePlayer({ id: "a", name: "Player a", tank: makeTank("a", 80, 300, { isDead: true, health: 0 }) });
+    const living = makePlayer({ id: "b", name: "Player b" });
     advisor.reconcile(2, [deadOwner, living]);
     expect(advisor.getSnapshot().preferences).toEqual(saved);
     advisor.reconcile(2, [deadOwner, living], true);
@@ -1101,8 +1146,8 @@ describe("online authoritative economy updates", () => {
     const tm = engine.getTurnManager();
     tm.setLocalPlayerId("a");
     const reconnectPlayers = [
-      makePlayer({ id: "a", isHuman: true, money: 1000, tank: makeOnlineTank(0, 120) }),
-      makePlayer({ id: "b", isHuman: false, money: 800, tank: makeOnlineTank(1, 620) }),
+      makePlayer({ id: "a", name: "Player a", isHuman: true, money: 1000, tank: makeOnlineTank(0, 120) }),
+      makePlayer({ id: "b", name: "Player b", isHuman: false, money: 800, tank: makeOnlineTank(1, 620) }),
     ];
     const aiActiveShot: ShotMessage = {
       type: "SHOT",
@@ -1171,9 +1216,9 @@ describe("online authoritative economy updates", () => {
     const tm = engine.getTurnManager();
     tm.setLocalPlayerId("a");
     const reconnectPlayers = [
-      makePlayer({ id: "a", isHuman: true, money: 1000, tank: makeOnlineTank(0, 120) }),
-      makePlayer({ id: "b", isHuman: false, money: 800, tank: makeOnlineTank(1, 420) }),
-      makePlayer({ id: "c", isHuman: false, money: 800, tank: makeOnlineTank(2, 620) }),
+      makePlayer({ id: "a", name: "Player a", isHuman: true, money: 1000, tank: makeOnlineTank(0, 120) }),
+      makePlayer({ id: "b", name: "Player b", isHuman: false, money: 800, tank: makeOnlineTank(1, 420) }),
+      makePlayer({ id: "c", name: "Player c", isHuman: false, money: 800, tank: makeOnlineTank(2, 620) }),
     ];
     const ai1ActiveShot: ShotMessage = {
       type: "SHOT",
@@ -1203,6 +1248,7 @@ describe("online authoritative economy updates", () => {
       },
     };
 
+    engine.getTankManager().setPlayers(structuredClone(reconnectPlayers));
     for (const part of fragmentCombat(snapshot, "reconnect-ai-to-ai")) {
       receive(part);
     }
@@ -1253,9 +1299,9 @@ describe("online authoritative economy updates", () => {
     const tm = engine.getTurnManager();
     tm.setLocalPlayerId("a");
     const reconnectPlayers = [
-      makePlayer({ id: "a", isHuman: true, money: 1000, tank: makeOnlineTank(0, 120) }),
-      makePlayer({ id: "b", isHuman: false, money: 800, tank: makeOnlineTank(1, 420) }),
-      makePlayer({ id: "c", isHuman: false, money: 800, tank: makeOnlineTank(2, 620) }),
+      makePlayer({ id: "a", name: "Player a", isHuman: true, money: 1000, tank: makeOnlineTank(0, 120) }),
+      makePlayer({ id: "b", name: "Player b", isHuman: false, money: 800, tank: makeOnlineTank(1, 420) }),
+      makePlayer({ id: "c", name: "Player c", isHuman: false, money: 800, tank: makeOnlineTank(2, 620) }),
     ];
     const ai1ActiveShot: ShotMessage = {
       type: "SHOT",
@@ -1285,6 +1331,7 @@ describe("online authoritative economy updates", () => {
       },
     };
 
+    engine.getTankManager().setPlayers(structuredClone(reconnectPlayers));
     for (const part of fragmentCombat(snapshot, "reconnect-ai-to-ai-after-replay")) {
       receive(part);
     }
@@ -1353,8 +1400,8 @@ describe("online authoritative economy updates", () => {
     tm.setLocalPlayerId("a");
     const syncTurnSpy = vi.spyOn(tm, "syncTurn");
     const reconnectPlayers = [
-      makePlayer({ id: "a", isHuman: true, money: 1000, tank: makeOnlineTank(0, 120) }),
-      makePlayer({ id: "b", isHuman: false, money: 800, tank: makeOnlineTank(1, 620) }),
+      makePlayer({ id: "a", name: "Player a", isHuman: true, money: 1000, tank: makeOnlineTank(0, 120) }),
+      makePlayer({ id: "b", name: "Player b", isHuman: false, money: 800, tank: makeOnlineTank(1, 620) }),
     ];
     const humanActiveShot = shot(1, 1, 1);
     const snapshot: CombatSnapshot = {
@@ -1461,8 +1508,8 @@ describe("online authoritative economy updates", () => {
     const tm = engine.getTurnManager();
     tm.setLocalPlayerId("a");
     const reconnectPlayers = [
-      makePlayer({ id: "a", isHuman: true, money: 1000, tank: makeOnlineTank(0, 120) }),
-      makePlayer({ id: "b", isHuman: false, money: 800, tank: makeOnlineTank(1, 620) }),
+      makePlayer({ id: "a", name: "Player a", isHuman: true, money: 1000, tank: makeOnlineTank(0, 120) }),
+      makePlayer({ id: "b", name: "Player b", isHuman: false, money: 800, tank: makeOnlineTank(1, 620) }),
     ];
     const humanActiveShot = shot(1, 1, 1);
     const snapshot: CombatSnapshot = {

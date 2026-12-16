@@ -48,5 +48,7 @@ describe('tank colors', () => {
     expect(hasSameTankSeats([first, second], [first])).toBe(false);
     expect(hasSameTankSeats([first, second], [first, { ...second, id: 'p3' }])).toBe(false);
     expect(hasSameTankSeats([first, second], [first, { ...second, tank: { ...second.tank, color: cyan } }])).toBe(false);
+    // A seat keeps its name from GAME_START to the last round (#491).
+    expect(hasSameTankSeats([first, second], [first, { ...second, name: 'Renamed' }])).toBe(false);
   });
 });
