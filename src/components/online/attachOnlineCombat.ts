@@ -34,8 +34,10 @@ import {
   type ShopFinishMessage,
   type ShopReadyMessage,
   type ShopStateMessage,
+  type ShotEarningsAppliedMessage,
   type ShotEarningsMessage,
   type ShotMessage,
+  type StateUpdateMessage,
   type StrictOnlineMessage,
 } from "../../game/online/protocol";
 import { getOnlineWsBase } from "../../utils/onlineApi";
@@ -128,14 +130,14 @@ export function attachOnlineCombat(
   const wsBase = getOnlineWsBase();
   const pendingMessages: string[] = [];
   const assembler = new CombatCatchUpAssembler();
-  let snapshotPending: CombatSnapshot | null = null;
+  let snapshotPending: { snapshot: CombatSnapshot; activeShotPaid: boolean } | null = null;
   let latestEconomicRevision = -1;
   let reconstructionGeneration = 0;
   let deferredControl: unknown[] = [];
-  let liveBuffered: CombatEvent[] = [];
+  let liveBuffered: (CombatEvent | ShotEarningsAppliedMessage | StateUpdateMessage)[] = [];
   let nextRound: { roundNumber: number; shopEpoch?: number; messages: StrictOnlineMessage[] } | null = null;
   let receivingBatchId: string | null = null;
-  let needsCombatSnapshot = false;
+  let recovery: "awaiting-snapshot" | "new-game-required" | null = null;
   let abandonedRoundNumber = 0;
   const seenBatchIds = new Set<string>();
   const authoritativeEconomyRef: { current: AuthoritativeEconomyPlayer[] } = {
@@ -159,7 +161,7 @@ export function attachOnlineCombat(
   };
 
   const flush = (): void => {
-    if (protocolMismatchRef.current) return;
+    if (protocolMismatchRef.current || recovery === "new-game-required") return;
     const ws = gameWsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     while (pendingMessages.length > 0) {
@@ -176,7 +178,7 @@ export function attachOnlineCombat(
   };
 
   const send = (obj: object): void => {
-    if (protocolMismatchRef.current) return;
+    if (protocolMismatchRef.current || recovery === "new-game-required") return;
     if (opts.freeWeapons && "type" in obj &&
         (obj.type === "SHOP_ENTER" || obj.type === "SHOP_BUY_SELL" || obj.type === "SHOP_READY")) return;
     if (
@@ -329,6 +331,12 @@ export function attachOnlineCombat(
   };
 
   const submitShotEarnings = (preview: ResolvedShotPreview): void => {
+    // Only skip the report if the replacement batch already covered it
+    // before replay began. Preserve the live authority's normal submission.
+    if (snapshotPending?.activeShotPaid && snapshotPending.snapshot.activeShotId === preview.shotId) {
+      opts.pendingShotPreviewsRef.current.delete(preview.shotId);
+      return;
+    }
     if (opts.gamePhaseRef.current !== "COMBAT" || tm.isInterRoundPaused() || receivingBatchId !== null ||
         opts.authoritySlotRef.current !== localSlotNum || shotQueueRef.current?.activeServerShotId !== preview.shotId) return;
     reapplyAuthoritativeEconomy();
@@ -750,7 +758,7 @@ export function attachOnlineCombat(
     },
     onIdle: () => {
       if (snapshotPending) {
-        const snapshot = snapshotPending;
+        const { snapshot } = snapshotPending;
         snapshotPending = null;
         if (snapshot.freeRoundEnd) {
           restoreFreeRoundSummary(snapshot);
@@ -795,8 +803,8 @@ export function attachOnlineCombat(
   function rejectCombatMessage(error: unknown): void {
     synchronized = false;
     // A completed paid round receives shop state instead of a new combat journal.
-    needsCombatSnapshot = opts.gamePhaseRef.current === "COMBAT" &&
-      opts.currentMancheRef.current > opts.lastCompletedRoundNumberRef.current;
+    recovery = opts.gamePhaseRef.current === "COMBAT" &&
+      opts.currentMancheRef.current > opts.lastCompletedRoundNumberRef.current ? "awaiting-snapshot" : null;
     nextRound = null;
     pendingFreeRound = null;
     clearFreeRoundPendingTimer();
@@ -838,7 +846,7 @@ export function attachOnlineCombat(
   ): void => {
     if (item.kind === "ROUND_END" && opts.freeWeapons &&
         (item.message.roundNumber !== engine.getInitialRoundMap()?.roundNumber ||
-          item.message.roundNumber === snapshotPending?.freeRoundEnd?.ready.roundNumber)) return;
+          item.message.roundNumber === snapshotPending?.snapshot.freeRoundEnd?.ready.roundNumber)) return;
     if (item.kind === "ROUND_END" && item.message.abandonedShotId !== undefined) {
       const { roundNumber } = item.message;
       if (roundNumber !== opts.currentMancheRef.current ||
@@ -954,19 +962,37 @@ export function attachOnlineCombat(
     }
   }
 
+  function checkZeusResultRound(event: CombatEvent, roundNumber: number): void {
+    // Strike IDs span rounds. A future result for the outstanding strike
+    // contradicts the journal and would leave the queue waiting indefinitely.
+    if (event.type === "ZEUS_STRIKE_APPLIED" && event.roundNumber > roundNumber &&
+        shotQueue.expectsZeusResult(event.strikeId)) throw new Error("Invalid Zeus result round");
+  }
+
   function dispatchMessage(parsed: unknown): void {
     const strict = isStrictOnlineMessage(parsed) ? parsed : null;
+    if (recovery === "new-game-required") return;
     // Even an idle queue can unlock input on the next live event. Only a complete
     // replacement batch can repair the prefix. Keep its concurrent live suffix.
-    if (needsCombatSnapshot && strict?.type !== "PROTOCOL_MISMATCH") {
-      if (receivingBatchId && isCombatEvent(strict)) liveBuffered.push(strict);
-      return;
+    if (recovery === "awaiting-snapshot" && strict?.type !== "PROTOCOL_MISMATCH") {
+      if (strict?.type === "ROUND_PREPARATION_FAILED" && strict.reason === "NEW_GAME_REQUIRED") {
+        recovery = "new-game-required";
+        receivingBatchId = null;
+        liveBuffered = [];
+        dispatch({ type: "SET_NETWORK_ERROR", key: null });
+      } else {
+        if (receivingBatchId && (isCombatEvent(strict) || strict?.type === "SHOT_EARNINGS_APPLIED" ||
+            strict?.type === "STATE_UPDATE")) liveBuffered.push(strict);
+        return;
+      }
     }
     if (strict && (strict.type === "GAME_START" || strict.type === "STATE_UPDATE" ||
         strict.type === "ROUND_END" || strict.type === "SHOP_STATE" ||
         strict.type === "SHOP_FINISH" || strict.type === "FREE_ROUND_START") && strict.players) {
       assertSameSeats(strict.players);
     }
+    const activeRound = engine.getInitialRoundMap()?.roundNumber ?? opts.currentMancheRef.current;
+    if (!receivingBatchId && strict?.type === "ZEUS_STRIKE_APPLIED") checkZeusResultRound(strict, activeRound);
     // The round transition precedes live messages for the new round on the wire.
     // Keep their order while the previous round is still replaying.
     if (strict && nextRound && (
@@ -1004,7 +1030,6 @@ export function attachOnlineCombat(
         return;
       }
       // A late event for a superseded transition must never enter the current map's journal.
-      const activeRound = engine.getInitialRoundMap()?.roundNumber ?? opts.currentMancheRef.current;
       if (strict.roundNumber !== activeRound) return;
     }
     dispatchCombatMessage({
@@ -1020,8 +1045,31 @@ export function attachOnlineCombat(
     }, parsed);
   }
 
-  const finishCatchUpReception = (roundNumber: number, boundary: number): void => {
-    shotQueue.enqueueCombat(liveBuffered.filter((e) => e.roundNumber === roundNumber && e.eventSequence > boundary), "LIVE_REMOTE");
+  const finishCatchUpReception = (snapshot: CombatSnapshot, boundary: number): void => {
+    const suffix: CombatEvent[] = [];
+    const unpaid = new Set<number>();
+    if (snapshot.activeShot && !snapshot.activeShot.earningsApplied) unpaid.add(snapshot.activeShot.shotId);
+    for (const event of liveBuffered) {
+      if (event.type === "SHOT_EARNINGS_APPLIED" || event.type === "STATE_UPDATE" ||
+          event.roundNumber !== snapshot.roundNumber || event.eventSequence <= boundary) continue;
+      suffix.push(event);
+      if (event.type === "SHOT") unpaid.add(event.shotId);
+    }
+    shotQueue.enqueueCombat(suffix, "LIVE_REMOTE");
+    // Apply concurrent confirmations only after validating their journal. Keep
+    // the queue locked until replay has also finished locally.
+    for (const message of liveBuffered) {
+      if (message.type === "SHOT_EARNINGS_APPLIED") {
+        if (message.economicRevision <= snapshot.economicRevision || !unpaid.delete(message.shotId)) continue;
+        if (snapshotPending?.snapshot.activeShotId === message.shotId) snapshotPending.activeShotPaid = true;
+        dispatchMessage(message);
+      } else if (message.type === "STATE_UPDATE") {
+        if (message.roundNumber === snapshot.roundNumber && message.eventSequence !== undefined &&
+            message.eventSequence >= boundary && message.eventSequence <= boundary + suffix.length &&
+            message.economicRevision !== undefined &&
+            message.economicRevision >= latestEconomicRevision) dispatchMessage(message);
+      } else checkZeusResultRound(message, snapshot.roundNumber);
+    }
     liveBuffered = [];
     shotQueue.finishReceiving();
   };
@@ -1039,7 +1087,7 @@ export function attachOnlineCombat(
     };
 
     ws.onmessage = (ev) => {
-      if (!isMounted || gameWsRef.current !== ws) return;
+      if (!isMounted || gameWsRef.current !== ws || recovery === "new-game-required") return;
       try {
         const raw: unknown = ev.data;
         if (typeof raw !== "string") throw new Error("Expected text WebSocket message");
@@ -1089,7 +1137,7 @@ export function attachOnlineCombat(
               throw new Error("Unexpected room settings in combat snapshot");
             }
             assertSameSeats(snapshot.players);
-            needsCombatSnapshot = false;
+            recovery = null;
             opts.advisor?.setFreeAdvisor(snapshot.freeAdvisor);
             opts.advisor?.reconcile(snapshot.roundNumber, snapshot.players);
             synchronized = true;
@@ -1111,7 +1159,7 @@ export function attachOnlineCombat(
               if (snapshot.lastFireResult) applyFireRejection(snapshot.lastFireResult);
               receiveFreeRoundReady(snapshot.freeRoundEnd.ready);
               restoreFreeRoundSummary(snapshot, displayedResult);
-              finishCatchUpReception(snapshot.roundNumber, part.boundary);
+              finishCatchUpReception(snapshot, part.boundary);
               return;
             }
             const abandoned = snapshot.abandonedShotId !== undefined;
@@ -1142,7 +1190,7 @@ export function attachOnlineCombat(
               applySnapshotEconomy(snapshot);
               if (snapshot.lastFireResult) applyFireRejection(snapshot.lastFireResult);
               shotQueue.setCatchUpActiveShotId(active.shotId);
-              finishCatchUpReception(snapshot.roundNumber, part.boundary);
+              finishCatchUpReception(snapshot, part.boundary);
               dispatchMessage({ type: "AUTHORITY_CHANGED", authoritySlot: snapshot.authoritySlot, authorityEpoch: snapshot.authorityEpoch });
               return;
             }
@@ -1193,12 +1241,17 @@ export function attachOnlineCombat(
               liveBuffered = [];
               return;
             }
-            snapshotPending = snapshot;
+            snapshotPending = { snapshot, activeShotPaid: active?.earningsApplied ?? false };
             if (snapshot.freeRoundEnd) receiveFreeRoundReady(snapshot.freeRoundEnd.ready);
             shotQueue.setCatchUpActiveShotId(snapshot.activeShotId);
+            // The Worker can commit earnings before the shooter reports settlement.
+            if (active?.earningsApplied) {
+              shotQueue.noteCatchUpShotApplied(active.shotId);
+              opts.lastAppliedShotIdRef.current = Math.max(opts.lastAppliedShotIdRef.current, active.shotId);
+            }
             const replay = snapshot.freeRoundEnd && abandoned ? snapshot.events.slice(0, -1) : snapshot.events;
             shotQueue.enqueueCombat(replay, (event) => event.type === "SHOT" && event.shotId === snapshot.activeShotId ? "ACTIVE_RECOVERY" : "CATCH_UP");
-            finishCatchUpReception(snapshot.roundNumber, part.boundary);
+            finishCatchUpReception(snapshot, part.boundary);
           }
         } else dispatchMessage(parsed);
       } catch (error) {
@@ -1231,7 +1284,7 @@ export function attachOnlineCombat(
           );
           return;
         }
-        if (opts.gamePhaseRef.current !== "GAME_OVER" && isMounted) {
+        if (opts.gamePhaseRef.current !== "GAME_OVER" && recovery !== "new-game-required" && isMounted) {
           clearCombatReconnect();
           combatReconnectTimer = setTimeout(() => {
             combatReconnectTimer = null;

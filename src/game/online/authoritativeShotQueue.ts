@@ -120,6 +120,12 @@ export class AuthoritativeShotQueue {
     return this.activeShotId;
   }
 
+  expectsZeusResult(strikeId: number): boolean {
+    // A strike may still be queued behind a shot or a catch-up batch.
+    const last = this.queued.at(-1)?.message ?? this.pendingZeusStrike;
+    return last?.type === "ZEUS_STRIKE" && last.strikeId === strikeId;
+  }
+
   setCatchUpActiveShotId(shotId: number | null): void {
     this.catchUpShotId = shotId;
   }

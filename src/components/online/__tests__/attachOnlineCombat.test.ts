@@ -342,6 +342,131 @@ describe("online authoritative economy updates", () => {
     expect(send).toHaveBeenCalledWith(expect.stringContaining('"FIRE"'));
   });
 
+  it.each(["snapshot only", "before retry", "during retry"] as const)("recovers an active paid shot (%s) without a second receipt", timing => {
+    const { engine, players, receive, deliver, dispatch, send, handle, opts } = setup(undefined, false, undefined, 1);
+    const tm = engine.getTurnManager();
+    engine.setLocalMatch(false);
+    engine.reconstructCombat(makeRoundMap(), players);
+    tm.setLocalPlayerId("b");
+    tm.unlockAfterCatchUp();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const payment = result([{ playerId: "a", money: 1200 }, { playerId: "b", money: 800 }]);
+    const snapshot = relaySnapshot(structuredClone(players), [shot(1)]);
+    snapshot.authoritySlot = 1;
+    const advance = { type: "STATE_UPDATE", roundNumber: 1, eventSequence: 1, currentPlayerIndex: 1,
+      roundEnded: false, economicRevision: 1 };
+    if (timing !== "snapshot only") {
+      receive(shot(1));
+      deliver({ ...shot(1), physicsSeed: 2 });
+      expect(dispatch).toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
+      dispatch.mockClear();
+    }
+    if (timing === "before retry") receive(payment);
+    if (timing === "during retry") {
+      snapshot.economicRevision = 0;
+    } else {
+      snapshot.activeShot!.earningsApplied = true;
+      snapshot.activeShot!.releaseAt = Date.now();
+      snapshot.players[0].money = 1200;
+      snapshot.roundEarningsByPlayer = payment.roundEarningsByPlayer;
+    }
+    const parts = fragmentCombat(snapshot, "recover-paid");
+    for (const part of parts.slice(0, -1)) receive(part);
+    if (timing === "during retry") {
+      receive({ ...payment, shotId: 2, economicRevision: 2, balances: [{ playerId: "a", money: 1400 }] });
+      receive(payment);
+      receive(advance);
+    }
+    expect(engine.getTankManager().getPlayers()[0].money).toBe(1000);
+    expect(tm.tryFire()).toBe(false);
+    receive(parts.at(-1)!);
+    if (timing !== "during retry") receive(advance);
+    expect(tm.getCurrentTurnInfo()?.isCatchUp).toBe(true);
+    expect(tm.tryFire()).toBe(false);
+    expect(handle.activeServerShotId()).toBe(1);
+    expect(opts.lastAppliedShotIdRef.current).toBe(1);
+    opts.pendingShotPreviewsRef.current.set(1, preview(1));
+    opts.submitShotEarningsRef.current(preview(1));
+    expect(opts.pendingShotPreviewsRef.current.has(1)).toBe(false);
+    expect(send).not.toHaveBeenCalledWith(expect.stringContaining('"SHOT_EARNINGS"'));
+
+    engine.getPhysicsEngine().clear(false);
+    Reflect.set(tm, "awaitingTankStabilization", true);
+    tm.update(0.016);
+    expect(handle.activeServerShotId()).toBeNull();
+    expect(tm.getCurrentTurnInfo()).toMatchObject({ playerId: "b", isCatchUp: false });
+    expect(engine.getTankManager().getPlayers()[0].money).toBe(1200);
+    expect(engine.getRoundEarningsByPlayer()).toEqual({ a: 200, b: 0 });
+    send.mockClear();
+    expect(tm.tryFire()).toBe(true);
+    expect(send).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('"FIRE"'));
+    receive(payment);
+    expect(engine.getTankManager().getPlayers()[0].money).toBe(1200);
+    expect(engine.getRoundEarningsByPlayer()).toEqual({ a: 200, b: 0 });
+  });
+
+  it("replaces a retryable journal error with NEW_GAME_REQUIRED and ignores late fragments", () => {
+    const { engine, players, deliver, dispatch } = setup();
+    const tm = engine.getTurnManager();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    deliver(shot(1, 1, 2));
+    expect(dispatch).toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
+    const parts = fragmentCombat(relaySnapshot(players, [shot(1)]), "interrupted");
+    deliver(parts[0]);
+    deliver({ type: "ROUND_PREPARATION_FAILED", roundNumber: 1, reason: "NEW_GAME_REQUIRED" });
+    for (const part of parts.slice(1)) deliver(part);
+    deliver(shot(1));
+    const state = dispatch.mock.calls.reduce((state, [action]) => gameCanvasReducer(state, action), INITIAL_STATE);
+    expect(state.roundPreparationError).toBe("NEW_GAME_REQUIRED");
+    expect(state.networkError).toBeNull();
+    expect(tm.isInterRoundPaused()).toBe(true);
+    expect(tm.tryFire()).toBe(false);
+    expect(engine.getInitialRoundMap()).toBeNull();
+  });
+
+  it.each(["live", "queued", "recovery"] as const)("reports a future round on a %s Zeus result instead of hanging", mode => {
+    const { engine, players, opts, deliver, receive, dispatch } = setup();
+    const tm = engine.getTurnManager();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const apply = vi.spyOn(engine, "applyRemoteZeusStrikeResult");
+    const pair = { strikeId: 1, afterShotId: mode === "queued" ? 1 : 0, zeusId: "a", targetId: "b" };
+    const first = pair.afterShotId + 1;
+    const appointment = { type: "ZEUS_APPOINTED" as const, roundNumber: 1, eventSequence: first, afterShotId: pair.afterShotId,
+      appointmentId: 1, zeusId: "a", zeusSlot: 0, rotationSlots: [0, 1] };
+    const strike = { type: "ZEUS_STRIKE" as const, ...pair, roundNumber: 1, eventSequence: first + 1, resolveAt: Date.now() + 700 };
+    const result = { type: "ZEUS_STRIKE_APPLIED", ...pair, roundNumber: 2, eventSequence: first + 2, nextPlayerIndex: null,
+      economicRevision: 2, roundEarningsByPlayer: { a: 100, b: 0 }, award: { playerId: "a", amount: 100 },
+      balances: [{ playerId: "a", money: 1100 }], deadSlots: [false, true],
+      roundOutcome: { isRoundEnd: true, isDraw: false, roundWinnerId: "a" } };
+    if (mode === "recovery") {
+      const snapshot = relaySnapshot(players, [shot(1)]);
+      snapshot.activeShot = null;
+      snapshot.activeShotId = null;
+      snapshot.events = [appointment, strike];
+      snapshot.zeus = { ...snapshot.zeus, activeZeusId: "a", activeStrike: strike };
+      const parts = fragmentCombat(snapshot, "pending-zeus");
+      for (const part of parts.slice(0, -1)) receive(part);
+      deliver(result);
+      deliver(parts.at(-1)!);
+    } else {
+      if (mode === "queued") {
+        vi.spyOn(tm, "executeRemoteFire").mockImplementation(() => {});
+        receive(shot(1));
+      }
+      receive(appointment);
+      receive(strike);
+      deliver(result);
+      if (mode === "queued") tm.onAuthoritativeShotSettled?.(1, "LIVE_LOCAL");
+    }
+    deliver({ type: "ROUND_END", players, roundNumber: 1, roundWinnerId: "a", isDraw: false });
+    vi.advanceTimersByTime(800);
+    expect(dispatch).toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
+    expect(tm.getCurrentTurnInfo()?.isCatchUp).toBe(true);
+    expect(opts.lastCompletedRoundNumberRef.current).toBe(0);
+    expect(apply).not.toHaveBeenCalled();
+    expect(engine.getTankManager().getPlayers()[0].money).toBe(1000);
+  });
+
   it("handles a gap when the Zeus timer resumes the deferred journal", () => {
     const { engine, receive, players, opts, dispatch } = setup();
     mockAppliedShopFinish(engine, opts);
