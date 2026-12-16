@@ -629,8 +629,7 @@ export function attachOnlineCombat(
   function isAppliedShopFinish(message: ShopFinishMessage): boolean {
     const appliedEpoch = opts.lastAppliedShopEpochRef.current;
     if (message.shopEpoch > appliedEpoch) return false;
-    if (nextRound?.roundNumber === message.nextRoundNumber &&
-        nextRound.shopEpoch !== undefined && nextRound.shopEpoch <= appliedEpoch) {
+    if (nextRound?.shopEpoch !== undefined && nextRound.shopEpoch <= appliedEpoch) {
       nextRound = null;
     }
     return true;

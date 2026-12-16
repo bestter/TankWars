@@ -289,6 +289,23 @@ describe("online authoritative economy updates", () => {
     expect(opts.authorityEpochRef.current).toBe(2);
   });
 
+  it("clears an older obsolete shop buffer when a newer already-applied SHOP_FINISH arrives", () => {
+    const { engine, players, receive, opts } = setup();
+    const tm = engine.getTurnManager();
+    vi.spyOn(tm, "executeRemoteFire").mockImplementation(() => {});
+    const older = shopFinish(players, 1, 2);
+    const newer = shopFinish(players, 2, 3);
+
+    receive(shot(1));
+    receive(older);
+    opts.lastAppliedShopEpochRef.current = newer.shopEpoch;
+    receive(newer);
+    receive({ type: "AUTHORITY_CHANGED", authoritySlot: 1, authorityEpoch: 2 });
+
+    expect(opts.applyShopFinish).not.toHaveBeenCalled();
+    expect(opts.authorityEpochRef.current).toBe(2);
+  });
+
   it.each(["GAME_START", "STATE_UPDATE", "ROUND_END", "SHOP_STATE", "SHOP_FINISH", "FREE_ROUND_START", "CATCH_UP"])(
     "rejects swapped names before applying %s, even if the message is internally consistent", (type) => {
       const f = setup(undefined, type === "FREE_ROUND_START");
