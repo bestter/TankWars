@@ -142,7 +142,7 @@ describe("session journal lifecycle and reconciliation", () => {
     const before = f.players[0].money;
     f.players[0].money += 10;
     run.emit({ kind: "credit", credit: { source: "shot", causalId: 1, playerId: f.players[0].id, amount: 10, before: f.players[0].money - 10, after: f.players[0].money, components: [] } });
-    await run.journalPage(); await settled();
+    await run.readJournalText(); await settled();
     expect(run.session).toMatchObject({ status: "stopped", reason: "journal-failure", collection: "incomplete" });
     expect(run.journalStatus?.complete).toBe(false);
     expect(f.players[0].money).toBe(before + 10);

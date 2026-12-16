@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GameEngine, type ResolvedShotPreview } from "../../../game/engine/GameEngine";
 import { makePlayer, makeRoundMap, makeOnlineTank, makeTank } from "../../../game/__tests__/helpers";
 import { fragmentCombat, type CombatSnapshot } from "../../../game/online/combatCatchUp";
+import { MAX_COMBAT_MESSAGE_BYTES, utf8Bytes } from "../../../game/online/combatTransport";
 import { isStrictOnlineMessage, ONLINE_PROTOCOL_VERSION, type ShotEarningsAppliedMessage, type ShotMessage } from "../../../game/online/protocol";
 import { createEmptyShopSession, gameCanvasReducer, INITIAL_STATE, type GameCanvasAction } from "../../gameCanvasReducer";
 import { getHudWaitCauseKey, getTerrainCursor } from "../../combatWaitStatus";
@@ -78,10 +79,13 @@ describe("online authoritative economy updates", () => {
       engine.getTurnManager().removeInputListeners();
     });
 
+    const deliverRaw = (data: unknown): void => {
+      const activeWs = opts.gameWsRef.current;
+      activeWs?.onmessage?.call(activeWs, { data } as MessageEvent<unknown>);
+    };
     const deliver = (message: object): void => {
       expect(isStrictOnlineMessage(message)).toBe(true);
-      const activeWs = opts.gameWsRef.current;
-      activeWs?.onmessage?.call(activeWs, { data: JSON.stringify(message) } as MessageEvent<string>);
+      deliverRaw(JSON.stringify(message));
     };
     const receive = (message: object): void => {
       deliver(message);
@@ -96,7 +100,7 @@ describe("online authoritative economy updates", () => {
       receive(shot(2, 1, 1));
       opts.submitShotEarningsRef.current(preview(2));
     };
-    return { engine, players, dispatch, receive, deliver, reapplyEconomy, opts, send: vi.mocked(ws.send), handle };
+    return { engine, players, dispatch, receive, deliver, deliverRaw, reapplyEconomy, opts, send: vi.mocked(ws.send), handle };
   }
 
   function shot(shotId: number, roundNumber = 1, eventSequence = shotId): ShotMessage {
@@ -117,6 +121,75 @@ describe("online authoritative economy updates", () => {
       zeus: { type: "ZEUS_STATE", activeZeusId: null, currentPlayerIndex: 0, rotationSlots: [], deadSlots: [false, false], activeStrike: null, lastAppliedStrikeId: 0 },
     };
   }
+
+  it.each([0, 1])("checks the original catch-up text at 64 KiB + %i bytes", extraBytes => {
+    const { players, dispatch, deliverRaw, handle } = setup();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const [begin] = fragmentCombat(relaySnapshot(players, [shot(1)]), "utf8-🚀");
+    const json = JSON.stringify(begin);
+    const raw = json + " ".repeat(MAX_COMBAT_MESSAGE_BYTES - utf8Bytes(json) + extraBytes);
+    expect(utf8Bytes(raw)).toBe(MAX_COMBAT_MESSAGE_BYTES + extraBytes);
+    expect(isStrictOnlineMessage(JSON.parse(raw))).toBe(true);
+
+    deliverRaw(raw);
+
+    const invalid = { type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" };
+    if (extraBytes === 0) {
+      expect(handle.isReceivingCatchUp()).toBe(true);
+      expect(dispatch).not.toHaveBeenCalledWith(invalid);
+    } else {
+      expect(handle.isReceivingCatchUp()).toBe(false);
+      expect(dispatch).toHaveBeenCalledWith(invalid);
+    }
+  });
+
+  it("rejects binary WebSocket messages without coercing them into text", () => {
+    const { dispatch, deliverRaw, handle } = setup();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const coerce = vi.fn(() => "[object ArrayBuffer]");
+    const binary = Object.assign(new ArrayBuffer(8), { toString: coerce });
+    deliverRaw(binary);
+    expect(coerce).not.toHaveBeenCalled();
+    expect(handle.isReceivingCatchUp()).toBe(false);
+    expect(dispatch).toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
+  });
+
+  it.each([false, true])("holds the first shot of a paid round until the shop transition succeeds (retry=%s)", retry => {
+    const { engine, players, receive, opts } = setup();
+    const tm = engine.getTurnManager();
+    const fire = vi.spyOn(tm, "executeRemoteFire").mockImplementation(() => {});
+    vi.mocked(opts.applyShopFinish).mockImplementation((nextPlayers, epoch, nextRound, map) => {
+      engine.startNextRound(map, nextPlayers, nextRound);
+      opts.lastAppliedShopEpochRef.current = epoch;
+      opts.currentMancheRef.current = nextRound;
+      opts.gamePhaseRef.current = "COMBAT";
+      tm.resumeForCombat();
+    });
+    if (retry) vi.mocked(opts.applyShopFinish).mockImplementationOnce(() => {});
+
+    receive(shot(1));
+    receive({ type: "ROUND_END", players, roundNumber: 1, roundWinnerId: null, isDraw: true });
+    const finish = { type: "SHOP_FINISH", shopEpoch: 1, completedRoundNumber: 1, nextRoundNumber: 2, players, map: makeRoundMap(2) };
+    receive(finish);
+    receive(shot(2, 2, 1));
+    expect(opts.applyShopFinish).not.toHaveBeenCalled();
+    expect(fire).toHaveBeenCalledTimes(1);
+
+    tm.onAuthoritativeShotSettled?.(1, "LIVE_LOCAL");
+
+    if (retry) {
+      expect(fire).toHaveBeenCalledTimes(1);
+      receive(finish);
+    }
+    expect(opts.applyShopFinish).toHaveBeenCalledTimes(retry ? 2 : 1);
+    expect(engine.getInitialRoundMap()?.roundNumber).toBe(2);
+    expect(fire).toHaveBeenCalledTimes(2);
+    expect(fire).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+      identity: expect.objectContaining({ shotId: 2 }),
+    }));
+    receive(shot(2, 2, 1));
+    expect(fire).toHaveBeenCalledTimes(2);
+  });
 
   it.each(["GAME_START", "STATE_UPDATE", "ROUND_END", "SHOP_STATE", "SHOP_FINISH", "FREE_ROUND_START", "CATCH_UP"])(
     "rejects swapped names before applying %s, even if the message is internally consistent", (type) => {
@@ -425,7 +498,7 @@ describe("online authoritative economy updates", () => {
     });
   });
 
-  it("clears nextFreeRound when FREE_ROUND_START is ignored and does not swallow subsequent settlements", () => {
+  it("clears the next-round buffer when FREE_ROUND_START is ignored and keeps subsequent settlements", () => {
     const f = setup(undefined, true);
     const tm = f.engine.getTurnManager();
     tm.setLocalPlayerId("a");

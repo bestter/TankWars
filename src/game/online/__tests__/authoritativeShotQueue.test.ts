@@ -120,19 +120,19 @@ describe("AuthoritativeShotQueue", () => {
     expect(host.executed).toHaveLength(1);
   });
 
-  it("purges completed-round shots without executing them and keeps the next round", () => {
+  it("purges the abandoned round and starts the new round at event sequence one", () => {
     const host = createHost();
     const queue = new AuthoritativeShotQueue(host);
     host.paused = true;
-    queue.enqueueCombat([shot(1, 1), shot(2, 2)], "LIVE_REMOTE");
+    queue.enqueueCombat([shot(1, 1)], "LIVE_REMOTE");
     queue.abandonRound(1);
     expect(host.executed).toEqual([]);
     expect(host.seen).toBe(1);
-    expect(queue.pendingCount).toBe(1);
+    expect(queue.pendingCount).toBe(0);
 
     queue.resetForNextRound();
     host.paused = false;
-    queue.drain();
+    queue.enqueueCombat([{ ...shot(2, 2), eventSequence: 1, shotNumberInRound: 1, isFirstShotOfRound: true }], "LIVE_REMOTE");
     expect(host.executed).toEqual([{ shotId: 2, mode: "LIVE_REMOTE" }]);
   });
 

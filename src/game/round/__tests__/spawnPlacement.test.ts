@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { hasSafeRockBase, resetPlayersForSpawn, type SpawnTerrain } from "../spawnPlacement";
+import { hasSafeRockBase, resetPlayersForSpawn, selectSpawnPositions, type SpawnTerrain } from "../spawnPlacement";
 import { TERRAIN_MATERIAL } from "../../../types/terrain";
 import { TANK_HITBOX_WIDTH } from "../../combatConstants";
 import { spawnTerrain } from "../prepareRound";
 import { makePlayer, makeRoundMap, makeTank } from "../../__tests__/helpers";
-import { setRNG, resetRNG } from "../../../utils/random";
+import { createSeededRNG, setRNG, resetRNG } from "../../../utils/random";
 
 describe("ROCK base geometry", () => {
   it("a 24 px base at 212.5 touches 25 columns, including both half columns", () => {
@@ -105,6 +105,39 @@ describe("hasSafeRockBase isolated checks", () => {
     const terrain = makeTerrain(100, new Set());
     expect(hasSafeRockBase(NaN, terrain)).toBe(false);
     expect(hasSafeRockBase(Infinity, terrain)).toBe(false);
+  });
+});
+
+describe("selectSpawnPositions", () => {
+  it("uses the shuffle draw to vary the roster order with identical position samples", () => {
+    const players = [makePlayer({ id: "p1" }), makePlayer({ id: "p2" })];
+    const map = makeRoundMap();
+    const terrain = spawnTerrain(map.width, map);
+    const select = (shuffleDraw: number) => {
+      const rng = createSeededRNG(0x5eed);
+      return selectSpawnPositions(players, terrain, true, vi.fn(() => rng.next()).mockReturnValueOnce(shuffleDraw));
+    };
+
+    const original = select(0.75);
+    if (!original) throw new Error("Expected two valid positions");
+    expect(original[0]).not.toBe(original[1]);
+    expect(select(0.25)).toEqual([original[1], original[0]]);
+  });
+
+  it("selects the two separated tactical hollows instead of the higher ground", () => {
+    const map = makeRoundMap(1, 200);
+    map.heights.fill(420, 180, 221);
+    map.heights.fill(420, 580, 621);
+    const terrain = spawnTerrain(map.width, map);
+    const players = [makePlayer({ id: "p1" }), makePlayer({ id: "p2" })];
+    const rng = createSeededRNG(0x5eed);
+
+    const positions = selectSpawnPositions(players, terrain, true, () => rng.next());
+    if (!positions) throw new Error("Expected two valid positions");
+    const [left, right] = positions.toSorted((a, b) => a - b);
+    expect(left).toBeLessThan(400);
+    expect(right).toBeGreaterThan(400);
+    expect(positions.map(x => terrain.getHeightAt(x))).toEqual([420, 420]);
   });
 });
 

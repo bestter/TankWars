@@ -77,6 +77,42 @@ describe("progressive endurance bundle", () => {
     expect(new TextDecoder().decode(await readBytes(disk, "journal/part-000001.jsonl"))).not.toContain('"kind":"session-stop"');
     storage.close();
   });
+  it("keeps partial metrics and the latest unsaved incident in an incomplete bundle", async () => {
+    vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    const storage = new IndexedEnduranceStorage(), f = fixture(), run = new EnduranceSession(f.config, storage);
+    try {
+      await run.start(); run.attach(f.host);
+      run.incident("warning", "SAVED_WARNING");
+      await run.bundleSource();
+      const saved = await storage.collectionPage("incidents", run.session.id);
+      expect(saved).toMatchObject([{ capturedAtSequence: expect.any(Number), value: { reason: "SAVED_WARNING" } }]);
+
+      run.emit({ kind: "shot", shotId: 1, playerId: f.players[0].id, command: { angle: 60, power: 60, weaponId: "MISSILE" } });
+      const active = await run.bundleSource();
+      expect(active.session.partialMetrics.total.shots).toBe(1);
+      expect(run.session.partialMetrics.total.shots).toBe(0);
+
+      vi.spyOn(storage, "save").mockRejectedValueOnce(new Error("quota"));
+      run.emit({ kind: "failure", reason: "AI_DECISION_FAILED" });
+      await vi.waitFor(() => expect(run.running || run.busy).toBe(false));
+      expect(await storage.collectionPage("incidents", run.session.id)).toEqual(saved);
+      const disk = new MemoryDisk();
+      const manifest = await buildBundle(await run.bundleSource(), disk);
+      expect(manifest).toMatchObject({ complete: false, journal: { complete: false, error: expect.stringContaining("quota") },
+        session: { collection: "incomplete", reason: "storage-failure", abandoned: 1, partialMetrics: { total: { shots: 1 } } } });
+      const blockBytes = await readBytes(disk, "session/blocks/part-000001.jsonl");
+      expect(JSON.parse(new TextDecoder().decode(blockBytes)) as unknown).toMatchObject({
+        capturedAtSequence: null, record: { status: "abandoned", partialMetrics: { total: { shots: 1 } } },
+      });
+      const bytes = await readBytes(disk, "session/incidents/part-000001.jsonl");
+      const incidents = new TextDecoder().decode(bytes).trimEnd().split("\n").map(line => JSON.parse(line) as unknown);
+      expect(incidents).toMatchObject([
+        { capturedAtSequence: null, record: { reason: "AI_DECISION_FAILED" } },
+        { capturedAtSequence: saved[0].capturedAtSequence, record: { reason: "SAVED_WARNING" } },
+      ]);
+      expect(await validateBundle(disk)).toEqual(manifest);
+    } finally { await run.stop(); storage.close(); }
+  });
   it("rejects holes, changed files and missing parts instead of presenting a full export", async () => {
     await expect(buildBundle(source([entry(2)]), new MemoryDisk())).rejects.toThrow("JOURNAL_SEQUENCE_GAP");
     const disk = new MemoryDisk(); await buildBundle(source([entry(1)]), disk);

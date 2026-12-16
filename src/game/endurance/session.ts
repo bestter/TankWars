@@ -10,7 +10,7 @@ import type { Checkpoint, EnduranceStorage } from "./storage";
 import type { BlockRecord, CombatObserver, EnduranceConfig, EnduranceEvent, Incident, RecentEvent, RoundRecord, SessionRecord } from "./types";
 import type { Player } from "../../types/player";
 import { WEAPON_REGISTRY } from "../../types/weapon";
-import { EnduranceJournal, type JournalEvent, type JournalEntry, type JournalStatus } from "./journal";
+import { EnduranceJournal, type JournalEvent, type JournalStatus } from "./journal";
 import type { PurchaseObservation } from "../observation";
 import { formatJournalTextPage, validateJournalPageRequest, type JournalTextPage } from "./journalJsonl";
 import { storedBundleSource, type BundleSource } from "./bundle/build";
@@ -106,6 +106,7 @@ export class EnduranceSession implements CombatObserver {
   get busy(): boolean { return this.working || this.finalizing; }
   phase = "PREPARATION";
   latestIncident: Incident | null = null;
+  private savedIncidentId: string | null = null;
   private host: EnduranceHost | null = null;
   private active = false;
   private started: number;
@@ -191,10 +192,6 @@ export class EnduranceSession implements CombatObserver {
     }
     this.journal.append(entry);
   }
-  async journalPage(after = 0, limit = 256): Promise<{ status: JournalStatus | null; entries: JournalEntry[] }> {
-    await this.journal?.flush();
-    return { status: this.journalStatus, entries: await this.storage.readJournal?.(this.session.id, after, limit) ?? [] };
-  }
   async readJournalText(after = 0, limit = 256): Promise<JournalTextPage> {
     const validated = validateJournalPageRequest(after, limit);
     await this.journal?.flush();
@@ -211,14 +208,22 @@ export class EnduranceSession implements CombatObserver {
     const status = this.journalStatus;
     if (!status) throw new Error("JOURNAL_UNAVAILABLE");
     const source = storedBundleSource(this.storage, this.session, status);
-    const mutable = { blocks: this.block ? structuredClone(this.block) : null,
-      rounds: this.collector && this.block ? structuredClone(this.roundRecord(false, [])) : null };
-    if (this.collector && mutable.blocks) addMetrics(mutable.blocks.partialMetrics, this.collector.data);
+    const mutable = {
+      blocks: this.block ? structuredClone(this.block) : null,
+      rounds: this.collector && this.block ? this.roundRecord(false, []) : null,
+      incidents: this.storageUnavailable && this.latestIncident && this.latestIncident.id !== this.savedIncidentId
+        ? structuredClone(this.latestIncident) : null,
+    };
+    if (this.collector) {
+      addMetrics(source.session.partialMetrics, this.collector.data);
+      if (mutable.blocks) addMetrics(mutable.blocks.partialMetrics, this.collector.data);
+    }
     const readCollection = source.collection;
     source.collection = async (name, after) => {
-      const frozen = name === "incidents" ? null : mutable[name];
+      const frozen = mutable[name];
       const marker = "__bundle_frozen_current__";
-      if (after === undefined && frozen) return [{ key: marker, value: frozen, capturedAtSequence: status.persisted }];
+      // An in-memory snapshot after a write failure has no confirmed checkpoint sequence.
+      if (after === undefined && frozen) return [{ key: marker, value: frozen, capturedAtSequence: status.error === null ? status.persisted : null }];
       let cursor = after === marker ? undefined : after;
       for (;;) {
         const rows = await readCollection(name, cursor);
@@ -226,8 +231,7 @@ export class EnduranceSession implements CombatObserver {
         const filtered = rows.filter(row => {
           if (row.capturedAtSequence !== undefined && row.capturedAtSequence !== null && row.capturedAtSequence > status.persisted) return false;
           if (!frozen || typeof row.value !== "object" || row.value === null) return true;
-          const value = row.value as Record<string, unknown>;
-          return name === "blocks" ? value.id !== mutable.blocks?.id : value.id !== mutable.rounds?.id;
+          return !("id" in row.value) || row.value.id !== frozen.id;
         });
         if (filtered.length) {
           // Always advance past the physical page, including any filtered tail.
@@ -462,6 +466,7 @@ export class EnduranceSession implements CombatObserver {
           await Promise.race([this.storage.save(checkpoint), new Promise<never>((_resolve, reject) => {
             timer = setTimeout(() => reject(new Error("STORAGE_TIMEOUT")), 10000);
           })]);
+          if (checkpoint.incident) this.savedIncidentId = checkpoint.incident.id;
         } finally { if (timer !== undefined) clearTimeout(timer); }
       }
       catch (error) { this.storageFailed(error); }

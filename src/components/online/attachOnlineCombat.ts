@@ -1,4 +1,5 @@
 import { CombatCatchUpAssembler, type CombatEvent, type CombatSnapshot } from "../../game/online/combatCatchUp";
+import { MAX_COMBAT_MESSAGE_BYTES, utf8Bytes } from "../../game/online/combatTransport";
 import { earningsPlayers } from "../../game/online/earningsValidation";
 import { hasSameTankSeats } from "../../game/tankColors";
 import { randomUUID } from "../../utils/randomUUID";
@@ -131,7 +132,7 @@ export function attachOnlineCombat(
   let reconstructionGeneration = 0;
   let deferredControl: unknown[] = [];
   let liveBuffered: CombatEvent[] = [];
-  let nextFreeRound: { roundNumber: number; messages: StrictOnlineMessage[] } | null = null;
+  let nextRound: { roundNumber: number; messages: StrictOnlineMessage[] } | null = null;
   let receivingBatchId: string | null = null;
   let abandonedRoundNumber = 0;
   const seenBatchIds = new Set<string>();
@@ -513,15 +514,20 @@ export function attachOnlineCombat(
     });
   };
 
+  function startNextRoundJournal(roundNumber: number): void {
+    const buffered = nextRound?.roundNumber === roundNumber ? nextRound.messages : [];
+    nextRound = null;
+    seenBatchIds.clear();
+    shotQueue.resetForNextRound();
+    for (const message of buffered) dispatchMessage(message);
+  }
+
   const applyFreeRoundStart = (message: FreeRoundStartMessage): void => {
-    const buffered = nextFreeRound?.roundNumber === message.nextRoundNumber
-      ? nextFreeRound.messages
-      : [];
-    if (nextFreeRound?.roundNumber === message.nextRoundNumber) {
-      nextFreeRound = null;
-    }
     if (message.completedRoundNumber !== opts.lastCompletedRoundNumberRef.current ||
-        message.completedRoundNumber !== engine.getInitialRoundMap()?.roundNumber) return;
+        message.completedRoundNumber !== engine.getInitialRoundMap()?.roundNumber) {
+      if (nextRound?.roundNumber === message.nextRoundNumber) nextRound = null;
+      return;
+    }
     clearCompletedShot();
     opts.clearCelebrationTimer();
     opts.gamePhaseRef.current = "COMBAT";
@@ -544,9 +550,7 @@ export function attachOnlineCombat(
       uiPlayers: [...engine.getTankManager().getPlayers()],
       nextRoundNumber: message.nextRoundNumber,
     });
-    seenBatchIds.clear();
-    shotQueue.resetForNextRound();
-    for (const bufferedMessage of buffered) dispatchMessage(bufferedMessage);
+    startNextRoundJournal(message.nextRoundNumber);
   };
 
   const applyShopStateMessage = (message: ShopStateMessage): void => {
@@ -646,15 +650,14 @@ export function attachOnlineCombat(
       item.message.map,
     );
     schedulePendingShopRetry();
-    seenBatchIds.clear();
-    const queue = shotQueueRef.current;
-    queue?.resetForNextRound();
+    if (nextRound?.roundNumber === item.message.nextRoundNumber &&
+        opts.lastAppliedShopEpochRef.current < item.message.shopEpoch) return;
+    startNextRoundJournal(item.message.nextRoundNumber);
     if (
       opts.gamePhaseRef.current === "COMBAT" &&
-      queue &&
-      queue.pendingCount > 0
+      shotQueue.pendingCount > 0
     ) {
-      queue.drain();
+      shotQueue.drain();
     }
   }
 
@@ -800,12 +803,17 @@ export function attachOnlineCombat(
       snapshotPending = null;
       deferredControl = [];
       liveBuffered = [];
-      nextFreeRound = null;
+      nextRound = null;
       engine.invalidateCombatSimulation();
       shotQueue.abandonRound(roundNumber);
       applyRoundEndMessage(item.message);
       flushDeferredTransitions(shotQueue, transitionBuffer, applyDeferredItem);
       return;
+    }
+    if ((item.kind === "FREE_ROUND_START" ||
+        (item.kind === "SHOP_FINISH" && item.message.shopEpoch > opts.lastAppliedShopEpochRef.current)) &&
+        (shotQueue.replayActiveNow || shotQueue.pendingCount > 0)) {
+      nextRound ??= { roundNumber: item.message.nextRoundNumber, messages: [] };
     }
     scheduleDeferredTransition(
       shotQueue,
@@ -896,26 +904,22 @@ export function attachOnlineCombat(
         strict.type === "SHOP_FINISH" || strict.type === "FREE_ROUND_START") && strict.players) {
       assertSameSeats(strict.players);
     }
+    // The round transition precedes live messages for the new round on the wire.
+    // Keep their order while the previous round is still replaying.
+    if (strict && nextRound && (
+      ("roundNumber" in strict && strict.roundNumber === nextRound.roundNumber) ||
+      strict.type === "SHOT_EARNINGS_APPLIED" || strict.type === "AUTHORITY_CHANGED"
+    )) {
+      nextRound.messages.push(strict);
+      return;
+    }
     if (opts.freeWeapons && strict) {
-      // FREE_ROUND_START precedes the new round's live messages. Keep their wire
-      // order while the previous round is still replaying, including settlements
-      // and authority changes that do not carry a round number.
-      if (nextFreeRound && (
-        ("roundNumber" in strict && strict.roundNumber === nextFreeRound.roundNumber) ||
-        strict.type === "SHOT_EARNINGS_APPLIED" || strict.type === "AUTHORITY_CHANGED"
-      )) {
-        nextFreeRound.messages.push(strict);
-        return;
-      }
       switch (strict.type) {
         case "ROUND_READY_STATE":
           receiveFreeRoundReady(strict);
           return;
         case "FREE_ROUND_START":
           if (strict.completedRoundNumber === engine.getInitialRoundMap()?.roundNumber) {
-            if (shotQueue.replayActiveNow || shotQueue.pendingCount > 0) {
-              nextFreeRound ??= { roundNumber: strict.nextRoundNumber, messages: [] };
-            }
             scheduleTransition({ kind: "FREE_ROUND_START", message: strict });
           }
           return;
@@ -972,8 +976,13 @@ export function attachOnlineCombat(
     ws.onmessage = (ev) => {
       if (!isMounted || gameWsRef.current !== ws) return;
       try {
-        const parsed: unknown = JSON.parse(ev.data);
+        const raw: unknown = ev.data;
+        if (typeof raw !== "string") throw new Error("Expected text WebSocket message");
+        const parsed: unknown = JSON.parse(raw);
         if (parsed && typeof parsed === "object" && "type" in parsed && typeof parsed.type === "string" && parsed.type.startsWith("COMBAT_CATCH_UP_")) {
+          if (raw.length > MAX_COMBAT_MESSAGE_BYTES || utf8Bytes(raw) > MAX_COMBAT_MESSAGE_BYTES) {
+            throw new Error("Combat envelope exceeds its UTF-8 size limit");
+          }
           if (!isStrictOnlineMessage(parsed) ||
               (parsed.type !== "COMBAT_CATCH_UP_BEGIN" && parsed.type !== "COMBAT_CATCH_UP_FRAGMENT" && parsed.type !== "COMBAT_CATCH_UP_END")) {
             throw new Error("Invalid combat envelope");
@@ -1024,7 +1033,7 @@ export function attachOnlineCombat(
               // Confirmation can change without invalidating a locally restored summary.
               pendingFreeRound = null;
               clearFreeRoundPendingTimer();
-              nextFreeRound = null;
+              nextRound = null;
               transitionBuffer.drain();
               if (snapshot.authorityEpoch >= opts.authorityEpochRef.current) {
                 opts.authoritySlotRef.current = snapshot.authoritySlot;
@@ -1074,11 +1083,11 @@ export function attachOnlineCombat(
             shotQueue.beginReconstruction();
             deferredControl = [];
             transitionBuffer.drain();
+            nextRound = null;
             if (opts.freeWeapons) {
               opts.clearCelebrationTimer();
               pendingFreeRound = null;
               clearFreeRoundPendingTimer();
-              nextFreeRound = null;
               if (!snapshot.freeRoundEnd && freeRoundReady) {
                 freeRoundReady = null;
                 publishFreeRoundReady();
@@ -1127,7 +1136,7 @@ export function attachOnlineCombat(
         } else dispatchMessage(parsed);
       } catch (e) {
         synchronized = false;
-        nextFreeRound = null;
+        nextRound = null;
         pendingFreeRound = null;
         clearFreeRoundPendingTimer();
         transitionBuffer.drain();
@@ -1144,7 +1153,7 @@ export function attachOnlineCombat(
       if (gameWsRef.current === ws) {
         gameWsRef.current = null;
         synchronized = false;
-        nextFreeRound = null;
+        nextRound = null;
         if (opts.freeWeapons) {
           transitionBuffer.drain();
           pendingFreeRound = null;
@@ -1217,7 +1226,7 @@ export function attachOnlineCombat(
     isReceivingCatchUp: () => shotQueue.isReceivingCatchUp,
     detach: () => {
       isMounted = false;
-      nextFreeRound = null;
+      nextRound = null;
       pendingFreeRound = null;
       clearFreeRoundPendingTimer();
       opts.advisor?.disconnect();
