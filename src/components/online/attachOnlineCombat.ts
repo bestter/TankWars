@@ -718,10 +718,12 @@ export function attachOnlineCombat(
         const delay = mode === "CATCH_UP" ? 700 : 150;
         setTimeout(() => {
           if (!isMounted || generation !== reconstructionGeneration) return;
-          engine.applyRemoteZeusStrikeResult(message);
-          opts.advisor?.reconcile(message.roundNumber, engine.getTankManager().getPlayers());
-          if (message.nextPlayerIndex !== null) tm.syncTurn(message.nextPlayerIndex, { eventSequence: message.eventSequence });
-          done();
+          resumeReplay(() => {
+            engine.applyRemoteZeusStrikeResult(message);
+            opts.advisor?.reconcile(message.roundNumber, engine.getTankManager().getPlayers());
+            if (message.nextPlayerIndex !== null) tm.syncTurn(message.nextPlayerIndex, { eventSequence: message.eventSequence });
+            done();
+          });
         }, delay);
       }
     },
@@ -789,8 +791,42 @@ export function attachOnlineCombat(
     },
   });
 
+  function rejectCombatMessage(error: unknown): void {
+    synchronized = false;
+    nextRound = null;
+    pendingFreeRound = null;
+    clearFreeRoundPendingTimer();
+    transitionBuffer.drain();
+    if (shotQueue.replayActiveNow || shotQueue.pendingCount > 0) {
+      // A first event may already be running when a later one contradicts it.
+      // Invalidate its callbacks so it cannot unlock input before a fresh batch.
+      reconstructionGeneration++;
+      receivingBatchId = null;
+      snapshotPending = null;
+      deferredControl = [];
+      liveBuffered = [];
+      engine.invalidateCombatSimulation();
+      shotQueue.beginReconstruction();
+    } else {
+      tm.lockForCatchUp();
+    }
+    if (opts.freeWeapons && freeRoundReady) publishFreeRoundReady();
+    console.error("[Game] invalid WS message", error);
+    dispatch({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
+  }
+
+  // These callbacks drain the queue outside ws.onmessage. Catch around the
+  // entire drain so an invalid transition cannot fall through to its unlock.
+  function resumeReplay(resume: () => void): void {
+    try {
+      resume();
+    } catch (error) {
+      rejectCombatMessage(error);
+    }
+  }
+
   tm.onAuthoritativeShotSettled = (shotId) => {
-    shotQueue.onShotSettled(shotId);
+    resumeReplay(() => shotQueue.onShotSettled(shotId));
   };
 
   const scheduleTransition = (
@@ -1152,16 +1188,8 @@ export function attachOnlineCombat(
             finishCatchUpReception(snapshot.roundNumber, part.boundary);
           }
         } else dispatchMessage(parsed);
-      } catch (e) {
-        synchronized = false;
-        nextRound = null;
-        pendingFreeRound = null;
-        clearFreeRoundPendingTimer();
-        transitionBuffer.drain();
-        if (opts.freeWeapons && freeRoundReady) publishFreeRoundReady();
-        console.error("[Game] invalid WS message", e);
-        tm.lockForCatchUp();
-        dispatch({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
+      } catch (error) {
+        rejectCombatMessage(error);
       }
       schedulePendingShopRetry();
     };

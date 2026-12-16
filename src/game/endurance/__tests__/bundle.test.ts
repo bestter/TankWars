@@ -117,8 +117,20 @@ describe("progressive endurance bundle", () => {
       const zip = Buffer.from(await readBytes(disk, "bundle.zip"));
       expect(zip.indexOf(expected)).toBeGreaterThan(0);
       expect(zip.lastIndexOf(expected)).toBe(zip.indexOf(expected));
-      expect(manifest).toMatchObject({ complete: false, summaryAtSequence: upper, journal: { persisted: upper, complete: false },
+      expect(manifest).toMatchObject({ complete: false, reportComplete: true, summaryAtSequence: upper, journal: { persisted: upper, complete: false },
         session: { collection: "incomplete" } });
+      const id = await identity("Examen / Review incident");
+      const prefix = `derived/${manifest.generation}/`;
+      const path = "session/incidents/part-000001.jsonl";
+      const index = await readJson(disk, `${prefix}index/views/${id}-1.json`);
+      expect(index).toMatchObject({ metadata: { capturedAtSequence: null,
+        record: { id: run.latestIncident?.id, reason: "ÉCHEC_TARDIF" },
+        location: { path, offset: 0, length: expected.length } }, rows: [] });
+      const html = new TextDecoder().decode(await readBytes(disk, `${prefix}report/${id}-1.html`));
+      expect(html).toContain("Incident hors borne / Unconfirmed incident");
+      expect(html).toContain("ÉCHEC_TARDIF");
+      expect(html).toContain(`href="../../../${path}"`);
+      expect(zip.includes(html)).toBe(true);
       for (const path of ["journal/part-000001.jsonl", "captures/part-000001.jsonl"]) {
         expect(disk.files.get(path)).toEqual(confirmed.files.get(path));
       }
@@ -142,7 +154,29 @@ describe("progressive endurance bundle", () => {
       expect(await readBytes(disk, "session/incidents/part-000001.jsonl")).toEqual(jsonBytes({
         capturedAtSequence: before.status.persisted, exportedAtSequence: manifest.journal.persisted, record: run.latestIncident,
       }));
+      const id = await identity("Examen / Review incident");
+      const view = await readJson(disk, `derived/${manifest.generation}/index/views/${id}-1.json`);
+      expect(view).not.toHaveProperty("metadata");
+      expect(view).toMatchObject({ rows: [{ sequence: before.status.persisted, kind: "incident" }] });
     } finally { storage.close(); }
+  });
+  it("removes the unconfirmed notice when a later export confirms the same incident", async () => {
+    const { run } = fixture();
+    await run.start();
+    run.incident("warning", "warn <tag>");
+    const incident = run.latestIncident!;
+    await run.stop();
+    const input = source([entry(1, { kind: "incident", incident })]);
+    input.collection = async (kind, after) => kind === "incidents" && after === undefined
+      ? [{ key: incident.id, value: incident, capturedAtSequence: null }] : [];
+    const disk = new MemoryDisk(), id = await identity("Examen / Review incident");
+    const first = await buildBundle({ ...input, status: { ...input.status, persisted: 0, complete: false } }, disk);
+    const html = new TextDecoder().decode(await readBytes(disk, `derived/${first.generation}/report/${id}-1.html`));
+    expect(html).toContain("warn &lt;tag&gt;");
+    const second = await buildBundle(input, disk);
+    const view = await readJson(disk, `derived/${second.generation}/index/views/${id}-1.json`);
+    expect(view).not.toHaveProperty("metadata");
+    expect(view).toMatchObject({ rows: [{ sequence: 1, kind: "incident" }] });
   });
   it("retains only the latest out-of-bounds incident across pages and skips writes newer than the snapshot", async () => {
     const input = source([entry(1)]);

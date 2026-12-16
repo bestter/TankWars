@@ -129,6 +129,10 @@ Si le point de contrôle du dernier incident dépasse la borne confirmée du jou
 
 If the last incident checkpoint exceeds the confirmed journal boundary, both live and recovered ZIPs include that incident once in `session/incidents/` with `capturedAtSequence: null`. The `exportedAtSequence` boundary stays unchanged. An already confirmed incident retains its original sequence. If the incident write itself fails, only the in-memory session can still supply it.
 
+La première page « Examen / Review incident » signale l’incident hors borne et donne accès à sa preuve JSONL. L’index JSON en indique le fichier, la position et la longueur en octets dans `metadata`. Dès que le journal confirme cet incident, seule la ligne du journal figure dans la vue.
+
+The first “Examen / Review incident” page flags the unconfirmed incident and links to its JSONL evidence. The JSON index includes the file, byte offset and length in `metadata`. Once the journal confirms the incident, the view shows only its journal entry.
+
 Le navigateur prépare le ZIP64 en OPFS, sans Blob de séance construit en RAM ni export de secours monolithique. Le pilote consomme directement des morceaux natifs bornés, sans ZIP par bloc ni sérialisation métier Python. Les index et tris utilisent IndexedDB ou SQLite sur disque. Prévoir l’espace pour source, parties temporaires, index et ZIP; les quotas d’export ne changent pas le budget du jeu. Annuler nettoie les temporaires de l’export manuel et conserve la source.
 
 Chromium writes ZIP64 to OPFS. The driver transports bounded native chunks without rebuilding business JSON or creating a ZIP per block. Indexes and exact duration sorting use IndexedDB/SQLite on disk. Allow disk space for the source, staged files, indexes and ZIP in addition to the gameplay archive budget. Cancellation preserves source data.
