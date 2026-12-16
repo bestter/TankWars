@@ -140,6 +140,61 @@ describe("progressive endurance bundle", () => {
       expect(await reopened.collectionPage("incidents", run.session.id)).toEqual(saved);
     } finally { await run.stop(); storage.close(); reopened.close(); }
   });
+  it.each(["live", "recovered"] as const)("links an incident refused before journal admission in the %s ZIP", async mode => {
+    vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    const storage = new IndexedEnduranceStorage(), reopened = new IndexedEnduranceStorage();
+    const f = fixture(), run = new EnduranceSession(f.config, storage, f.clock);
+    try {
+      await run.start();
+      run.attach(f.host);
+      run.incident("warning", "CONFIRMED");
+      const confirmed = await run.bundleSource();
+      run.emit({ kind: "shot", shotId: 1, playerId: f.players[0].id, command: { angle: 60, power: 60, weaponId: "MISSILE" } });
+      const before = await run.bundleSource();
+      // Exhaust the action budget without allocating an oversized incident.
+      Reflect.set(run, "actionReserve", run.archiveMetrics.maxActionBytes + 4096);
+      run.markDiagnostic();
+      await vi.waitFor(() => expect(run.running || run.busy).toBe(false));
+      let input = await run.bundleSource();
+      if (mode === "recovered") {
+        storage.close();
+        const session = await reopened.latest(), status = await reopened.journalStatus(run.session.id);
+        if (!session || !status) throw new Error("MISSING_RECOVERY_DATA");
+        input = storedBundleSource(reopened, session, status);
+      }
+      // The recorder's boundary fits, but the incident itself never enters the journal.
+      const upper = before.status.persisted + 1;
+      expect(await input.journal(before.status.persisted)).toMatchObject([{ event: { kind: "archive" } }]);
+      expect(input.status).toMatchObject({ persisted: upper, emitted: upper, complete: false,
+        error: expect.stringContaining("ARCHIVE_ACTION_RESERVATION_EXCEEDED") });
+      const rows = await input.collection("incidents");
+      expect(rows).toContainEqual(expect.objectContaining({ capturedAtSequence: upper, value: run.latestIncident }));
+      const disk = new MemoryDisk(), manifest = await buildBundle(input, disk);
+      await writeZip(disk);
+      expect(manifest).toMatchObject({ complete: false, reportComplete: true, summaryAtSequence: upper });
+      const expected = jsonBytes({ capturedAtSequence: null, exportedAtSequence: upper, record: run.latestIncident });
+      const path = "session/incidents/part-000001.jsonl";
+      const bytes = Buffer.from(await readBytes(disk, path));
+      const offset = bytes.indexOf(expected);
+      expect(offset).toBeGreaterThanOrEqual(0);
+      const zip = Buffer.from(await readBytes(disk, "bundle.zip"));
+      expect(zip.indexOf(expected)).toBeGreaterThan(0);
+      expect(zip.lastIndexOf(expected)).toBe(zip.indexOf(expected));
+      const id = await identity("Examen / Review incident"), prefix = `derived/${manifest.generation}/`;
+      expect(await readJson(disk, `${prefix}index/views/${id}-1.json`)).toMatchObject({
+        rows: [{ sequence: confirmed.status.persisted, kind: "incident" }],
+        metadata: { capturedAtSequence: null, record: { reason: "MANUAL_DIAGNOSTIC" }, location: { path, offset, length: expected.length } },
+      });
+      const html = new TextDecoder().decode(await readBytes(disk, `${prefix}report/${id}-1.html`));
+      expect(html).toContain("MANUAL_DIAGNOSTIC");
+      expect(html).toContain(`href="../../../${path}"`);
+      expect(await validateBundle(disk)).toEqual(manifest);
+      // A crash can leave only the previous journal status, without the final error.
+      const interrupted = { ...input, status: { ...input.status, error: null } };
+      expect((await buildBundle(interrupted, disk)).complete).toBe(false);
+      expect([...disk.files.keys()].filter(key => key.startsWith("session/incidents/"))).toEqual([path]);
+    } finally { await run.stop(); storage.close(); reopened.close(); }
+  });
   it("keeps the original checkpoint of an already confirmed incident after a later failure", async () => {
     vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);
     const storage = new IndexedEnduranceStorage(), run = new EnduranceSession(fixture().config, storage);
@@ -179,7 +234,11 @@ describe("progressive endurance bundle", () => {
     expect(view).toMatchObject({ rows: [{ sequence: 1, kind: "incident" }] });
   });
   it("retains only the latest out-of-bounds incident across pages and skips writes newer than the snapshot", async () => {
-    const input = source([entry(1)]);
+    const { run } = fixture();
+    await run.start();
+    run.incident("warning", "CONFIRMED");
+    await run.stop();
+    const input = source([entry(1, { kind: "incident", incident: { ...run.latestIncident!, id: "b" } })]);
     input.status.complete = false;
     input.session.incidents = 3;
     const rows = [

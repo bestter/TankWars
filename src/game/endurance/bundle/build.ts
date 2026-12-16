@@ -111,6 +111,13 @@ export async function buildBundle(source: BundleSource, disk: BundleDisk, input:
     let latest: { sequence: number; key: IDBValidKey; value: unknown } | undefined;
     const append = async (row: { key: IDBValidKey; value: unknown }, capturedAtSequence: number | null) => {
       const key = typeof row.value === "object" && row.value !== null && "id" in row.value ? String(row.value.id) : JSON.stringify(row.key);
+      // An exhausted action budget can reject the incident before it receives
+      // a sequence. The checkpoint then points at the preceding journal entry.
+      if (name === "incidents" && capturedAtSequence !== null && !source.status.complete &&
+          !(await disk.get("confirmed-incidents", key))) {
+        capturedAtSequence = null;
+        manifest.complete = false;
+      }
       const signature = await identity(JSON.stringify(row.value));
       if (await disk.get(`collection-${name}`, key) === signature) return;
       const location = await writer.append(jsonBytes({ capturedAtSequence, exportedAtSequence: source.status.persisted, record: row.value }));

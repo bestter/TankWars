@@ -129,6 +129,10 @@ Si le point de contrôle du dernier incident dépasse la borne confirmée du jou
 
 If the last incident checkpoint exceeds the confirmed journal boundary, both live and recovered ZIPs include that incident once in `session/incidents/` with `capturedAtSequence: null`. The `exportedAtSequence` boundary stays unchanged. An already confirmed incident retains its original sequence. If the incident write itself fails, only the in-memory session can still supply it.
 
+Si la réserve d’une action est épuisée avant l’inscription de l’incident, le point de contrôle peut porter la séquence de l’entrée précédente. Pour un journal incomplet, l’export vérifie donc la présence de l’identifiant de l’incident dans les entrées confirmées. En son absence, il conserve l’incident avec `capturedAtSequence: null` et la vue « Examen / Review incident » renvoie à la preuve JSONL.
+
+If an action runs out of reserved space before the journal records the incident, its checkpoint may carry the preceding entry’s sequence. For an incomplete journal, the exporter checks the incident ID against confirmed entries. If the ID is missing, the exporter keeps the incident with `capturedAtSequence: null` and links to the JSONL evidence from the incident review page.
+
 La première page « Examen / Review incident » signale l’incident hors borne et donne accès à sa preuve JSONL. L’index JSON en indique le fichier, la position et la longueur en octets dans `metadata`. Dès que le journal confirme cet incident, seule la ligne du journal figure dans la vue.
 
 The first “Examen / Review incident” page flags the unconfirmed incident and links to its JSONL evidence. The JSON index includes the file, byte offset and length in `metadata`. Once the journal confirms the incident, the view shows only its journal entry.

@@ -1,4 +1,4 @@
-import { CombatCatchUpAssembler, isCombatEvent, type CombatEvent, type CombatSnapshot } from "../../game/online/combatCatchUp";
+import { CombatCatchUpAssembler, isCombatEvent, validatedCombatSuffix, type CombatEvent, type CombatSnapshot } from "../../game/online/combatCatchUp";
 import { MAX_COMBAT_MESSAGE_BYTES, MAX_COMBAT_TEXT_MESSAGE_LENGTH, utf8Bytes } from "../../game/online/combatTransport";
 import { earningsPlayers } from "../../game/online/earningsValidation";
 import { hasSameTankSeats } from "../../game/tankColors";
@@ -972,6 +972,11 @@ export function attachOnlineCombat(
   function dispatchMessage(parsed: unknown): void {
     const strict = isStrictOnlineMessage(parsed) ? parsed : null;
     if (recovery === "new-game-required") return;
+    if (receivingBatchId && (strict?.type === "SHOT_EARNINGS_APPLIED" || strict?.type === "STATE_UPDATE")) {
+      if (strict.type === "STATE_UPDATE" && strict.players) assertSameSeats(strict.players);
+      liveBuffered.push(strict);
+      return;
+    }
     // Even an idle queue can unlock input on the next live event. Only a complete
     // replacement batch can repair the prefix. Keep its concurrent live suffix.
     if (recovery === "awaiting-snapshot" && strict?.type !== "PROTOCOL_MISMATCH") {
@@ -981,8 +986,7 @@ export function attachOnlineCombat(
         liveBuffered = [];
         dispatch({ type: "SET_NETWORK_ERROR", key: null });
       } else {
-        if (receivingBatchId && (isCombatEvent(strict) || strict?.type === "SHOT_EARNINGS_APPLIED" ||
-            strict?.type === "STATE_UPDATE")) liveBuffered.push(strict);
+        if (receivingBatchId && isCombatEvent(strict)) liveBuffered.push(strict);
         return;
       }
     }
@@ -993,6 +997,15 @@ export function attachOnlineCombat(
     }
     const activeRound = engine.getInitialRoundMap()?.roundNumber ?? opts.currentMancheRef.current;
     if (!receivingBatchId && strict?.type === "ZEUS_STRIKE_APPLIED") checkZeusResultRound(strict, activeRound);
+    // A deferred strike is not in the queue yet. Let the same round check
+    // run when its journal becomes active, unless a newer transition replaces it.
+    if (nextRound && strict?.type === "ZEUS_STRIKE_APPLIED" && strict.roundNumber > nextRound.roundNumber) {
+      const last = nextRound.messages.findLast(isCombatEvent);
+      if (last?.type === "ZEUS_STRIKE" && last.strikeId === strict.strikeId) {
+        nextRound.messages.push(strict);
+        return;
+      }
+    }
     // The round transition precedes live messages for the new round on the wire.
     // Keep their order while the previous round is still replaying.
     if (strict && nextRound && (
@@ -1045,19 +1058,20 @@ export function attachOnlineCombat(
     }, parsed);
   }
 
-  const finishCatchUpReception = (snapshot: CombatSnapshot, boundary: number): void => {
-    const suffix: CombatEvent[] = [];
-    const unpaid = new Set<number>();
-    if (snapshot.activeShot && !snapshot.activeShot.earningsApplied) unpaid.add(snapshot.activeShot.shotId);
-    for (const event of liveBuffered) {
-      if (event.type === "SHOT_EARNINGS_APPLIED" || event.type === "STATE_UPDATE" ||
-          event.roundNumber !== snapshot.roundNumber || event.eventSequence <= boundary) continue;
-      suffix.push(event);
-      if (event.type === "SHOT") unpaid.add(event.shotId);
-    }
+  const finishCatchUpReception = (snapshot: CombatSnapshot): void => {
+    const boundary = snapshot.events.length;
+    const suffix = validatedCombatSuffix(snapshot, liveBuffered.filter((event): event is CombatEvent =>
+      event.type !== "SHOT_EARNINGS_APPLIED" && event.type !== "STATE_UPDATE" &&
+      event.roundNumber === snapshot.roundNumber && event.eventSequence > boundary));
     shotQueue.enqueueCombat(suffix, "LIVE_REMOTE");
+    for (const message of liveBuffered) {
+      if (message.type === "ZEUS_STRIKE_APPLIED") checkZeusResultRound(message, snapshot.roundNumber);
+    }
     // Apply concurrent confirmations only after validating their journal. Keep
     // the queue locked until replay has also finished locally.
+    const unpaid = new Set<number>();
+    if (snapshot.activeShot && !snapshot.activeShot.earningsApplied) unpaid.add(snapshot.activeShot.shotId);
+    for (const event of suffix) if (event.type === "SHOT") unpaid.add(event.shotId);
     for (const message of liveBuffered) {
       if (message.type === "SHOT_EARNINGS_APPLIED") {
         if (message.economicRevision <= snapshot.economicRevision || !unpaid.delete(message.shotId)) continue;
@@ -1068,7 +1082,7 @@ export function attachOnlineCombat(
             message.eventSequence >= boundary && message.eventSequence <= boundary + suffix.length &&
             message.economicRevision !== undefined &&
             message.economicRevision >= latestEconomicRevision) dispatchMessage(message);
-      } else checkZeusResultRound(message, snapshot.roundNumber);
+      }
     }
     liveBuffered = [];
     shotQueue.finishReceiving();
@@ -1159,7 +1173,7 @@ export function attachOnlineCombat(
               if (snapshot.lastFireResult) applyFireRejection(snapshot.lastFireResult);
               receiveFreeRoundReady(snapshot.freeRoundEnd.ready);
               restoreFreeRoundSummary(snapshot, displayedResult);
-              finishCatchUpReception(snapshot, part.boundary);
+              finishCatchUpReception(snapshot);
               return;
             }
             const abandoned = snapshot.abandonedShotId !== undefined;
@@ -1190,7 +1204,7 @@ export function attachOnlineCombat(
               applySnapshotEconomy(snapshot);
               if (snapshot.lastFireResult) applyFireRejection(snapshot.lastFireResult);
               shotQueue.setCatchUpActiveShotId(active.shotId);
-              finishCatchUpReception(snapshot, part.boundary);
+              finishCatchUpReception(snapshot);
               dispatchMessage({ type: "AUTHORITY_CHANGED", authoritySlot: snapshot.authoritySlot, authorityEpoch: snapshot.authorityEpoch });
               return;
             }
@@ -1251,7 +1265,7 @@ export function attachOnlineCombat(
             }
             const replay = snapshot.freeRoundEnd && abandoned ? snapshot.events.slice(0, -1) : snapshot.events;
             shotQueue.enqueueCombat(replay, (event) => event.type === "SHOT" && event.shotId === snapshot.activeShotId ? "ACTIVE_RECOVERY" : "CATCH_UP");
-            finishCatchUpReception(snapshot, part.boundary);
+            finishCatchUpReception(snapshot);
           }
         } else dispatchMessage(parsed);
       } catch (error) {
