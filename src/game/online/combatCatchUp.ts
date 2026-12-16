@@ -70,6 +70,14 @@ export function isCombatEvent(value: unknown): value is CombatEvent {
   return isStrictOnlineMessage(value) && (value.type === "SHOT" || value.type === "ZEUS_APPOINTED" || value.type === "ZEUS_STRIKE" || value.type === "ZEUS_STRIKE_APPLIED");
 }
 
+export function validateZeusResult(strike: ZeusStrikeMessage | null, result: ZeusStrikeAppliedMessage): void {
+  if (!strike || result.roundNumber !== strike.roundNumber || result.eventSequence !== strike.eventSequence + 1 ||
+      result.afterShotId !== strike.afterShotId || result.strikeId !== strike.strikeId ||
+      result.zeusId !== strike.zeusId || result.targetId !== strike.targetId) {
+    throw new Error("Invalid Zeus result");
+  }
+}
+
 function validateSnapshot(snapshot: CombatSnapshot, roundNumber: number, boundary: number): void {
   const integer = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
   if (snapshot.roundNumber !== roundNumber || snapshot.events.length !== boundary ||
@@ -113,7 +121,7 @@ function validateSnapshot(snapshot: CombatSnapshot, roundNumber: number, boundar
         if (strike || !ids.has(event.zeusId) || !ids.has(event.targetId) || event.zeusId === event.targetId) throw new Error("Invalid Zeus strike");
         strike = event;
       } else if (event.type === "ZEUS_STRIKE_APPLIED") {
-        if (!strike || strike.strikeId !== event.strikeId || strike.zeusId !== event.zeusId || strike.targetId !== event.targetId) throw new Error("Invalid Zeus result");
+        validateZeusResult(strike, event);
         strike = null;
       } else if (strike || !ids.has(event.zeusId)) throw new Error("Invalid Zeus appointment");
     }

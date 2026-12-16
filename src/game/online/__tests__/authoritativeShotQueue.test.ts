@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { GamePhase } from "../../../types/game";
 import type { AuthoritativeReplayMode } from "../../engine/TurnManager";
-import type { ShotMessage } from "../protocol";
+import type { ShotMessage, ZeusStrikeAppliedMessage } from "../protocol";
 import type { CombatEvent } from "../combatCatchUp";
 import {
   AuthoritativeShotQueue,
@@ -64,6 +64,39 @@ function createHost(
 }
 
 describe("AuthoritativeShotQueue", () => {
+  const strike = { type: "ZEUS_STRIKE", roundNumber: 1, eventSequence: 1, afterShotId: 0,
+    strikeId: 1, zeusId: "p1", targetId: "p2", resolveAt: 700 } as const;
+  const result = (id: number, eventSequence: number, afterShotId: number): ZeusStrikeAppliedMessage => ({
+    type: "ZEUS_STRIKE_APPLIED", roundNumber: 1, eventSequence, afterShotId, strikeId: id, zeusId: "p1", targetId: "p2", nextPlayerIndex: 1,
+    economicRevision: id, roundEarningsByPlayer: { p1: id * 100, p2: 0 }, award: { playerId: "p1", amount: 100 },
+    balances: [{ playerId: "p1", money: 1000 }], deadSlots: [false, true], roundOutcome: { isRoundEnd: false, isDraw: false, roundWinnerId: null },
+  });
+
+  it.each(["live", "queued"] as const)("rejects mismatched %s Zeus results before applying them", delivery => {
+    for (const change of [{ eventSequence: 3 }, { roundNumber: 2 }, { afterShotId: 1 },
+      { strikeId: 2 }, { zeusId: "p3" }, { targetId: "p3" }]) {
+      const executeCombatEvent = vi.fn();
+      const queue = new AuthoritativeShotQueue({ ...createHost(), executeCombatEvent });
+      const invalid = { ...result(1, 2, 0), ...change };
+      if (delivery === "live") queue.enqueueCombat([strike], "LIVE_REMOTE");
+      const events = delivery === "live" ? [invalid] : [strike, invalid];
+      expect(() => queue.enqueueCombat(events, "LIVE_REMOTE"), JSON.stringify(change))
+        .toThrow("eventSequence" in change ? "Discontinuous combat journal" : "Invalid Zeus result");
+      expect(executeCombatEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: "ZEUS_STRIKE_APPLIED" }),
+        expect.anything(), expect.anything());
+    }
+  });
+
+  it("rejects an orphan result or an event inserted between a strike and its result", () => {
+    const host = createHost();
+    const queue = new AuthoritativeShotQueue(host);
+    expect(() => queue.enqueueCombat([result(1, 1, 0)], "LIVE_REMOTE")).toThrow("Invalid Zeus result");
+    queue.beginReconstruction();
+    queue.enqueueCombat([strike, shot(2), result(1, 3, 0)], "CATCH_UP");
+    expect(() => queue.finishReceiving()).toThrow("Missing Zeus result");
+    expect(host.executed).toEqual([]);
+  });
+
   it("orders multiple Zeus pairs around shots and lets each result finish its occupied action", () => {
     const host = createHost();
     const order: string[] = [];
@@ -74,10 +107,6 @@ describe("AuthoritativeShotQueue", () => {
       else if (event.type === "ZEUS_APPOINTED") done();
     };
     const queue = new AuthoritativeShotQueue({ ...host, executeCombatEvent });
-    const result = (id: number, eventSequence: number, afterShotId: number): CombatEvent => ({ type: "ZEUS_STRIKE_APPLIED", roundNumber: 1,
-      eventSequence, afterShotId, strikeId: id, zeusId: "p1", targetId: "p2", nextPlayerIndex: 1,
-      economicRevision: id, roundEarningsByPlayer: { p1: id * 100, p2: 0 }, award: { playerId: "p1", amount: 100 },
-      balances: [{ playerId: "p1", money: 1000 }], deadSlots: [false, true], roundOutcome: { isRoundEnd: false, isDraw: false, roundWinnerId: null } });
     const events: CombatEvent[] = [shot(1), { type: "ZEUS_APPOINTED", roundNumber: 1, eventSequence: 2, afterShotId: 1,
       appointmentId: 1, zeusId: "p1", zeusSlot: 0, rotationSlots: [0, 1] },
       { type: "ZEUS_STRIKE", roundNumber: 1, eventSequence: 3, afterShotId: 1, strikeId: 1, zeusId: "p1", targetId: "p2", resolveAt: 700 },

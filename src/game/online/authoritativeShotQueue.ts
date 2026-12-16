@@ -1,7 +1,7 @@
-import type { CombatEvent } from "./combatCatchUp";
+import { validateZeusResult, type CombatEvent } from "./combatCatchUp";
 import type { GamePhase } from "../../types/game";
 import type { AuthoritativeReplayMode } from "../engine/TurnManager";
-import type { ShotMessage } from "./protocol";
+import type { ShotMessage, ZeusStrikeMessage } from "./protocol";
 
 export interface QueuedAuthoritativeShot {
   readonly message: CombatEvent;
@@ -39,7 +39,7 @@ export class AuthoritativeShotQueue {
   private activeEventSequence: number | null = null;
 
   public get processedEventSequence(): number { return this.lastEventSequence; }
-  private activeZeusId: number | null = null;
+  private pendingZeusStrike: ZeusStrikeMessage | null = null;
 
   public startReceiving(): void {
     this.receivingCatchUp = true;
@@ -62,7 +62,7 @@ export class AuthoritativeShotQueue {
     this.replayActive = false;
     this.activeShotId = null;
     this.activeEventSequence = null;
-    this.activeZeusId = null;
+    this.pendingZeusStrike = null;
     this.catchUpShotId = null;
     this.purgeCompletedRound(roundNumber);
   }
@@ -76,7 +76,7 @@ export class AuthoritativeShotQueue {
     this.lastEventSequence = 0; this.activeEventSequence = null;
     this.queued.length = 0;
     this.replayedShotIds.clear(); this.eventIds.clear();
-    this.replayActive = false; this.activeShotId = null; this.activeZeusId = null;
+    this.replayActive = false; this.activeShotId = null; this.pendingZeusStrike = null;
     this.catchUpShotId = null;
     this.startReceiving();
   }
@@ -96,14 +96,7 @@ export class AuthoritativeShotQueue {
       if (previous) continue;
       this.eventIds.set(message.eventSequence, serialized);
       const resolvedMode = typeof mode === "function" ? mode(message) : mode;
-      if (message.type === "ZEUS_STRIKE_APPLIED" && this.activeZeusId === message.strikeId) {
-        const generation = this.generation;
-        this.host.executeCombatEvent?.(message, resolvedMode, () => {
-          if (generation !== this.generation) return;
-          this.lastEventSequence = message.eventSequence;
-          this.activeZeusId = null; this.replayActive = false; this.drain();
-        });
-      } else this.queued.push({ message, mode: resolvedMode });
+      this.queued.push({ message, mode: resolvedMode });
     }
     this.queued.sort((a, b) => a.message.eventSequence - b.message.eventSequence);
     this.drain();
@@ -116,7 +109,7 @@ export class AuthoritativeShotQueue {
   }
 
   get replayActiveNow(): boolean {
-    return this.replayActive || this.receivingCatchUp;
+    return this.replayActive || this.receivingCatchUp || this.pendingZeusStrike !== null;
   }
 
   get pendingCount(): number {
@@ -139,7 +132,7 @@ export class AuthoritativeShotQueue {
     this.economicShotIds.add(shotId);
     if (this.catchUpShotId !== shotId) return;
     this.catchUpShotId = null;
-    if (!this.replayActive && this.queued.length === 0) {
+    if (!this.replayActiveNow && this.queued.length === 0) {
       this.host.unlockAfterCatchUp();
     }
   }
@@ -155,7 +148,7 @@ export class AuthoritativeShotQueue {
     }
     this.queued.length = 0;
     this.queued.push(...retained);
-    if (!this.replayActive && retained.length === 0) {
+    if (!this.replayActiveNow && retained.length === 0) {
       this.catchUpShotId = null;
       this.host.unlockAfterCatchUp();
     }
@@ -166,8 +159,9 @@ export class AuthoritativeShotQueue {
 
     const next = this.queued[0];
     if (!next) {
+      if (this.pendingZeusStrike) return;
       this.host.onIdle();
-      if (this.catchUpShotId === null) this.host.unlockAfterCatchUp();
+      if (!this.replayActiveNow && this.queued.length === 0 && this.catchUpShotId === null) this.host.unlockAfterCatchUp();
       return;
     }
     if (
@@ -177,31 +171,28 @@ export class AuthoritativeShotQueue {
       return;
     }
 
-    if (this.eventIds.has(next.message.eventSequence) && next.message.eventSequence !== this.lastEventSequence + 1) throw new Error("Discontinuous combat journal");
+    if (next.message.eventSequence !== this.lastEventSequence + 1) throw new Error("Discontinuous combat journal");
+    // Live and buffered results must both be the very next event after their strike.
+    if (next.message.type === "ZEUS_STRIKE_APPLIED") validateZeusResult(this.pendingZeusStrike, next.message);
+    else if (this.pendingZeusStrike) throw new Error("Missing Zeus result");
     this.queued.shift();
     if (next.message.type !== "SHOT") {
       const message = next.message;
-      this.lastEventSequence = message.eventSequence;
-      const generation = this.generation;
       if (message.type === "ZEUS_STRIKE") {
-        this.replayActive = true; this.activeZeusId = message.strikeId;
+        this.pendingZeusStrike = message;
+        this.lastEventSequence = message.eventSequence;
         this.host.executeCombatEvent?.(message, next.mode, () => {});
-        const result = this.queued.findIndex((e) => e.message.type === "ZEUS_STRIKE_APPLIED" && e.message.strikeId === message.strikeId);
-        if (result >= 0) {
-          const applied = this.queued.splice(result, 1)[0];
-          if (applied.message.type === "ZEUS_STRIKE_APPLIED") this.host.executeCombatEvent?.(applied.message, applied.mode, () => {
-            if (generation !== this.generation) return;
-            this.lastEventSequence = applied.message.eventSequence;
-            this.activeZeusId = null; this.replayActive = false; this.drain();
-          });
-        }
-      } else {
-        this.replayActive = true;
-        this.host.executeCombatEvent?.(message, next.mode, () => {
-          if (generation !== this.generation) return;
-          this.replayActive = false; this.drain();
-        });
+        this.drain();
+        return;
       }
+      const generation = this.generation;
+      this.pendingZeusStrike = null;
+      this.replayActive = true;
+      this.host.executeCombatEvent?.(message, next.mode, () => {
+        if (generation !== this.generation) return;
+        this.lastEventSequence = message.eventSequence;
+        this.replayActive = false; this.drain();
+      });
       return;
     }
     if (

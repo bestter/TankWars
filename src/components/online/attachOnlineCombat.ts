@@ -1,4 +1,4 @@
-import { CombatCatchUpAssembler, type CombatEvent, type CombatSnapshot } from "../../game/online/combatCatchUp";
+import { CombatCatchUpAssembler, isCombatEvent, type CombatEvent, type CombatSnapshot } from "../../game/online/combatCatchUp";
 import { MAX_COMBAT_MESSAGE_BYTES, MAX_COMBAT_TEXT_MESSAGE_LENGTH, utf8Bytes } from "../../game/online/combatTransport";
 import { earningsPlayers } from "../../game/online/earningsValidation";
 import { hasSameTankSeats } from "../../game/tankColors";
@@ -135,6 +135,7 @@ export function attachOnlineCombat(
   let liveBuffered: CombatEvent[] = [];
   let nextRound: { roundNumber: number; shopEpoch?: number; messages: StrictOnlineMessage[] } | null = null;
   let receivingBatchId: string | null = null;
+  let needsCombatSnapshot = false;
   let abandonedRoundNumber = 0;
   const seenBatchIds = new Set<string>();
   const authoritativeEconomyRef: { current: AuthoritativeEconomyPlayer[] } = {
@@ -793,11 +794,14 @@ export function attachOnlineCombat(
 
   function rejectCombatMessage(error: unknown): void {
     synchronized = false;
+    // A completed paid round receives shop state instead of a new combat journal.
+    needsCombatSnapshot = opts.gamePhaseRef.current === "COMBAT" &&
+      opts.currentMancheRef.current > opts.lastCompletedRoundNumberRef.current;
     nextRound = null;
     pendingFreeRound = null;
     clearFreeRoundPendingTimer();
     transitionBuffer.drain();
-    if (shotQueue.replayActiveNow || shotQueue.pendingCount > 0) {
+    if (shotQueue.replayActiveNow || shotQueue.pendingCount > 0 || shotQueue.activeServerShotId !== null) {
       // A first event may already be running when a later one contradicts it.
       // Invalidate its callbacks so it cannot unlock input before a fresh batch.
       reconstructionGeneration++;
@@ -952,6 +956,12 @@ export function attachOnlineCombat(
 
   function dispatchMessage(parsed: unknown): void {
     const strict = isStrictOnlineMessage(parsed) ? parsed : null;
+    // Even an idle queue can unlock input on the next live event. Only a complete
+    // replacement batch can repair the prefix. Keep its concurrent live suffix.
+    if (needsCombatSnapshot && strict?.type !== "PROTOCOL_MISMATCH") {
+      if (receivingBatchId && isCombatEvent(strict)) liveBuffered.push(strict);
+      return;
+    }
     if (strict && (strict.type === "GAME_START" || strict.type === "STATE_UPDATE" ||
         strict.type === "ROUND_END" || strict.type === "SHOP_STATE" ||
         strict.type === "SHOP_FINISH" || strict.type === "FREE_ROUND_START") && strict.players) {
@@ -993,7 +1003,9 @@ export function attachOnlineCombat(
         liveBuffered.push(strict);
         return;
       }
-      if (opts.freeWeapons && strict.roundNumber !== (engine.getInitialRoundMap()?.roundNumber ?? 0)) return;
+      // A late event for a superseded transition must never enter the current map's journal.
+      const activeRound = engine.getInitialRoundMap()?.roundNumber ?? opts.currentMancheRef.current;
+      if (strict.roundNumber !== activeRound) return;
     }
     dispatchCombatMessage({
       advisor: opts.advisor,
@@ -1077,6 +1089,7 @@ export function attachOnlineCombat(
               throw new Error("Unexpected room settings in combat snapshot");
             }
             assertSameSeats(snapshot.players);
+            needsCombatSnapshot = false;
             opts.advisor?.setFreeAdvisor(snapshot.freeAdvisor);
             opts.advisor?.reconcile(snapshot.roundNumber, snapshot.players);
             synchronized = true;

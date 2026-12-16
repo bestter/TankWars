@@ -34,6 +34,7 @@ describe("online authoritative economy updates", () => {
       makePlayer({ id: "a", name: "Player a", money: 1000, tank: makeOnlineTank(0, 120) }),
       makePlayer({ id: "b", name: "Player b", money: 800, tank: makeOnlineTank(1, 620) }),
     ];
+    if (slot === 2) players.push(makePlayer({ id: "c", name: "Player c", tank: makeOnlineTank(2, 360) }));
     engine.getTankManager().setPlayers(players);
     if (freeWeapons) {
       const previousRNG = getRNG();
@@ -274,6 +275,73 @@ describe("online authoritative economy updates", () => {
     expect(tm.getCurrentTurnInfo()?.isCatchUp).toBe(false);
   });
 
+  it.each(["contradiction", "gap"] as const)("requires a fresh batch after a deferred Zeus %s", fault => {
+    const { engine, players, opts, receive, deliver, dispatch, send } = setup(undefined, false, undefined, 2);
+    const tm = engine.getTurnManager();
+    engine.setLocalMatch(false);
+    tm.setLocalPlayerId("c");
+    vi.spyOn(tm, "executeRemoteFire").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    mockAppliedShopFinish(engine, opts);
+    const appointed = { type: "ZEUS_APPOINTED" as const, roundNumber: 2, eventSequence: 1, afterShotId: 0,
+      appointmentId: 1, zeusId: "a", zeusSlot: 0, rotationSlots: [0, 1, 2] };
+    const strike = { roundNumber: 2, afterShotId: 0, strikeId: 1, zeusId: "a", targetId: "b" };
+    const start = { type: "ZEUS_STRIKE" as const, ...strike, eventSequence: 2, resolveAt: Date.now() + 700 };
+    const result = { type: "ZEUS_STRIKE_APPLIED", ...strike, eventSequence: 3, nextPlayerIndex: 2,
+      economicRevision: 2, roundEarningsByPlayer: { a: 100, b: 0, c: 0 }, award: { playerId: "a", amount: 100 },
+      balances: [{ playerId: "a", money: 1100 }], deadSlots: [false, true, false],
+      roundOutcome: { isRoundEnd: false, isDraw: false, roundWinnerId: null } };
+
+    receive(shot(1));
+    receive({ type: "ROUND_END", players, roundNumber: 1, roundWinnerId: null, isDraw: true });
+    receive(shopFinish(players));
+    receive(appointed);
+    if (fault === "contradiction") receive({ ...appointed, appointmentId: 2 });
+    else {
+      receive(start);
+      receive({ ...result, eventSequence: 4 });
+    }
+    tm.onAuthoritativeShotSettled?.(1, "LIVE_REMOTE");
+    expect(dispatch).toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
+    expect(tm.getCurrentTurnInfo()?.isCatchUp).toBe(true);
+
+    // Live events cannot repair the invalid prefix, even if the queue was idle.
+    deliver(start);
+    deliver(result);
+    vi.advanceTimersByTime(150);
+    expect(tm.getCurrentTurnInfo()?.isCatchUp).toBe(true);
+    expect(tm.tryFire()).toBe(false);
+    expect(send).not.toHaveBeenCalledWith(expect.stringContaining('"FIRE"'));
+    expect(engine.getTankManager().getPlayers()[0].money).toBe(1000);
+    expect(engine.getTankManager().getPlayers()[1].tank.isDead).toBe(false);
+
+    dispatch.mockClear();
+    const snapshot: CombatSnapshot = {
+      freeAdvisor: true, freeWeapons: false, roundNumber: 2, map: makeRoundMap(2), players, initialPlayers: players,
+      authoritySlot: 0, authorityEpoch: 2, economicRevision: 1, roundEarningsByPlayer: { a: 0, b: 0, c: 0 },
+      currentPlayerIndex: 0, activeShotId: null, activeShot: null, events: [appointed, start],
+      zeus: { type: "ZEUS_STATE", activeZeusId: "a", currentPlayerIndex: 0, rotationSlots: [0, 1, 2],
+        deadSlots: [false, false, false], activeStrike: start, lastAppliedStrikeId: 0 },
+    };
+    const apply = vi.spyOn(engine, "applyRemoteZeusStrikeResult");
+    const parts = fragmentCombat(snapshot, "repair-zeus");
+    for (const part of parts.slice(0, -1)) receive(part);
+    // A live result received during the replacement batch follows its confirmed prefix exactly once.
+    receive(result);
+    receive(result);
+    expect(tm.getCurrentTurnInfo()?.isCatchUp).toBe(true);
+    expect(engine.getTankManager().getPlayers()[0].money).toBe(1000);
+    receive(parts.at(-1)!);
+    expect(tm.getCurrentTurnInfo()?.isCatchUp).toBe(true);
+    vi.advanceTimersByTime(150);
+    expect(apply).toHaveBeenCalledExactlyOnceWith(result);
+    expect(engine.getTankManager().getPlayers()[0].money).toBe(1100);
+    expect(engine.getTankManager().getPlayers()[1].tank.isDead).toBe(true);
+    expect(tm.getCurrentTurnInfo()?.isCatchUp).toBe(false);
+    expect(tm.tryFire()).toBe(true);
+    expect(send).toHaveBeenCalledWith(expect.stringContaining('"FIRE"'));
+  });
+
   it("handles a gap when the Zeus timer resumes the deferred journal", () => {
     const { engine, receive, players, opts, dispatch } = setup();
     mockAppliedShopFinish(engine, opts);
@@ -294,7 +362,7 @@ describe("online authoritative economy updates", () => {
     expect(engine.getTurnManager().getCurrentTurnInfo()?.isCatchUp).toBe(true);
   });
 
-  it("replaces a deferred paid transition and retains only the latest round's combat events", () => {
+  it.each([1, 2])("ignores a superseded round's late event at sequence %i during a paid transition", sequence => {
     const { engine, players, receive, opts } = setup();
     const tm = engine.getTurnManager();
     const fire = vi.spyOn(tm, "executeRemoteFire").mockImplementation(() => {});
@@ -308,6 +376,7 @@ describe("online authoritative economy updates", () => {
     receive({ type: "AUTHORITY_CHANGED", authoritySlot: 1, authorityEpoch: 2 });
     receive(newer);
     receive(older);
+    receive(shot(2, 2, sequence));
     receive(shot(3, 3, 1));
 
     expect(apply).not.toHaveBeenCalled();
