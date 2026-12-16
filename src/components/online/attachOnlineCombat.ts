@@ -1,5 +1,5 @@
 import { CombatCatchUpAssembler, type CombatEvent, type CombatSnapshot } from "../../game/online/combatCatchUp";
-import { MAX_COMBAT_MESSAGE_BYTES, utf8Bytes } from "../../game/online/combatTransport";
+import { MAX_COMBAT_MESSAGE_BYTES, MAX_COMBAT_TEXT_MESSAGE_LENGTH, utf8Bytes } from "../../game/online/combatTransport";
 import { earningsPlayers } from "../../game/online/earningsValidation";
 import { hasSameTankSeats } from "../../game/tankColors";
 import { randomUUID } from "../../utils/randomUUID";
@@ -31,6 +31,7 @@ import {
   type RoundReadyStateMessage,
   type ShopBuySellMessage,
   type ShopEnterMessage,
+  type ShopFinishMessage,
   type ShopReadyMessage,
   type ShopStateMessage,
   type ShotEarningsMessage,
@@ -132,7 +133,7 @@ export function attachOnlineCombat(
   let reconstructionGeneration = 0;
   let deferredControl: unknown[] = [];
   let liveBuffered: CombatEvent[] = [];
-  let nextRound: { roundNumber: number; messages: StrictOnlineMessage[] } | null = null;
+  let nextRound: { roundNumber: number; shopEpoch?: number; messages: StrictOnlineMessage[] } | null = null;
   let receivingBatchId: string | null = null;
   let abandonedRoundNumber = 0;
   const seenBatchIds = new Set<string>();
@@ -625,6 +626,16 @@ export function attachOnlineCombat(
     schedulePendingShopRetry();
   };
 
+  function isAppliedShopFinish(message: ShopFinishMessage): boolean {
+    const appliedEpoch = opts.lastAppliedShopEpochRef.current;
+    if (message.shopEpoch > appliedEpoch) return false;
+    if (nextRound?.roundNumber === message.nextRoundNumber &&
+        nextRound.shopEpoch !== undefined && nextRound.shopEpoch <= appliedEpoch) {
+      nextRound = null;
+    }
+    return true;
+  }
+
   function applyDeferredItem(item: DeferredAuthoritativeTransition): void {
     if (item.kind === "ROUND_END") {
       applyRoundEndMessage(item.message);
@@ -638,11 +649,7 @@ export function attachOnlineCombat(
       applyShopStateMessage(item.message);
       return;
     }
-    if (item.message.shopEpoch <= opts.lastAppliedShopEpochRef.current) return;
-    clearCompletedShot();
-    opts.advisor?.reconcile(item.message.nextRoundNumber, item.message.players);
-    synchronized = true;
-    rememberAuthoritativeEconomy(item.message.players);
+    if (isAppliedShopFinish(item.message)) return;
     opts.applyShopFinish(
       item.message.players,
       item.message.shopEpoch,
@@ -650,8 +657,11 @@ export function attachOnlineCombat(
       item.message.map,
     );
     schedulePendingShopRetry();
-    if (nextRound?.roundNumber === item.message.nextRoundNumber &&
-        opts.lastAppliedShopEpochRef.current < item.message.shopEpoch) return;
+    if (opts.lastAppliedShopEpochRef.current < item.message.shopEpoch) return;
+    clearCompletedShot();
+    opts.advisor?.reconcile(item.message.nextRoundNumber, item.message.players);
+    synchronized = true;
+    rememberAuthoritativeEconomy(item.message.players);
     startNextRoundJournal(item.message.nextRoundNumber);
     if (
       opts.gamePhaseRef.current === "COMBAT" &&
@@ -810,9 +820,17 @@ export function attachOnlineCombat(
       flushDeferredTransitions(shotQueue, transitionBuffer, applyDeferredItem);
       return;
     }
-    if ((item.kind === "FREE_ROUND_START" ||
-        (item.kind === "SHOP_FINISH" && item.message.shopEpoch > opts.lastAppliedShopEpochRef.current)) &&
-        (shotQueue.replayActiveNow || shotQueue.pendingCount > 0)) {
+    if (item.kind === "SHOP_FINISH") {
+      if (isAppliedShopFinish(item.message)) return;
+      const { nextRoundNumber, shopEpoch } = item.message;
+      if (nextRound?.shopEpoch !== undefined && shopEpoch < nextRound.shopEpoch) return;
+      // A direct transition can also fail. Keep its live events until the round starts.
+      // When the target changes, only room-wide authority changes carry over.
+      const messages = nextRound?.roundNumber === nextRoundNumber
+        ? nextRound.messages
+        : nextRound?.messages.filter((message) => message.type === "AUTHORITY_CHANGED") ?? [];
+      nextRound = { roundNumber: nextRoundNumber, shopEpoch, messages };
+    } else if (item.kind === "FREE_ROUND_START" && (shotQueue.replayActiveNow || shotQueue.pendingCount > 0)) {
       nextRound ??= { roundNumber: item.message.nextRoundNumber, messages: [] };
     }
     scheduleDeferredTransition(
@@ -978,6 +996,7 @@ export function attachOnlineCombat(
       try {
         const raw: unknown = ev.data;
         if (typeof raw !== "string") throw new Error("Expected text WebSocket message");
+        if (raw.length > MAX_COMBAT_TEXT_MESSAGE_LENGTH) throw new Error("WebSocket text message exceeds its size limit");
         const parsed: unknown = JSON.parse(raw);
         if (parsed && typeof parsed === "object" && "type" in parsed && typeof parsed.type === "string" && parsed.type.startsWith("COMBAT_CATCH_UP_")) {
           if (raw.length > MAX_COMBAT_MESSAGE_BYTES || utf8Bytes(raw) > MAX_COMBAT_MESSAGE_BYTES) {

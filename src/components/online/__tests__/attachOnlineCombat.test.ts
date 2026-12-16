@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GameEngine, type ResolvedShotPreview } from "../../../game/engine/GameEngine";
 import { makePlayer, makeRoundMap, makeOnlineTank, makeTank } from "../../../game/__tests__/helpers";
 import { fragmentCombat, type CombatSnapshot } from "../../../game/online/combatCatchUp";
-import { MAX_COMBAT_MESSAGE_BYTES, utf8Bytes } from "../../../game/online/combatTransport";
-import { isStrictOnlineMessage, ONLINE_PROTOCOL_VERSION, type ShotEarningsAppliedMessage, type ShotMessage } from "../../../game/online/protocol";
+import { MAX_COMBAT_MESSAGE_BYTES, MAX_COMBAT_TEXT_MESSAGE_LENGTH, utf8Bytes } from "../../../game/online/combatTransport";
+import { isStrictOnlineMessage, ONLINE_PROTOCOL_VERSION, type ShopFinishMessage, type ShotEarningsAppliedMessage, type ShotMessage } from "../../../game/online/protocol";
 import { createEmptyShopSession, gameCanvasReducer, INITIAL_STATE, type GameCanvasAction } from "../../gameCanvasReducer";
 import { getHudWaitCauseKey, getTerrainCursor } from "../../combatWaitStatus";
 import { attachOnlineCombat, type AttachOnlineCombatOptions } from "../attachOnlineCombat";
@@ -111,6 +111,20 @@ describe("online authoritative economy updates", () => {
     };
   }
 
+  function shopFinish(players: ShopFinishMessage["players"], epoch = 1, nextRound = epoch + 1): ShopFinishMessage {
+    return { type: "SHOP_FINISH", shopEpoch: epoch, completedRoundNumber: nextRound - 1, nextRoundNumber: nextRound, players, map: makeRoundMap(nextRound) };
+  }
+
+  function mockAppliedShopFinish(engine: GameEngine, opts: AttachOnlineCombatOptions) {
+    return vi.mocked(opts.applyShopFinish).mockImplementation((players, epoch, nextRound, map) => {
+      expect(engine.startNextRound(map, players, nextRound)).toBe(true);
+      opts.lastAppliedShopEpochRef.current = epoch;
+      opts.currentMancheRef.current = nextRound;
+      opts.gamePhaseRef.current = "COMBAT";
+      engine.getTurnManager().resumeForCombat();
+    });
+  }
+
   function relaySnapshot(players: CombatSnapshot["players"], events: ShotMessage[]): CombatSnapshot {
     const active = events.at(-1)!;
     return {
@@ -154,22 +168,35 @@ describe("online authoritative economy updates", () => {
     expect(dispatch).toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
   });
 
+  it.each([0, 1])("bounds WebSocket text before parsing at the limit + %i UTF-16 units", (extraUnits) => {
+    const { players, dispatch, deliverRaw } = setup();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const json = JSON.stringify({ type: "STATE_UPDATE", currentPlayerIndex: 0, roundEnded: false, players });
+    const raw = json.padEnd(MAX_COMBAT_TEXT_MESSAGE_LENGTH + extraUnits);
+    const parse = vi.spyOn(JSON, "parse");
+
+    deliverRaw(raw);
+
+    const invalid = { type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" };
+    if (extraUnits === 0) {
+      expect(parse).toHaveBeenCalledWith(raw);
+      expect(dispatch).not.toHaveBeenCalledWith(invalid);
+    } else {
+      expect(parse).not.toHaveBeenCalledWith(raw);
+      expect(dispatch).toHaveBeenCalledWith(invalid);
+    }
+  });
+
   it.each([false, true])("holds the first shot of a paid round until the shop transition succeeds (retry=%s)", retry => {
     const { engine, players, receive, opts } = setup();
     const tm = engine.getTurnManager();
     const fire = vi.spyOn(tm, "executeRemoteFire").mockImplementation(() => {});
-    vi.mocked(opts.applyShopFinish).mockImplementation((nextPlayers, epoch, nextRound, map) => {
-      engine.startNextRound(map, nextPlayers, nextRound);
-      opts.lastAppliedShopEpochRef.current = epoch;
-      opts.currentMancheRef.current = nextRound;
-      opts.gamePhaseRef.current = "COMBAT";
-      tm.resumeForCombat();
-    });
-    if (retry) vi.mocked(opts.applyShopFinish).mockImplementationOnce(() => {});
+    const apply = mockAppliedShopFinish(engine, opts);
+    if (retry) apply.mockImplementationOnce(() => {});
 
     receive(shot(1));
     receive({ type: "ROUND_END", players, roundNumber: 1, roundWinnerId: null, isDraw: true });
-    const finish = { type: "SHOP_FINISH", shopEpoch: 1, completedRoundNumber: 1, nextRoundNumber: 2, players, map: makeRoundMap(2) };
+    const finish = shopFinish(players);
     receive(finish);
     receive(shot(2, 2, 1));
     expect(opts.applyShopFinish).not.toHaveBeenCalled();
@@ -189,6 +216,77 @@ describe("online authoritative economy updates", () => {
     }));
     receive(shot(2, 2, 1));
     expect(fire).toHaveBeenCalledTimes(2);
+  });
+
+  it("replaces a deferred paid transition and retains only the latest round's combat events", () => {
+    const { engine, players, receive, opts } = setup();
+    const tm = engine.getTurnManager();
+    const fire = vi.spyOn(tm, "executeRemoteFire").mockImplementation(() => {});
+    const apply = mockAppliedShopFinish(engine, opts);
+    const older = shopFinish(players);
+    const newer = shopFinish(players, 2);
+
+    receive(shot(1));
+    receive(older);
+    receive(shot(2, 2, 1));
+    receive({ type: "AUTHORITY_CHANGED", authoritySlot: 1, authorityEpoch: 2 });
+    receive(newer);
+    receive(older);
+    receive(shot(3, 3, 1));
+
+    expect(apply).not.toHaveBeenCalled();
+    expect(fire).toHaveBeenCalledTimes(1);
+    tm.onAuthoritativeShotSettled?.(1, "LIVE_LOCAL");
+
+    expect(apply).toHaveBeenCalledExactlyOnceWith(players, 2, 3, newer.map);
+    expect(engine.getInitialRoundMap()?.roundNumber).toBe(3);
+    expect(opts.authorityEpochRef.current).toBe(2);
+    expect(fire).toHaveBeenCalledTimes(2);
+    expect(fire).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+      identity: expect.objectContaining({ shotId: 3 }),
+    }));
+  });
+
+  it("keeps the current journal after a direct shop transition fails", () => {
+    const { engine, players, receive, opts } = setup();
+    const tm = engine.getTurnManager();
+    const fire = vi.spyOn(tm, "executeRemoteFire").mockImplementation(() => {});
+    const apply = mockAppliedShopFinish(engine, opts).mockImplementationOnce(() => {});
+    const finish = shopFinish(players);
+
+    receive(shot(1));
+    tm.onAuthoritativeShotSettled?.(1, "LIVE_LOCAL");
+    receive(finish);
+    expect(opts.lastAppliedShopEpochRef.current).toBe(0);
+
+    receive(shot(2, 1, 2));
+    receive(shot(3, 2, 1));
+    expect(fire).toHaveBeenCalledTimes(2);
+    tm.onAuthoritativeShotSettled?.(2, "LIVE_LOCAL");
+    receive(finish);
+
+    expect(apply).toHaveBeenCalledTimes(2);
+    expect(engine.getInitialRoundMap()?.roundNumber).toBe(2);
+    expect(fire).toHaveBeenCalledTimes(3);
+    expect(fire).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+      identity: expect.objectContaining({ shotId: 3 }),
+    }));
+  });
+
+  it("clears the matching deferred buffer when the shop epoch was already applied", () => {
+    const { engine, players, receive, opts } = setup();
+    const tm = engine.getTurnManager();
+    vi.spyOn(tm, "executeRemoteFire").mockImplementation(() => {});
+    const finish = shopFinish(players);
+
+    receive(shot(1));
+    receive(finish);
+    opts.lastAppliedShopEpochRef.current = finish.shopEpoch;
+    tm.onAuthoritativeShotSettled?.(1, "LIVE_LOCAL");
+    receive({ type: "AUTHORITY_CHANGED", authoritySlot: 1, authorityEpoch: 2 });
+
+    expect(opts.applyShopFinish).not.toHaveBeenCalled();
+    expect(opts.authorityEpochRef.current).toBe(2);
   });
 
   it.each(["GAME_START", "STATE_UPDATE", "ROUND_END", "SHOP_STATE", "SHOP_FINISH", "FREE_ROUND_START", "CATCH_UP"])(
@@ -905,7 +1003,7 @@ describe("online authoritative economy updates", () => {
   });
 
   it.each(["SHOP_STATE", "SHOP_FINISH"] as const)("clears a report error on a direct %s transition", (type) => {
-    const { players, dispatch, receive, opts } = setup();
+    const { engine, players, dispatch, receive, opts } = setup();
     const reduceMessages = () => dispatch.mock.calls.reduce(
       (state, [action]) => gameCanvasReducer(state, action),
       INITIAL_STATE,
@@ -917,9 +1015,10 @@ describe("online authoritative economy updates", () => {
         readySlots: [], purchasesByPlayerId: {}, aiShopApplied: true });
       expect(opts.gamePhaseRef.current).toBe("SHOP");
     } else {
-      const map = makeRoundMap(2);
-      receive({ type, players, shopEpoch: 1, completedRoundNumber: 1, nextRoundNumber: 2, map });
-      expect(opts.applyShopFinish).toHaveBeenCalledWith(players, 1, 2, map);
+      const apply = mockAppliedShopFinish(engine, opts);
+      const finish = shopFinish(players);
+      receive(finish);
+      expect(apply).toHaveBeenCalledWith(players, 1, 2, finish.map);
     }
     expect(reduceMessages().networkError).toBeNull();
   });
