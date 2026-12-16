@@ -101,7 +101,7 @@ export function OnlineLobby(props: OnlineLobbyProps) {
               copyFeedback={lobby.copyFeedback}
               serverGameLive={lobby.serverGameLive}
               connected={lobby.connected}
-              initialSlot={props.initialSlot}
+              initialSlot={lobby.initialSlot}
               onJoin={lobby.handleJoin}
               onCopyLink={lobby.copyLink}
               onDismissCopyFeedback={lobby.dismissCopyFeedback}

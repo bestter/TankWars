@@ -1,10 +1,8 @@
 import { useRef, useState } from "react";
-import { getPlayerNameIssue } from "../game/playerNames";
+import { getPlayerNameIssue, type PlayerNameIssue } from "../game/playerNames";
 import {
   getDuplicateNameGroups,
-  getEmptyNamePlayerIds,
   getNameConflictIds,
-  getTooLongNamePlayerIds,
   normalizePlayerName,
   type NamedPlayerConfig,
 } from "./playerNameUi";
@@ -42,15 +40,22 @@ interface PlayerNameValidationOptions {
   readonly validateOnlineNames?: boolean;
 }
 
+function nameFieldIssue(name: string, online: boolean): PlayerNameIssue | null {
+  if (online) return getPlayerNameIssue(name);
+  return name.trim() === "" ? "EMPTY" : null;
+}
+
 /** Apply the same field rules to the submitted roster and to the fields showing an error. */
 function nameFieldErrors(configs: readonly NamedPlayerConfig[], online: boolean) {
-  const emptyNameErrorIds = new Set(getEmptyNamePlayerIds(configs));
-  const tooLongNameErrorIds = new Set(online ? getTooLongNamePlayerIds(configs) : []);
-  const invalidIds = new Set([...emptyNameErrorIds, ...tooLongNameErrorIds]);
-  if (online) {
-    for (const { id, name } of configs) {
-      if (getPlayerNameIssue(name) === "MALFORMED") invalidIds.add(id);
-    }
+  const emptyNameErrorIds = new Set<string>();
+  const tooLongNameErrorIds = new Set<string>();
+  const invalidIds = new Set<string>();
+  for (const { id, name } of configs) {
+    const issue = nameFieldIssue(name, online);
+    if (!issue) continue;
+    invalidIds.add(id);
+    if (issue === "EMPTY") emptyNameErrorIds.add(id);
+    if (issue === "TOO_LONG") tooLongNameErrorIds.add(id);
   }
   return { invalidIds, emptyNameErrorIds, tooLongNameErrorIds };
 }
@@ -76,13 +81,13 @@ export function usePlayerNameValidation(
       for (const errorId of prev) {
         const errorPlayer = configById.get(errorId);
         if (
-          errorPlayer &&
-          normalizePlayerName(errorPlayer.name) !== previousNormalizedName
+          errorPlayer && errorId !== player.id &&
+          (normalizePlayerName(errorPlayer.name) !== previousNormalizedName ||
+            (validateOnlineNames && getPlayerNameIssue(errorPlayer.name) !== null))
         ) {
           next.add(errorId);
         }
       }
-      next.delete(player.id);
       return next;
     });
   };

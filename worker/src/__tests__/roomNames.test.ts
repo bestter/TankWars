@@ -228,6 +228,7 @@ describe('guest name reservation (#491)', () => {
     ['EMPTY', undefined, ''],
     ['EMPTY', '   ', ''],
     ['MALFORMED', 'A\ud83d', ''],
+    ['MALFORMED', `${'Y'.repeat(17)}\ud83d`, ''],
     ['TOO_LONG', 'Y'.repeat(17), 'Y'.repeat(17)],
   ])('refuses a %s name with a structured message and the 4409 close, without changing anything', async (reason, name, echoed) => {
     const { room, storage } = await createRoom(seats);
@@ -284,6 +285,21 @@ describe('guest name reservation (#491)', () => {
     });
     expect(room.getRoster()!.slotNames).toEqual(['Alice', 'Bob', null, 'Robo']);
     expect(room.getRoster()!.started).toBe(false);
+  });
+
+  it('drops a replaced socket’s pending name even before the old socket reports its close', async () => {
+    const { room, ctx } = await createRoom(seats);
+    const old = new MockWebSocket();
+    const oldSocket = old as unknown as WebSocket;
+    const pending = Reflect.get(room, 'pendingClaimNames') as WeakMap<WebSocket, string | undefined>;
+    sockets(room).set(1, oldSocket);
+    pending.set(oldSocket, 'OldPilot');
+
+    const replacement = await upgrade(room, ctx, 1, 'NewPilot');
+    expect(old.closeCode).toBe(4001);
+    expect(pending.has(oldSocket)).toBe(false);
+    expect(sockets(room).get(1)).toBe(replacement);
+    expect(room.getRoster()!.slotNames[1]).toBe('NewPilot');
   });
 
   it('keeps a reservation through a disconnect: presence leaves, the name stays and wins on reconnect', async () => {
@@ -395,6 +411,24 @@ describe('waiting lobbies persisted before v9 (#491)', () => {
     expect(restored.getRoster()!.slotNames).toEqual(['Pilote😀', 'Joueur 2-1', 'Joueur 2']);
     expect(restored.getRoster()!.joinedHumans[1]).toBeUndefined();
     expect((await restart()).getRoster()!.slotNames).toEqual(restored.getRoster()!.slotNames);
+  });
+
+  it.each([
+    { names: ['Alice', null], reason: 'too few persisted names' },
+    { names: ['Alice', null, 'Simple', '\ud83d'], reason: 'a broken name beyond the last seat' },
+    { names: ['Alice', `${'X'.repeat(17)}\ud83d`, 'Simple'], reason: 'a broken name beyond the v8 limit' },
+  ])('requires a new game after restoring $reason', async ({ names }) => {
+    const { storageData, restart } = await legacyLobby({ 0: 'Alice' });
+    const state = storageData.get('state') as Record<string, unknown>;
+    state.slotNames = names;
+    const restored = await restart();
+    expect(restored.getRoster()).toMatchObject({ legacyNameConflict: true, joinedHumans: { 0: { name: 'Alice' } } });
+    const socket = await join(restored, 1, 'Bob');
+    expect(socket.messages('ROUND_PREPARATION_FAILED')).toEqual([
+      { type: 'ROUND_PREPARATION_FAILED', reason: 'NEW_GAME_REQUIRED', roundNumber: 1 },
+    ]);
+    expect(socket.messages('ROSTER_UPDATE')).toHaveLength(0);
+    expect((await restart()).getRoster()!.legacyNameConflict).toBe(true);
   });
 
   it('requires a new game for a legacy lobby with duplicate human names, without renaming anyone', async () => {

@@ -158,6 +158,21 @@ describe("usePlayerNameValidation", () => {
     expect([...result.current.conflictSourceIds]).toEqual(["p4"]);
   });
 
+  it.each(["ABCDEFGHIJKLMNOPQ", "A\ud83d"])("keeps the other field's own error when editing %j", (name) => {
+    const first = player("p1", name);
+    const second = player("p2", name);
+    const { result, rerender } = renderHook(({ configs }) =>
+      usePlayerNameValidation(configs, { validateOnlineNames: true }), { initialProps: { configs: [first, second] } });
+
+    act(() => { result.current.validateNames(); });
+    expect([...result.current.visibleErrorIds].sort()).toEqual(["p1", "p2"]);
+
+    act(() => { result.current.beginNameEdit(first); });
+    rerender({ configs: [{ ...first, name: "Alice" }, second] });
+    expect([...result.current.visibleErrorIds]).toEqual(["p2"]);
+    expect(result.current.conflictSourceIds.size).toBe(0);
+  });
+
   it("revalidates without a preferred field and without revealing untouched errors on request", () => {
     const configs = [player("p1", "Patate"), player("p2", ""), player("p3", "PATATE")];
     const { result } = renderHook(() => usePlayerNameValidation(configs));

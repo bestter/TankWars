@@ -135,7 +135,6 @@ describe('OnlineLobby', () => {
     vi.stubGlobal('fetch', lookup);
     vi.stubGlobal('WebSocket', connect);
     render(<OnlineLobby
-      initialRoomId="room-test" initialSlot={1} initialToken="guest-token"
       initialParticipation={{
         version: 1, room: 'room-test', slot: 1, token: 'guest-token',
         name: 'Pilot', engaged: false, mode: 'guest', slots: [],
@@ -144,6 +143,7 @@ describe('OnlineLobby', () => {
     />);
 
     const input = screen.getByDisplayValue('Pilot');
+    expect(screen.getByText('you_are_player_2')).toBeDefined();
     const join = screen.getByRole('button', { name: 'join_room_btn' });
     const status = screen.getByRole('status', { name: 'lobby_room_settings' });
     await user.click(input);
@@ -557,6 +557,52 @@ describe('OnlineLobby', () => {
     expect(document.getElementById(aiField.getAttribute('aria-describedby')!)?.textContent).toBe('player_name_empty_error');
     expect(hostField.getAttribute('aria-invalid')).toBe('false');
     vi.unstubAllGlobals();
+  });
+
+  it.each([true, false])('uses live feedback only when the invalid field keeps focus on Create (%s)', (keepsFocus) => {
+    vi.useFakeTimers();
+    const create = vi.fn();
+    vi.stubGlobal('fetch', create);
+    const { container } = render(<OnlineLobby onStartGame={vi.fn()} />);
+    const liveRegion = container.querySelector('[aria-live="polite"]')!;
+    const field = screen.getByLabelText('lobby_ai_name_label_2');
+    const button = screen.getByRole('button', { name: 'create_room_btn' });
+    act(() => field.focus());
+    fireEvent.change(field, { target: { value: '' } });
+    if (!keepsFocus) act(() => button.focus());
+    fireEvent.click(button);
+
+    expect(create).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(field);
+    expect(document.getElementById(field.getAttribute('aria-describedby')!)?.textContent).toBe('player_name_empty_error');
+    act(() => { vi.advanceTimersByTime(500); });
+    expect(liveRegion.textContent).toBe(keepsFocus ? 'lobby_ai_name_label_2 : player_name_empty_error' : '');
+  });
+
+  it('keeps a name field focused until a pointer click on Create completes, and still validates on Tab', async () => {
+    const user = userEvent.setup();
+    const create = vi.fn();
+    vi.stubGlobal('fetch', create);
+    render(<OnlineLobby onStartGame={vi.fn()} />);
+    const field = screen.getByLabelText('lobby_ai_name_label_2');
+    const button = screen.getByRole('button', { name: 'create_room_btn' });
+    const blur = vi.fn();
+    field.addEventListener('blur', blur);
+    await user.clear(field);
+
+    await user.pointer({ target: button, keys: '[MouseLeft>]' });
+    expect(document.activeElement).toBe(field);
+    expect(field.getAttribute('aria-invalid')).toBe('false');
+    expect(blur).not.toHaveBeenCalled();
+    await user.pointer({ target: button, keys: '[/MouseLeft]' });
+    expect(field.getAttribute('aria-invalid')).toBe('true');
+    expect(create).not.toHaveBeenCalled();
+
+    await user.type(field, 'ABCDEFGHIJKLMNOPQ');
+    expect(field.getAttribute('aria-invalid')).toBe('false');
+    await user.tab();
+    expect(blur).toHaveBeenCalledOnce();
+    expect(field.getAttribute('aria-invalid')).toBe('true');
   });
 
   it.each([

@@ -341,7 +341,7 @@ export type JoinNameRejectedReason = PlayerNameIssue | "DUPLICATE";
 export interface JoinNameRejectedMessage {
   type: "JOIN_NAME_REJECTED";
   reason: JoinNameRejectedReason;
-  /** Nom refusé borné à `JOIN_NAME_REJECTED_MAX_ECHO_LENGTH` unités, vide si l’encodage est invalide. */
+  /** Nom refusé borné à `JOIN_NAME_REJECTED_MAX_ECHO_LENGTH` unités, vide pour `EMPTY` et `MALFORMED`. */
   name: string;
   /** Noms réservés dans la salle au moment du refus. */
   takenNames: string[];
@@ -860,10 +860,10 @@ export function isStrictOnlineMessage(value: unknown): value is StrictOnlineMess
       return (value.reason === "EXHAUSTED" || value.reason === "NEW_GAME_REQUIRED") &&
         isSafeNonNegativeInteger(value.roundNumber);
     case "JOIN_NAME_REJECTED":
-      return (value.reason === "EMPTY" || value.reason === "TOO_LONG" || value.reason === "DUPLICATE" ||
-          (value.reason === "MALFORMED" && value.name === "")) &&
+      return ((value.name === "" && (value.reason === "EMPTY" || value.reason === "MALFORMED")) ||
+          value.reason === "TOO_LONG" || value.reason === "DUPLICATE") &&
         typeof value.name === "string" && value.name === value.name.trim() &&
-        value.name.length <= JOIN_NAME_REJECTED_MAX_ECHO_LENGTH &&
+        value.name.length <= JOIN_NAME_REJECTED_MAX_ECHO_LENGTH && !/\p{Surrogate}/u.test(value.name) &&
         Array.isArray(value.takenNames) && value.takenNames.length <= 4 &&
         value.takenNames.every(isReservedPlayerName) && hasUniquePlayerNames(value.takenNames);
     case "SHOP_FINISH":

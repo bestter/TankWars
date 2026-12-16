@@ -25,7 +25,7 @@ export interface OnlineParticipation {
 
 export function isSlotNameList(value: unknown): value is Array<string | null> {
   return Array.isArray(value) && value.length >= 2 && value.length <= 4 &&
-    value.every(name => name === null || isReservedPlayerName(name)) &&
+    Array.from(value).every(name => name === null || isReservedPlayerName(name)) &&
     hasUniquePlayerNames(value.filter(isReservedPlayerName));
 }
 
@@ -41,14 +41,19 @@ export function reconcileSlotNames(
   reservations: Array<string | null> | undefined,
   present: ReadonlyArray<{ slot: number; name: string }>,
 ): Array<string | null> | null {
+  if (!Number.isInteger(count) || count < 2 || count > 4 || !validSlot(value.slot) || value.slot >= count) return null;
   const known = knownSlotNames(value);
-  if (value.slot >= count || (known.length && known.length !== count)) return null;
+  if (known.length && known.length !== count) return null;
+  if (reservations !== undefined && reservations.length !== count) return null;
   const next = reservations ?? Array.from({ length: count }, (_, index) => known[index] ?? null);
-  if (!reservations) {
-    for (const entry of present) next[entry.slot] = entry.name;
+  const occupied = new Set<number>();
+  for (const { slot, name } of present) {
+    if (!validSlot(slot) || slot >= count || !isReservedPlayerName(name) || occupied.has(slot)) return null;
+    if (reservations === undefined) next[slot] = name;
+    else if (reservations[slot] !== name) return null;
+    occupied.add(slot);
   }
-  if (known.some((name, index) => name !== null && name !== next[index]) ||
-      !hasUniquePlayerNames(next.filter(isReservedPlayerName))) return null;
+  if (!isSlotNameList(next) || known.some((name, index) => name !== null && name !== next[index])) return null;
   return next;
 }
 

@@ -271,6 +271,12 @@ export function OnlineLobbyCreate({
         <button
           type="button"
           className="retro-start-btn"
+          onMouseDown={(event) => {
+            // Revealing a name error on blur could move this button before the click completes.
+            if (event.button === 0 && event.currentTarget.ownerDocument.activeElement?.matches('.lobby-seat-name input')) {
+              event.preventDefault();
+            }
+          }}
           onClick={onCreateRoom}
           disabled={!canCreate || isCreating}
           style={{ opacity: canCreate && !isCreating ? 1 : 0.6 }}

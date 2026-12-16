@@ -2,7 +2,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { StrictMode } from 'react';
-import { readOnlineEntry, readParticipation, type OnlineParticipation } from '../../utils/onlineParticipation';
+import { persistParticipation, readOnlineEntry, readParticipation, type OnlineParticipation } from '../../utils/onlineParticipation';
 import { makeOnlineTank, makePlayer, makeRoundMap } from '../../game/__tests__/helpers';
 import { ONLINE_PROTOCOL_VERSION } from '../../game/online/protocol';
 import { useOnlineLobby } from '../useOnlineLobby';
@@ -1039,6 +1039,29 @@ describe('useOnlineLobby', () => {
       await act(async () => result.current.handleJoin());
       expect(created).toHaveLength(1);
       expect(new URL(urls[0]).searchParams.has('name')).toBe(false);
+      expect(readParticipation()).toMatchObject({ name: 'Bob', engaged: false, slotNames: [null, 'Bob', null] });
+    });
+
+    it('leaves the cached participation untouched when the invitation disagrees with a saved reservation', async () => {
+      stubPreview({ reservedName: 'Other', takenNames: ['Host', 'Other'] });
+      const { created } = stubSocket();
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const initialParticipation: OnlineParticipation = {
+        version: 1, room: 'room-names', slot: 1, token: 'guest-token', name: 'Pilot',
+        engaged: false, mode: 'guest', slots: [], slotNames: ['Host', 'Pilot', null],
+      };
+      expect(persistParticipation(initialParticipation)).toBe(true);
+      const store = vi.spyOn(Storage.prototype, 'setItem');
+      const { result } = renderHook(() => useOnlineLobby({ ...guestProps, initialParticipation }));
+      await act(async () => {});
+      await act(async () => result.current.handleJoin());
+
+      expect(result.current.error).toBe('round_new_game_required');
+      expect(result.current.view).toBe('joining');
+      expect(result.current.slotNames).toEqual(initialParticipation.slotNames);
+      expect(store).not.toHaveBeenCalled();
+      expect(readParticipation()).toEqual(initialParticipation);
+      expect(created).toHaveLength(0);
     });
 
     it('restores an engaged v8 seat without encoding its cached half emoji', async () => {

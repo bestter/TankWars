@@ -439,10 +439,15 @@ describe("strict online protocol", () => {
     expect(isStrictOnlineMessage({ ...valid, reason: "EMPTY", name: "" })).toBe(true);
     expect(isStrictOnlineMessage({ ...valid, reason: "MALFORMED", name: "" })).toBe(true);
     expect(isStrictOnlineMessage({ ...valid, reason: "TOO_LONG", name: "X".repeat(64) })).toBe(true);
+    expect(isStrictOnlineMessage({ ...valid, reason: "TOO_LONG", name: "Bob" })).toBe(true);
+    expect(isStrictOnlineMessage({ ...valid, name: "😀" })).toBe(true);
     expect(isStrictOnlineMessage({ ...valid, takenNames: [] })).toBe(true);
     for (const invalid of [
       { ...valid, reason: "TAKEN" },
+      { ...valid, reason: "EMPTY", name: "Alice" },
       { ...valid, reason: "MALFORMED", name: "\ud83d" },
+      { ...valid, reason: "TOO_LONG", name: `${"X".repeat(17)}\ude00` },
+      { ...valid, name: "Alice\ud83d" },
       { ...valid, takenNames: ["A\ud83d"] },
       { ...valid, name: " alice" },
       { ...valid, name: "X".repeat(65) },

@@ -219,7 +219,7 @@ interface RoomState {
    * their name is accepted. A reservation is kept until the room ends, even while disconnected.
    */
   slotNames: Array<string | null>;
-  /** A waiting lobby persisted before v9 with duplicate human names: only a new room can continue. */
+  /** A waiting lobby with inconsistent persisted names: only a new room can continue. */
   legacyNameConflict?: boolean;
   /** Presence of accepted humans in the waiting lobby; the name always mirrors `slotNames`. */
   joinedHumans: Record<number, { name: string; joinedAt: number; joinOrdinal: number }>;
@@ -478,8 +478,8 @@ export class GameRoom extends DurableObject {
           Object.entries(this.state.joinedHumans).map(([slot, info]) => [slot, info.joinOrdinal]),
         );
         const savedNames = Array.isArray(this.state.slotNames) ? this.state.slotNames : undefined;
-        if (!savedNames || (!this.state.started &&
-            savedNames.some(name => typeof name === 'string' && getPlayerNameIssue(name) === 'MALFORMED'))) {
+        if (!savedNames || (!this.state.started && (savedNames.length !== this.state.slotConfigs.length ||
+            savedNames.some(name => typeof name === 'string' && getPlayerNameIssue(name) === 'MALFORMED')))) {
           this.migrateLegacySeatNames(this.state, savedNames);
           shouldPersistMigration ||= !this.state.started;
         }
@@ -1018,11 +1018,12 @@ export class GameRoom extends DurableObject {
         return new Response(null, { status: 101, webSocket: pair[0] });
       }
       // Clean any previous connection for this slot (prevents ghost connections and multiple "lost" during lobby->game transition or re-joins)
-      if (this.sockets.has(slot)) {
-        const old = this.sockets.get(slot);
+      const old = this.sockets.get(slot);
+      if (old) {
         this.sockets.delete(slot);
+        this.pendingClaimNames.delete(old);
         try {
-          old?.close(4001, 'replaced by new connection for same slot');
+          old.close(4001, 'replaced by new connection for same slot');
         } catch (error: unknown) {
           console.warn('[GameRoom] Failed to close replaced socket', { slot, error });
         }
@@ -1794,7 +1795,8 @@ export class GameRoom extends DurableObject {
     const message: JoinNameRejectedMessage = {
       type: 'JOIN_NAME_REJECTED',
       reason,
-      name: reason === 'MALFORMED' ? '' : truncatePlayerName(name ?? '', JOIN_NAME_REJECTED_MAX_ECHO_LENGTH),
+      name: reason === 'EMPTY' || reason === 'MALFORMED'
+        ? '' : truncatePlayerName(name ?? '', JOIN_NAME_REJECTED_MAX_ECHO_LENGTH),
       takenNames: this.reservedNames(this.state),
     };
     if (this.sockets.get(slot) === socket) this.sockets.delete(slot);
@@ -1832,8 +1834,8 @@ export class GameRoom extends DurableObject {
       return typeof name === 'string' ? name.trim() : null;
     });
     const names = recoverSeatNames(state.slotConfigs, savedNames);
-    const kept = names.filter((name): name is string => name !== null);
-    if (kept.some((name) => getPlayerNameIssue(name) !== null) || !hasUniquePlayerNames(kept)) {
+    const kept = names?.filter((name): name is string => name !== null) ?? [];
+    if (!names || kept.some((name) => getPlayerNameIssue(name) !== null) || !hasUniquePlayerNames(kept)) {
       state.legacyNameConflict = true;
       state.slotNames = state.slotConfigs.map(() => null);
       return;

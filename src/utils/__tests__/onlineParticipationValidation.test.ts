@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isParticipation, parseCreatedParticipation, type OnlineParticipation } from '../onlineParticipation';
+import { isParticipation, parseCreatedParticipation, reconcileSlotNames, type OnlineParticipation } from '../onlineParticipation';
 
 const host: OnlineParticipation = {
   version: 1, room: 'synthetic-room', slot: 0, token: 'synthetic-host', name: 'Host',
@@ -85,6 +85,49 @@ describe('host seat (#491)', () => {
       const slots = aiFirst.map((entry) => entry.slot === 1 ? { ...entry, name } : entry);
       expect(isParticipation({ ...host, slot: 1, slots })).toBe(false);
     }
+  });
+});
+
+describe('reconcileSlotNames', () => {
+  const guest: OnlineParticipation = { ...host, slot: 1, mode: 'guest', slots: [], name: 'Pilot', engaged: true };
+
+  it.each([0, 1, 2.5, 5, NaN, Infinity])('rejects invalid seat count %s', count => {
+    expect(reconcileSlotNames(guest, count, undefined, [])).toBeNull();
+  });
+
+  it.each([
+    { names: ['Host'], count: 2 },
+    { names: ['Host', 'Pilot', 'AI'], count: 2 },
+    { names: ['Host', 'host'], count: 2 },
+    { names: ['Host', ' Pilot'], count: 2 },
+    { names: ['Host', '\ud83d'], count: 2 },
+    { names: new Array<string | null>(2), count: 2 },
+  ])('rejects incomplete or invalid reservations %#', ({ names, count }) => {
+    expect(reconcileSlotNames(guest, count, names, [])).toBeNull();
+  });
+
+  it.each([
+    { slot: -1, name: 'Pilot' }, { slot: 0.5, name: 'Pilot' }, { slot: 2, name: 'Pilot' },
+    { slot: 1, name: '' }, { slot: 1, name: ' Pilot' }, { slot: 1, name: 'X'.repeat(17) },
+    { slot: 1, name: '\ude00' },
+  ])('rejects an invalid presence entry %#', entry => {
+    expect(reconcileSlotNames(guest, 2, undefined, [entry])).toBeNull();
+    expect(reconcileSlotNames(guest, 2, ['Host', 'Pilot'], [entry])).toBeNull();
+  });
+
+  it('rejects duplicate presence slots and disagreement with a full reservation list', () => {
+    const presence = { slot: 1, name: 'Pilot' };
+    expect(reconcileSlotNames(guest, 2, undefined, [presence, presence])).toBeNull();
+    expect(reconcileSlotNames(guest, 2, ['Host', 'Other'], [presence])).toBeNull();
+  });
+
+  it('keeps the names of absent seats and accepts matching presence', () => {
+    const restored = { ...guest, slotNames: ['Host', null, null] };
+    const presence = [{ slot: 1, name: 'Pilot😀' }];
+    const updated = ['Host', 'Pilot😀', null];
+    expect(reconcileSlotNames(restored, 3, undefined, presence)).toEqual(updated);
+    expect(reconcileSlotNames(restored, 3, updated, presence)).toEqual(updated);
+    expect(restored.slotNames).toEqual(['Host', null, null]);
   });
 });
 

@@ -1,5 +1,6 @@
 import {
   DEFAULT_AI_PROFILE,
+  PLAYER_NAME_MAX_LENGTH,
   findFreePlayerName,
   getPlayerNameIssue,
   getUniqueAiName,
@@ -45,11 +46,12 @@ function defaultHumanName(slot: number): string {
 export function recoverSeatNames(
   seats: ReadonlyArray<{ type: 'human' | 'ai'; aiProfile?: string }>,
   names: ReadonlyArray<string | null>,
-): Array<string | null> {
+): Array<string | null> | null {
+  if (names.length !== seats.length) return null;
   const taken = names.filter((name): name is string => name !== null && getPlayerNameIssue(name) === null);
   return names.map((name, slot) => {
-    if (name === null || getPlayerNameIssue(name) !== 'MALFORMED') return name;
-    // v8 could slice through an emoji. Drop isolated surrogates, never a complete pair.
+    // v8 could slice through an emoji within the length limit. Leave other invalid names for the caller to reject.
+    if (name === null || name.trim().length > PLAYER_NAME_MAX_LENGTH || getPlayerNameIssue(name) !== 'MALFORMED') return name;
     const base = name.replace(/\p{Surrogate}/gu, '').trim();
     const fallback = seats[slot].type === 'human'
       ? defaultHumanName(slot)
