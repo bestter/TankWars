@@ -57,7 +57,7 @@ export function createSeededRNG(seed: number): RNG & { state(): number } {
 
 /**
  * Deterministic seed for online multiplayer: identical across clients for a given room + combat round.
- * Re-seed before each spawnTanks so divergent RNG use (fireworks, shop, etc.) cannot desync positions.
+ * Use a dedicated seed for round preparation so unrelated RNG use cannot alter positions.
  */
 export function seedFromRoomRound(roomId: string, roundNumber: number): number {
   let acc = 0;

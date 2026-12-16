@@ -136,7 +136,7 @@ function AppScreen({
  * - 'COMBAT' / autres → monte GameCanvas (qui gère son propre sous-état de phases internes + overlays)
  *
  * Au démarrage depuis le menu : les Player[] sont créés + passés à GameCanvas
- * qui les injecte dans l'engine (TerrainManager.generate + TankManager.spawnTanks faits à l'intérieur).
+ * qui prépare le terrain et les positions de départ de la manche.
  */
 
 function resolveActiveScreen(

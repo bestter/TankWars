@@ -180,5 +180,3 @@ export async function buildBundle(source: BundleSource, disk: BundleDisk, input:
   }
   return manifest;
 }
-
-export async function shotIndexPath(key: string): Promise<string> { return `index/shots/${await identity(key)}.json`; }

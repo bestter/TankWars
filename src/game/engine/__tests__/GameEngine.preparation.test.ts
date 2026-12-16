@@ -22,17 +22,6 @@ function prepareWeatherEngine() {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetRNG(); });
 
 describe("transactional local preparation", () => {
-  it("uses the arena height for local wind when the heightmap is empty", () => {
-    const engine = new GameEngine(800, 480, { headless: true });
-    vi.spyOn(engine.getTerrain(), "getHeightmap").mockReturnValue([]);
-    const next = vi.fn(() => 0.5);
-    setRNG({ next });
-
-    engine.randomizeWindForRound();
-
-    expect(engine.getWeather()).toMatchObject({ model: "apex-gust-v3", referenceY: 480 });
-    expect(next).toHaveBeenCalledTimes(4);
-  });
 
   it.each([
     { renewal: "repeated", repeatDraw: 0.499, gustSpeed: -75, cycleDraws: 2 },
@@ -174,7 +163,6 @@ describe("transactional local preparation", () => {
     setRNG(createSeededRNG(18));
     engine.setPlayers([makePlayer({ id: "p1", tank: makeTank("t1", 120, 300) }),
       makePlayer({ id: "p2", tank: makeTank("t2", 620, 300) })]);
-    engine.randomizeWindForRound();
     expect(engine.getWeather()).toBeDefined();
     expect(engine.getInitialRoundMap()).not.toBeNull();
 

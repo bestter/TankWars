@@ -260,9 +260,6 @@ export class TurnManager {
     this.settledShotEventSequence = null;
   }
 
-  /** Last command actually launched by tryFire/fire (captured before ammo consume). */
-  private lastLocalFireCommand: FireCommand | null = null;
-
   public setMatchEndedChecker(checker: () => boolean): void {
     this.isMatchEnded = checker;
   }
@@ -420,7 +417,6 @@ export class TurnManager {
           };
           if (this.fireIntentHandler) {
             this.isAwaitingFireAuthority = true;
-            this.lastLocalFireCommand = { ...command };
             this.fireIntentHandler(command);
           } else if (this.acceptedFire(player.tank.position, command, player.id)) {
             this.hasUnresolvedShot = true;
@@ -697,7 +693,6 @@ export class TurnManager {
         power: player.tank.power,
         weaponId: player.tank.currentWeapon,
       };
-      this.lastLocalFireCommand = { ...command };
       this.isAwaitingFireAuthority = true;
       this.isInputLocked = true;
       this.notifyHudUpdate();
@@ -858,14 +853,6 @@ export class TurnManager {
     return this.hasUnresolvedShot && this.settlingAuthoritativeShot?.shotId === shotId;
   }
 
-  /**
-   * Command used for the most recent successful local tryFire (pre-ammo-consume).
-   * Online clients should send this exact payload as FIRE so observers replay the same shot.
-   */
-  public getLastLocalFireCommand(): FireCommand | null {
-    return this.lastLocalFireCommand;
-  }
-
   /** True after a local online shot settled, until the server advances the turn index. */
   public isAwaitingServerTurnAfterLocalShot(): boolean {
     return this.awaitingServerTurnAfterLocalShot;
@@ -886,9 +873,6 @@ export class TurnManager {
     };
 
     if (!this.acceptedFire(tank.position, command, player.id)) return;
-
-    // Capture before consumeAmmo (which may auto-switch currentWeapon when stock hits 0).
-    this.lastLocalFireCommand = { ...command };
 
     this.settlingShotWasLocal = true;
     this.hasUnresolvedShot = true;
@@ -1672,7 +1656,6 @@ export class TurnManager {
       }
       if (this.fireIntentHandler) {
         this.isAwaitingFireAuthority = true;
-        this.lastLocalFireCommand = { ...command };
         this.fireIntentHandler(command);
         this.disarmDecisionWatchdog();
       } else if (!this.acceptedFire(player.tank.position, command, player.id)) {

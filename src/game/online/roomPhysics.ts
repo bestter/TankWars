@@ -65,15 +65,6 @@ function resolveRoomShotInPlace({ terrain, players }: RoomPhysicsScene, shot: Ph
   throw new Error("Room shot failed to settle");
 }
 
-/** Return an independent result for callers that retain the previous scene. */
-export function replayRoomEvent(scene: RoomPhysicsScene, event: CombatEvent, wind: number): RoomPhysicsScene {
-  if (event.type === "SHOT") return resolveRoomShot(scene, event, wind);
-  if (event.type !== "ZEUS_STRIKE_APPLIED") return scene;
-  const next = { terrain: scene.terrain, players: structuredClone(scene.players) };
-  replayRoomEventInPlace(next, event, wind);
-  return next;
-}
-
 /** Replay a committed event on a scene owned exclusively by the reconstruction. */
 export function replayRoomEventInPlace(scene: RoomPhysicsScene, event: CombatEvent, wind: number): void {
   if (event.type === "SHOT") {

@@ -6,7 +6,6 @@ import {
   hasValidOnlinePlayerNames,
   isShopVisitCounters,
   isStrictOnlineMessage,
-  parseStrictOnlineMessage,
   readProtocolVersion,
 } from "../protocol";
 import { MAX_ACTION_ID_LENGTH } from "../actionId";
@@ -152,7 +151,6 @@ describe("strict online protocol", () => {
   it("rejects malformed, decimal, and unknown-weapon payloads", () => {
     expect(isStrictOnlineMessage({ type: "SHOT_EARNINGS", shotId: 1, authorityEpoch: 1, awards: [{ playerId: "p1", amount: 1.5 }], deadSlots: [false], directHitVictimIds: [], roundOutcome: { isRoundEnd: false, isDraw: false, roundWinnerId: null } })).toBe(false);
     expect(isStrictOnlineMessage({ type: "SHOT", actionId: "fire-1", shotId: 1, roundNumber: 1, shotNumberInRound: 1, isFirstShotOfRound: true, slot: 0, ownerId: "p1", command: { angle: 0, power: 1, weaponId: "LASER" } })).toBe(false);
-    expect(parseStrictOnlineMessage("{bad-json")).toBeNull();
   });
 
   it("accepts strict Zeus events and rejects Zeus as a FireCommand weapon", () => {

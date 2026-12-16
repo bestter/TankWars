@@ -40,7 +40,7 @@ import type { Vector2, FireCommand, RoundResult, GamePhase } from "../../types/g
 import type { RoundEndPayload } from "../../types/round";
 import type { AIEngine } from "../entities/ai/AIEngine";
 import i18n from "../../i18n";
-import { rollCycleWeather, rollLocalWeather, rollRoundWind, type LocalWeather } from "../wind";
+import { rollCycleWeather, type LocalWeather } from "../wind";
 import {
   calculateShotRewards,
   type CombatDamageEvent,
@@ -466,18 +466,6 @@ export class GameEngine {
     this.onWindChange?.(this.windForce, this.weather);
   }
 
-  /** New random wind for a combat round; notifies React via onWindChange. */
-  public randomizeWindForRound(): void {
-    if (this.localMatch) {
-      const heights = this.initialRoundMap?.heights ?? this.terrain.getHeightmap();
-      const referenceY = heights.length === 0 ? this.height : Math.max(...heights);
-      this.setWindForce(0, rollLocalWeather(referenceY));
-    } else {
-      this.setWindForce(rollRoundWind());
-    }
-  }
-
-
   /**
    * Fire a projectile. Called by human input or by AI strategy.
    * Angle in degrees (0 = right, positive = CCW / upward).
@@ -587,22 +575,6 @@ export class GameEngine {
     }
     this.combatObserver?.emit({ kind: "shot-launched", shotId, playerId: ownerId, command: { ...command },
       position: { ...from }, launch: { x: launchX, y: launchY } });
-    return true;
-  }
-
-  /** Associe l'identifiant serveur au tir optimiste encore actif. */
-  public associateActiveShotId(shotId: number, isFirstShotOfRound: boolean): boolean {
-    if (!Number.isSafeInteger(shotId) || shotId < 0 || !this.activeShotLedger) return false;
-    const previousShotId = this.activeShotLedger.shotId;
-    this.activeShotLedger.shotId = shotId;
-    this.activeShotLedger.isFirstShotOfRound = isFirstShotOfRound;
-    for (const event of this.activeShotLedger.damageEvents) event.shotId = shotId;
-    for (const event of this.activeShotLedger.destructionEvents) event.shotId = shotId;
-    this.tankManager.reassignShotAttribution(previousShotId, shotId);
-    this.physicsEngine.reassignShotId(previousShotId, shotId);
-    if (this.activeNuclearAlertProjectile?.shotId === previousShotId) {
-      this.activeNuclearAlertProjectile.shotId = shotId;
-    }
     return true;
   }
 
@@ -1498,12 +1470,6 @@ export class GameEngine {
       }
     }
     ctx.restore();
-  }
-
-  // Utility
-  public clearProjectiles(): void {
-    this.physicsEngine.clear();
-    this.previousProjectileCount = 0;
   }
 
   public getTerrainImpactParticles(): ReadonlyArray<TerrainImpactParticle> {

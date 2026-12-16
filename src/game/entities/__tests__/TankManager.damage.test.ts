@@ -331,7 +331,7 @@ describe("TankManager.applyExplosionDamage", () => {
     expect(target.tank.isDead).toBe(false);
   });
 
-  it("records lastHitBy on a non-lethal hit and spawnTanks clears it", () => {
+  it("records lastHitBy on a non-lethal hit", () => {
     const target = makePlayer({
       id: "victim",
       tank: makeTank("t-v", 100, 200, { health: 100, shield: 0, lastHitBy: undefined }),
@@ -343,13 +343,6 @@ describe("TankManager.applyExplosionDamage", () => {
     const tm = managerWith(target, other);
     tm.applyExplosionDamage(explosion({ maxDamage: 20, shooterId: "attacker" }));
     expect(target.tank.lastHitBy).toBe("attacker");
-
-    const terrain = new TerrainManager(800, 480);
-    terrain.generate();
-    tm.spawnTanks([target, other], terrain);
-    expect(target.tank.lastHitBy).toBeUndefined();
-    expect(target.tank.isDead).toBe(false);
-    expect(target.tank.health).toBe(target.tank.maxHealth);
   });
 
   it("stops splash behind intermediate rock columns even when exploding on rock, while damaging same-column or unoccluded targets", () => {
@@ -707,7 +700,7 @@ describe("TankManager.applyGravity and burial", () => {
     expect(tm.applyZeusStrike(zeus.id, target.id)).toBe(false);
   });
 
-  it("accumulates fallDistance on hitReaction during gravity fall and spawnTanks clears it", () => {
+  it("accumulates fallDistance on hitReaction during gravity fall", () => {
     const terrain = new TerrainManager(200, 200);
     terrain.loadHeights(Array.from({ length: 200 }, () => 150));
 
@@ -720,10 +713,6 @@ describe("TankManager.applyGravity and burial", () => {
 
     expect(fallingTank.hitReaction?.fallDistance).toBeGreaterThan(0);
     expect(fallingTank.hitReaction?.wasDirectHit).toBe(false);
-
-    // spawnTanks clears hitReaction
-    tm.spawnTanks([fallingPlayer], terrain);
-    expect(fallingTank.hitReaction).toBeUndefined();
   });
 
   it("caps reaction distance at 120 without capping fall damage", () => {

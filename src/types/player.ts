@@ -33,7 +33,7 @@ export interface Tank {
   /** True when the tank is destroyed. */
   isDead: boolean;
   /** Last player id (owner) whose shot/explosion damaged this tank (for AI revenge targeting).
-   *  Set during damage application; cleared on round respawn via spawnTanks. */
+   *  Set during damage application; cleared by round spawn preparation. */
   lastHitBy?: string;
   /** Last opposing shooter whose projectile directly hit this tank this round.
    *  Unlike hitReaction.wasDirectHit, this identity is not consumed by AI recovery logic. */

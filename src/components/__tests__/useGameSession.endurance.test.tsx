@@ -146,8 +146,7 @@ describe("real local endurance session integration", () => {
     await finish();
     expect(f.run.session.completed).toBe(1);
     expect(trackEvent).not.toHaveBeenCalled();
-    const data = await f.run.export();
-    expect(data.rounds.filter(r => r.completed)).toHaveLength(2);
+    expect(f.run.session.roundsCompleted).toBe(2);
   });
   it.each([250, 0])("journals and reconciles the real four-AI shop with %i starting money", async money => {
     const f = fixture();

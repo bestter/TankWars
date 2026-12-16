@@ -12,13 +12,12 @@ import type { ExpertTargetAim } from "./expertDecisionAim";
 import { compareExpertConsequences, type ExpertConsequences } from "./expertConsequences";
 import type { BulldozerThreatSearch } from "./bulldozerThreat";
 
-import { resolvePhysicalShot, retainForecastAfterState, FORECAST_SHOT_ID, FORECAST_MAX_STEPS, type PhysicalResolution } from "./physicalShotForecast";
+import { resolvePhysicalShot, retainForecastAfterState, FORECAST_SHOT_ID, type PhysicalResolution } from "./physicalShotForecast";
 import { hasCriticalProtectedSurvivor, transitionCommandKey } from "./lethalTransition";
 import { TERRAIN_MATERIAL } from "../../../types/terrain";
 import { materialBoundaryPoints, bulldozerPoint } from "./materialCandidates";
 import { hasAppliedPhysicalDamage, hasPhysicalEffect } from "./localMaterialPlanner";
 import { aimSearchPolicyCacheToken, MATERIAL_AIM_VARIANTS, ORDINARY_AIM_POLICY, type AimSearchPolicy } from "./aimSearch";
-export const EXPERT_FORECAST_MAX_STEPS = FORECAST_MAX_STEPS;
 
 export interface ExpertPoint {
   readonly x: number;

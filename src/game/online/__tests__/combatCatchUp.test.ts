@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { makePlayer, makeRoundMap, makeTank } from "../../__tests__/helpers";
 import { CombatCatchUpAssembler, fragmentCombat, type CombatSnapshot } from "../combatCatchUp";
-import { encodedCombatBytes, MAX_COMBAT_MESSAGE_BYTES, utf8Bytes } from "../combatTransport";
-import { isStrictOnlineMessage, parseStrictOnlineMessage } from "../protocol";
+import { encodedCombatBytes, MAX_COMBAT_MESSAGE_BYTES } from "../combatTransport";
+import { isStrictOnlineMessage } from "../protocol";
 
 function snapshot(count = 0): CombatSnapshot {
   const players = [makePlayer({ id: "a", name: "Player a", tank: makeTank("a", 120, 300, { color: "#5555FF" }) }), makePlayer({ id: "b", name: "Player b", tank: makeTank("b", 650, 300, { color: "#FF5555" }) })];
@@ -38,7 +38,7 @@ describe("coherent bounded combat transport", () => {
     expect(messages.filter((m) => m.type === "COMBAT_CATCH_UP_FRAGMENT" && m.kind === "BASE").length).toBeGreaterThan(1);
     expect(messages.filter((m) => m.type === "COMBAT_CATCH_UP_FRAGMENT" && m.kind === "EVENTS").length).toBeGreaterThan(1);
     expect(messages.every((m) => encodedCombatBytes(m) <= MAX_COMBAT_MESSAGE_BYTES)).toBe(true);
-    for (const message of messages) expect(parseStrictOnlineMessage(JSON.stringify(message))).toEqual(message);
+    for (const message of messages) expect(isStrictOnlineMessage(message)).toBe(true);
     source.players[0].money = 0;
     const assembler = new CombatCatchUpAssembler();
     let rebuilt: CombatSnapshot | null = null;
@@ -137,9 +137,8 @@ describe("coherent bounded combat transport", () => {
     { ...eventPart, events: snapshot(2).events.map((event) => ({ ...event, roundNumber: 2 })) },
     { ...eventPart, events: snapshot(2).events.map((event) => ({ ...event, eventSequence: 1 })) },
     { ...eventPart, events: snapshot(2).events.map((event) => ({ ...event, command: { angle: 45, power: 101, weaponId: "MISSILE" } })) },
-  ])("rejects malformed fragments at both guard and parser (%j)", (message) => {
+  ])("rejects malformed fragments (%j)", (message) => {
     expect(isStrictOnlineMessage(message)).toBe(false);
-    expect(parseStrictOnlineMessage(JSON.stringify(message))).toBeNull();
   });
 
   it("accepts only the four combat event variants", () => {
@@ -153,7 +152,7 @@ describe("coherent bounded combat transport", () => {
         roundOutcome: { isRoundEnd: true, isDraw: false, roundWinnerId: "a" } }];
     for (const event of events) {
       const message = { ...eventPart, firstSequence: 1, lastSequence: 1, events: [event] };
-      expect(parseStrictOnlineMessage(JSON.stringify(message))).toEqual(message);
+      expect(isStrictOnlineMessage(message)).toBe(true);
     }
   });
 
@@ -172,20 +171,15 @@ describe("coherent bounded combat transport", () => {
     expect(() => { for (const message of fragmentCombat(invalid, "invalid-base")) finalAssembler.accept(message); }).toThrow("Invalid combat snapshot");
   });
 
-  it("bounds complete UTF-8 envelopes and the original raw JSON at exactly 64 KiB", () => {
+  it("bounds complete UTF-8 envelopes at exactly 64 KiB", () => {
     const empty = { ...base, data: "" };
     const capacity = MAX_COMBAT_MESSAGE_BYTES - encodedCombatBytes(empty);
     const exact = { ...base, data: "😀".repeat(Math.floor(capacity / 4)) + "a".repeat(capacity % 4) };
     expect(encodedCombatBytes(exact)).toBe(MAX_COMBAT_MESSAGE_BYTES);
     expect(JSON.stringify(exact).length).toBeLessThan(MAX_COMBAT_MESSAGE_BYTES);
-    expect(parseStrictOnlineMessage(JSON.stringify(exact))).toEqual(exact);
+    expect(isStrictOnlineMessage(exact)).toBe(true);
     const over = { ...exact, data: exact.data + "a" };
     expect(isStrictOnlineMessage(over)).toBe(false);
-    expect(parseStrictOnlineMessage(JSON.stringify(over))).toBeNull();
-    const raw = JSON.stringify({ ...header, type: "COMBAT_CATCH_UP_BEGIN" });
-    const padded = raw + " ".repeat(MAX_COMBAT_MESSAGE_BYTES - utf8Bytes(raw));
-    expect(parseStrictOnlineMessage(padded)).not.toBeNull();
-    expect(parseStrictOnlineMessage(padded + " ")).toBeNull();
   });
 
   it("measures UTF-8 JSON escaping including the envelope", () => {

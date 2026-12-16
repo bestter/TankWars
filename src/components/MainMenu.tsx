@@ -225,7 +225,7 @@ export function MainMenu({ onStartGame, onPlayOnline, onEndurance, onContact }: 
   const canStart =
     !hasEmptyName && nameValidation.visibleErrorIds.size === 0;
 
-  // Crée les objets Player complets (le GameEngine / TankManager écrasera les positions via spawnTanks)
+  // Crée les objets Player complets (GameEngine applique les positions préparées au début de la manche)
   const handleStartClick = (): void => {
     const namesAreUnique = nameValidation.validateNames(
       nameValidation.pendingPlayerId(),

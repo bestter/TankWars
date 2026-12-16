@@ -4,24 +4,11 @@ import { VGA_PALETTE } from "../../../types/game";
 import { defaultConfig } from "../config";
 import { EnduranceSession, type EnduranceClock, type EnduranceHost } from "../session";
 import type { Checkpoint, EnduranceStorage } from "../storage";
-import type { BlockRecord, EnduranceExport, Incident, SessionRecord } from "../types";
 
 export class MemoryStorage implements EnduranceStorage {
   writes: Checkpoint[] = [];
   async save(c: Checkpoint) { this.writes.push(structuredClone(c)); }
   async latest() { return this.writes.at(-1)?.session ?? null; }
-  async exportSession(session: SessionRecord): Promise<EnduranceExport> {
-    const blocks = new Map<string, BlockRecord>();
-    const rounds = new Map<string, NonNullable<Checkpoint["round"]>>();
-    const incidents = new Map<string, Incident>();
-    for (const c of this.writes) {
-      if (c.block) blocks.set(c.block.id, c.block);
-      if (c.round) rounds.set(c.round.id, c.round);
-      if (c.incident) incidents.set(c.incident.id, c.incident);
-    }
-    return { schemaVersion: 1, session: structuredClone(session), blocks: [...blocks.values()], rounds: [...rounds.values()], incidents: [...incidents.values()],
-      diagnostics: { evaluatedCommand: "unavailable", perturbations: "unavailable", deterministicReplay: false, combatResume: false } };
-  }
   close() {}
 }
 export function fixture() {

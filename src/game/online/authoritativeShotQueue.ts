@@ -26,7 +26,6 @@ export interface AuthoritativeShotQueueHost {
 
 export class AuthoritativeShotQueue {
   private readonly queued: QueuedAuthoritativeShot[] = [];
-  private readonly queuedShotIds = new Set<number>();
   private readonly economicShotIds = new Set<number>();
   private readonly replayedShotIds = new Set<number>();
   private replayActive = false;
@@ -76,7 +75,7 @@ export class AuthoritativeShotQueue {
     this.generation++;
     this.lastEventSequence = 0; this.activeEventSequence = null;
     this.queued.length = 0;
-    this.queuedShotIds.clear(); this.replayedShotIds.clear(); this.eventIds.clear();
+    this.replayedShotIds.clear(); this.eventIds.clear();
     this.replayActive = false; this.activeShotId = null; this.activeZeusId = null;
     this.catchUpShotId = null;
     this.startReceiving();
@@ -128,10 +127,6 @@ export class AuthoritativeShotQueue {
     return this.activeShotId;
   }
 
-  get catchUpActiveShotId(): number | null {
-    return this.catchUpShotId;
-  }
-
   setCatchUpActiveShotId(shotId: number | null): void {
     this.catchUpShotId = shotId;
   }
@@ -147,46 +142,6 @@ export class AuthoritativeShotQueue {
     if (!this.replayActive && this.queued.length === 0) {
       this.host.unlockAfterCatchUp();
     }
-  }
-
-  enqueue(
-    shots: readonly ShotMessage[],
-    mode:
-      | AuthoritativeReplayMode
-      | ((message: ShotMessage) => AuthoritativeReplayMode),
-  ): void {
-    let shouldLockForCatchUp = false;
-    for (const message of shots.toSorted((a, b) => a.shotId - b.shotId)) {
-      const resolvedMode = typeof mode === "function" ? mode(message) : mode;
-      this.host.acknowledgePendingFire(message);
-      if (
-        resolvedMode !== "ACTIVE_RECOVERY" &&
-        (this.host.getGamePhase() !== "COMBAT" || this.host.isInterRoundPaused())
-      ) {
-        this.acknowledgeWithoutReplay(message);
-        continue;
-      }
-      if (
-        (resolvedMode !== "ACTIVE_RECOVERY" &&
-          message.shotId <= this.host.lastSeenShotId()) ||
-        this.replayedShotIds.has(message.shotId) ||
-        this.queuedShotIds.has(message.shotId) ||
-        (this.replayActive && this.activeShotId === message.shotId)
-      ) {
-        continue;
-      }
-      this.queuedShotIds.add(message.shotId);
-      this.queued.push({ message, mode: resolvedMode });
-      if (
-        resolvedMode === "CATCH_UP" ||
-        resolvedMode === "ACTIVE_RECOVERY"
-      ) {
-        shouldLockForCatchUp = true;
-      }
-    }
-    this.queued.sort((a, b) => a.message.eventSequence - b.message.eventSequence);
-    if (shouldLockForCatchUp) this.host.lockForCatchUp();
-    this.drain();
   }
 
   purgeCompletedRound(completedRoundNumber: number): void {
@@ -249,7 +204,6 @@ export class AuthoritativeShotQueue {
       }
       return;
     }
-    this.queuedShotIds.delete(next.message.shotId);
     if (
       this.replayedShotIds.has(next.message.shotId) ||
       (next.mode !== "ACTIVE_RECOVERY" &&
@@ -282,7 +236,6 @@ export class AuthoritativeShotQueue {
 
   private acknowledgeWithoutReplay(message: ShotMessage): void {
     this.host.acknowledgePendingFire(message);
-    this.queuedShotIds.delete(message.shotId);
     this.replayedShotIds.add(message.shotId);
     if (message.shotId <= this.host.lastSeenShotId()) return;
     this.host.markSeen(message.shotId);

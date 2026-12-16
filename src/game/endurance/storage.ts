@@ -1,4 +1,4 @@
-import type { BlockRecord, EnduranceExport, Incident, RoundRecord, SessionRecord } from "./types";
+import type { BlockRecord, Incident, RoundRecord, SessionRecord } from "./types";
 import { validateScenario } from "./scenario";
 import { metrics } from "./metrics";
 import { isPlayers } from "../online/protocol";
@@ -67,7 +67,6 @@ export interface EnduranceStorage {
   journalStatus?: JournalStorage["journalStatus"];
   save(checkpoint: Checkpoint): Promise<void>;
   latest(): Promise<SessionRecord | null>;
-  exportSession(session: SessionRecord): Promise<EnduranceExport>;
   close(): void;
 }
 const STORES = ["sessions", "blocks", "rounds", "incidents"] as const;
@@ -289,41 +288,6 @@ export class IndexedEnduranceStorage implements EnduranceStorage {
       };
       request.onerror = () => reject(request.error);
     });
-  }
-  /** Cursor batches avoid retaining an unbounded live history while running. Export allocates its requested document. */
-  private async rows<T>(name: Store, sessionId: string): Promise<T[]> {
-    const db = await this.db();
-    const result: T[] = [];
-    let after: IDBValidKey | undefined;
-    for (;;) {
-      const page: Array<{ key: IDBValidKey; value: T }> = await new Promise((resolve, reject) => {
-        const tx = db.transaction(name);
-        const request = tx.objectStore(name).index("sessionId").openCursor(IDBKeyRange.only(sessionId));
-        const page: Array<{ key: IDBValidKey; value: T }> = [];
-        request.onerror = () => reject(request.error);
-        request.onsuccess = () => {
-          const cursor = request.result;
-          if (!cursor || page.length === 128) { resolve(page); return; }
-          if (after === undefined || indexedDB.cmp(cursor.primaryKey, after) > 0) {
-            try { page.push({ key: cursor.primaryKey, value: stored<T>(cursor.value as unknown, name) }); }
-            catch (error) { reject(error); return; }
-          }
-          cursor.continue();
-        };
-      });
-      result.push(...page.map(row => row.value));
-      if (page.length < 128) return result;
-      after = page[page.length - 1].key;
-    }
-  }
-  async exportSession(session: SessionRecord): Promise<EnduranceExport> {
-    const [blocks, rounds, incidents] = await Promise.all([
-      this.rows<BlockRecord>("blocks", session.id),
-      this.rows<RoundRecord & { blockId: string }>("rounds", session.id),
-      this.rows<Incident>("incidents", session.id),
-    ]);
-    return { schemaVersion: 1, session: structuredClone(session), blocks: blocks.sort((a, b) => a.index - b.index), rounds, incidents,
-      diagnostics: { evaluatedCommand: "unavailable", perturbations: "unavailable", deterministicReplay: false, combatResume: false } };
   }
   async readTerrain(id: string): Promise<TerrainRecord> {
     const db = await this.db();

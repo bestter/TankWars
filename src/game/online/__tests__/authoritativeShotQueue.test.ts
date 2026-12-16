@@ -112,9 +112,9 @@ describe("AuthoritativeShotQueue", () => {
   it("does not drain while a replay is active", () => {
     const host = createHost();
     const queue = new AuthoritativeShotQueue(host);
-    queue.enqueue([shot(1)], "LIVE_REMOTE");
+    queue.enqueueCombat([shot(1)], "LIVE_REMOTE");
     expect(host.executed).toEqual([{ shotId: 1, mode: "LIVE_REMOTE" }]);
-    queue.enqueue([shot(2)], "LIVE_REMOTE");
+    queue.enqueueCombat([shot(2)], "LIVE_REMOTE");
     expect(host.executed).toHaveLength(1);
     queue.drain();
     expect(host.executed).toHaveLength(1);
@@ -123,33 +123,27 @@ describe("AuthoritativeShotQueue", () => {
   it("purges completed-round shots without executing them and keeps the next round", () => {
     const host = createHost();
     const queue = new AuthoritativeShotQueue(host);
-    queue.enqueue([shot(5, 1)], "LIVE_REMOTE");
-    queue.enqueue([shot(3, 1), shot(6, 2)], "LIVE_REMOTE");
-    queue.purgeCompletedRound(1);
-    queue.onShotSettled(5);
-    expect(host.executed).toEqual([
-      { shotId: 5, mode: "LIVE_REMOTE" },
-      { shotId: 6, mode: "LIVE_REMOTE" },
-    ]);
+    host.paused = true;
+    queue.enqueueCombat([shot(1, 1), shot(2, 2)], "LIVE_REMOTE");
+    queue.abandonRound(1);
+    expect(host.executed).toEqual([]);
+    expect(host.seen).toBe(1);
+    expect(queue.pendingCount).toBe(1);
+
+    queue.resetForNextRound();
+    host.paused = false;
+    queue.drain();
+    expect(host.executed).toEqual([{ shotId: 2, mode: "LIVE_REMOTE" }]);
   });
 
   it("skips a duplicate already-replayed shotId", () => {
     const host = createHost();
     const queue = new AuthoritativeShotQueue(host);
-    queue.enqueue([shot(3)], "LIVE_REMOTE");
-    queue.onShotSettled(3);
+    queue.enqueueCombat([shot(1)], "LIVE_REMOTE");
+    queue.onShotSettled(1);
     host.executed.length = 0;
-    queue.enqueue([shot(3)], "LIVE_REMOTE");
+    queue.enqueueCombat([shot(1)], "LIVE_REMOTE");
     expect(host.executed).toEqual([]);
-    expect(host.idleCalls).toBeGreaterThan(0);
-  });
-
-  it("acknowledges historical shots without replay when not in combat", () => {
-    const host = createHost({ phase: "SHOP", paused: true, lastSeenShotId: 0 });
-    const queue = new AuthoritativeShotQueue(host);
-    queue.enqueue([shot(4)], "CATCH_UP");
-    expect(host.executed).toEqual([]);
-    expect(host.seen).toBe(4);
     expect(queue.pendingCount).toBe(0);
   });
 });

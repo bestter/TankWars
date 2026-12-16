@@ -760,12 +760,6 @@ export class PhysicsEngine {
     return this.projectiles;
   }
 
-  public reassignShotId(previousShotId: number, shotId: number): void {
-    for (const projectile of this.projectiles) {
-      if (projectile.shotId === previousShotId) projectile.shotId = shotId;
-    }
-  }
-
   /**
    * Supprime tous les projectiles en vol.
    * @param notifySettlement When false, avoids firing onAllProjectilesSettled (e.g. startNextRound during SHOP).
