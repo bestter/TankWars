@@ -271,12 +271,23 @@ function applyGrenadeBounce(
   return false;
 }
 
-const DT = BALLISTICS_DT;
-const LINEAR_DRAG = BALLISTICS_DRAG;
-const QUAD_DRAG = QUADRATIC_DRAG;
-const APEX_GUST_DURATION = GUST_DURATION;
-const APEX_MIN_ASCENT = MIN_GUST_ASCENT;
-const APEX_GUST_VELOCITY_REF = REFERENCE_GUST_VELOCITY_CHANGE;
+const TRAJECTORY_BOUNDS_X_MARGIN = 80;
+const TRAJECTORY_BOUNDS_Y_MARGIN = 120;
+
+function writeShotResult(
+  out: ShotResult,
+  landX: number,
+  landY: number,
+  hitTerrainEarly: boolean,
+  complete: boolean,
+  steps: number,
+): void {
+  out.landX = landX;
+  out.landY = landY;
+  out.hitTerrainEarly = hitTerrainEarly;
+  out.complete = complete;
+  out.steps = steps;
+}
 
 function runNumericTrajectory(
   motion: BallisticMotion,
@@ -297,10 +308,10 @@ function runNumericTrajectory(
   let complete = false;
   let bounceCount = 0;
   let steps = 0;
-  const gravityDt = gravity * DT;
-  const windDt = wind * DT;
-  const maxX = terrain.width + 80;
-  const maxY = terrain.height + 120;
+  const gravityDt = gravity * BALLISTICS_DT;
+  const windDt = wind * BALLISTICS_DT;
+  const maxX = terrain.width + TRAJECTORY_BOUNDS_X_MARGIN;
+  const maxY = terrain.height + TRAJECTORY_BOUNDS_Y_MARGIN;
 
   for (let step = 0; step < maxSteps; step++) {
     steps = step + 1;
@@ -308,12 +319,12 @@ function runNumericTrajectory(
     vx += windDt;
     const speed = Math.sqrt(vx * vx + vy * vy);
     if (speed > 4) {
-      const drag = LINEAR_DRAG * speed * DT;
+      const drag = BALLISTICS_DRAG * speed * BALLISTICS_DT;
       vx -= (vx / speed) * drag;
       vy -= (vy / speed) * drag;
     }
-    x += vx * DT;
-    y += vy * DT;
+    x += vx * BALLISTICS_DT;
+    y += vy * BALLISTICS_DT;
 
     if (terrain.checkCollision(x, y)) {
       if (isGrenade) {
@@ -323,12 +334,12 @@ function runNumericTrajectory(
         motion.vx = vx;
         motion.vy = vy;
         if (applyGrenadeBounce(motion, terrain, bounceCount)) {
-          y = motion.y;
           landX = motion.x;
-          landY = y;
+          landY = motion.y;
           complete = true;
           break;
         }
+        x = motion.x;
         y = motion.y;
         vx = motion.vx;
         vy = motion.vy;
@@ -340,7 +351,7 @@ function runNumericTrajectory(
         break;
       }
     }
-    if (x < -80 || x > maxX || y > maxY) {
+    if (x < -TRAJECTORY_BOUNDS_X_MARGIN || x > maxX || y > maxY) {
       complete = true;
       break;
     }
@@ -348,15 +359,7 @@ function runNumericTrajectory(
     landY = y;
   }
 
-  motion.x = x;
-  motion.y = y;
-  motion.vx = vx;
-  motion.vy = vy;
-  out.landX = landX;
-  out.landY = landY;
-  out.hitTerrainEarly = hitEarly;
-  out.complete = complete;
-  out.steps = steps;
+  writeShotResult(out, landX, landY, hitEarly, complete, steps);
 }
 
 function runQuadraticTrajectory(
@@ -380,19 +383,19 @@ function runQuadraticTrajectory(
   let complete = false;
   let bounceCount = 0;
   let steps = 0;
-  const maxX = terrain.width + 80;
-  const maxY = terrain.height + 120;
+  const maxX = terrain.width + TRAJECTORY_BOUNDS_X_MARGIN;
+  const maxY = terrain.height + TRAJECTORY_BOUNDS_Y_MARGIN;
 
   for (let step = 0; step < maxSteps; step++) {
     steps = step + 1;
     const h = y <= 0 ? 1 : y >= referenceY ? 0 : 1 - y / referenceY;
     const airSpeed = baseSpeed + gustSpeed * h * h;
     const ux = vx - airSpeed;
-    const drag = QUAD_DRAG * Math.hypot(ux, vy);
-    vx -= drag * ux * DT;
-    vy += (gravity - drag * vy) * DT;
-    x += vx * DT;
-    y += vy * DT;
+    const drag = QUADRATIC_DRAG * Math.hypot(ux, vy);
+    vx -= drag * ux * BALLISTICS_DT;
+    vy += (gravity - drag * vy) * BALLISTICS_DT;
+    x += vx * BALLISTICS_DT;
+    y += vy * BALLISTICS_DT;
 
     if (terrain.checkCollision(x, y)) {
       if (isGrenade) {
@@ -402,12 +405,12 @@ function runQuadraticTrajectory(
         motion.vx = vx;
         motion.vy = vy;
         if (applyGrenadeBounce(motion, terrain, bounceCount)) {
-          y = motion.y;
           landX = motion.x;
-          landY = y;
+          landY = motion.y;
           complete = true;
           break;
         }
+        x = motion.x;
         y = motion.y;
         vx = motion.vx;
         vy = motion.vy;
@@ -419,7 +422,7 @@ function runQuadraticTrajectory(
         break;
       }
     }
-    if (x < -80 || x > maxX || y > maxY) {
+    if (x < -TRAJECTORY_BOUNDS_X_MARGIN || x > maxX || y > maxY) {
       complete = true;
       break;
     }
@@ -427,15 +430,7 @@ function runQuadraticTrajectory(
     landY = y;
   }
 
-  motion.x = x;
-  motion.y = y;
-  motion.vx = vx;
-  motion.vy = vy;
-  out.landX = landX;
-  out.landY = landY;
-  out.hitTerrainEarly = hitEarly;
-  out.complete = complete;
-  out.steps = steps;
+  writeShotResult(out, landX, landY, hitEarly, complete, steps);
 }
 
 function runCalmApexTrajectory(
@@ -457,17 +452,17 @@ function runCalmApexTrajectory(
   let complete = false;
   let bounceCount = 0;
   let steps = 0;
-  const maxX = terrain.width + 80;
-  const maxY = terrain.height + 120;
+  const maxX = terrain.width + TRAJECTORY_BOUNDS_X_MARGIN;
+  const maxY = terrain.height + TRAJECTORY_BOUNDS_Y_MARGIN;
 
   for (let step = 0; step < maxSteps; step++) {
     steps = step + 1;
     const ux = vx - baseSpeed;
-    const drag = QUAD_DRAG * Math.hypot(ux, vy);
-    vx -= drag * ux * DT;
-    vy += (gravity - drag * vy) * DT;
-    x += vx * DT;
-    y += vy * DT;
+    const drag = QUADRATIC_DRAG * Math.hypot(ux, vy);
+    vx -= drag * ux * BALLISTICS_DT;
+    vy += (gravity - drag * vy) * BALLISTICS_DT;
+    x += vx * BALLISTICS_DT;
+    y += vy * BALLISTICS_DT;
 
     if (terrain.checkCollision(x, y)) {
       if (isGrenade) {
@@ -477,12 +472,12 @@ function runCalmApexTrajectory(
         motion.vx = vx;
         motion.vy = vy;
         if (applyGrenadeBounce(motion, terrain, bounceCount)) {
-          y = motion.y;
           landX = motion.x;
-          landY = y;
+          landY = motion.y;
           complete = true;
           break;
         }
+        x = motion.x;
         y = motion.y;
         vx = motion.vx;
         vy = motion.vy;
@@ -494,7 +489,7 @@ function runCalmApexTrajectory(
         break;
       }
     }
-    if (x < -80 || x > maxX || y > maxY) {
+    if (x < -TRAJECTORY_BOUNDS_X_MARGIN || x > maxX || y > maxY) {
       complete = true;
       break;
     }
@@ -502,15 +497,7 @@ function runCalmApexTrajectory(
     landY = y;
   }
 
-  motion.x = x;
-  motion.y = y;
-  motion.vx = vx;
-  motion.vy = vy;
-  out.landX = landX;
-  out.landY = landY;
-  out.hitTerrainEarly = hitEarly;
-  out.complete = complete;
-  out.steps = steps;
+  writeShotResult(out, landX, landY, hitEarly, complete, steps);
 }
 
 function runGustApexTrajectory(
@@ -533,38 +520,40 @@ function runGustApexTrajectory(
   let complete = false;
   let bounceCount = 0;
   let steps = 0;
-  const maxX = terrain.width + 80;
-  const maxY = terrain.height + 120;
+  const maxX = terrain.width + TRAJECTORY_BOUNDS_X_MARGIN;
+  const maxY = terrain.height + TRAJECTORY_BOUNDS_Y_MARGIN;
   let gustAscent = motion.gustAscent ?? 0;
   let gustElapsed = motion.gustElapsed ?? -1;
-  let hasGustAscent = motion.gustAscent !== undefined;
+  let prevGustFraction = 0;
+  if (gustElapsed > 0 && gustElapsed < GUST_DURATION) {
+    const startProgress = gustElapsed / GUST_DURATION;
+    prevGustFraction = startProgress * startProgress * (3 - 2 * startProgress);
+  }
 
   for (let step = 0; step < maxSteps; step++) {
     steps = step + 1;
     const ux = vx - baseSpeed;
-    const drag = QUAD_DRAG * Math.hypot(ux, vy);
-    vx -= drag * ux * DT;
-    vy += (gravity - drag * vy) * DT;
+    const drag = QUADRATIC_DRAG * Math.hypot(ux, vy);
+    vx -= drag * ux * BALLISTICS_DT;
+    vy += (gravity - drag * vy) * BALLISTICS_DT;
     if (gustElapsed < 0) {
       if (vy < 0) {
-        gustAscent -= vy * DT;
-        hasGustAscent = true;
+        gustAscent -= vy * BALLISTICS_DT;
       } else {
-        gustElapsed = gustAscent >= APEX_MIN_ASCENT ? 0 : APEX_GUST_DURATION;
+        gustElapsed = gustAscent >= MIN_GUST_ASCENT ? 0 : GUST_DURATION;
+        prevGustFraction = 0;
       }
     }
-    if (gustElapsed >= 0 && gustElapsed < APEX_GUST_DURATION) {
-      const end = Math.min(APEX_GUST_DURATION, gustElapsed + DT);
-      const endProgress = end / APEX_GUST_DURATION;
-      const startProgress = gustElapsed / APEX_GUST_DURATION;
-      const fraction =
-        endProgress * endProgress * (3 - 2 * endProgress) -
-        startProgress * startProgress * (3 - 2 * startProgress);
-      vx += fraction * APEX_GUST_VELOCITY_REF * gustFactor;
+    if (gustElapsed >= 0 && gustElapsed < GUST_DURATION) {
+      const end = Math.min(GUST_DURATION, gustElapsed + BALLISTICS_DT);
+      const endProgress = end / GUST_DURATION;
+      const endFraction = endProgress * endProgress * (3 - 2 * endProgress);
+      vx += (endFraction - prevGustFraction) * REFERENCE_GUST_VELOCITY_CHANGE * gustFactor;
+      prevGustFraction = endFraction;
       gustElapsed = end;
     }
-    x += vx * DT;
-    y += vy * DT;
+    x += vx * BALLISTICS_DT;
+    y += vy * BALLISTICS_DT;
 
     if (terrain.checkCollision(x, y)) {
       if (isGrenade) {
@@ -574,12 +563,12 @@ function runGustApexTrajectory(
         motion.vx = vx;
         motion.vy = vy;
         if (applyGrenadeBounce(motion, terrain, bounceCount)) {
-          y = motion.y;
           landX = motion.x;
-          landY = y;
+          landY = motion.y;
           complete = true;
           break;
         }
+        x = motion.x;
         y = motion.y;
         vx = motion.vx;
         vy = motion.vy;
@@ -591,7 +580,7 @@ function runGustApexTrajectory(
         break;
       }
     }
-    if (x < -80 || x > maxX || y > maxY) {
+    if (x < -TRAJECTORY_BOUNDS_X_MARGIN || x > maxX || y > maxY) {
       complete = true;
       break;
     }
@@ -599,27 +588,16 @@ function runGustApexTrajectory(
     landY = y;
   }
 
-  motion.x = x;
-  motion.y = y;
-  motion.vx = vx;
-  motion.vy = vy;
-  if (hasGustAscent) {
-    motion.gustAscent = gustAscent;
-  }
-  if (gustElapsed >= 0) {
-    motion.gustElapsed = gustElapsed;
-  }
-  out.landX = landX;
-  out.landY = landY;
-  out.hitTerrainEarly = hitEarly;
-  out.complete = complete;
-  out.steps = steps;
+  writeShotResult(out, landX, landY, hitEarly, complete, steps);
 }
 
 /**
  * Integrates one trajectory in place into `out` using scalar locals specialized
  * per wind regime so inner ballistic searches avoid per-step heap property access
- * and wind-model dispatch while matching advanceProjectile bit for bit.
+ * and wind-model dispatch. LocalWeather regimes match advanceProjectile bit for bit
+ * (keep aligned with projectileMotion.ts and airSpeedAtY in wind.ts); legacy numeric
+ * wind preserves the historical Math.sqrt drag step. `motion` is used strictly as
+ * an internal scratch buffer (mutated only during GRENADE bounce handling).
  */
 function runBallisticTrajectory(
   motion: BallisticMotion,
@@ -632,31 +610,44 @@ function runBallisticTrajectory(
 ): void {
   if (typeof wind === "number") {
     runNumericTrajectory(motion, wind, gravity, terrain, maxSteps, isGrenade, out);
-  } else if (wind.model === "quadratic-v1") {
-    runQuadraticTrajectory(
-      motion,
-      wind.baseSpeed,
-      wind.gustSpeed,
-      wind.referenceY,
-      gravity,
-      terrain,
-      maxSteps,
-      isGrenade,
-      out,
-    );
-  } else if (wind.gustSpeed === 0) {
-    runCalmApexTrajectory(motion, wind.baseSpeed, gravity, terrain, maxSteps, isGrenade, out);
-  } else {
-    runGustApexTrajectory(
-      motion,
-      wind.baseSpeed,
-      wind.gustSpeed / LEGACY_MAX_GUST_SPEED,
-      gravity,
-      terrain,
-      maxSteps,
-      isGrenade,
-      out,
-    );
+    return;
+  }
+  switch (wind.model) {
+    case "quadratic-v1":
+      runQuadraticTrajectory(
+        motion,
+        wind.baseSpeed,
+        wind.gustSpeed,
+        wind.referenceY,
+        gravity,
+        terrain,
+        maxSteps,
+        isGrenade,
+        out,
+      );
+      return;
+    case "apex-gust-v1":
+    case "apex-gust-v2":
+    case "apex-gust-v3":
+      if (wind.gustSpeed === 0) {
+        runCalmApexTrajectory(motion, wind.baseSpeed, gravity, terrain, maxSteps, isGrenade, out);
+      } else {
+        runGustApexTrajectory(
+          motion,
+          wind.baseSpeed,
+          wind.gustSpeed / LEGACY_MAX_GUST_SPEED,
+          gravity,
+          terrain,
+          maxSteps,
+          isGrenade,
+          out,
+        );
+      }
+      return;
+    default: {
+      const _exhaustive: never = wind.model;
+      throw new Error(`Unsupported wind model: ${String(_exhaustive)}`);
+    }
   }
 }
 
