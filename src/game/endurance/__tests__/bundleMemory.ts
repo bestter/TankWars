@@ -19,4 +19,10 @@ export class MemoryDisk implements BundleDisk {
   async put(table: string, key: string, value: unknown) { if (!this.tables.has(table)) this.tables.set(table, new Map()); this.tables.get(table)!.set(key, structuredClone(value)); }
   async get(table: string, key: string) { return structuredClone(this.tables.get(table)?.get(key)); }
   async *scan(table: string, prefix = "") { for (const [key, value] of [...this.tables.get(table)?.entries() ?? []].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) if (key.startsWith(prefix)) yield { key, value: structuredClone(value) }; }
+  async clear(table: string, prefix = "") {
+    const entries = this.tables.get(table);
+    if (!entries) return;
+    for (const key of entries.keys()) if (key.startsWith(prefix)) entries.delete(key);
+    if (entries.size === 0) this.tables.delete(table);
+  }
 }

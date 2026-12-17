@@ -199,4 +199,29 @@ describe("AuthoritativeShotQueue", () => {
     expect(host.executed).toEqual([]);
     expect(queue.pendingCount).toBe(0);
   });
+
+  it("clears activeServerShotId on noteCatchUpShotApplied only after local shot settlement", () => {
+    const host = createHost();
+    const queue = new AuthoritativeShotQueue(host);
+    queue.enqueueCombat([shot(1)], "LIVE_LOCAL");
+    expect(queue.activeServerShotId).toBe(1);
+
+    // While the shot is still replaying, an early receipt keeps activeServerShotId until onShotSettled.
+    queue.startReceiving();
+    queue.noteCatchUpShotApplied(1);
+    expect(queue.activeServerShotId).toBe(1);
+    queue.onShotSettled(1);
+    expect(queue.activeServerShotId).toBeNull();
+    queue.finishReceiving();
+
+    // Once settled before catch-up, receiving the receipt during catch-up must release activeServerShotId immediately.
+    queue.enqueueCombat([{ ...shot(2), eventSequence: 2 }], "LIVE_LOCAL");
+    queue.onShotSettled(2);
+    expect(queue.activeServerShotId).toBe(2);
+    queue.startReceiving();
+    queue.noteCatchUpShotApplied(2);
+    expect(queue.activeServerShotId).toBeNull();
+    queue.finishReceiving();
+    expect(host.unlockAfterCatchUp).toHaveBeenCalled();
+  });
 });

@@ -142,6 +142,9 @@ export class AuthoritativeShotQueue {
 
   noteCatchUpShotApplied(shotId: number): void {
     this.economicShotIds.add(shotId);
+    if (!this.replayActive && this.activeShotId === shotId) {
+      this.activeShotId = null;
+    }
     if (this.catchUpShotId !== shotId) return;
     this.catchUpShotId = null;
     if (!this.replayActiveNow && this.queued.length === 0) {

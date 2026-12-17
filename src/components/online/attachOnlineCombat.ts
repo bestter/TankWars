@@ -53,6 +53,14 @@ import type { OnlineAdvisorClient } from "../advisor/OnlineAdvisorClient";
 let combatWsEffectGen = 0;
 export const SHOP_ACTION_ACK_RETRY_MS = 5_000;
 export const FREE_ROUND_READY_TIMEOUT_MS = 5_000;
+export const MAX_BUFFERED_COMBAT_MESSAGES = 512;
+
+function pushBounded<T>(buffer: T[], item: T): void {
+  if (buffer.length >= MAX_BUFFERED_COMBAT_MESSAGES) {
+    throw new Error("Combat buffer overflow");
+  }
+  buffer.push(item);
+}
 
 interface AuthoritativeEconomyPlayer {
   readonly id: string;
@@ -997,26 +1005,37 @@ export function attachOnlineCombat(
     if (strict?.type === "ROUND_PREPARATION_FAILED" && strict.reason === "NEW_GAME_REQUIRED") {
       recovery = "new-game-required";
       synchronized = false;
+      reconstructionGeneration++;
       receivingBatch = null;
+      snapshotPending = null;
+      deferredControl = [];
       liveBuffered = [];
       nextRound = null;
+      pendingMessages.length = 0;
       transitionBuffer.drain();
+      engine.invalidateCombatSimulation();
+      opts.advisor?.disconnect();
+      opts.refreshAdvisor?.();
       clearCombatReconnect();
       clearFreeRoundPendingTimer();
       dispatch({ type: "SET_NETWORK_ERROR", key: null });
     }
     // Reconstructing this round replaces its shop buffer. Keep the live
-    // continuation with its receipts and turn updates until the batch is complete.
+    // continuation (including contradictory future Zeus results) with its
+    // receipts and turn updates until the batch is complete.
     if (receivingBatch && (strict?.type === "SHOT_EARNINGS_APPLIED" || strict?.type === "STATE_UPDATE" ||
-        (isCombatEvent(strict) && strict.roundNumber === receivingBatch.roundNumber))) {
+        isCombatEvent(strict))) {
       if (strict.type === "STATE_UPDATE" && strict.players) assertSameSeats(strict.players);
-      liveBuffered.push(strict);
+      if (!isCombatEvent(strict) ||
+          strict.roundNumber === receivingBatch.roundNumber ||
+          strict.roundNumber > opts.lastCompletedRoundNumberRef.current) {
+        pushBounded(liveBuffered, strict);
+      }
       return;
     }
     // Even an idle queue can unlock input on the next live event. Only a complete
-    // replacement batch can repair the prefix. Keep its concurrent live suffix.
+    // replacement batch can repair the prefix.
     if (recovery === "awaiting-snapshot" && strict?.type !== "PROTOCOL_MISMATCH") {
-      if (receivingBatch && isCombatEvent(strict)) liveBuffered.push(strict);
       return;
     }
     if (strict && (strict.type === "GAME_START" || strict.type === "STATE_UPDATE" ||
@@ -1031,7 +1050,7 @@ export function attachOnlineCombat(
     if (nextRound && strict?.type === "ZEUS_STRIKE_APPLIED" && strict.roundNumber > nextRound.roundNumber) {
       const last = nextRound.messages.findLast(isCombatEvent);
       if (last?.type === "ZEUS_STRIKE" && last.strikeId === strict.strikeId) {
-        nextRound.messages.push(strict);
+        pushBounded(nextRound.messages, strict);
         return;
       }
     }
@@ -1045,7 +1064,7 @@ export function attachOnlineCombat(
       ("roundNumber" in strict && strict.roundNumber === nextRound.roundNumber) ||
       strict.type === "SHOT_EARNINGS_APPLIED" || strict.type === "AUTHORITY_CHANGED"
     )) {
-      nextRound.messages.push(strict);
+      pushBounded(nextRound.messages, strict);
       return;
     }
     if (strict?.type === "STATE_UPDATE" && strict.roundNumber === activeRound &&
@@ -1079,10 +1098,6 @@ export function attachOnlineCombat(
     if (strict && (strict.type === "SHOT" || strict.type === "ZEUS_APPOINTED" ||
         strict.type === "ZEUS_STRIKE" || strict.type === "ZEUS_STRIKE_APPLIED")) {
       if (strict.roundNumber <= opts.lastCompletedRoundNumberRef.current) return;
-      if (receivingBatch) {
-        liveBuffered.push(strict);
-        return;
-      }
       // A late event for a superseded transition must never enter the current map's journal.
       if (strict.roundNumber !== activeRound) return;
     }
@@ -1206,6 +1221,13 @@ export function attachOnlineCombat(
             // An abandoned round discards its live continuation. Every other path
             // consumes it, so validate it before the first local mutation.
             const abandoned = snapshot.abandonedShotId !== undefined;
+            const completedAbandoned = abandoned && !snapshot.freeRoundEnd &&
+              snapshot.roundNumber <= opts.lastCompletedRoundNumberRef.current;
+            if (!completedAbandoned &&
+                snapshot.roundNumber < opts.currentMancheRef.current &&
+                opts.gamePhaseRef.current === "COMBAT") {
+              throw new Error("Old combat round");
+            }
             const suffix = abandoned && !snapshot.freeRoundEnd ? [] : validatedLiveSuffix(snapshot);
             recovery = null;
             opts.advisor?.setFreeAdvisor(snapshot.freeAdvisor);
@@ -1243,7 +1265,6 @@ export function attachOnlineCombat(
                 return;
               }
             }
-            if (snapshot.roundNumber < opts.currentMancheRef.current && opts.gamePhaseRef.current === "COMBAT") throw new Error("Old combat round");
             const active = snapshot.activeShot;
             // Completed journal shots have a committed report. Only the active
             // or explicitly abandoned shot can lack one.

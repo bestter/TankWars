@@ -7,6 +7,7 @@ export interface BundleDisk {
   put(table: string, key: string, value: unknown): Promise<void>;
   get(table: string, key: string): Promise<unknown>;
   scan(table: string, prefix?: string): AsyncIterable<{ key: string; value: unknown }>;
+  clear?(table: string, prefix?: string): Promise<void>;
 }
 export const encoder = new TextEncoder();
 export const jsonBytes = (value: unknown): Uint8Array => encoder.encode(JSON.stringify(value) + "\n");

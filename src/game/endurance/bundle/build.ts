@@ -108,6 +108,7 @@ export async function buildBundle(source: BundleSource, disk: BundleDisk, input:
     const writer = new PartWriter(disk, `session/${name}`, limit, publish);
     let cursor: IDBValidKey | undefined;
     let seen = 0;
+    let wroteLegacyTies = false;
     let latest: { sequence: number; key: string; value: unknown; ordered: boolean; tiesPrefix?: string } | undefined;
     const append = async (key: string, value: unknown, capturedAtSequence: number | null) => {
       // An incident record never changes, but its confirmation can: a later export
@@ -136,35 +137,40 @@ export async function buildBundle(source: BundleSource, disk: BundleDisk, input:
           // Older databases have no ordinal. Keep every tie on disk rather than
           // inferring chronology from UUIDs or buffering incident payloads in RAM.
           latest.tiesPrefix ??= `${manifest.generation}/${sequence}/`;
+          wroteLegacyTies = true;
           await disk.put("legacy-incident-ties", latest.tiesPrefix + key, value);
         }
         return;
       }
       if (!newer) await append(key, value, sequence);
     };
-    for (;;) {
-      signal?.throwIfAborted();
-      const rows = await source.collection(name, cursor); if (!rows.length) break;
-      seen += rows.length;
-      for (const row of rows) {
-        // Each row advances the same bounded writer and its publication cursor.
-        // react-doctor-disable-next-line react-doctor/async-await-in-loop
-        await collect(row);
+    try {
+      for (;;) {
+        signal?.throwIfAborted();
+        const rows = await source.collection(name, cursor); if (!rows.length) break;
+        seen += rows.length;
+        for (const row of rows) {
+          // Each row advances the same bounded writer and its publication cursor.
+          // react-doctor-disable-next-line react-doctor/async-await-in-loop
+          await collect(row);
+        }
+        cursor = rows[rows.length - 1].key;
       }
-      cursor = rows[rows.length - 1].key;
-    }
-    // A later checkpoint in another tab can add incidents after the session snapshot was frozen,
-    // even while these pages are read. The frozen ordinal proves the candidate's membership on
-    // its own; only legacy rows without one still depend on the frozen incident count.
-    if (latest && (latest.ordered || seen === source.session.incidents)) {
-      manifest.complete = false;
-      await append(latest.key, latest.value, null);
-      if (latest.tiesPrefix) {
-        for await (const { key, value } of disk.scan("legacy-incident-ties", latest.tiesPrefix)) {
-          signal?.throwIfAborted();
-          await append(key.slice(latest.tiesPrefix.length), value, null);
+      // A later checkpoint in another tab can add incidents after the session snapshot was frozen,
+      // even while these pages are read. The frozen ordinal proves the candidate's membership on
+      // its own; only legacy rows without one still depend on the frozen incident count.
+      if (latest && (latest.ordered || seen === source.session.incidents)) {
+        manifest.complete = false;
+        await append(latest.key, latest.value, null);
+        if (latest.tiesPrefix) {
+          for await (const { key, value } of disk.scan("legacy-incident-ties", latest.tiesPrefix)) {
+            signal?.throwIfAborted();
+            await append(key.slice(latest.tiesPrefix.length), value, null);
+          }
         }
       }
+    } finally {
+      if (wroteLegacyTies) await disk.clear?.("legacy-incident-ties", `${manifest.generation}/`);
     }
     await writer.flush();
   }

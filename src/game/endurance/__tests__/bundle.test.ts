@@ -447,6 +447,7 @@ describe("progressive endurance bundle", () => {
     expect(new TextDecoder().decode(await readBytes(disk, paths[0]))).toBe(
       '{"capturedAtSequence":null,"exportedAtSequence":1,"record":{"id":"a"}}\n' +
       '{"capturedAtSequence":null,"exportedAtSequence":1,"record":{"id":"c"}}\n');
+    expect(disk.tables.get("legacy-incident-ties")?.size ?? 0).toBe(0);
   });
   it.each([1, 0])("links both tied legacy incidents until the journal confirms incident %i", async confirmedIndex => {
     const { run } = fixture();
@@ -955,4 +956,25 @@ describe("progressive endurance bundle", () => {
     expect(rows.some((r) => (r as { sequence: number }).sequence === 1)).toBe(true);
     expect(rows.some((r) => (r as { sequence: number }).sequence === 2)).toBe(false);
   });
+  it.each(["view-metadata", "incident-metadata"] as const)(
+    "marks the derived report incomplete when %s contains corrupt metadata", async (table) => {
+      const disk = new MemoryDisk();
+      const viewId = table === "view-metadata"
+        ? await identity("Corrupt view")
+        : await identity("Examen / Review incident");
+      await disk.put("views", viewId, {
+        id: viewId,
+        label: table === "view-metadata" ? "Corrupt view" : "Examen / Review incident",
+      });
+      await disk.put(table, table === "view-metadata" ? viewId : "inc-bad", {
+        record: { id: "bad" },
+        location: { path: "session/incidents/part-000001.jsonl", offset: -1, length: 10 },
+        capturedAtSequence: null,
+      });
+
+      const manifest = await buildBundle(source([entry(1)]), disk);
+      expect(manifest.reportComplete).toBe(false);
+      expect(manifest.reportError).toContain("INVALID_REPORT_METADATA");
+    },
+  );
 });

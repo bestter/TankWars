@@ -16,6 +16,15 @@ interface Row {
 interface ViewMetadata {
   record: Record<string, unknown>; location: Location; capturedAtSequence: number | null;
 }
+function isViewMetadata(value: unknown): value is ViewMetadata {
+  if (!object(value) || !object(value.record) || !object(value.location)) return false;
+  const { path, offset, length } = value.location;
+  return typeof path === "string" &&
+    typeof offset === "number" && Number.isSafeInteger(offset) && offset >= 0 &&
+    typeof length === "number" && Number.isSafeInteger(length) && length >= 0 &&
+    (value.capturedAtSequence === null ||
+      (typeof value.capturedAtSequence === "number" && Number.isSafeInteger(value.capturedAtSequence) && value.capturedAtSequence >= 0));
+}
 const incidentView = "Examen / Review incident";
 const pad = (n: number) => String(n).padStart(16, "0");
 const escape = (value: unknown): string => escapeHtml(value, "inconnu / unknown");
@@ -193,7 +202,10 @@ export async function renderReport(disk: BundleDisk, manifest: BundleManifest, s
     const { id, label } = info;
     const [metadataValue, totals] = await Promise.all([label === incidentView ? undefined : disk.get("view-metadata", id),
       label.startsWith("Joueur / Player ") ? disk.get("player-totals", label.slice("Joueur / Player ".length)) : Promise.resolve(null)]);
-    const snapshot = metadataValue as ViewMetadata | undefined;
+    if (metadataValue !== undefined && !isViewMetadata(metadataValue)) {
+      throw new Error("INVALID_REPORT_METADATA");
+    }
+    const snapshot = metadataValue;
     const link = `<li><a href="report/${id}-1.html">${escape(label)}</a></li>`;
     if (menu.length && (menu.length >= 200 || menuBytes + link.length * 6 + 4096 > maxBytes)) await flushMenu(true);
     menu.push(link); menuBytes += encoder.encode(link).length;
@@ -239,9 +251,10 @@ export async function renderReport(disk: BundleDisk, manifest: BundleManifest, s
         signal?.throwIfAborted();
         // The journal can confirm an incident before or after its original collection part is indexed.
         if (await disk.get("confirmed-incidents", key)) continue;
+        if (!isViewMetadata(value)) throw new Error("INVALID_REPORT_METADATA");
         const size = jsonBytes(value).length * 6;
         if (needsPage(size)) await flush(true);
-        incidents.push(value as ViewMetadata);
+        incidents.push(value);
         bytes += size;
       }
     }
