@@ -270,6 +270,14 @@ describe('projectileMotion', () => {
         expect(motion.gustElapsed).toBe(BALLISTICS_DT);
       });
 
+      it('returns 0 acceleration outside the valid gust-v4 domain', () => {
+        expect(gustV4Acceleration(0, 0)).toBe(0);
+        expect(gustV4Acceleration(4, 0)).toBe(0);
+        expect(gustV4Acceleration(-4, 0.5)).toBe(0);
+        expect(gustV4Acceleration(150, -0.01)).toBe(0);
+        expect(gustV4Acceleration(-300, -1)).toBe(0);
+      });
+
       /** MISSILE fired right from the barrel on flat ground at Y = 365, measured at the first step with Y ≥ 365. */
       function landingX(angle: number, power: number, gustSpeed: number): number {
         const motion = launchFromBarrel(100, 365, angle, power);

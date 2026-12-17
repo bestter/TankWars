@@ -9,9 +9,9 @@ export const GUST_DURATION = 0.5;
 export const MIN_GUST_ASCENT = 30;
 export const REFERENCE_GUST_VELOCITY_CHANGE = 100;
 /** gust-v4 launch kick decay constant (s). */
-const GUST_V4_KICK_DECAY = 0.23;
+export const GUST_V4_KICK_DECAY = 0.23;
 /** gust-v4 sustained push rise constant (s). */
-const GUST_V4_SUSTAIN_RISE = 0.7;
+export const GUST_V4_SUSTAIN_RISE = 0.7;
 
 export const BARREL_LENGTH = 20;
 export const BARREL_START_Y_OFFSET = 13;
@@ -171,7 +171,9 @@ function applyApexGust(p: BallisticMotion, dt: number, gustSpeed: number): void 
  * after `flightTime` seconds of flight: a launch kick that fades plus a push that builds.
  */
 export function gustV4Acceleration(gustSpeed: number, flightTime: number): number {
-  const s = (Math.abs(gustSpeed) - GUST_V4_MIN_SPEED) / (GUST_V4_MAX_SPEED - GUST_V4_MIN_SPEED);
+  const magnitude = Math.abs(gustSpeed);
+  if (magnitude < GUST_V4_MIN_SPEED || flightTime < 0) return 0;
+  const s = (magnitude - GUST_V4_MIN_SPEED) / (GUST_V4_MAX_SPEED - GUST_V4_MIN_SPEED);
   return (110 + 10 * s) * Math.exp(-flightTime / GUST_V4_KICK_DECAY) +
     s * s * (40 + 150 * (1 - Math.exp(-flightTime / GUST_V4_SUSTAIN_RISE)));
 }

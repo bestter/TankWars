@@ -29,9 +29,18 @@ interface GaugeProps {
   readonly fill: number;
   /** Fill width in percent; defaults to `fill × 100`. */
   readonly percent?: number;
+  /** Explicit bar color when discrete steps do not share the base-wind threshold scale. */
+  readonly color?: string;
 }
 
 const GUST_V4_STEP_PERCENT = 100 / GUST_V4_BANDS.length;
+const GUST_V4_LEVEL_COLOR: Record<1 | 2 | 3 | 4 | 5, string> = {
+  1: VGA_PALETTE.GREEN,
+  2: VGA_PALETTE.YELLOW,
+  3: VGA_PALETTE.YELLOW,
+  4: VGA_PALETTE.RED,
+  5: VGA_PALETTE.RED,
+};
 
 /**
  * Gust gauge: five even steps (20 % … 100 %) for a gust-v4 band, so two speeds in the same band
@@ -40,16 +49,16 @@ const GUST_V4_STEP_PERCENT = 100 / GUST_V4_BANDS.length;
 function gustGauge(model: LocalWeather["model"], gustSpeed: number, reading: GustReading): GaugeProps {
   if (reading.kind === "band") {
     const percent = reading.band.level * GUST_V4_STEP_PERCENT;
-    return { fill: percent / 100, percent };
+    return { fill: percent / 100, percent, color: GUST_V4_LEVEL_COLOR[reading.band.level] };
   }
   if (reading.kind === "calm" || model === "gust-v4" || reading.display.direction === "CALM") return { fill: 0 };
   return { fill: Math.min(1, Math.abs(gustSpeed) / GUST_GAUGE_MAX[model]) };
 }
 
-function WindGauge({ fill, percent = fill * 100, width }: GaugeProps & { readonly width: number }) {
+function WindGauge({ fill, percent = fill * 100, color, width }: GaugeProps & { readonly width: number }) {
   return (
     <span aria-hidden="true" className="wind-banner-gauge" style={{ width }}>
-      <span className="wind-banner-gauge-fill" style={{ width: `${percent}%`, background: getGaugeColor(fill) }} />
+      <span className="wind-banner-gauge-fill" style={{ width: `${percent}%`, background: color ?? getGaugeColor(fill) }} />
     </span>
   );
 }

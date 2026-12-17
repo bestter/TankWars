@@ -847,6 +847,46 @@ describe("BallisticsSimulator", () => {
     expect(simulated).toEqual({ landX, landY, hitTerrainEarly: false, complete, steps });
   });
 
+  it("matches advanceProjectile bit-for-bit across and beyond the 600-step gust-v4 lookup table", () => {
+    const terrain = flatTerrain(800, 480, 0.9);
+    const weather = { model: "gust-v4" as const, baseSpeed: -20, gustSpeed: 50, referenceY: 432 };
+    const sx = 400;
+    const sy = 432;
+    const angle = 90;
+    const power = 99;
+    const gravity = 100;
+    const maxSteps = 700;
+
+    const ref = projectileMotion.launchFromBarrel(sx, sy, angle, power);
+    let landX = ref.x;
+    let landY = ref.y;
+    let hitTerrainEarly = false;
+    let complete = false;
+    let steps = 0;
+    for (let step = 0; step < maxSteps; step++) {
+      steps = step + 1;
+      projectileMotion.advanceProjectile(ref, BALLISTICS_DT, gravity, weather);
+      if (projectileMotion.projectileOutOfBounds(ref, terrain.width, terrain.height)) {
+        complete = true;
+        break;
+      }
+      if (terrain.checkCollision(ref.x, ref.y)) {
+        landX = ref.x;
+        landY = ref.y;
+        hitTerrainEarly = true;
+        complete = true;
+        break;
+      }
+      landX = ref.x;
+      landY = ref.y;
+    }
+
+    expect(steps).toBeGreaterThan(EXPERT_OWN_OPEN_FLIGHT_MAX_STEPS);
+    expect(simulateShot(sx, sy, angle, power, weather, gravity, terrain, maxSteps)).toEqual({
+      landX, landY, hitTerrainEarly, complete, steps,
+    });
+  });
+
   it("executes searchBallisticSolution across all wind regimes without per-step advanceProjectile dispatch", () => {
     const terrain = flatTerrain(800, 480);
     const advanceSpy = vi.spyOn(projectileMotion, "advanceProjectile");

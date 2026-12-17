@@ -350,6 +350,11 @@ describe('local round weather', () => {
     expect(isLocalWeather(candidate, 480)).toBe(true);
   });
 
+  it('freezes GUST_V4_BANDS and every band entry', () => {
+    expect(Object.isFrozen(GUST_V4_BANDS)).toBe(true);
+    for (const band of GUST_V4_BANDS) expect(Object.isFrozen(band)).toBe(true);
+  });
+
   it.each([
     null,
     [],

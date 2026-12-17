@@ -102,11 +102,11 @@ export interface GustV4Band {
 }
 
 export const GUST_V4_BANDS: readonly GustV4Band[] = Object.freeze([
-  { min: 5, max: 74, level: 1, threshold: 0.2125 },
-  { min: 75, max: 149, level: 2, threshold: 0.425 },
-  { min: 150, max: 224, level: 3, threshold: 0.6375 },
-  { min: 225, max: 274, level: 4, threshold: 0.85 },
-  { min: 275, max: 300, level: 5, threshold: 1 },
+  Object.freeze({ min: 5, max: 74, level: 1, threshold: 0.2125 }),
+  Object.freeze({ min: 75, max: 149, level: 2, threshold: 0.425 }),
+  Object.freeze({ min: 150, max: 224, level: 3, threshold: 0.6375 }),
+  Object.freeze({ min: 225, max: 274, level: 4, threshold: 0.85 }),
+  Object.freeze({ min: 275, max: 300, level: 5, threshold: 1 }),
 ]);
 
 /** Returns the band of a nonzero gust-v4 speed, or null for calm air and values outside the model. */

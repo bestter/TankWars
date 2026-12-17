@@ -7,11 +7,13 @@ import type { TerrainManager } from "../../engine/Terrain";
 import type { WeaponId } from "../../../types/weapon";
 import { GRENADE_MAX_BOUNCES, grenadeBounceParams } from "../../../types/terrain";
 
-import { LEGACY_MAX_GUST_SPEED, QUADRATIC_DRAG, type BallisticWind, type LocalWeather } from "../../wind";
+import { GUST_V4_MAX_SPEED, GUST_V4_MIN_SPEED, LEGACY_MAX_GUST_SPEED, QUADRATIC_DRAG, type BallisticWind, type LocalWeather } from "../../wind";
 import {
   BALLISTICS_DT,
   BALLISTICS_DRAG,
   GUST_DURATION,
+  GUST_V4_KICK_DECAY,
+  GUST_V4_SUSTAIN_RISE,
   MIN_GUST_ASCENT,
   REFERENCE_GUST_VELOCITY_CHANGE,
   createEmptyBallisticMotion,
@@ -63,6 +65,17 @@ export interface DirectBulldozerTrajectory {
 }
 
 const NEUTRAL_BOUNCE_RNG = (): number => 0.5;
+
+const GUST_V4_KICK_EXP = new Float64Array(EXPERT_OWN_OPEN_FLIGHT_MAX_STEPS);
+const GUST_V4_SUSTAIN_FACTOR = new Float64Array(EXPERT_OWN_OPEN_FLIGHT_MAX_STEPS);
+{
+  let t = 0;
+  for (let i = 0; i < EXPERT_OWN_OPEN_FLIGHT_MAX_STEPS; i++) {
+    GUST_V4_KICK_EXP[i] = Math.exp(-t / GUST_V4_KICK_DECAY);
+    GUST_V4_SUSTAIN_FACTOR[i] = 1 - Math.exp(-t / GUST_V4_SUSTAIN_RISE);
+    t += BALLISTICS_DT;
+  }
+}
 
 function buildBulldozerTrajectory(
   motion: Readonly<BallisticMotion>,
@@ -445,11 +458,18 @@ function runBaseWindTrajectory(
   isGrenade: boolean,
   out: ShotResult,
 ): void {
-  const { baseSpeed, gustSpeed: flightGustSpeed } = wind;
+  const { baseSpeed } = wind;
   const useEngineBounds = wind.model === "gust-v4";
+  const flightGustSpeed = useEngineBounds ? wind.gustSpeed : 0;
   const { width, height } = terrain;
   const gustDirection = Math.sign(flightGustSpeed);
   let flightTime = motion.gustElapsed ?? 0;
+  const useTable = motion.gustElapsed === undefined;
+  const s = flightGustSpeed !== 0
+    ? (Math.abs(flightGustSpeed) - GUST_V4_MIN_SPEED) / (GUST_V4_MAX_SPEED - GUST_V4_MIN_SPEED)
+    : 0;
+  const kickAmp = 110 + 10 * s;
+  const sSq = s * s;
   let x = motion.x;
   let y = motion.y;
   let vx = motion.vx;
@@ -470,7 +490,10 @@ function runBaseWindTrajectory(
     vx -= drag * ux * BALLISTICS_DT;
     vy += (gravity - drag * vy) * BALLISTICS_DT;
     if (flightGustSpeed !== 0) {
-      vx += gustDirection * gustV4Acceleration(flightGustSpeed, flightTime) * BALLISTICS_DT;
+      const accel = useTable && step < GUST_V4_KICK_EXP.length
+        ? kickAmp * GUST_V4_KICK_EXP[step] + sSq * (40 + 150 * GUST_V4_SUSTAIN_FACTOR[step])
+        : gustV4Acceleration(flightGustSpeed, flightTime);
+      vx += gustDirection * accel * BALLISTICS_DT;
       // Keep the engine's accumulation order, including across grenade bounces.
       flightTime += BALLISTICS_DT;
     }

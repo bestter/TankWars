@@ -122,6 +122,46 @@ describe("single-shot archives against the real local engine", () => {
       expect(() => validateArchive(sealArchive({ ...archive, rules }))).toThrow("INCOMPATIBLE_PHYSICS_RULES");
     }
     expect(validateArchive(sealArchive({ ...archive, rules: RULES_ID })).rules).toBe(RULES_ID);
+
+    // A calm gust-v4 snapshot must not carry an uncapped gustElapsed either.
+    const calm = structuredClone(archive);
+    for (const record of calm.records) {
+      if (record.input.kind === "current" || record.input.kind === "interrupted") {
+        record.input.snapshot.state.weather = { model: "gust-v4", baseSpeed: -40, gustSpeed: 0, referenceY: 300 };
+      }
+    }
+    resign(calm);
+    expect(() => validateArchive(calm)).toThrow("INVALID_CAPTURE_PROJECTILES");
+  });
+
+  it("validates ai-detail recorded weather against the archive terrain height", () => {
+    const recorder = new ShotRecorder("custom-height");
+    const terrain: TerrainRecord = {
+      id: fingerprint({ width: 800, height: 600, heights: Array<number>(800).fill(550), materials: Array<"DIRT">(800).fill("DIRT") }),
+      width: 800,
+      height: 600,
+      heights: Array<number>(800).fill(550),
+      materials: Array<"DIRT">(800).fill("DIRT"),
+    };
+    const [self] = [makePlayer({ id: "a", tank: makeTank("ta", 120, 550) })];
+    const makeObservation = (referenceY: number) => ({
+      kind: "combat" as const,
+      event: {
+        kind: "ai-detail" as const,
+        observation: {
+          playerId: self.id, tankId: self.tank.id, profile: null, shooter: self, target: null,
+          point: null, nominal: null, evaluated: null, final: { angle: 45, power: 50, weaponId: "MISSILE" as const },
+          environment: { windForce: 0, gravity: 260, weather: { model: "gust-v4" as const, baseSpeed: 0, gustSpeed: 75, referenceY } },
+          steps: [], reason: null, diagnostics: null,
+        },
+      },
+    });
+    recorder.record(makeObservation(550), terrain);
+    expect(() => validateArchive(recorder.export())).not.toThrow();
+
+    const invalidRecorder = new ShotRecorder("invalid-height");
+    invalidRecorder.record(makeObservation(650), terrain);
+    expect(() => validateArchive(invalidRecorder.export())).toThrow("INVALID_RECORDED_WEATHER");
   });
 
   it.each([null, undefined, 42, "broken", [], {}, { terrainId: 42 }])("ignores corrupt snapshot terrain references: %j", snapshot => {
