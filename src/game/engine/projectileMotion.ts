@@ -5,8 +5,8 @@ export const BALLISTICS_BASE_SPEED = 6;
 export const BALLISTICS_DT = 1 / 120;
 export const BALLISTICS_DRAG = 0.28;
 export const GUST_DURATION = 0.5;
-const MIN_GUST_ASCENT = 30;
-const REFERENCE_GUST_VELOCITY_CHANGE = 100;
+export const MIN_GUST_ASCENT = 30;
+export const REFERENCE_GUST_VELOCITY_CHANGE = 100;
 
 export const BARREL_LENGTH = 20;
 export const BARREL_START_Y_OFFSET = 13;
