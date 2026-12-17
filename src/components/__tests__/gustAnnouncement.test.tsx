@@ -191,10 +191,10 @@ describe("gust announcement lifecycle in useGameSession", () => {
     resetRNG();
   });
 
-  it("shows the gust banner for 3.5s and locks controls for 1s on local start and on an identical repeat", () => {
-    const gustSpeed = -22.375;
+  it("shows the gust banner for 3.5s and locks controls for 1s on local start, on an identical repeat and on a calm cycle", () => {
+    const gustSpeed = -22;
     vi.spyOn(wind, "rollLocalWeather").mockImplementation(referenceY =>
-      ({ model: "apex-gust-v3", baseSpeed: 50, gustSpeed, referenceY }));
+      ({ model: "gust-v4", baseSpeed: 50, gustSpeed, referenceY }));
     const capturedEngines: GameEngine[] = [];
     const origSetPlayers = GameEngine.prototype.setPlayers;
     vi.spyOn(GameEngine.prototype, "setPlayers").mockImplementation(function (this: GameEngine, ...args) {
@@ -208,6 +208,7 @@ describe("gust announcement lifecycle in useGameSession", () => {
     // 1. Round start: banner visible + controls locked for 1s
     expect(sessionRef.current?.state.gustAnnouncement).toMatchObject({
       announcementId: 1,
+      model: "gust-v4",
       gustSpeed,
     });
     expect(sessionRef.current?.state.gustControlsLocked).toBe(true);
@@ -241,6 +242,7 @@ describe("gust announcement lifecycle in useGameSession", () => {
     });
     expect(sessionRef.current?.state.gustAnnouncement).toMatchObject({
       announcementId: 2,
+      model: "gust-v4",
       gustSpeed,
     });
     expect(next).toHaveBeenCalledTimes(2);
@@ -261,6 +263,25 @@ describe("gust announcement lifecycle in useGameSession", () => {
       vi.advanceTimersByTime(GUST_ANNOUNCEMENT_DURATION_MS - GUST_ANNOUNCEMENT_LOCK_MS);
     });
     expect(sessionRef.current?.state.gustAnnouncement).toBeNull();
+
+    // 5. A calm cycle is announced too and still locks controls for 1s.
+    const calm = vi.fn(() => 0.5);
+    setRNG({ next: calm });
+    act(() => {
+      engine.getTurnManager().nextTurn();
+      engine.getTurnManager().nextTurn();
+    });
+    expect(calm).toHaveBeenCalledOnce();
+    expect(sessionRef.current?.state.gustAnnouncement).toMatchObject({
+      announcementId: 3,
+      model: "gust-v4",
+      gustSpeed: 0,
+    });
+    expect(sessionRef.current?.state.gustControlsLocked).toBe(true);
+    act(() => {
+      vi.advanceTimersByTime(GUST_ANNOUNCEMENT_LOCK_MS);
+    });
+    expect(sessionRef.current?.state.gustControlsLocked).toBe(false);
   });
 
   it("dismisses the gust banner immediately when the first shot enters resolution before 3.5s", () => {

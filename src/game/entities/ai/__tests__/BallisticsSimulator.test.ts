@@ -44,6 +44,33 @@ describe("BallisticsSimulator", () => {
     },
   );
 
+  it("tells apart gust-v4 speeds that share a displayed band, without drawing weather", () => {
+    const terrain = flatTerrain(800, 480);
+    const y = terrain.getHeightAt(170);
+    const rng = vi.spyOn(random, "secureRandom");
+    const landing = (gustSpeed: number) => {
+      const weather = { model: "gust-v4" as const, baseSpeed: 0, gustSpeed, referenceY: y };
+      const shot = simulateShot(170, y, 61, 62, weather, 260, terrain);
+      const p = launchFromBarrel(170, y, 61, 62);
+      let steps = 0;
+      do {
+        advanceProjectile(p, BALLISTICS_DT, 260, weather);
+        steps++;
+      } while (!terrain.checkCollision(p.x, p.y) && steps < BALLISTICS_MAX_STEPS);
+      expect(shot).toMatchObject({ landX: p.x, landY: p.y, steps, complete: true });
+      expect(simulateSmartShot(170, y, 61, 62, weather, 260, terrain, "MISSILE")).toMatchObject({ landX: p.x, steps });
+      return shot.landX;
+    };
+    const calm = landing(0);
+    const low = landing(75);
+    const high = landing(149);
+    // Both read « 75–149 px/s » on screen, yet the simulator follows the exact speed.
+    expect(low).toBeGreaterThan(calm);
+    expect(high - low).toBeGreaterThan(20);
+    expect(landing(-149)).toBeLessThan(landing(-75));
+    expect(rng).not.toHaveBeenCalled();
+  });
+
   it.each([
     { sx: 100, tx: 550, isRight: true, aMin: 15, aMax: 85 },
     { sx: 550, tx: 100, isRight: false, aMin: 95, aMax: 165 },

@@ -11,7 +11,7 @@ const WIND_LABEL_KEYS: Record<string, WindDirectionKey> = {
   east: "wind_dir_east",
 };
 
-export function getWindDirectionKey(info: WindDisplay): WindDirectionKey {
+export function getWindDirectionKey(info: Pick<WindDisplay, "label">): WindDirectionKey {
   const key = info.label.toLowerCase();
   return Object.hasOwn(WIND_LABEL_KEYS, key)
     ? WIND_LABEL_KEYS[key]

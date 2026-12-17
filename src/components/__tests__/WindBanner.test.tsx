@@ -9,6 +9,7 @@ import * as windModule from "../../game/wind";
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (key: string, options?: Record<string, unknown>) => {
+      if (options && options.min !== undefined) return `${key} ${options.direction} ${options.min}–${options.max}`;
       if (options && options.label !== undefined && options.strength !== undefined) {
         return `${key} ${options.label} ${options.strength}`;
       }
@@ -102,6 +103,62 @@ describe("WindBanner", () => {
     render(<WindBanner windForce={0} weather={{ model, baseSpeed: 145, gustSpeed, referenceY: 400 }} />);
     const gauge = screen.getByRole("group").querySelector<HTMLElement>(".wind-banner-gust .wind-banner-gauge-fill");
     expect(gauge?.style.width).toBe(fill);
+  });
+
+  describe("gust-v4 bands", () => {
+    /** jsdom serializes inline colors as rgb(). */
+    const rgb = (hex: string) => `rgb(${[1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)).join(", ")})`;
+    const gustPart = () => document.querySelector<HTMLElement>(".wind-banner-gust");
+    const gustFill = () => gustPart()?.querySelector<HTMLElement>(".wind-banner-gauge-fill");
+
+    it.each([
+      { speed: 40, range: "5–74", fill: "20%", color: VGA_PALETTE.GREEN },
+      { speed: 100, range: "75–149", fill: "40%", color: VGA_PALETTE.YELLOW },
+      { speed: 187, range: "150–224", fill: "60%", color: VGA_PALETTE.YELLOW },
+      { speed: 250, range: "225–274", fill: "80%", color: VGA_PALETTE.RED },
+      { speed: 290, range: "275–300", fill: "100%", color: VGA_PALETTE.RED },
+    ])("shows the $range px/s band for ±$speed without revealing the exact value", ({ speed, range, fill, color }) => {
+      for (const [sign, direction, arrow] of [[1, "wind_dir_east", "→"], [-1, "wind_dir_west", "←"]] as const) {
+        const { unmount } = render(<WindBanner windForce={0} weather={{ model: "gust-v4", baseSpeed: 0, gustSpeed: sign * speed, referenceY: 400 }} />);
+        const reading = `wind_gust_range ${direction} ${range}`;
+        const group = screen.getByRole("group", { name: `wind_base_label wind_dir_calm 0. ${reading}` });
+        expect(screen.getByText(reading)).toBeVisible();
+        expect(gustPart()?.querySelector(".wind-banner-gust-arrow")).toHaveTextContent(arrow);
+        expect(gustFill()?.style.width).toBe(fill);
+        expect(gustFill()?.style.background).toBe(rgb(color));
+        expect(group.textContent).not.toContain(String(speed));
+        expect(group.getAttribute("aria-label")).not.toContain(String(speed));
+        unmount();
+      }
+    });
+
+    it.each([5, 74, 75, 149, 150, 224, 225, 274, 275, 300])("puts the %s px/s band edge in its own band", speed => {
+      render(<WindBanner windForce={0} weather={{ model: "gust-v4", baseSpeed: 0, gustSpeed: speed, referenceY: 400 }} />);
+      const band = windModule.gustV4Band(speed)!;
+      expect(screen.getByText(`wind_gust_range wind_dir_east ${band.min}–${band.max}`)).toBeVisible();
+      expect(gustFill()?.style.width).toBe(`${band.level * 20}%`);
+    });
+
+    it("renders +75 and +149 px/s identically", () => {
+      const html = (gustSpeed: number) => {
+        const { container, unmount } = render(<WindBanner windForce={0} weather={{ model: "gust-v4", baseSpeed: 60, gustSpeed, referenceY: 400 }} />);
+        const markup = container.innerHTML;
+        unmount();
+        return markup;
+      };
+      const low = html(75);
+      expect(low).toBe(html(149));
+      expect(low).toContain("width: 40%");
+      expect(low).not.toContain("75 px/s");
+    });
+
+    it("shows a calm gust-v4 cycle at 0 px/s with an empty gauge, even with base wind", () => {
+      render(<WindBanner windForce={0} weather={{ model: "gust-v4", baseSpeed: -145, gustSpeed: 0, referenceY: 400 }} />);
+      expect(screen.getByRole("group", { name: "wind_base_label wind_dir_west 145. wind_gust_calm wind_dir_calm undefined" })).toBeVisible();
+      expect(gustPart()?.querySelector(".wind-banner-gust-arrow")).toHaveTextContent("—");
+      expect(gustFill()?.style.width).toBe("0%");
+      expect(gustFill()?.style.background).toBe(rgb(VGA_PALETTE.GREEN));
+    });
   });
 
   it("caps extremely large values to bar width 120", () => {

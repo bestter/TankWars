@@ -35,6 +35,8 @@ export interface ZeusAnnouncementState {
 
 export interface GustAnnouncementState {
   readonly announcementId: number;
+  /** Weather model of the announced cycle: gust-v4 shows only the speed band. */
+  readonly model: import("../game/wind").LocalWeatherModel;
   readonly gustSpeed: number;
   readonly displayedAt: number;
 }

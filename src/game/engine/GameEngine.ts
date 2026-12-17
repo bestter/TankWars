@@ -28,7 +28,7 @@ import {
  */
 
 import { TerrainManager } from "./Terrain";
-import { PhysicsEngine } from "./PhysicsEngine";
+import { PhysicsEngine, projectileTrailMode } from "./PhysicsEngine";
 import { launchFromBarrel } from "./projectileMotion";
 import { TankManager } from "../entities/TankManager";
 import { TurnManager } from "./TurnManager";
@@ -437,9 +437,10 @@ export class GameEngine {
 
   private startRoundTurns(roundNumber: number, generated: boolean): void {
     this.turnManager.setRoundNumber(roundNumber);
-    // The prepared map already holds the first cycle's weather.
-    this.turnManager.startFirstTurn(generated && this.weather?.model === "apex-gust-v3" ? () => {
-      if (this.roundCombatActive && this.weather?.model === "apex-gust-v3") {
+    // The prepared map already holds the first cycle's weather. Only generated gust-v4 rounds
+    // renew it; imported scenarios and historical models keep their weather for the whole round.
+    this.turnManager.startFirstTurn(generated && this.weather?.model === "gust-v4" ? () => {
+      if (this.roundCombatActive && this.weather?.model === "gust-v4") {
         const { model, baseSpeed, referenceY, gustSpeed } = this.weather;
         this.setWindForce(0, rollCycleWeather({ model, baseSpeed, referenceY, gustSpeed }));
       }
@@ -1303,7 +1304,7 @@ export class GameEngine {
     this.terrain.draw(ctx);
 
     // Projectiles (délégué au PhysicsEngine)
-    this.physicsEngine.draw(ctx, undefined, this.weather !== undefined && this.weather.model !== "quadratic-v1");
+    this.physicsEngine.draw(ctx, undefined, projectileTrailMode(this.weather));
 
     // Tanks (avec canon, jauge de vie et couleurs VGA)
     // Noms masqués dynamiquement si un projectile est en vol (phase de tir/résolution)

@@ -42,6 +42,9 @@ vi.mock("react-i18next", async () => {
         if (key === "gust_announcement_calm" && options) {
           return `${key}:${String(options.direction)}`;
         }
+        if (key === "gust_announcement_range" && options) {
+          return `${key}:${String(options.direction)}:${String(options.min)}:${String(options.max)}`;
+        }
         if (key === "round_summary_title" && options) {
           return `${key}:${String(options.round)}`;
         }
@@ -1556,7 +1559,7 @@ describe("GameCanvas component", () => {
       ...defaultSessionState,
       turnInfo: { ...defaultTurnInfo, inventory: { MISSILE: -1, GRENADE: 2 } },
       playerStatus: livingStatus,
-      gustAnnouncement: { announcementId: 1, gustSpeed: -142.4, displayedAt: Date.now() },
+      gustAnnouncement: { announcementId: 1, model: "apex-gust-v2", gustSpeed: -142.4, displayedAt: Date.now() },
       gustControlsLocked: true,
     };
     vi.mocked(useGameSession).mockReturnValue(session);
@@ -1601,12 +1604,32 @@ describe("GameCanvas component", () => {
     // Calm gust variant
     session.state = {
       ...session.state,
-      gustAnnouncement: { announcementId: 2, gustSpeed: 0, displayedAt: Date.now() },
+      gustAnnouncement: { announcementId: 2, model: "apex-gust-v2", gustSpeed: 0, displayedAt: Date.now() },
     };
     rerender(<GameCanvas />);
     const calmBanner = document.querySelector(".gust-announcement");
     expect(calmBanner?.classList.contains("gust-announcement--calm")).toBe(true);
     expect(calmBanner?.textContent).toBe("gust_announcement_calm:wind_dir_calm");
+
+    // gust-v4 announces only the direction and band, never the exact strength
+    session.state = {
+      ...session.state,
+      gustAnnouncement: { announcementId: 3, model: "gust-v4", gustSpeed: -142, displayedAt: Date.now() },
+    };
+    rerender(<GameCanvas />);
+    const bandBanner = document.querySelector(".gust-announcement");
+    expect(bandBanner?.classList.contains("gust-announcement--active")).toBe(true);
+    expect(bandBanner?.textContent).toBe("←gust_announcement_range:wind_dir_west:75:149");
+    expect(bandBanner?.textContent).not.toContain("142");
+
+    session.state = {
+      ...session.state,
+      gustAnnouncement: { announcementId: 4, model: "gust-v4", gustSpeed: 0, displayedAt: Date.now() },
+    };
+    rerender(<GameCanvas />);
+    const calmV4Banner = document.querySelector(".gust-announcement");
+    expect(calmV4Banner?.classList.contains("gust-announcement--calm")).toBe(true);
+    expect(calmV4Banner?.textContent).toBe("gust_announcement_calm:wind_dir_calm");
 
     // Suppressed during quitConfirmationOpen, protocolMismatch, or non-COMBAT phase
     rerender(<GameCanvas quitConfirmationOpen />);
@@ -1621,14 +1644,19 @@ describe("GameCanvas component", () => {
     expect(document.querySelector(".gust-announcement")).toBeNull();
   });
 
-  it("announces ended gust once through CombatStatusAnnouncer when transitioning to a calm cycle and does not repeat when banner disappears", async () => {
+  it.each([
+    { model: "apex-gust-v2", gustSpeed: -142.4, activeKey: "wind_gust_max" },
+    { model: "gust-v4", gustSpeed: -142, activeKey: "wind_gust_range" },
+  ] as const)("announces an ended $model gust once through CombatStatusAnnouncer when transitioning to a calm cycle and does not repeat when banner disappears", async ({
+    model, gustSpeed, activeKey,
+  }) => {
     const session = vi.mocked(useGameSession)({});
     session.state = {
       ...defaultSessionState,
       wind: 0,
-      weather: { model: "apex-gust-v2", baseSpeed: 40, gustSpeed: -142.4, referenceY: 400 },
+      weather: { model, baseSpeed: 40, gustSpeed, referenceY: 400 },
       turnInfo: { ...defaultTurnInfo, turn: 1 },
-      gustAnnouncement: { announcementId: 1, gustSpeed: -142.4, displayedAt: Date.now() },
+      gustAnnouncement: { announcementId: 1, model, gustSpeed, displayedAt: Date.now() },
       gustControlsLocked: true,
     };
     vi.mocked(useGameSession).mockReturnValue(session);
@@ -1639,14 +1667,14 @@ describe("GameCanvas component", () => {
       .getAllByRole("status")
       .find((el) => el.classList.contains("visually-hidden"));
     expect(announcer).toBeDefined();
-    expect(announcer?.textContent).toBe("combat_status_turn_player. wind_base_label. wind_gust_max");
+    expect(announcer?.textContent).toBe(`combat_status_turn_player. wind_base_label. ${activeKey}`);
 
     // Cycle suivant sans bourrasque avec le même vent de base non nul
     session.state = {
       ...session.state,
-      weather: { model: "apex-gust-v2", baseSpeed: 40, gustSpeed: 0, referenceY: 400 },
+      weather: { model, baseSpeed: 40, gustSpeed: 0, referenceY: 400 },
       turnInfo: { ...defaultTurnInfo, turn: 3 },
-      gustAnnouncement: { announcementId: 2, gustSpeed: 0, displayedAt: Date.now() },
+      gustAnnouncement: { announcementId: 2, model, gustSpeed: 0, displayedAt: Date.now() },
       gustControlsLocked: true,
     };
     rerender(<GameCanvas />);

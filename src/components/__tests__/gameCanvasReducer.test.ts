@@ -501,7 +501,7 @@ describe("gameCanvasReducer", () => {
   });
 
   it("handles gust announcement display, lock release, preservation across round transitions, and cleanup", () => {
-    const announcement = { announcementId: 1, gustSpeed: -180, displayedAt: 100 };
+    const announcement = { announcementId: 1, model: "gust-v4" as const, gustSpeed: -180, displayedAt: 100 };
     const shown = gameCanvasReducer(INITIAL_STATE, {
       type: "SHOW_GUST_ANNOUNCEMENT",
       announcement,

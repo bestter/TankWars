@@ -55,7 +55,7 @@ export const MAX_BASE_WIND_SPEED = 145;
 export const LEGACY_MAX_GUST_SPEED = 2 * MAX_BASE_WIND_SPEED;
 const MAX_GUST_WIND_MULTIPLIER = 5;
 export const APEX_GUST_V2_MAX_SPEED = MAX_GUST_WIND_MULTIPLIER * MAX_BASE_WIND_SPEED;
-/** Absolute gust speed cap for apex-gust-v3 generation, validation, and the HUD gauge. */
+/** Historical apex-gust-v3 absolute gust cap, kept for validation, replay and its HUD gauge. */
 export const MAX_GUST_SPEED = 75;
 export const GUST_CHANCE = 0.5;
 const GUST_REPEAT_CHANCE = 0.5;
@@ -63,21 +63,58 @@ export const QUADRATIC_DRAG = 0.00055;
 const MIN_GUST_SPEED = 5;
 const MAX_LIGHT_WIND_GUST_SPEED = 25;
 
+/** Smallest nonzero gust-v4 speed (px/s). */
+export const GUST_V4_MIN_SPEED = 5;
+/** Largest gust-v4 speed (px/s). */
+export const GUST_V4_MAX_SPEED = 300;
+/** A previous gust above this magnitude never gets a repeat draw. */
+export const GUST_V4_MAX_REPEAT_SPEED = 274;
+
+export type LocalWeatherModel = "quadratic-v1" | "apex-gust-v1" | "apex-gust-v2" | "apex-gust-v3" | "gust-v4";
+
 export interface LocalWeather {
-  readonly model: "quadratic-v1" | "apex-gust-v1" | "apex-gust-v2" | "apex-gust-v3";
+  readonly model: LocalWeatherModel;
   readonly baseSpeed: number;
   /**
    * Signed gust speed in px/s. Sets the ceiling airflow contribution in
-   * quadratic-v1 and scales the lateral pulse at the apex in the apex-gust models.
+   * quadratic-v1, scales the lateral pulse at the apex in the apex-gust models
+   * and drives the whole-flight push in gust-v4.
    */
   readonly gustSpeed: number;
   /** Y of the lowest point on the initial terrain surface. */
   readonly referenceY: number;
 }
 
-type ApexGustV3Weather = LocalWeather & { readonly model: "apex-gust-v3" };
+export type GustV4Weather = LocalWeather & { readonly model: "gust-v4" };
 
 export type BallisticWind = number | LocalWeather;
+
+/** A gust-v4 speed band: the only strength information the HUD may reveal. */
+export interface GustV4Band {
+  /** Inclusive lower bound in px/s. */
+  readonly min: number;
+  /** Inclusive upper bound in px/s. */
+  readonly max: number;
+  /** Discrete gauge step from 1 (20 %) to 5 (100 %). */
+  readonly level: 1 | 2 | 3 | 4 | 5;
+  /** A fresh draw below this cumulative threshold selects the band. */
+  readonly threshold: number;
+}
+
+export const GUST_V4_BANDS: readonly GustV4Band[] = Object.freeze([
+  { min: 5, max: 74, level: 1, threshold: 0.2125 },
+  { min: 75, max: 149, level: 2, threshold: 0.425 },
+  { min: 150, max: 224, level: 3, threshold: 0.6375 },
+  { min: 225, max: 274, level: 4, threshold: 0.85 },
+  { min: 275, max: 300, level: 5, threshold: 1 },
+]);
+
+/** Returns the band of a nonzero gust-v4 speed, or null for calm air and values outside the model. */
+export function gustV4Band(gustSpeed: number): GustV4Band | null {
+  if (!isValidGustV4Speed(gustSpeed) || gustSpeed === 0) return null;
+  const magnitude = Math.abs(gustSpeed);
+  return GUST_V4_BANDS.find(band => magnitude <= band.max) ?? null;
+}
 
 function readLocalWeatherDraw(rng: () => number): number {
   const draw = rng();
@@ -119,36 +156,39 @@ function gustSpeedBounds(
   };
 }
 
+/**
+ * Rolls one gust-v4 cycle: presence, then a repeat when the previous gust allows one,
+ * then band, integer speed and direction. Each draw is validated without retrying.
+ */
 export function rollCycleWeather(
-  { model = "apex-gust-v3", baseSpeed, referenceY, gustSpeed: previousGustSpeed = 0 }:
-    Pick<ApexGustV3Weather, "baseSpeed" | "referenceY"> & Partial<Pick<ApexGustV3Weather, "model" | "gustSpeed">>,
+  { model = "gust-v4", baseSpeed, referenceY, gustSpeed: previousGustSpeed = 0 }:
+    Pick<GustV4Weather, "baseSpeed" | "referenceY"> & Partial<Pick<GustV4Weather, "model" | "gustSpeed">>,
   rng: () => number = secureRandom,
-): ApexGustV3Weather {
-  if (model !== "apex-gust-v3") {
+): GustV4Weather {
+  if (model !== "gust-v4") {
     throw new RangeError("Invalid model for cycle weather");
   }
   if (!Number.isFinite(baseSpeed) || Math.abs(baseSpeed) > MAX_BASE_WIND_SPEED ||
       !Number.isFinite(referenceY) || referenceY < 0) {
     throw new RangeError("Invalid base wind speed or terrain reference for local weather");
   }
-  if (!Number.isFinite(previousGustSpeed) || !isValidGustSpeed(model, baseSpeed, previousGustSpeed)) {
+  if (!isValidGustV4Speed(previousGustSpeed)) {
     throw new RangeError("Invalid previous gust speed for local weather");
   }
   const weather = { model, baseSpeed, referenceY } as const;
   if (readLocalWeatherDraw(rng) >= GUST_CHANCE) return { ...weather, gustSpeed: 0 };
-  if (previousGustSpeed !== 0 && readLocalWeatherDraw(rng) < GUST_REPEAT_CHANCE) {
+  const previousMagnitude = Math.abs(previousGustSpeed);
+  if (previousMagnitude >= GUST_V4_MIN_SPEED && previousMagnitude <= GUST_V4_MAX_REPEAT_SPEED &&
+      readLocalWeatherDraw(rng) < GUST_REPEAT_CHANCE) {
     return { ...weather, gustSpeed: previousGustSpeed };
   }
 
+  const bandDraw = readLocalWeatherDraw(rng);
+  // The last threshold is 1 and every validated draw is below it.
+  const band = GUST_V4_BANDS.find(candidate => bandDraw < candidate.threshold) ?? GUST_V4_BANDS[GUST_V4_BANDS.length - 1];
+  const magnitude = band.min + Math.floor(readLocalWeatherDraw(rng) * (band.max - band.min + 1));
   const direction = readLocalWeatherDraw(rng) < 0.5 ? -1 : 1;
-  const { min, max } = gustSpeedBounds(baseSpeed, weather.model);
-  // Six samples at 1 Hz yield four overlapping three-second averages.
-  const samples = Array.from({ length: 6 }, () => min + readLocalWeatherDraw(rng) * (max - min));
-  let peak = min;
-  for (let i = 0; i < samples.length - 2; i++) {
-    peak = Math.max(peak, (samples[i] + samples[i + 1] + samples[i + 2]) / 3);
-  }
-  return { ...weather, gustSpeed: direction * Math.min(peak, max) };
+  return { ...weather, gustSpeed: direction * magnitude };
 }
 
 export function airSpeedAtY(weather: LocalWeather, y: number): number {
@@ -157,8 +197,23 @@ export function airSpeedAtY(weather: LocalWeather, y: number): number {
 }
 
 const WEATHER_KEYS = new Set(["model", "baseSpeed", "gustSpeed", "referenceY"]);
+const LOCAL_WEATHER_MODELS: ReadonlySet<unknown> = new Set<LocalWeatherModel>([
+  "quadratic-v1", "apex-gust-v1", "apex-gust-v2", "apex-gust-v3", "gust-v4",
+]);
 
-function isValidGustSpeed(model: LocalWeather["model"], baseSpeed: number, gustSpeed: number): boolean {
+function isLocalWeatherModel(value: unknown): value is LocalWeatherModel {
+  return LOCAL_WEATHER_MODELS.has(value);
+}
+
+/** gust-v4 speeds are 0 or integers with 5 ≤ |speed| ≤ 300, whatever the base wind. */
+function isValidGustV4Speed(gustSpeed: unknown): gustSpeed is number {
+  if (typeof gustSpeed !== "number" || !Number.isInteger(gustSpeed)) return false;
+  const magnitude = Math.abs(gustSpeed);
+  return magnitude === 0 || (magnitude >= GUST_V4_MIN_SPEED && magnitude <= GUST_V4_MAX_SPEED);
+}
+
+function isValidGustSpeed(model: LocalWeatherModel, baseSpeed: number, gustSpeed: number): boolean {
+  if (model === "gust-v4") return isValidGustV4Speed(gustSpeed);
   if (gustSpeed === 0) return true;
   const magnitude = Math.abs(gustSpeed);
   if (model === "apex-gust-v2" || model === "apex-gust-v3") {
@@ -174,7 +229,7 @@ export function isLocalWeather(value: unknown, height: number): value is LocalWe
   const record = value as Record<string, unknown>;
   const { model, baseSpeed, gustSpeed, referenceY } = record;
   return Object.keys(record).every((key) => WEATHER_KEYS.has(key)) &&
-    (model === "quadratic-v1" || model === "apex-gust-v1" || model === "apex-gust-v2" || model === "apex-gust-v3") &&
+    isLocalWeatherModel(model) &&
     typeof baseSpeed === "number" && Number.isFinite(baseSpeed) && Math.abs(baseSpeed) <= MAX_BASE_WIND_SPEED &&
     typeof gustSpeed === "number" && Number.isFinite(gustSpeed) && isValidGustSpeed(model, baseSpeed, gustSpeed) &&
     typeof referenceY === "number" && Number.isFinite(referenceY) && referenceY >= 0 && referenceY <= height;

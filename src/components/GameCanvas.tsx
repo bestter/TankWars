@@ -23,8 +23,8 @@ import type { GameCanvasState, GustAnnouncementState } from "./gameCanvasReducer
 import type { WeaponId } from "../types/weapon";
 import type { ShopItemId } from "../game/shop/shopTransaction";
 import { CombatStatusAnnouncer } from "./CombatStatusAnnouncer";
-import { formatWindDisplay, type LocalWeather } from "../game/wind";
-import { getWindDirectionKey } from "./windI18n";
+import type { LocalWeather } from "../game/wind";
+import { gustBannerLabel, gustDirection, isGustActive, readGust } from "./gustReading";
 import { getTerrainCursor, isAdvisorOpenForTurn } from "./combatWaitStatus";
 import { ProtocolMismatchDialog, SessionErrorDialog } from "./RecoveryDialogs";
 
@@ -160,7 +160,8 @@ function CombatHudOverlay({
   if (!active) return null;
   return (
     <>
-      <CombatStatusAnnouncer round={round} turnInfo={turnInfo} wind={weather?.baseSpeed ?? wind} gustSpeed={weather?.gustSpeed} />
+      <CombatStatusAnnouncer round={round} turnInfo={turnInfo} wind={weather?.baseSpeed ?? wind}
+        gustSpeed={weather?.gustSpeed} weatherModel={weather?.model} />
       <div className="combat-hud-stack">
         <WindBanner windForce={wind} weather={weather} />
         <GameHUD
@@ -180,9 +181,8 @@ function GustAnnouncementBanner({
   readonly announcement: GustAnnouncementState;
 }) {
   const { t } = useTranslation();
-  const gust = formatWindDisplay(announcement.gustSpeed);
-  const isCalm = gust.direction === "CALM";
-  const direction = t(getWindDirectionKey(gust));
+  const gust = readGust(announcement.model, announcement.gustSpeed);
+  const isCalm = !isGustActive(gust);
   return (
     <div
       className={`gust-announcement ${isCalm ? "gust-announcement--calm" : "gust-announcement--active"}`}
@@ -192,14 +192,10 @@ function GustAnnouncementBanner({
     >
       {!isCalm && (
         <span className="gust-announcement-arrow" aria-hidden="true">
-          {gust.arrow}
+          {gustDirection(gust).arrow}
         </span>
       )}
-      <span>
-        {isCalm
-          ? t("gust_announcement_calm", { direction })
-          : t("gust_announcement_active", { direction, strength: gust.strength })}
-      </span>
+      <span>{gustBannerLabel(gust, t)}</span>
     </div>
   );
 }

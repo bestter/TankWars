@@ -7,7 +7,7 @@ import { EnduranceSession } from "../session";
 import type { EnduranceEvent } from "../types";
 import { fixture } from "./helpers";
 import { GameEngine } from "../../engine/GameEngine";
-import { APEX_GUST_V1_RULES_ID, APEX_GUST_V2_RULES_ID, fingerprint, LEGACY_SHIELD_RULES_ID, LINEAR_WIND_RULES_ID, QUADRATIC_WIND_RULES_ID, RULES_ID, sealArchive, ShotRecorder } from "../../diagnostics/archive";
+import { APEX_GUST_V1_RULES_ID, APEX_GUST_V2_RULES_ID, APEX_GUST_V3_RULES_ID, fingerprint, LEGACY_SHIELD_RULES_ID, LINEAR_WIND_RULES_ID, QUADRATIC_WIND_RULES_ID, RULES_ID, sealArchive, ShotRecorder } from "../../diagnostics/archive";
 import { validateArchive } from "../../diagnostics/validate";
 import { replayShot } from "../../diagnostics/replay";
 import { buildBundle } from "../bundle/build";
@@ -100,11 +100,13 @@ it("persists initial terrain before firing, deduplicates modified terrain, repla
 
 it.each([
   { model: "quadratic-v1", baseSpeed: 0, gustSpeed: 145,
-    accepted: [QUADRATIC_WIND_RULES_ID, APEX_GUST_V1_RULES_ID, APEX_GUST_V2_RULES_ID, RULES_ID] },
+    accepted: [QUADRATIC_WIND_RULES_ID, APEX_GUST_V1_RULES_ID, APEX_GUST_V2_RULES_ID, APEX_GUST_V3_RULES_ID, RULES_ID] },
   { model: "apex-gust-v1", baseSpeed: 0, gustSpeed: 145,
-    accepted: [APEX_GUST_V1_RULES_ID, APEX_GUST_V2_RULES_ID, RULES_ID] },
-  { model: "apex-gust-v2", baseSpeed: -145, gustSpeed: 725, accepted: [APEX_GUST_V2_RULES_ID, RULES_ID] },
-  { model: "apex-gust-v3", baseSpeed: 145, gustSpeed: -75, accepted: [RULES_ID] },
+    accepted: [APEX_GUST_V1_RULES_ID, APEX_GUST_V2_RULES_ID, APEX_GUST_V3_RULES_ID, RULES_ID] },
+  { model: "apex-gust-v2", baseSpeed: -145, gustSpeed: 725,
+    accepted: [APEX_GUST_V2_RULES_ID, APEX_GUST_V3_RULES_ID, RULES_ID] },
+  { model: "apex-gust-v3", baseSpeed: 145, gustSpeed: -75, accepted: [APEX_GUST_V3_RULES_ID, RULES_ID] },
+  { model: "gust-v4", baseSpeed: 145, gustSpeed: -225, accepted: [RULES_ID] },
 ] satisfies { model: wind.LocalWeather["model"]; baseSpeed: number; gustSpeed: number; accepted: string[] }[])(
   "keeps imposed $model weather across cycles and replays it after terrain damage",
   async ({ model, baseSpeed, gustSpeed, accepted }) => {
@@ -138,9 +140,11 @@ it.each([
     engine.getTurnManager().nextTurn();
     const actor = engine.getTankManager().getPlayers()[1];
     actor.tank.angle = 128; actor.tank.power = 83;
-    let sawApexGust = false;
+    let sawGust = false;
+    let sawGustAfterApexWindow = false;
     engine.onPhysicsStep = projectiles => {
-      sawApexGust ||= projectiles.some(p => p.gustElapsed !== undefined && p.gustElapsed > 0 && p.gustElapsed < 0.5);
+      sawGust ||= projectiles.some(p => p.gustElapsed !== undefined && p.gustElapsed > 0 && p.gustElapsed < 0.5);
+      sawGustAfterApexWindow ||= projectiles.some(p => p.gustElapsed !== undefined && p.gustElapsed > 0.5);
     };
     expect(engine.getTurnManager().tryFire()).toBe(true);
     engine.getTurnManager().nextTurn();
@@ -149,14 +153,16 @@ it.each([
     const update = Reflect.get(engine, "update") as (dt: number) => void;
     for (let step = 0; step < 10000 && !engine.getPendingShotResult(); step++) update.call(engine, 1 / 120);
     expect(engine.getPendingShotResult()).not.toBeNull();
-    expect(sawApexGust).toBe(model !== "quadratic-v1");
+    expect(sawGust).toBe(model !== "quadratic-v1");
+    // Only gust-v4 keeps pushing (and counting) past the historical 0.5 s apex pulse.
+    expect(sawGustAfterApexWindow).toBe(model === "gust-v4");
     const archive = validateArchive(await run.exportArchive());
     expect(archive.rules).toBe(RULES_ID);
     const shot = archive.records.find(record => record.input.kind === "pre-shot");
     expect(shot?.input).toMatchObject({ snapshot: { state: { weather } } });
     const key = shot!.shotKey!;
     const successfulReplay = { complete: true, physicalDivergence: null, economicDivergence: null };
-    for (const rules of [LEGACY_SHIELD_RULES_ID, LINEAR_WIND_RULES_ID, QUADRATIC_WIND_RULES_ID, APEX_GUST_V1_RULES_ID, APEX_GUST_V2_RULES_ID, RULES_ID]) {
+    for (const rules of [LEGACY_SHIELD_RULES_ID, LINEAR_WIND_RULES_ID, QUADRATIC_WIND_RULES_ID, APEX_GUST_V1_RULES_ID, APEX_GUST_V2_RULES_ID, APEX_GUST_V3_RULES_ID, RULES_ID]) {
       const capture = sealArchive({ ...archive, rules });
       if (accepted.includes(rules)) {
         expect(replayShot(validateArchive(capture), key)).toMatchObject(successfulReplay);
@@ -182,11 +188,12 @@ it.each([
 
 it.each([
   { renewal: "repeat", draws: [0, 0], gustSpeed: -75 },
-  { renewal: "fresh draw", draws: [0, 0.5, 0.5, ...Array<number>(6).fill(0.5)], gustSpeed: 40 },
+  { renewal: "fresh draw", draws: [0, 0.5, 0.5, 0.5, 0.5], gustSpeed: 187 },
+  { renewal: "end", draws: [0.5], gustSpeed: 0 },
 ])("replays both generated shots across a cycle gust $renewal", ({ draws, gustSpeed }) => {
   setRNG(createSeededRNG(18));
   vi.spyOn(wind, "rollLocalWeather").mockImplementation(referenceY =>
-    ({ model: "apex-gust-v3", baseSpeed: 70, gustSpeed: -75, referenceY }));
+    ({ model: "gust-v4", baseSpeed: 70, gustSpeed: -75, referenceY }));
   const engine = new GameEngine(800, 480, { headless: true });
   const recorder = new ShotRecorder("weather-cycle");
   engine.diagnosticSink = input => recorder.record(input);

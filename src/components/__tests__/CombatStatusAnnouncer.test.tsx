@@ -696,6 +696,86 @@ describe("CombatStatusAnnouncer", () => {
     expect(region.textContent).toBe("Turn 9, Player 1. Base wind EAST, 40 px/s");
   });
 
+  it.each([
+    { speed: 40, fr: "5–74", en: "5–74" },
+    { speed: 100, fr: "75–149", en: "75–149" },
+    { speed: 187, fr: "150–224", en: "150–224" },
+    { speed: 250, fr: "225–274", en: "225–274" },
+    { speed: 290, fr: "275–300", en: "275–300" },
+  ])("announces only the $fr px/s gust-v4 band for ±$speed in FR and EN", ({ speed, fr: frRange, en: enRange }) => {
+    for (const [lang, sign, expected] of [
+      ["fr", 1, `Tour 1, Player 1. Vent de base OUEST, 20 px/s. Bourrasque EST, ${frRange} px/s`],
+      ["fr", -1, `Tour 1, Player 1. Vent de base OUEST, 20 px/s. Bourrasque OUEST, ${frRange} px/s`],
+      ["en", 1, `Turn 1, Player 1. Base wind WEST, 20 px/s. Gust EAST, ${enRange} px/s`],
+      ["en", -1, `Turn 1, Player 1. Base wind WEST, 20 px/s. Gust WEST, ${enRange} px/s`],
+    ] as const) {
+      currentLang.lang = lang;
+      const { unmount } = render(
+        <CombatStatusAnnouncer round={1} turnInfo={baseTurnInfo} wind={-20} gustSpeed={sign * speed} weatherModel="gust-v4" />,
+      );
+      const text = screen.getByRole("status").textContent;
+      expect(text).toBe(expected);
+      expect(text).not.toContain(String(speed));
+      expect(text).not.toMatch(/max\.|Max gust/);
+      unmount();
+    }
+  });
+
+  it("states calm gust-v4 air and announces the end of a gust once per active cycle in FR and EN", () => {
+    const p1: CurrentTurnInfo = { ...baseTurnInfo, playerId: "p1", playerName: "Player 1", turn: 1 };
+    const p2: CurrentTurnInfo = { ...baseTurnInfo, playerId: "p2", playerName: "CPU 2", turn: 2 };
+    const announce = (round: number, turnInfo: CurrentTurnInfo, gustSpeed: number) => rerender(
+      <CombatStatusAnnouncer round={round} turnInfo={turnInfo} wind={40} gustSpeed={gustSpeed} weatherModel="gust-v4" />,
+    );
+
+    // A round that starts calm states it without announcing an end.
+    const { rerender } = render(
+      <CombatStatusAnnouncer round={1} turnInfo={p1} wind={40} gustSpeed={0} weatherModel="gust-v4" />,
+    );
+    const region = screen.getByRole("status");
+    expect(region.textContent).toBe("Tour 1, Player 1. Vent de base EST, 40 px/s. Bourrasque CALME, 0 px/s");
+
+    announce(1, p2, -142);
+    expect(region.textContent).toBe("Tour 2, CPU 2. Vent de base EST, 40 px/s. Bourrasque OUEST, 75–149 px/s");
+    announce(1, { ...p1, turn: 3 }, 0);
+    expect(region.textContent).toBe("Tour 3, Player 1. Vent de base EST, 40 px/s. Bourrasque terminée, 0 px/s");
+    announce(1, { ...p1, turn: 3, angle: 70 }, 0);
+    expect(region.textContent).toBe("Tour 3, Player 1. Vent de base EST, 40 px/s. Bourrasque terminée, 0 px/s");
+    announce(1, { ...p2, turn: 4 }, 0);
+    expect(region.textContent).toBe("Tour 4, CPU 2. Vent de base EST, 40 px/s. Bourrasque CALME, 0 px/s");
+
+    currentLang.lang = "en";
+    announce(1, { ...p1, turn: 5 }, 300);
+    expect(region.textContent).toBe("Turn 5, Player 1. Base wind EAST, 40 px/s. Gust EAST, 275–300 px/s");
+    announce(1, { ...p2, turn: 6 }, 0);
+    expect(region.textContent).toBe("Turn 6, CPU 2. Base wind EAST, 40 px/s. Gust ended, 0 px/s");
+    announce(1, { ...p1, turn: 7 }, 0);
+    expect(region.textContent).toBe("Turn 7, Player 1. Base wind EAST, 40 px/s. Gust CALM, 0 px/s");
+
+    // A new round clears the active gust: no end announcement on its calm first turn.
+    announce(1, { ...p2, turn: 8 }, 5);
+    expect(region.textContent).toBe("Turn 8, CPU 2. Base wind EAST, 40 px/s. Gust EAST, 5–74 px/s");
+    announce(2, p1, 0);
+    expect(region.textContent).toBe("Turn 1, Player 1. Base wind EAST, 40 px/s. Gust CALM, 0 px/s");
+  });
+
+  it("reads the same gust per model at the start of a turn, keeping the exact historical reading", () => {
+    const { rerender } = render(
+      <CombatStatusAnnouncer round={1} turnInfo={baseTurnInfo} wind={0} gustSpeed={75} weatherModel="apex-gust-v3" />,
+    );
+    const region = screen.getByRole("status");
+    expect(region.textContent).toBe("Tour 1, Player 1. Vent de base CALME, 0 px/s. Bourrasque max. EST, 75 px/s");
+    // Weather only changes between cycles: the same turn is not announced again.
+    rerender(<CombatStatusAnnouncer round={1} turnInfo={baseTurnInfo} wind={0} gustSpeed={75} weatherModel="gust-v4" />);
+    expect(region.textContent).toBe("Tour 1, Player 1. Vent de base CALME, 0 px/s. Bourrasque max. EST, 75 px/s");
+    rerender(<CombatStatusAnnouncer round={1} turnInfo={{ ...baseTurnInfo, turn: 2 }} wind={0} gustSpeed={75} weatherModel="gust-v4" />);
+    expect(region.textContent).toBe("Tour 2, Player 1. Vent de base CALME, 0 px/s. Bourrasque EST, 75–149 px/s");
+    rerender(<CombatStatusAnnouncer round={1} turnInfo={{ ...baseTurnInfo, turn: 3 }} wind={0} gustSpeed={0} weatherModel="apex-gust-v3" />);
+    expect(region.textContent).toBe("Tour 3, Player 1. Vent de base CALME, 0 px/s. Bourrasque terminée, 0 px/s");
+    rerender(<CombatStatusAnnouncer round={1} turnInfo={{ ...baseTurnInfo, turn: 4 }} wind={0} gustSpeed={0} weatherModel="apex-gust-v3" />);
+    expect(region.textContent).toBe("Tour 4, Player 1. Vent de base CALME, 0 px/s");
+  });
+
   it("does not announce gust ended on calm round start, new round, non-increasing turn reset, or online mode", () => {
     const p1: CurrentTurnInfo = { ...baseTurnInfo, playerId: "p1", playerName: "Player 1", turn: 1 };
     const p2: CurrentTurnInfo = { ...baseTurnInfo, playerId: "p2", playerName: "CPU 2", turn: 2 };

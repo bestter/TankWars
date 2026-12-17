@@ -3,7 +3,7 @@ import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { GameEngine } from "../../engine/GameEngine";
 import { GUST_DURATION, BALLISTICS_DT } from "../../engine/projectileMotion";
 import { makePlayer, makeTank, makeRoundMap } from "../../__tests__/helpers";
-import { ShotRecorder, byteSize, fingerprint, sealArchive, recordTerrainId } from "../archive";
+import { APEX_GUST_V1_RULES_ID, APEX_GUST_V2_RULES_ID, APEX_GUST_V3_RULES_ID, LINEAR_WIND_RULES_ID, QUADRATIC_WIND_RULES_ID, RULES_ID, ShotRecorder, byteSize, fingerprint, sealArchive, recordTerrainId } from "../archive";
 import { replayShot } from "../replay";
 import { validateArchive } from "../validate";
 import { filterArchive, exportStoredArchive } from "../export";
@@ -68,6 +68,60 @@ describe("single-shot archives against the real local engine", () => {
     launch.projectile.gustElapsed += BALLISTICS_DT;
     resign(archive);
     expect(() => validateArchive(archive)).toThrow("INVALID_LAUNCHED_PROJECTILE");
+  });
+
+  it("accepts in-flight gust-v4 captures past 0.5 s and keeps the historical cap elsewhere", () => {
+    const weather = { model: "gust-v4" as const, baseSpeed: -40, gustSpeed: 225, referenceY: 300 };
+    const engine = new GameEngine(800, 480, { headless: true });
+    const recorder = new ShotRecorder("gust-v4-in-flight");
+    try {
+      engine.setPlayers([makePlayer({ id: "a", tank: makeTank("ta", 120, 300) }), makePlayer({ id: "b", tank: makeTank("tb", 620, 300) })],
+        { ...makeRoundMap(), weather });
+      engine.diagnosticSink = input => recorder.record(input);
+      const observer = { emit: (event: import("../../endurance/types").EnduranceEvent) => { recorder.record({ kind: "combat", event }); return true; } };
+      engine.combatObserver = observer; engine.getTurnManager().combatObserver = observer;
+      const actor = engine.getTankManager().getPlayers()[0]; actor.tank.angle = 70; actor.tank.power = 70;
+      expect(engine.getTurnManager().tryFire()).toBe(true);
+      const update = Reflect.get(engine, "update") as (dt: number) => void;
+      for (let step = 0; step < 90; step++) update.call(engine, BALLISTICS_DT);
+      const inFlight = engine.captureDiagnosticState();
+      expect(inFlight.projectiles).toHaveLength(1);
+      expect(inFlight.projectiles[0].gustElapsed).toBeGreaterThan(GUST_DURATION);
+      recorder.record({ kind: "current", snapshot: inFlight });
+      recorder.record({ kind: "interrupted", snapshot: engine.captureDiagnosticState() });
+      for (let step = 0; step < 10000 && !engine.getPendingShotResult(); step++) update.call(engine, BALLISTICS_DT);
+      expect(engine.getPendingShotResult()).not.toBeNull();
+    } finally { engine.stop(); }
+
+    const archive = recorder.export();
+    const captures = archive.records.filter(record => record.input.kind === "current" || record.input.kind === "interrupted");
+    expect(captures.map(record => record.input.kind)).toEqual(["current", "interrupted"]);
+    expect(() => validateArchive(archive)).not.toThrow();
+    const key = archive.records.find(record => record.input.kind === "pre-shot")!.shotKey!;
+    expect(replayShot(validateArchive(archive), key)).toMatchObject({ complete: true, physicalDivergence: null, economicDivergence: null });
+
+    // The same uncapped flight time cannot be stored under a historical apex model…
+    const historical = structuredClone(archive);
+    for (const record of historical.records) {
+      if (record.input.kind === "pre-shot" || record.input.kind === "settled" ||
+        record.input.kind === "current" || record.input.kind === "interrupted") {
+        record.input.snapshot.state.weather = { model: "apex-gust-v3", baseSpeed: -40, gustSpeed: 75, referenceY: 300 };
+      }
+    }
+    resign(historical);
+    expect(() => validateArchive(historical)).toThrow("INVALID_CAPTURE_PROJECTILES");
+
+    // …nor as a launch record, and a gust-v4 capture needs the gust-v4 rules.
+    const launched = structuredClone(archive);
+    const launch = launched.records.find(record => record.input.kind === "projectile-launched")?.input;
+    if (launch?.kind !== "projectile-launched") throw new Error("Expected a recorded projectile launch");
+    launch.projectile.gustElapsed = GUST_DURATION + BALLISTICS_DT;
+    resign(launched);
+    expect(() => validateArchive(launched)).toThrow("INVALID_LAUNCHED_PROJECTILE");
+    for (const rules of [APEX_GUST_V3_RULES_ID, APEX_GUST_V2_RULES_ID, APEX_GUST_V1_RULES_ID, QUADRATIC_WIND_RULES_ID, LINEAR_WIND_RULES_ID]) {
+      expect(() => validateArchive(sealArchive({ ...archive, rules }))).toThrow("INCOMPATIBLE_PHYSICS_RULES");
+    }
+    expect(validateArchive(sealArchive({ ...archive, rules: RULES_ID })).rules).toBe(RULES_ID);
   });
 
   it.each([null, undefined, 42, "broken", [], {}, { terrainId: 42 }])("ignores corrupt snapshot terrain references: %j", snapshot => {

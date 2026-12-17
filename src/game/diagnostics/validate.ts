@@ -2,16 +2,18 @@ import { isLocalWeather, type LocalWeather } from "../wind";
 import { GUST_DURATION } from "../engine/projectileMotion";
 import { isPlayers } from "../online/protocol";
 import { ALL_WEAPON_IDS } from "../../types/weapon";
-import { APEX_GUST_V1_RULES_ID, APEX_GUST_V2_RULES_ID, canonical, fingerprint, QUADRATIC_WIND_RULES_ID, RULES_ID, sealArchive, SUPPORTED_ARCHIVE_RULES_IDS } from "./archive";
+import { APEX_GUST_V1_RULES_ID, APEX_GUST_V2_RULES_ID, APEX_GUST_V3_RULES_ID, canonical, fingerprint, QUADRATIC_WIND_RULES_ID, RULES_ID, sealArchive, SUPPORTED_ARCHIVE_RULES_IDS } from "./archive";
 import type { ShotArchive, StoredState } from "./types";
 
 const PROJECTILE_KEYS = new Set(["shotId", "munitionId", "x", "y", "vx", "vy", "weaponId", "ownerId", "ownerColor", "isSubmunition", "lastVy", "initialAngle", "initialPower", "bounceCount", "hasLeftOwnerHitbox", "gustAscent", "gustElapsed"]);
 const EVENT_KINDS = new Set(["pre-shot", "projectile-launched", "settled", "current", "interrupted", "impact", "combat", "advisor", "boundary"]);
-const WEATHER_COMPATIBILITY: Record<LocalWeather["model"], readonly string[]> = {
-  "quadratic-v1": [QUADRATIC_WIND_RULES_ID, APEX_GUST_V1_RULES_ID, APEX_GUST_V2_RULES_ID, RULES_ID],
-  "apex-gust-v1": [APEX_GUST_V1_RULES_ID, APEX_GUST_V2_RULES_ID, RULES_ID],
-  "apex-gust-v2": [APEX_GUST_V2_RULES_ID, RULES_ID],
-  "apex-gust-v3": [RULES_ID],
+/** Rules identifiers able to replay each weather model; older identifiers never accept a newer model. */
+const WEATHER_COMPATIBILITY: Readonly<Record<LocalWeather["model"], readonly string[]>> = {
+  "quadratic-v1": [QUADRATIC_WIND_RULES_ID, APEX_GUST_V1_RULES_ID, APEX_GUST_V2_RULES_ID, APEX_GUST_V3_RULES_ID, RULES_ID],
+  "apex-gust-v1": [APEX_GUST_V1_RULES_ID, APEX_GUST_V2_RULES_ID, APEX_GUST_V3_RULES_ID, RULES_ID],
+  "apex-gust-v2": [APEX_GUST_V2_RULES_ID, APEX_GUST_V3_RULES_ID, RULES_ID],
+  "apex-gust-v3": [APEX_GUST_V3_RULES_ID, RULES_ID],
+  "gust-v4": [RULES_ID],
 };
 
 export function object(v: unknown): v is Record<string, unknown> { return typeof v === "object" && v !== null && !Array.isArray(v); }
@@ -19,14 +21,18 @@ function requireValue(ok: unknown, code: string): asserts ok { if (!ok) throw ne
 function finite(v: unknown): v is number { return typeof v === "number" && Number.isFinite(v); }
 function integer(v: unknown): v is number { return finite(v) && Number.isSafeInteger(v) && v >= 0; }
 function point(v: unknown): boolean { return object(v) && finite(v.x) && finite(v.y); }
-function projectile(p: unknown): boolean {
+/**
+ * Validates one captured projectile. Under gust-v4, gustElapsed is the flight time and has
+ * no upper bound; apex-gust captures and launches keep the GUST_DURATION cap.
+ */
+function projectile(p: unknown, flightGust = false): boolean {
   if (!object(p) || !integer(p.shotId) || !integer(p.munitionId) || !point(p) || !finite(p.vx) || !finite(p.vy) ||
     Math.abs(p.vx) > 100000 || Math.abs(p.vy) > 100000 || !ALL_WEAPON_IDS.includes(p.weaponId as typeof ALL_WEAPON_IDS[number])) return false;
   return ["lastVy", "initialAngle", "initialPower", "bounceCount"].every(k => p[k] === undefined || finite(p[k])) &&
     ["isSubmunition", "hasLeftOwnerHitbox"].every(k => p[k] === undefined || typeof p[k] === "boolean") &&
     ["ownerId", "ownerColor"].every(k => p[k] === undefined || typeof p[k] === "string") &&
     (p.gustAscent === undefined || (finite(p.gustAscent) && p.gustAscent >= 0)) &&
-    (p.gustElapsed === undefined || (finite(p.gustElapsed) && p.gustElapsed >= 0 && p.gustElapsed <= GUST_DURATION)) &&
+    (p.gustElapsed === undefined || (finite(p.gustElapsed) && p.gustElapsed >= 0 && (flightGust || p.gustElapsed <= GUST_DURATION))) &&
     Object.keys(p).every(k => PROJECTILE_KEYS.has(k));
 }
 function command(v: unknown): boolean {
@@ -52,7 +58,8 @@ function state(v: unknown): asserts v is StoredState {
   const tankIds = new Set(v.state.players.map(p => p.tank.id));
   const playerIds = new Set(v.state.players.map(p => p.id));
   requireValue(v.state.players.length >= 2 && v.state.players.length <= 4 && tankIds.size === v.state.players.length && playerIds.size === v.state.players.length, "INVALID_CAPTURE_ROSTER");
-  requireValue(v.projectiles.length <= 256 && v.projectiles.every(projectile), "INVALID_CAPTURE_PROJECTILES");
+  const flightGust = object(v.state.weather) && v.state.weather.model === "gust-v4";
+  requireValue(v.projectiles.length <= 256 && v.projectiles.every(p => projectile(p, flightGust)), "INVALID_CAPTURE_PROJECTILES");
   for (const key of ["velocities", "fallenDistances", "isVoidFall", "fallAttributions"]) {
     const rows = v.motion[key as keyof typeof v.motion];
     requireValue(Array.isArray(rows) && rows.length <= 4 && new Set(rows.map(row => Array.isArray(row) ? row[0] : null)).size === rows.length,

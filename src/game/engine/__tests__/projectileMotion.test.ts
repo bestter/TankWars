@@ -8,6 +8,7 @@ import {
   resetMotionFromAngle,
   resetMotionFromBarrel,
   advanceProjectile,
+  gustV4Acceleration,
   BALLISTICS_DT,
   projectileOutOfBounds,
   BALLISTICS_BASE_SPEED,
@@ -191,6 +192,104 @@ describe('projectileMotion', () => {
       }
       expect(motion.gustElapsed).toBe(0.5);
       expect(impulse).toBeCloseTo(100 * gustSpeed / 290, 10);
+    });
+
+    describe('gust-v4 whole-flight push', () => {
+      const flat = (gustSpeed: number, baseSpeed = 0) =>
+        ({ model: 'gust-v4' as const, baseSpeed, gustSpeed, referenceY: 365 });
+
+      it.each([
+        { gustSpeed: 5, t: 0, expected: 110 },
+        { gustSpeed: 300, t: 0, expected: 160 },
+        { gustSpeed: 5, t: 60, expected: 0 },
+        { gustSpeed: 300, t: 60, expected: 190 },
+        { gustSpeed: -152.5, t: 0.5, expected: 115 * Math.exp(-0.5 / 0.23) + 0.25 * (40 + 150 * (1 - Math.exp(-0.5 / 0.7))) },
+      ])('accelerates a $gustSpeed px/s gust by $expected px/s² after $t s', ({ gustSpeed, t, expected }) => {
+        expect(gustV4Acceleration(gustSpeed, t)).toBeCloseTo(expected, 10);
+      });
+
+      it.each([-5, 5, -300, 300])('pushes a grazing shot from the very first step (gust %s px/s)', (gustSpeed) => {
+        const motion = launchFromBarrel(400, 365, 1, 40);
+        const calm = { ...motion };
+        advanceProjectile(motion, BALLISTICS_DT, 260, flat(gustSpeed));
+        advanceProjectile(calm, BALLISTICS_DT, 260, flat(0));
+        const expected = Math.sign(gustSpeed) * gustV4Acceleration(gustSpeed, 0) * BALLISTICS_DT;
+        expect(motion.vx - calm.vx).toBeCloseTo(expected, 12);
+        expect(motion.x - calm.x).toBeCloseTo(expected * BALLISTICS_DT, 12);
+        expect(motion.vy).toBe(calm.vy);
+        expect(motion.gustElapsed).toBe(BALLISTICS_DT);
+        expect(motion.gustAscent).toBeUndefined();
+        expect(calm.gustElapsed).toBeUndefined();
+      });
+
+      it.each([-300, -150, 75, 225])('adds the documented push after gravity and drag on every step, past 0.5 s (gust %s px/s)', (gustSpeed) => {
+        const motion = launchFromBarrel(200, 365, 65, 80);
+        let flightTime = 0;
+        for (let step = 0; step < 240; step++) {
+          const { x, vx, vy } = motion;
+          const drag = QUADRATIC_DRAG * Math.hypot(vx, vy);
+          const expectedVx = vx - drag * vx * BALLISTICS_DT +
+            Math.sign(gustSpeed) * gustV4Acceleration(gustSpeed, flightTime) * BALLISTICS_DT;
+          advanceProjectile(motion, BALLISTICS_DT, 260, flat(gustSpeed));
+          expect(motion.vx).toBeCloseTo(expectedVx, 9);
+          expect(motion.x).toBeCloseTo(x + motion.vx * BALLISTICS_DT, 9);
+          flightTime += BALLISTICS_DT;
+          expect(motion.gustElapsed).toBe(flightTime);
+        }
+        expect(motion.gustElapsed).toBeGreaterThan(1.9);
+      });
+
+      it('drags against the base wind only, then adds the gust push', () => {
+        const motion = { x: 0, y: 200, vx: 30, vy: -40 };
+        advanceProjectile(motion, BALLISTICS_DT, 260, flat(-75, 100));
+        const ux = 30 - 100;
+        const drag = QUADRATIC_DRAG * Math.hypot(ux, -40);
+        expect(motion.vx).toBeCloseTo(30 - drag * ux * BALLISTICS_DT - gustV4Acceleration(75, 0) * BALLISTICS_DT, 12);
+        expect(motion.vy).toBeCloseTo(-40 + (260 - drag * -40) * BALLISTICS_DT, 12);
+      });
+
+      it('leaves calm gust-v4 air identical to the historical calm apex models', () => {
+        const v4 = launchFromBarrel(400, 365, 70, 60);
+        const v3 = { ...v4 };
+        for (let step = 0; step < 300; step++) {
+          advanceProjectile(v4, BALLISTICS_DT, 260, flat(0, -60));
+          advanceProjectile(v3, BALLISTICS_DT, 260, { ...flat(0, -60), model: 'apex-gust-v3' });
+        }
+        expect(v4).toEqual(v3);
+        expect(v4.gustElapsed).toBeUndefined();
+      });
+
+      it('restarts the flight time on each new shot', () => {
+        const motion = createEmptyBallisticMotion();
+        resetMotionFromAngle(motion, 170, 365, 61, 62, false);
+        for (let step = 0; step < 90; step++) advanceProjectile(motion, BALLISTICS_DT, 260, flat(150));
+        expect(motion.gustElapsed).toBeCloseTo(0.75, 10);
+        resetMotionFromAngle(motion, 170, 365, 61, 62, false);
+        expect(motion.gustElapsed).toBeUndefined();
+        advanceProjectile(motion, BALLISTICS_DT, 260, flat(150));
+        expect(motion.gustElapsed).toBe(BALLISTICS_DT);
+      });
+
+      /** MISSILE fired right from the barrel on flat ground at Y = 365, measured at the first step with Y ≥ 365. */
+      function landingX(angle: number, power: number, gustSpeed: number): number {
+        const motion = launchFromBarrel(100, 365, angle, power);
+        for (let step = 0; step < 10_000; step++) {
+          advanceProjectile(motion, BALLISTICS_DT, 260, flat(gustSpeed));
+          if (motion.y >= 365) return motion.x;
+        }
+        throw new Error('The reference shot never landed');
+      }
+
+      it.each([
+        { angle: 10, power: 45, offsets: { 5: [-9, 9], 150: [-12, 12], 225: [-16, 16], 300: [-22, 21] } },
+        { angle: 65, power: 80, offsets: { 5: [-57, 54], 150: [-199, 187], 225: [-390, 353], 300: [-664, 580] } },
+      ])('matches the reference headwind/tailwind offsets at $angle° and $power %', ({ angle, power, offsets }) => {
+        const calm = landingX(angle, power, 0);
+        for (const [speed, [headwind, tailwind]] of Object.entries(offsets)) {
+          expect(Math.round(landingX(angle, power, -Number(speed)) - calm)).toBe(headwind);
+          expect(Math.round(landingX(angle, power, Number(speed)) - calm)).toBe(tailwind);
+        }
+      });
     });
 
     it('uses only relative-air quadratic drag, including in still air at low speed', () => {

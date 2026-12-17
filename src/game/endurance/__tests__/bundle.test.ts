@@ -12,7 +12,7 @@ import type { Incident } from "../types";
 import { indexEntry, renderReport } from "../bundle/report";
 import { GameEngine } from "../../engine/GameEngine";
 import { makePlayer, makeTank, makeRoundMap } from "../../__tests__/helpers";
-import { APEX_GUST_V2_RULES_ID, emptyArchive, fingerprint, LEGACY_SHIELD_RULES_ID, LINEAR_WIND_RULES_ID, RULES_ID, ShotRecorder } from "../../diagnostics/archive";
+import { APEX_GUST_V2_RULES_ID, APEX_GUST_V3_RULES_ID, emptyArchive, fingerprint, LEGACY_SHIELD_RULES_ID, LINEAR_WIND_RULES_ID, RULES_ID, ShotRecorder } from "../../diagnostics/archive";
 import { replayShot } from "../../diagnostics/replay";
 import { validateArchive } from "../../diagnostics/validate";
 import type { ArchiveRecord } from "../../diagnostics/types";
@@ -696,9 +696,11 @@ describe("progressive endurance bundle", () => {
   it.each([
     { format: "current with linear wind", rules: RULES_ID, weather: undefined },
     { format: "v0.17.1", rules: LINEAR_WIND_RULES_ID, weather: undefined },
-    { format: "apex-gust-v3", rules: RULES_ID, weather: { model: "apex-gust-v3", baseSpeed: 145, gustSpeed: -75, referenceY: 300 } },
+    { format: "gust-v4", rules: RULES_ID, weather: { model: "gust-v4", baseSpeed: 145, gustSpeed: -300, referenceY: 300 } },
+    { format: "apex-gust-v3", rules: APEX_GUST_V3_RULES_ID, weather: { model: "apex-gust-v3", baseSpeed: 145, gustSpeed: -75, referenceY: 300 } },
+    { format: "apex-gust-v3 in a v4 bundle", rules: RULES_ID, weather: { model: "apex-gust-v3", baseSpeed: 145, gustSpeed: -75, referenceY: 300 } },
     { format: "apex-gust-v2", rules: APEX_GUST_V2_RULES_ID, weather: { model: "apex-gust-v2", baseSpeed: -145, gustSpeed: 725, referenceY: 300 } },
-    { format: "apex-gust-v2 in a v3 bundle", rules: RULES_ID, weather: { model: "apex-gust-v2", baseSpeed: -145, gustSpeed: 725, referenceY: 300 } },
+    { format: "apex-gust-v2 in a v4 bundle", rules: RULES_ID, weather: { model: "apex-gust-v2", baseSpeed: -145, gustSpeed: 725, referenceY: 300 } },
   ] as const)("extracts and replays a real $format shot across parts with an earlier terrain dependency", async ({ rules, weather }) => {
     const engine = new GameEngine(800, 480, { headless: true }), recorder = new ShotRecorder("test-session");
     recorder.context("Bloc d’essai numéro 1");
@@ -729,7 +731,7 @@ describe("progressive endurance bundle", () => {
     const disk = new MemoryDisk(); const manifest = await buildBundle(input, disk, { partSizeMiB: 1 });
     expect(manifest.rules).toBe(RULES_ID);
     if (rules !== RULES_ID) {
-      const gameVersion = rules === LINEAR_WIND_RULES_ID ? "0.17.1" : "0.17.6";
+      const gameVersion = rules === LINEAR_WIND_RULES_ID ? "0.17.1" : rules === APEX_GUST_V3_RULES_ID ? "0.19.1" : "0.17.6";
       await disk.write("manifest.json", one(jsonBytes({ ...manifest, rules, session: { ...manifest.session, gameVersion } })));
     }
     expect([...disk.files.keys()].filter(p => p.startsWith("captures/")).length).toBeGreaterThanOrEqual(3);

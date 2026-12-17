@@ -3,6 +3,7 @@ import { BALLISTICS_BASE_SPEED, GUST_DURATION, advanceProjectile, projectileOutO
 import { applyBulldozerHit } from "./bulldozerImpact";
 import { secureRandom, createSeededRNG } from '../../utils/random';
 import type { PhysicalObservation } from "../observation";
+import type { LocalWeather } from "../wind";
 /**
  * TankWars - PhysicsEngine
  *
@@ -206,6 +207,18 @@ function drawNuclearProjectile(
 
 const TRAIL_DURATION_MS = 180;
 const TRAIL_SAMPLE_INTERVAL_MS = 16;
+
+/**
+ * Projectile trail style: none (numeric wind, quadratic-v1), apex (yellow only inside the
+ * apex-gust pulse), gust (gust-v4 with a gust: yellow for the whole flight) or calm (gust-v4 without one: cyan).
+ */
+export type ProjectileTrailMode = "none" | "apex" | "gust" | "calm";
+
+export function projectileTrailMode(weather: LocalWeather | undefined): ProjectileTrailMode {
+  if (!weather || weather.model === "quadratic-v1") return "none";
+  if (weather.model === "gust-v4") return weather.gustSpeed !== 0 ? "gust" : "calm";
+  return "apex";
+}
 
 interface TrailPoint {
   x: number;
@@ -692,7 +705,7 @@ export class PhysicsEngine {
    * Les obus ordinaires gardent leur style simple; NUKE et THERMONUCLEAR
    * affichent une silhouette d'alerte dédiée (18 px rouge écarlate, 36 px vert forêt).
    */
-  private drawTrail(ctx: CanvasRenderingContext2D, p: Projectile, nowMs: number): void {
+  private drawTrail(ctx: CanvasRenderingContext2D, p: Projectile, nowMs: number, mode: Exclude<ProjectileTrailMode, "none">): void {
     let points = this.trails.get(p);
     if (!points) {
       points = [];
@@ -707,7 +720,8 @@ export class PhysicsEngine {
     const first = points[0];
     if (points.length === 1 && first.x === p.x && first.y === p.y) return;
 
-    const inGust = p.gustElapsed !== undefined && p.gustElapsed < GUST_DURATION;
+    const inGust = mode === "gust" ||
+      (mode === "apex" && p.gustElapsed !== undefined && p.gustElapsed < GUST_DURATION);
     ctx.save();
     ctx.strokeStyle = inGust ? VGA_PALETTE.YELLOW : VGA_PALETTE.CYAN;
     ctx.globalAlpha *= inGust ? 0.95 : 0.55;
@@ -723,9 +737,9 @@ export class PhysicsEngine {
     ctx.restore();
   }
 
-  public draw(ctx: CanvasRenderingContext2D, nowMs: number = Date.now(), showTrails = false): void {
+  public draw(ctx: CanvasRenderingContext2D, nowMs: number = Date.now(), trailMode: ProjectileTrailMode = "none"): void {
     for (const p of this.projectiles) {
-      if (showTrails) this.drawTrail(ctx, p, nowMs);
+      if (trailMode !== "none") this.drawTrail(ctx, p, nowMs, trailMode);
       if (p.weaponId === "NUKE" || p.weaponId === "THERMONUCLEAR") {
         drawNuclearProjectile(ctx, p.x, p.y, p.weaponId, nowMs);
         continue;

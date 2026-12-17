@@ -30,10 +30,12 @@ export const LINEAR_WIND_RULES_ID = LEGACY_SHIELD_RULES_ID + "/reinforced-shield
 export const QUADRATIC_WIND_RULES_ID = LINEAR_WIND_RULES_ID + "/quadratic-weather-v1";
 export const APEX_GUST_V1_RULES_ID = QUADRATIC_WIND_RULES_ID + "/apex-gust-v1";
 export const APEX_GUST_V2_RULES_ID = QUADRATIC_WIND_RULES_ID + "/apex-gust-v2";
-export const RULES_ID = QUADRATIC_WIND_RULES_ID + "/apex-gust-v3";
+export const APEX_GUST_V3_RULES_ID = QUADRATIC_WIND_RULES_ID + "/apex-gust-v3";
+export const RULES_ID = QUADRATIC_WIND_RULES_ID + "/gust-v4";
 
 export const SUPPORTED_BUNDLE_RULES_IDS: ReadonlySet<string> = new Set([
   RULES_ID,
+  APEX_GUST_V3_RULES_ID,
   APEX_GUST_V2_RULES_ID,
   APEX_GUST_V1_RULES_ID,
   QUADRATIC_WIND_RULES_ID,
