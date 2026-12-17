@@ -1014,6 +1014,7 @@ export function attachOnlineCombat(
       pendingMessages.length = 0;
       transitionBuffer.drain();
       engine.invalidateCombatSimulation();
+      shotQueue.halt();
       opts.advisor?.disconnect();
       opts.refreshAdvisor?.();
       clearCombatReconnect();
@@ -1044,7 +1045,7 @@ export function attachOnlineCombat(
       assertSameSeats(strict.players);
     }
     const activeRound = engine.getInitialRoundMap()?.roundNumber ?? opts.currentMancheRef.current;
-    if (!receivingBatch && strict?.type === "ZEUS_STRIKE_APPLIED") checkZeusResultRound(strict, activeRound);
+    if (strict?.type === "ZEUS_STRIKE_APPLIED") checkZeusResultRound(strict, activeRound);
     // A deferred strike is not in the queue yet. Let the same round check
     // run when its journal becomes active, unless a newer transition replaces it.
     if (nextRound && strict?.type === "ZEUS_STRIKE_APPLIED" && strict.roundNumber > nextRound.roundNumber) {
@@ -1109,7 +1110,7 @@ export function attachOnlineCombat(
       pendingShotPreviewsRef: opts.pendingShotPreviewsRef,
       shopSessionRef: opts.shopSessionRef, gamePhaseRef: opts.gamePhaseRef,
       applyFireRejection, scheduleTransition, submitShotEarnings, syncWireEconomy,
-      applyEconomicResult, deferControl: (message) => deferredControl.push(message),
+      applyEconomicResult, deferControl: (message) => pushBounded(deferredControl, message),
       buildOverlayAwards: opts.buildOverlayAwards,
     }, parsed);
   }

@@ -68,6 +68,17 @@ export class AuthoritativeShotQueue {
     this.purgeCompletedRound(roundNumber);
   }
 
+  public halt(): void {
+    this.generation++;
+    this.receivingCatchUp = false;
+    this.replayActive = false;
+    this.activeShotId = null;
+    this.activeEventSequence = null;
+    this.pendingZeusStrike = null;
+    this.catchUpShotId = null;
+    this.queued.length = 0;
+  }
+
   public resetForNextRound(): void {
     this.eventIds.clear(); this.economicShotIds.clear(); this.lastEventSequence = 0;
   }

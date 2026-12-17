@@ -977,4 +977,35 @@ describe("progressive endurance bundle", () => {
       expect(manifest.reportError).toContain("INVALID_REPORT_METADATA");
     },
   );
+  it("warns without failing export or masking AbortError when legacy tie cleanup rejects", async () => {
+    const input = source([entry(1)]);
+    input.status.complete = false;
+    input.session.incidents = 2;
+    const rows = [
+      { key: "a", capturedAtSequence: 5, value: { id: "a" } },
+      { key: "b", capturedAtSequence: 5, value: { id: "b" } },
+    ];
+    input.collection = async (name, after) => name === "incidents"
+      ? rows.filter(row => after === undefined || row.key > String(after)).slice(0, 1) : [];
+
+    const clearFailure = new Error("CLEAR_FAILED");
+    const disk = new MemoryDisk();
+    vi.spyOn(disk, "clear").mockRejectedValue(clearFailure);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const manifest = await buildBundle(input, disk);
+    expect(manifest.complete).toBe(false);
+    expect(warn).toHaveBeenCalledWith("[Endurance] Legacy incident ties cleanup failed", clearFailure);
+
+    const abortDisk = new MemoryDisk();
+    const controller = new AbortController();
+    vi.spyOn(abortDisk, "clear").mockRejectedValue(clearFailure);
+    const baseCollection = input.collection;
+    input.collection = async (name, after) => {
+      const page = await baseCollection(name, after);
+      if (name === "incidents" && after !== undefined) controller.abort(new DOMException("Aborted", "AbortError"));
+      return page;
+    };
+    await expect(buildBundle(input, abortDisk, {}, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+  });
 });

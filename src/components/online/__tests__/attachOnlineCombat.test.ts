@@ -2595,19 +2595,51 @@ describe("online authoritative economy updates", () => {
 
   it("invalidates simulation, clears pending messages, and disconnects advisor on NEW_GAME_REQUIRED", () => {
     const advisor = new OnlineAdvisorClient("a");
-    const { engine, opts, deliver, dispatch } = setup(advisor);
+    const { engine, players, opts, handle, deliver, receive, dispatch, send } = setup(advisor);
     const invalidate = vi.spyOn(engine, "invalidateCombatSimulation");
     const disconnect = vi.spyOn(advisor, "disconnect");
 
-    // Simulate disconnected socket so send() queues a pending message before NEW_GAME_REQUIRED.
+    // Start a catch-up batch and queue an outbound message while disconnected before NEW_GAME_REQUIRED.
+    const [begin] = fragmentCombat(relaySnapshot(structuredClone(players), [shot(1)]), "halted-batch");
+    receive(begin);
+    expect(handle.isReceivingCatchUp()).toBe(true);
+
     const openWs = opts.gameWsRef.current!;
     Object.assign(openWs, { readyState: 0 });
+    handle.send({ type: "SHOT_SETTLED", shotId: 1 });
     opts.advisor?.reconcile(1, engine.getTankManager().getPlayers());
 
     deliver({ type: "ROUND_PREPARATION_FAILED", roundNumber: 1, reason: "NEW_GAME_REQUIRED" });
     expect(invalidate).toHaveBeenCalledOnce();
     expect(disconnect).toHaveBeenCalledOnce();
+    expect(handle.isReceivingCatchUp()).toBe(false);
+    expect(handle.activeServerShotId()).toBeNull();
     expect(dispatch).toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: null });
     expect(dispatch).toHaveBeenCalledWith({ type: "SET_ROUND_PREPARATION_ERROR", reason: "NEW_GAME_REQUIRED" });
+
+    send.mockClear();
+    Object.assign(openWs, { readyState: WebSocket.OPEN });
+    openWs.onopen?.call(openWs, {} as Event);
+    expect(send).not.toHaveBeenCalledWith(expect.stringContaining('"SHOT_SETTLED"'));
+  });
+
+  it("rejects overflowing deferredControl buffers during an active replay", () => {
+    const { engine, players, deliver, receive, dispatch } = setup();
+    const tm = engine.getTurnManager();
+    engine.setLocalMatch(false);
+    engine.reconstructCombat(makeRoundMap(), players);
+    tm.unlockAfterCatchUp();
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(tm, "executeRemoteFire").mockImplementation(() => {});
+
+    receive(shot(1));
+    for (let i = 0; i < MAX_BUFFERED_COMBAT_MESSAGES; i++) {
+      receive({ type: "STATE_UPDATE", roundNumber: 1, eventSequence: 1, currentPlayerIndex: 0, roundEnded: false });
+    }
+    expect(dispatch).not.toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
+
+    deliver({ type: "STATE_UPDATE", roundNumber: 1, eventSequence: 1, currentPlayerIndex: 0, roundEnded: false });
+    expect(error).toHaveBeenCalledWith("[Game] invalid WS message", expect.objectContaining({ message: "Combat buffer overflow" }));
+    expect(dispatch).toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
   });
 });

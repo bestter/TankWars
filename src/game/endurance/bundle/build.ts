@@ -170,7 +170,13 @@ export async function buildBundle(source: BundleSource, disk: BundleDisk, input:
         }
       }
     } finally {
-      if (wroteLegacyTies) await disk.clear?.("legacy-incident-ties", `${manifest.generation}/`);
+      if (wroteLegacyTies) {
+        try {
+          await disk.clear?.("legacy-incident-ties", `${manifest.generation}/`);
+        } catch (error) {
+          console.warn("[Endurance] Legacy incident ties cleanup failed", error);
+        }
+      }
     }
     await writer.flush();
   }
