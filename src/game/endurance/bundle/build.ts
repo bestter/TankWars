@@ -108,9 +108,12 @@ export async function buildBundle(source: BundleSource, disk: BundleDisk, input:
     const writer = new PartWriter(disk, `session/${name}`, limit, publish);
     let cursor: IDBValidKey | undefined;
     let seen = 0;
-    let latest: { sequence: number; key: string; value: unknown; tiesPrefix?: string } | undefined;
+    let latest: { sequence: number; key: string; value: unknown; ordered: boolean; tiesPrefix?: string } | undefined;
     const append = async (key: string, value: unknown, capturedAtSequence: number | null) => {
-      const signature = await identity(JSON.stringify(value));
+      // An incident record never changes, but its confirmation can: a later export
+      // appends it again once its checkpoint enters the journal. Blocks and rounds
+      // keep a value-only signature, since every checkpoint moves their sequence.
+      const signature = await identity(JSON.stringify(name === "incidents" ? { capturedAtSequence, value } : value));
       if (await disk.get(`collection-${name}`, key) === signature) return;
       const location = await writer.append(jsonBytes({ capturedAtSequence, exportedAtSequence: source.status.persisted, record: value }));
       await indexCollection(disk, name, value, location, capturedAtSequence);
@@ -124,9 +127,12 @@ export async function buildBundle(source: BundleSource, disk: BundleDisk, input:
       // Only the ordinal recorded with the frozen session count identifies its last incident.
       if (name === "incidents" && !source.status.complete && sequence !== null &&
           (newer || !(await disk.get("confirmed-incidents", key)))) {
-        if (row.incidentOrdinal !== undefined && row.incidentOrdinal !== source.session.incidents) return;
-        if (!latest || sequence > latest.sequence) latest = { sequence, key, value };
-        else if (sequence === latest.sequence && row.incidentOrdinal === undefined) {
+        const ordered = row.incidentOrdinal !== undefined;
+        if (ordered && row.incidentOrdinal !== source.session.incidents) return;
+        // At the same sequence, the recorded ordinal outranks rows without one.
+        if (!latest || sequence > latest.sequence || (sequence === latest.sequence && ordered && !latest.ordered)) {
+          latest = { sequence, key, value, ordered };
+        } else if (sequence === latest.sequence && !ordered && !latest.ordered) {
           // Older databases have no ordinal. Keep every tie on disk rather than
           // inferring chronology from UUIDs or buffering incident payloads in RAM.
           latest.tiesPrefix ??= `${manifest.generation}/${sequence}/`;

@@ -332,9 +332,11 @@ export function attachOnlineCombat(
   };
 
   const submitShotEarnings = (preview: ResolvedShotPreview): void => {
-    // Only skip the report if the replacement batch already covered it
-    // before replay began. Preserve the live authority's normal submission.
-    if (snapshotPending?.activeShotPaid && snapshotPending.snapshot.activeShotId === preview.shotId) {
+    // Only skip the report if the server already applied its receipt, either
+    // in the replacement batch or live before the local replay settled.
+    // Preserve the live authority's normal submission.
+    if ((snapshotPending?.activeShotPaid && snapshotPending.snapshot.activeShotId === preview.shotId) ||
+        shotQueueRef.current?.hasEconomicReceipt(preview.shotId)) {
       opts.pendingShotPreviewsRef.current.delete(preview.shotId);
       return;
     }
@@ -711,6 +713,9 @@ export function attachOnlineCombat(
     }
     syncWireEconomy(snapshot.players);
     applyEconomicResult({ ...snapshot, balances: snapshot.players.map((p) => ({ playerId: p.id, money: p.money })) });
+    // The snapshot already reflects every receipt up to its revision. A later copy
+    // (the Worker rebroadcasts a stored receipt) must not confirm damage again.
+    roundOpeningRevision = Math.max(roundOpeningRevision, snapshot.economicRevision);
   };
 
   const shotQueue = new AuthoritativeShotQueue({
@@ -1030,6 +1035,10 @@ export function attachOnlineCombat(
         return;
       }
     }
+    // The Worker reports a preparation failure only before it sends that round's
+    // transition. Once the transition is held, a failure for the same round is
+    // stale: it must neither pause the new round nor stall the current replay.
+    if (strict?.type === "ROUND_PREPARATION_FAILED" && nextRound?.roundNumber === strict.roundNumber) return;
     // The round transition precedes live messages for the new round on the wire.
     // Keep their order while the previous round is still replaying.
     if (strict && nextRound && (
@@ -1090,15 +1099,26 @@ export function attachOnlineCombat(
     }, parsed);
   }
 
-  const finishCatchUpReception = (snapshot: CombatSnapshot): void => {
+  // Pure check of the live continuation buffered during a batch. It runs before
+  // the batch changes any local state, so a broken suffix leaves it untouched.
+  const validatedLiveSuffix = (snapshot: CombatSnapshot): CombatEvent[] => {
     const boundary = snapshot.events.length;
     const suffix = validatedCombatSuffix(snapshot, liveBuffered.filter((event): event is CombatEvent =>
       event.type !== "SHOT_EARNINGS_APPLIED" && event.type !== "STATE_UPDATE" &&
       event.roundNumber === snapshot.roundNumber && event.eventSequence > boundary));
-    shotQueue.enqueueCombat(suffix, "LIVE_REMOTE");
+    // Same rule as checkZeusResultRound, against the journal the queue will hold:
+    // a future result for the strike that ends it would leave the queue waiting.
+    const last = suffix.at(-1) ?? snapshot.events.at(-1);
     for (const message of liveBuffered) {
-      if (message.type === "ZEUS_STRIKE_APPLIED") checkZeusResultRound(message, snapshot.roundNumber);
+      if (message.type === "ZEUS_STRIKE_APPLIED" && message.roundNumber > snapshot.roundNumber &&
+          last?.type === "ZEUS_STRIKE" && last.strikeId === message.strikeId) throw new Error("Invalid Zeus result round");
     }
+    return suffix;
+  };
+
+  const finishCatchUpReception = (snapshot: CombatSnapshot, suffix: readonly CombatEvent[]): void => {
+    const boundary = snapshot.events.length;
+    shotQueue.enqueueCombat(suffix, "LIVE_REMOTE");
     // Apply concurrent confirmations only after validating their journal. Keep
     // the queue locked until replay has also finished locally.
     const unpaid = new Set<number>();
@@ -1183,6 +1203,10 @@ export function attachOnlineCombat(
               throw new Error("Unexpected room settings in combat snapshot");
             }
             assertSameSeats(snapshot.players);
+            // An abandoned round discards its live continuation. Every other path
+            // consumes it, so validate it before the first local mutation.
+            const abandoned = snapshot.abandonedShotId !== undefined;
+            const suffix = abandoned && !snapshot.freeRoundEnd ? [] : validatedLiveSuffix(snapshot);
             recovery = null;
             opts.advisor?.setFreeAdvisor(snapshot.freeAdvisor);
             opts.advisor?.reconcile(snapshot.roundNumber, snapshot.players);
@@ -1205,10 +1229,9 @@ export function attachOnlineCombat(
               if (snapshot.lastFireResult) applyFireRejection(snapshot.lastFireResult);
               receiveFreeRoundReady(snapshot.freeRoundEnd.ready);
               restoreFreeRoundSummary(snapshot, displayedResult);
-              finishCatchUpReception(snapshot);
+              finishCatchUpReception(snapshot, suffix);
               return;
             }
-            const abandoned = snapshot.abandonedShotId !== undefined;
             if (abandoned) {
               for (const event of snapshot.events) {
                 if (event.type === "SHOT") acknowledgePendingFire(event);
@@ -1236,7 +1259,7 @@ export function attachOnlineCombat(
               applySnapshotEconomy(snapshot);
               if (snapshot.lastFireResult) applyFireRejection(snapshot.lastFireResult);
               shotQueue.setCatchUpActiveShotId(active.shotId);
-              finishCatchUpReception(snapshot);
+              finishCatchUpReception(snapshot, suffix);
               dispatchMessage({ type: "AUTHORITY_CHANGED", authoritySlot: snapshot.authoritySlot, authorityEpoch: snapshot.authorityEpoch });
               return;
             }
@@ -1297,7 +1320,7 @@ export function attachOnlineCombat(
             }
             const replay = snapshot.freeRoundEnd && abandoned ? snapshot.events.slice(0, -1) : snapshot.events;
             shotQueue.enqueueCombat(replay, (event) => event.type === "SHOT" && event.shotId === snapshot.activeShotId ? "ACTIVE_RECOVERY" : "CATCH_UP");
-            finishCatchUpReception(snapshot);
+            finishCatchUpReception(snapshot, suffix);
           }
         } else dispatchMessage(parsed);
       } catch (error) {

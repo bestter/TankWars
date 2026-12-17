@@ -43,3 +43,40 @@ describe("additive IndexedDB journal migration", () => {
     expect(legacy).toEqual({ id: "legacy", sessionId: "old", marker: 1 }); check.close(); storage.close();
   });
 });
+describe("stored collection checkpoints", () => {
+  const incident = (id: string, fields: Record<string, unknown>) => ({
+    id, sessionId: "s", reason: "TEST", kind: "warning", recent: [], ...fields,
+  });
+  async function write(record: Record<string, unknown>): Promise<IndexedEnduranceStorage> {
+    const storage = new IndexedEnduranceStorage(); await storage.journalStatus("s");
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open("tankwars-endurance", 3);
+      request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
+    });
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction("incidents", "readwrite"); tx.objectStore("incidents").put(record);
+      tx.oncomplete = () => resolve(); tx.onabort = () => reject(tx.error);
+    });
+    db.close();
+    return storage;
+  }
+  it.each([[undefined, null], [null, null], [0, 0], [7, 7]])("reads checkpoint sequence %s as %s", async (stored, expected) => {
+    const storage = await write(incident("i", stored === undefined ? {} : { bundleCheckpointSequence: stored }));
+    expect(await storage.collectionPage("incidents", "s")).toEqual([{
+      key: "i", value: incident("i", {}), capturedAtSequence: expected,
+    }]);
+    storage.close();
+  });
+  it.each([-1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1, "3", true, {}])(
+    "rejects a corrupt checkpoint sequence (%s) instead of treating the record as unconfirmed", async stored => {
+      const storage = await write(incident("i", { bundleCheckpointSequence: stored }));
+      await expect(storage.collectionPage("incidents", "s")).rejects.toThrow("INVALID_CHECKPOINT_SEQUENCE");
+      storage.close();
+    },
+  );
+  it.each([0, 1.5, "2"])("rejects a corrupt incident ordinal (%s)", async stored => {
+    const storage = await write(incident("i", { bundleCheckpointSequence: 3, bundleIncidentOrdinal: stored }));
+    await expect(storage.collectionPage("incidents", "s")).rejects.toThrow("INVALID_INCIDENT_ORDINAL");
+    storage.close();
+  });
+});

@@ -9,7 +9,8 @@ export interface QueuedAuthoritativeShot {
 }
 
 export interface AuthoritativeShotQueueHost {
-  readonly executeCombatEvent?: (message: Exclude<CombatEvent, ShotMessage>, mode: AuthoritativeReplayMode, done: () => void) => void;
+  /** Applies a Zeus event; `done` releases the queue once a strike result has been applied. */
+  readonly executeCombatEvent: (message: Exclude<CombatEvent, ShotMessage>, mode: AuthoritativeReplayMode, done: () => void) => void;
   readonly getGamePhase: () => GamePhase;
   readonly isInterRoundPaused: () => boolean;
   readonly lastSeenShotId: () => number;
@@ -134,6 +135,11 @@ export class AuthoritativeShotQueue {
     this.activeShotId = null;
   }
 
+  /** True once the server's receipt for this shot was applied in the current round. */
+  hasEconomicReceipt(shotId: number): boolean {
+    return this.economicShotIds.has(shotId);
+  }
+
   noteCatchUpShotApplied(shotId: number): void {
     this.economicShotIds.add(shotId);
     if (this.catchUpShotId !== shotId) return;
@@ -187,14 +193,14 @@ export class AuthoritativeShotQueue {
       if (message.type === "ZEUS_STRIKE") {
         this.pendingZeusStrike = message;
         this.lastEventSequence = message.eventSequence;
-        this.host.executeCombatEvent?.(message, next.mode, () => {});
+        this.host.executeCombatEvent(message, next.mode, () => {});
         this.drain();
         return;
       }
       const generation = this.generation;
       this.pendingZeusStrike = null;
       this.replayActive = true;
-      this.host.executeCombatEvent?.(message, next.mode, () => {
+      this.host.executeCombatEvent(message, next.mode, () => {
         if (generation !== this.generation) return;
         this.lastEventSequence = message.eventSequence;
         this.replayActive = false; this.drain();
@@ -206,6 +212,8 @@ export class AuthoritativeShotQueue {
       (next.mode !== "ACTIVE_RECOVERY" &&
         next.message.shotId <= this.host.lastSeenShotId())
     ) {
+      // The skipped shot still occupies its journal position.
+      this.lastEventSequence = next.message.eventSequence;
       this.drain();
       return;
     }

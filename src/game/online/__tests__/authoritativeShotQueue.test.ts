@@ -51,6 +51,7 @@ function createHost(
       host.seen = Math.max(host.seen, shotId);
     },
     acknowledgePendingFire: vi.fn(),
+    executeCombatEvent: vi.fn<AuthoritativeShotQueueHost["executeCombatEvent"]>(),
     executeRemoteFire: (message: ShotMessage, mode: AuthoritativeReplayMode) => {
       host.executed.push({ shotId: message.shotId, mode });
     },
@@ -101,7 +102,7 @@ describe("AuthoritativeShotQueue", () => {
     const host = createHost();
     const order: string[] = [];
     let finishStrike: (() => void) | null = null;
-    const executeCombatEvent: NonNullable<AuthoritativeShotQueueHost["executeCombatEvent"]> = (event, _mode, done) => {
+    const executeCombatEvent: AuthoritativeShotQueueHost["executeCombatEvent"] = (event, _mode, done) => {
       order.push(event.type);
       if (event.type === "ZEUS_STRIKE_APPLIED") finishStrike = done;
       else if (event.type === "ZEUS_APPOINTED") done();
@@ -163,6 +164,29 @@ describe("AuthoritativeShotQueue", () => {
     host.paused = false;
     queue.enqueueCombat([{ ...shot(2, 2), eventSequence: 1, shotNumberInRound: 1, isFirstShotOfRound: true }], "LIVE_REMOTE");
     expect(host.executed).toEqual([{ shotId: 2, mode: "LIVE_REMOTE" }]);
+  });
+
+  it("consumes a shot already seen before checking the next event's continuity", () => {
+    const host = createHost({ lastSeenShotId: 1 });
+    const queue = new AuthoritativeShotQueue(host);
+    queue.enqueueCombat([shot(1), shot(2)], "LIVE_REMOTE");
+    expect(host.executed).toEqual([{ shotId: 2, mode: "LIVE_REMOTE" }]);
+    expect(queue.processedEventSequence).toBe(1);
+    queue.onShotSettled(2);
+    expect(queue.processedEventSequence).toBe(2);
+  });
+
+  it("requires a host executor so no Zeus event can leave the queue occupied", () => {
+    const { executeCombatEvent, ...withoutExecutor } = createHost();
+    // @ts-expect-error Only the host can apply a Zeus event and report its completion.
+    const incomplete: AuthoritativeShotQueueHost = withoutExecutor;
+    expect(incomplete).not.toHaveProperty("executeCombatEvent");
+    vi.mocked(executeCombatEvent).mockImplementation((_event, _mode, done) => done());
+    const queue = new AuthoritativeShotQueue({ ...withoutExecutor, executeCombatEvent });
+    queue.enqueueCombat([{ type: "ZEUS_APPOINTED", roundNumber: 1, eventSequence: 1, afterShotId: 0,
+      appointmentId: 1, zeusId: "p1", zeusSlot: 0, rotationSlots: [0, 1] }], "LIVE_REMOTE");
+    expect(queue.replayActiveNow).toBe(false);
+    expect(queue.processedEventSequence).toBe(1);
   });
 
   it("skips a duplicate already-replayed shotId", () => {

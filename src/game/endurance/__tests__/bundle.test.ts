@@ -361,6 +361,49 @@ describe("progressive endurance bundle", () => {
       '{"capturedAtSequence":null,"exportedAtSequence":1,"record":{"id":"a"}}\n' +
       '{"capturedAtSequence":null,"exportedAtSequence":1,"record":{"id":"c"}}\n');
   });
+  it.each([["legacy", "ordered"], ["ordered", "legacy"]] as const)(
+    "lets the recorded ordinal identify the last incident among legacy rows (%s first)", async (...order) => {
+      const input = source([entry(1)]), disk = new MemoryDisk();
+      input.status.complete = false;
+      input.session.incidents = 2;
+      const candidates = {
+        legacy: { key: "legacy", capturedAtSequence: 5, value: { id: "legacy" } },
+        ordered: { key: "ordered", capturedAtSequence: 5, value: { id: "ordered" }, incidentOrdinal: 2 },
+      };
+      const rows = order.map(kind => candidates[kind]);
+      input.collection = async (name, after) => name === "incidents"
+        ? rows.slice(after === undefined ? 0 : rows.findIndex(row => row.key === after) + 1).slice(0, 1) : [];
+      const manifest = await buildBundle(input, disk);
+      expect(manifest.complete).toBe(false);
+      expect(new TextDecoder().decode(await readBytes(disk, "session/incidents/part-000001.jsonl"))).toBe(
+        '{"capturedAtSequence":null,"exportedAtSequence":1,"record":{"id":"ordered"}}\n');
+    },
+  );
+  it("appends the capture sequence once a later export confirms an unconfirmed incident", async () => {
+    const { run } = fixture();
+    await run.start();
+    run.incident("warning", "LATE_CONFIRMATION");
+    const incident = run.latestIncident!;
+    await run.stop();
+    const input = source([entry(1), entry(2, { kind: "incident", incident })]);
+    input.status.complete = false;
+    input.session.incidents = 1;
+    input.collection = async (kind, after) => kind === "incidents" && after === undefined
+      ? [{ key: incident.id, value: incident, capturedAtSequence: 2 }] : [];
+    const disk = new MemoryDisk(), id = await identity("Examen / Review incident");
+    const first = await buildBundle({ ...input, status: { ...input.status, persisted: 1 } }, disk);
+    expect(first.complete).toBe(false);
+    expect(await readBytes(disk, "session/incidents/part-000001.jsonl")).toEqual(
+      jsonBytes({ capturedAtSequence: null, exportedAtSequence: 1, record: incident }));
+    const second = await buildBundle(input, disk);
+    expect(second.complete).toBe(true);
+    expect(await readBytes(disk, "session/incidents/part-000002.jsonl")).toEqual(
+      jsonBytes({ capturedAtSequence: 2, exportedAtSequence: 2, record: incident }));
+    expect(await readJson(disk, `derived/${second.generation}/index/views/${id}-1.json`)).not.toHaveProperty("metadata");
+    expect(await validateBundle(disk)).toEqual(second);
+    await buildBundle(input, disk);
+    expect([...disk.files.keys()].filter(key => key.startsWith("session/incidents/"))).toHaveLength(2);
+  });
   it("keeps partial metrics and the latest unsaved incident in an incomplete bundle", async () => {
     vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);
     const storage = new IndexedEnduranceStorage(), f = fixture(), run = new EnduranceSession(f.config, storage);

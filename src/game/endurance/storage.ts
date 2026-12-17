@@ -324,8 +324,11 @@ export class IndexedEnduranceStorage implements EnduranceStorage {
           try {
             const raw = stored<Record<string, unknown>>(cursor.value as unknown, name);
             const { bundleCheckpointSequence, bundleIncidentOrdinal, ...value } = raw;
-            const capturedAtSequence = typeof bundleCheckpointSequence === "number" ? bundleCheckpointSequence : null;
-            const row: CollectionRow = { key: cursor.primaryKey, value, capturedAtSequence };
+            if (bundleCheckpointSequence != null && (typeof bundleCheckpointSequence !== "number" ||
+              !Number.isSafeInteger(bundleCheckpointSequence) || bundleCheckpointSequence < 0)) {
+              throw new Error("INVALID_CHECKPOINT_SEQUENCE");
+            }
+            const row: CollectionRow = { key: cursor.primaryKey, value, capturedAtSequence: bundleCheckpointSequence ?? null };
             if (name === "incidents" && bundleIncidentOrdinal !== undefined) {
               if (typeof bundleIncidentOrdinal !== "number" || !Number.isSafeInteger(bundleIncidentOrdinal) || bundleIncidentOrdinal < 1) {
                 throw new Error("INVALID_INCIDENT_ORDINAL");
