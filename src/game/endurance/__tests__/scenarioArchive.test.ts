@@ -15,7 +15,7 @@ import { validateBundle, extractShot, readManifest } from "../bundle/read";
 import { MemoryDisk } from "./bundleMemory";
 import { jsonBytes } from "../bundle/io";
 import { createSeededRNG, resetRNG, setRNG } from "../../../utils/random";
-import { makePlayer, makeTank } from "../../__tests__/helpers";
+import { makeGameState, makePlayer, makeTank } from "../../__tests__/helpers";
 import * as wind from "../../wind";
 
 beforeEach(() => {
@@ -119,6 +119,53 @@ it("checks the weather rules of initial-scenario before any shot snapshot exists
       await expect(validateBundle(disk)).rejects.toThrow("INCOMPATIBLE_PHYSICS_RULES");
     }
   } finally { await run.stop(); storage.close(); }
+});
+
+it("checks a generated round's journal weather before any shot has been recorded", async () => {
+  const { config, host } = fixture(), storage = new IndexedEnduranceStorage();
+  const run = new EnduranceSession(config, storage);
+  const weather = { model: "gust-v4" as const, baseSpeed: 0, gustSpeed: -300, referenceY: 300 };
+  try {
+    await run.start();
+    run.attach({ ...host, context: () => ({ ...host.context(), windForce: 0, weather }) });
+    await run.stop();
+    const source = await run.bundleSource();
+    const rows = await source.journal(0);
+    expect(rows.find(row => row.event.kind === "round-start")?.context?.weather).toEqual(weather);
+    expect(rows.some(row => row.event.kind === "archive" && "snapshot" in row.event.write.record.input)).toBe(false);
+    const disk = new MemoryDisk(), manifest = await buildBundle(source, disk);
+    expect(manifest.terrain).toEqual({ mode: "generated" });
+    expect(await validateBundle(disk)).toEqual(manifest);
+    disk.files.set("manifest.json", jsonBytes({ ...manifest, rules: APEX_GUST_V3_RULES_ID }));
+    await expect(validateBundle(disk)).rejects.toThrow("INCOMPATIBLE_PHYSICS_RULES");
+  } finally { await run.stop(); storage.close(); }
+});
+
+it("checks imposed weather when only the session-start metadata remains", () => {
+  const recorder = new ShotRecorder("before-first-shot");
+  const { wind: legacyWind, ...fields } = reference;
+  expect(legacyWind).toBeTypeOf("number");
+  const weather = { model: "gust-v4", baseSpeed: 0, gustSpeed: 0, referenceY: Math.max(...fields.heights) };
+  const scenario = validateScenario({ ...fields, schemaVersion: 2, weather });
+  recorder.record({ kind: "boundary", status: "session-start", detail: { kind: "session-start", metadata: { config: { scenario } } } });
+  const archive = validateArchive(recorder.export());
+  expect(() => validateArchive(sealArchive({ ...archive, rules: APEX_GUST_V3_RULES_ID }))).toThrow("INCOMPATIBLE_PHYSICS_RULES");
+});
+
+it.each(["environment", "initial"] as const)("checks pre-shot weather recorded only in ai-detail.%s", source => {
+  const recorder = new ShotRecorder("before-first-shot");
+  const weather = { model: "gust-v4" as const, baseSpeed: 0, gustSpeed: 0, referenceY: 300 };
+  const [self, target] = fixture().players;
+  const state = { ...makeGameState(self, target), weather };
+  recorder.record({ kind: "combat", event: { kind: "ai-detail", observation: {
+    playerId: self.id, tankId: self.tank.id, profile: self.aiProfile ?? null, shooter: self, target: null,
+    point: null, nominal: null, evaluated: null, final: { angle: 45, power: 50, weaponId: "MISSILE" },
+    environment: source === "environment" ? { windForce: 0, gravity: 260, weather } : null,
+    initial: source === "initial" ? { state, memory: null, opponentNuclearStocks: "archived-only-never-known" } : undefined,
+    steps: [], reason: null, diagnostics: null,
+  } } });
+  const archive = validateArchive(recorder.export());
+  expect(() => validateArchive(sealArchive({ ...archive, rules: APEX_GUST_V3_RULES_ID }))).toThrow("INCOMPATIBLE_PHYSICS_RULES");
 });
 
 it("checks each source of weather in a pre-shot bundle even when the other sources are compatible", async () => {

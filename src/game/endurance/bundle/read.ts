@@ -1,5 +1,5 @@
 import { emptyArchive, sealArchive, SUPPORTED_BUNDLE_RULES_IDS } from "../../diagnostics/archive";
-import { validateArchive, validateScenarioWeatherRules, object } from "../../diagnostics/validate";
+import { object, validateArchive, validateEventWeatherRules, validateScenarioWeatherRules } from "../../diagnostics/validate";
 import type { ArchiveRecord, ShotArchive, TerrainRecord } from "../../diagnostics/types";
 import type { BundleManifest, CataloguePage, FileReference, Location } from "./format";
 import { exportOptions } from "./format";
@@ -168,6 +168,7 @@ export async function validateBundle(disk: BundleDisk): Promise<BundleManifest> 
     for await (const line of lines(disk, row.key)) {
       const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(line.bytes));
       if (!object(value) || value.sessionId !== manifest.session.id || value.sequence !== ++journalSequence) throw new Error("JOURNAL_SEQUENCE_GAP");
+      validateEventWeatherRules(value.event, manifest.rules, value.context);
       if (object(value.event) && value.event.kind === "archive" && object(value.event.write)) await disk.put("journal-captures", String(journalSequence), await sha256(jsonBytes(value.event.write.record)));
     }
   }
