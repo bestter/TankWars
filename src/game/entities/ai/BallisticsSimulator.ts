@@ -7,10 +7,13 @@ import type { TerrainManager } from "../../engine/Terrain";
 import type { WeaponId } from "../../../types/weapon";
 import { GRENADE_MAX_BOUNCES, grenadeBounceParams } from "../../../types/terrain";
 
-import type { BallisticWind } from "../../wind";
+import { LEGACY_MAX_GUST_SPEED, QUADRATIC_DRAG, type BallisticWind } from "../../wind";
 import {
   BALLISTICS_DT,
   BALLISTICS_DRAG,
+  GUST_DURATION,
+  MIN_GUST_ASCENT,
+  REFERENCE_GUST_VELOCITY_CHANGE,
   createEmptyBallisticMotion,
   createEmptyBarrelLaunchGeometry,
   fillBarrelLaunchGeometry,
@@ -244,26 +247,379 @@ interface BallisticSearchScratch {
   readonly best: BallisticSearchResult;
 }
 
-function stepBallisticMotion(motion: BallisticMotion, gravity: number, wind: BallisticWind): void {
-  if (typeof wind === "number") {
-    motion.vy += gravity * BALLISTICS_DT;
-    motion.vx += wind * BALLISTICS_DT;
-    const speed = Math.sqrt(motion.vx * motion.vx + motion.vy * motion.vy);
-    if (speed > 4) {
-      const drag = BALLISTICS_DRAG * speed * BALLISTICS_DT;
-      motion.vx -= (motion.vx / speed) * drag;
-      motion.vy -= (motion.vy / speed) * drag;
-    }
-    motion.x += motion.vx * BALLISTICS_DT;
-    motion.y += motion.vy * BALLISTICS_DT;
-    return;
+function applyGrenadeBounce(
+  motion: BallisticMotion,
+  terrain: TerrainManager,
+  bounceCount: number,
+): boolean {
+  const surfaceY = terrain.getHeightAt(motion.x);
+  motion.y = surfaceY - 1.2;
+  const material = terrain.getMaterialAt(motion.x);
+  const bounceParams = grenadeBounceParams(material, NEUTRAL_BOUNCE_RNG);
+
+  const speed = Math.hypot(motion.vx, motion.vy);
+  const shouldExplode =
+    bounceParams.explodeOnContact ||
+    bounceCount >= GRENADE_MAX_BOUNCES ||
+    speed < 3.2 ||
+    Math.abs(motion.vy) < 2.0;
+  if (shouldExplode) {
+    return true;
   }
-  advanceProjectile(motion, BALLISTICS_DT, gravity, wind);
+  motion.vy = -motion.vy * bounceParams.restitution;
+  motion.vx *= bounceParams.friction;
+  return false;
+}
+
+const DT = BALLISTICS_DT;
+const LINEAR_DRAG = BALLISTICS_DRAG;
+const QUAD_DRAG = QUADRATIC_DRAG;
+const APEX_GUST_DURATION = GUST_DURATION;
+const APEX_MIN_ASCENT = MIN_GUST_ASCENT;
+const APEX_GUST_VELOCITY_REF = REFERENCE_GUST_VELOCITY_CHANGE;
+
+function runNumericTrajectory(
+  motion: BallisticMotion,
+  wind: number,
+  gravity: number,
+  terrain: TerrainManager,
+  maxSteps: number,
+  isGrenade: boolean,
+  out: ShotResult,
+): void {
+  let x = motion.x;
+  let y = motion.y;
+  let vx = motion.vx;
+  let vy = motion.vy;
+  let landX = x;
+  let landY = y;
+  let hitEarly = false;
+  let complete = false;
+  let bounceCount = 0;
+  let steps = 0;
+  const gravityDt = gravity * DT;
+  const windDt = wind * DT;
+  const maxX = terrain.width + 80;
+  const maxY = terrain.height + 120;
+
+  for (let step = 0; step < maxSteps; step++) {
+    steps = step + 1;
+    vy += gravityDt;
+    vx += windDt;
+    const speed = Math.sqrt(vx * vx + vy * vy);
+    if (speed > 4) {
+      const drag = LINEAR_DRAG * speed * DT;
+      vx -= (vx / speed) * drag;
+      vy -= (vy / speed) * drag;
+    }
+    x += vx * DT;
+    y += vy * DT;
+
+    if (terrain.checkCollision(x, y)) {
+      if (isGrenade) {
+        bounceCount++;
+        motion.x = x;
+        motion.y = y;
+        motion.vx = vx;
+        motion.vy = vy;
+        if (applyGrenadeBounce(motion, terrain, bounceCount)) {
+          y = motion.y;
+          landX = motion.x;
+          landY = y;
+          complete = true;
+          break;
+        }
+        y = motion.y;
+        vx = motion.vx;
+        vy = motion.vy;
+      } else {
+        landX = x;
+        landY = y;
+        hitEarly = true;
+        complete = true;
+        break;
+      }
+    }
+    if (x < -80 || x > maxX || y > maxY) {
+      complete = true;
+      break;
+    }
+    landX = x;
+    landY = y;
+  }
+
+  motion.x = x;
+  motion.y = y;
+  motion.vx = vx;
+  motion.vy = vy;
+  out.landX = landX;
+  out.landY = landY;
+  out.hitTerrainEarly = hitEarly;
+  out.complete = complete;
+  out.steps = steps;
+}
+
+function runQuadraticTrajectory(
+  motion: BallisticMotion,
+  baseSpeed: number,
+  gustSpeed: number,
+  referenceY: number,
+  gravity: number,
+  terrain: TerrainManager,
+  maxSteps: number,
+  isGrenade: boolean,
+  out: ShotResult,
+): void {
+  let x = motion.x;
+  let y = motion.y;
+  let vx = motion.vx;
+  let vy = motion.vy;
+  let landX = x;
+  let landY = y;
+  let hitEarly = false;
+  let complete = false;
+  let bounceCount = 0;
+  let steps = 0;
+  const maxX = terrain.width + 80;
+  const maxY = terrain.height + 120;
+
+  for (let step = 0; step < maxSteps; step++) {
+    steps = step + 1;
+    const h = y <= 0 ? 1 : y >= referenceY ? 0 : 1 - y / referenceY;
+    const airSpeed = baseSpeed + gustSpeed * h * h;
+    const ux = vx - airSpeed;
+    const drag = QUAD_DRAG * Math.hypot(ux, vy);
+    vx -= drag * ux * DT;
+    vy += (gravity - drag * vy) * DT;
+    x += vx * DT;
+    y += vy * DT;
+
+    if (terrain.checkCollision(x, y)) {
+      if (isGrenade) {
+        bounceCount++;
+        motion.x = x;
+        motion.y = y;
+        motion.vx = vx;
+        motion.vy = vy;
+        if (applyGrenadeBounce(motion, terrain, bounceCount)) {
+          y = motion.y;
+          landX = motion.x;
+          landY = y;
+          complete = true;
+          break;
+        }
+        y = motion.y;
+        vx = motion.vx;
+        vy = motion.vy;
+      } else {
+        landX = x;
+        landY = y;
+        hitEarly = true;
+        complete = true;
+        break;
+      }
+    }
+    if (x < -80 || x > maxX || y > maxY) {
+      complete = true;
+      break;
+    }
+    landX = x;
+    landY = y;
+  }
+
+  motion.x = x;
+  motion.y = y;
+  motion.vx = vx;
+  motion.vy = vy;
+  out.landX = landX;
+  out.landY = landY;
+  out.hitTerrainEarly = hitEarly;
+  out.complete = complete;
+  out.steps = steps;
+}
+
+function runCalmApexTrajectory(
+  motion: BallisticMotion,
+  baseSpeed: number,
+  gravity: number,
+  terrain: TerrainManager,
+  maxSteps: number,
+  isGrenade: boolean,
+  out: ShotResult,
+): void {
+  let x = motion.x;
+  let y = motion.y;
+  let vx = motion.vx;
+  let vy = motion.vy;
+  let landX = x;
+  let landY = y;
+  let hitEarly = false;
+  let complete = false;
+  let bounceCount = 0;
+  let steps = 0;
+  const maxX = terrain.width + 80;
+  const maxY = terrain.height + 120;
+
+  for (let step = 0; step < maxSteps; step++) {
+    steps = step + 1;
+    const ux = vx - baseSpeed;
+    const drag = QUAD_DRAG * Math.hypot(ux, vy);
+    vx -= drag * ux * DT;
+    vy += (gravity - drag * vy) * DT;
+    x += vx * DT;
+    y += vy * DT;
+
+    if (terrain.checkCollision(x, y)) {
+      if (isGrenade) {
+        bounceCount++;
+        motion.x = x;
+        motion.y = y;
+        motion.vx = vx;
+        motion.vy = vy;
+        if (applyGrenadeBounce(motion, terrain, bounceCount)) {
+          y = motion.y;
+          landX = motion.x;
+          landY = y;
+          complete = true;
+          break;
+        }
+        y = motion.y;
+        vx = motion.vx;
+        vy = motion.vy;
+      } else {
+        landX = x;
+        landY = y;
+        hitEarly = true;
+        complete = true;
+        break;
+      }
+    }
+    if (x < -80 || x > maxX || y > maxY) {
+      complete = true;
+      break;
+    }
+    landX = x;
+    landY = y;
+  }
+
+  motion.x = x;
+  motion.y = y;
+  motion.vx = vx;
+  motion.vy = vy;
+  out.landX = landX;
+  out.landY = landY;
+  out.hitTerrainEarly = hitEarly;
+  out.complete = complete;
+  out.steps = steps;
+}
+
+function runGustApexTrajectory(
+  motion: BallisticMotion,
+  baseSpeed: number,
+  gustFactor: number,
+  gravity: number,
+  terrain: TerrainManager,
+  maxSteps: number,
+  isGrenade: boolean,
+  out: ShotResult,
+): void {
+  let x = motion.x;
+  let y = motion.y;
+  let vx = motion.vx;
+  let vy = motion.vy;
+  let landX = x;
+  let landY = y;
+  let hitEarly = false;
+  let complete = false;
+  let bounceCount = 0;
+  let steps = 0;
+  const maxX = terrain.width + 80;
+  const maxY = terrain.height + 120;
+  let gustAscent = motion.gustAscent ?? 0;
+  let gustElapsed = motion.gustElapsed ?? -1;
+  let hasGustAscent = motion.gustAscent !== undefined;
+
+  for (let step = 0; step < maxSteps; step++) {
+    steps = step + 1;
+    const ux = vx - baseSpeed;
+    const drag = QUAD_DRAG * Math.hypot(ux, vy);
+    vx -= drag * ux * DT;
+    vy += (gravity - drag * vy) * DT;
+    if (gustElapsed < 0) {
+      if (vy < 0) {
+        gustAscent -= vy * DT;
+        hasGustAscent = true;
+      } else {
+        gustElapsed = gustAscent >= APEX_MIN_ASCENT ? 0 : APEX_GUST_DURATION;
+      }
+    }
+    if (gustElapsed >= 0 && gustElapsed < APEX_GUST_DURATION) {
+      const end = Math.min(APEX_GUST_DURATION, gustElapsed + DT);
+      const endProgress = end / APEX_GUST_DURATION;
+      const startProgress = gustElapsed / APEX_GUST_DURATION;
+      const fraction =
+        endProgress * endProgress * (3 - 2 * endProgress) -
+        startProgress * startProgress * (3 - 2 * startProgress);
+      vx += fraction * APEX_GUST_VELOCITY_REF * gustFactor;
+      gustElapsed = end;
+    }
+    x += vx * DT;
+    y += vy * DT;
+
+    if (terrain.checkCollision(x, y)) {
+      if (isGrenade) {
+        bounceCount++;
+        motion.x = x;
+        motion.y = y;
+        motion.vx = vx;
+        motion.vy = vy;
+        if (applyGrenadeBounce(motion, terrain, bounceCount)) {
+          y = motion.y;
+          landX = motion.x;
+          landY = y;
+          complete = true;
+          break;
+        }
+        y = motion.y;
+        vx = motion.vx;
+        vy = motion.vy;
+      } else {
+        landX = x;
+        landY = y;
+        hitEarly = true;
+        complete = true;
+        break;
+      }
+    }
+    if (x < -80 || x > maxX || y > maxY) {
+      complete = true;
+      break;
+    }
+    landX = x;
+    landY = y;
+  }
+
+  motion.x = x;
+  motion.y = y;
+  motion.vx = vx;
+  motion.vy = vy;
+  if (hasGustAscent) {
+    motion.gustAscent = gustAscent;
+  }
+  if (gustElapsed >= 0) {
+    motion.gustElapsed = gustElapsed;
+  }
+  out.landX = landX;
+  out.landY = landY;
+  out.hitTerrainEarly = hitEarly;
+  out.complete = complete;
+  out.steps = steps;
 }
 
 /**
- * Integrates one trajectory in place into `out` so inner ballistic searches
- * avoid per-iteration motion and result allocations.
+ * Integrates one trajectory in place into `out` using scalar locals specialized
+ * per wind regime so inner ballistic searches avoid per-step heap property access
+ * and wind-model dispatch while matching advanceProjectile bit for bit.
  */
 function runBallisticTrajectory(
   motion: BallisticMotion,
@@ -274,61 +630,34 @@ function runBallisticTrajectory(
   isGrenade: boolean,
   out: ShotResult,
 ): void {
-  let landX = motion.x;
-  let landY = motion.y;
-  let hitEarly = false;
-  let complete = false;
-  let bounceCount = 0;
-  let steps = 0;
-
-  for (let step = 0; step < maxSteps; step++) {
-    steps = step + 1;
-    stepBallisticMotion(motion, gravity, wind);
-
-    if (terrain.checkCollision(motion.x, motion.y)) {
-      if (isGrenade) {
-        const surfaceY = terrain.getHeightAt(motion.x);
-        motion.y = surfaceY - 1.2;
-        bounceCount++;
-        const material = terrain.getMaterialAt(motion.x);
-        const bounceParams = grenadeBounceParams(material, NEUTRAL_BOUNCE_RNG);
-
-        const speed = Math.hypot(motion.vx, motion.vy);
-        const shouldExplode =
-          bounceParams.explodeOnContact ||
-          bounceCount >= GRENADE_MAX_BOUNCES ||
-          speed < 3.2 ||
-          Math.abs(motion.vy) < 2.0;
-        if (shouldExplode) {
-          landX = motion.x;
-          landY = motion.y;
-          complete = true;
-          break;
-        }
-        motion.vy = -motion.vy * bounceParams.restitution;
-        motion.vx *= bounceParams.friction;
-      } else {
-        landX = motion.x;
-        landY = motion.y;
-        hitEarly = true;
-        complete = true;
-        break;
-      }
-    }
-    if (motion.x < -80 || motion.x > terrain.width + 80 || motion.y > terrain.height + 120) {
-      complete = true;
-      break;
-    }
-
-    landX = motion.x;
-    landY = motion.y;
+  if (typeof wind === "number") {
+    runNumericTrajectory(motion, wind, gravity, terrain, maxSteps, isGrenade, out);
+  } else if (wind.model === "quadratic-v1") {
+    runQuadraticTrajectory(
+      motion,
+      wind.baseSpeed,
+      wind.gustSpeed,
+      wind.referenceY,
+      gravity,
+      terrain,
+      maxSteps,
+      isGrenade,
+      out,
+    );
+  } else if (wind.gustSpeed === 0) {
+    runCalmApexTrajectory(motion, wind.baseSpeed, gravity, terrain, maxSteps, isGrenade, out);
+  } else {
+    runGustApexTrajectory(
+      motion,
+      wind.baseSpeed,
+      wind.gustSpeed / LEGACY_MAX_GUST_SPEED,
+      gravity,
+      terrain,
+      maxSteps,
+      isGrenade,
+      out,
+    );
   }
-
-  out.landX = landX;
-  out.landY = landY;
-  out.hitTerrainEarly = hitEarly;
-  out.complete = complete;
-  out.steps = steps;
 }
 
 /** Standard projectile trajectory (missile, driller, bullet, etc.). */

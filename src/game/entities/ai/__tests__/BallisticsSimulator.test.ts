@@ -1,6 +1,9 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
+import * as projectileMotion from "../../../engine/projectileMotion";
 import { advanceProjectile, BALLISTICS_DT, launchFromBarrel } from "../../../engine/projectileMotion";
 import { TerrainManager } from "../../../engine/Terrain";
+import { GRENADE_MAX_BOUNCES, grenadeBounceParams, TERRAIN_MATERIAL, type TerrainMaterial } from "../../../../types/terrain";
+import type { BallisticWind } from "../../../wind";
 import {
   BALLISTICS_MAX_STEPS,
   EXPERT_OWN_OPEN_FLIGHT_MAX_STEPS,
@@ -488,5 +491,153 @@ describe("BallisticsSimulator", () => {
     const expectedErr =
       Math.abs(checkGrenade.landX - 180) + Math.abs(checkGrenade.landY - (sy - 6)) * 0.35;
     expect(second.err).toBeCloseTo(expectedErr, 10);
+  });
+
+  it.each([
+    {
+      label: "quadratic-v1 with ceiling shear",
+      wind: { model: "quadratic-v1" as const, baseSpeed: 28, gustSpeed: 35, referenceY: 320 },
+      angle: 58,
+      power: 55,
+      sx: 150,
+    },
+    {
+      label: "apex-gust-v3 with calm gust (gustSpeed=0)",
+      wind: { model: "apex-gust-v3" as const, baseSpeed: -22, gustSpeed: 0, referenceY: 320 },
+      angle: 128,
+      power: 52,
+      sx: 620,
+    },
+    {
+      label: "apex-gust-v3 high arc triggering apex gust pulse",
+      wind: { model: "apex-gust-v3" as const, baseSpeed: 28, gustSpeed: 42, referenceY: 320 },
+      angle: 72,
+      power: 60,
+      sx: 140,
+    },
+    {
+      label: "apex-gust-v3 shallow arc below apex ascent threshold",
+      wind: { model: "apex-gust-v3" as const, baseSpeed: 15, gustSpeed: 50, referenceY: 320 },
+      angle: 14,
+      power: 42,
+      sx: 140,
+    },
+    {
+      label: "apex-gust-v3 exiting east map boundary",
+      wind: { model: "apex-gust-v3" as const, baseSpeed: 90, gustSpeed: 75, referenceY: 320 },
+      angle: 38,
+      power: 95,
+      sx: 680,
+    },
+  ])("matches advanceProjectile bit for bit for $label", ({ wind, angle, power, sx }) => {
+    const terrain = flatTerrain(800, 480);
+    const sy = terrain.getHeightAt(sx);
+    const ref = launchFromBarrel(sx, sy, angle, power);
+    let landX = ref.x;
+    let landY = ref.y;
+    let hitTerrainEarly = false;
+    let complete = false;
+    let steps = 0;
+
+    for (let step = 0; step < BALLISTICS_MAX_STEPS; step++) {
+      steps = step + 1;
+      advanceProjectile(ref, BALLISTICS_DT, 220, wind);
+      if (terrain.checkCollision(ref.x, ref.y)) {
+        landX = ref.x;
+        landY = ref.y;
+        hitTerrainEarly = true;
+        complete = true;
+        break;
+      }
+      if (ref.x < -80 || ref.x > terrain.width + 80 || ref.y > terrain.height + 120) {
+        complete = true;
+        break;
+      }
+      landX = ref.x;
+      landY = ref.y;
+    }
+
+    const simulated = simulateShot(sx, sy, angle, power, wind, 220, terrain, BALLISTICS_MAX_STEPS);
+    expect(simulated).toEqual({ landX, landY, hitTerrainEarly, complete, steps });
+  });
+
+  it.each<[string, BallisticWind, TerrainMaterial]>([
+    ["DIRT with apex-gust-v3", { model: "apex-gust-v3", baseSpeed: 20, gustSpeed: -30, referenceY: 336 }, TERRAIN_MATERIAL.DIRT],
+    ["SOFT with quadratic-v1", { model: "quadratic-v1", baseSpeed: -18, gustSpeed: 25, referenceY: 336 }, TERRAIN_MATERIAL.SOFT],
+    ["ROCK with apex-gust-v3", { model: "apex-gust-v3", baseSpeed: 12, gustSpeed: 24, referenceY: 336 }, TERRAIN_MATERIAL.ROCK],
+  ])("matches reference GRENADE multi-bounce physics bit for bit on %s", (_label, wind, material) => {
+    const terrain = flatTerrain(800, 480);
+    terrain.setMaterialRange(0, terrain.width - 1, material);
+    const sx = 170;
+    const sy = terrain.getHeightAt(sx);
+    const angle = 68;
+    const power = 44;
+    const ref = launchFromBarrel(sx, sy, angle, power);
+    const neutralRng = (): number => 0.5;
+    let landX = ref.x;
+    let landY = ref.y;
+    let complete = false;
+    let bounceCount = 0;
+    let steps = 0;
+
+    for (let step = 0; step < BALLISTICS_MAX_STEPS; step++) {
+      steps = step + 1;
+      advanceProjectile(ref, BALLISTICS_DT, 220, wind);
+      if (terrain.checkCollision(ref.x, ref.y)) {
+        ref.y = terrain.getHeightAt(ref.x) - 1.2;
+        bounceCount++;
+        const params = grenadeBounceParams(terrain.getMaterialAt(ref.x), neutralRng);
+        const speed = Math.hypot(ref.vx, ref.vy);
+        if (
+          params.explodeOnContact ||
+          bounceCount >= GRENADE_MAX_BOUNCES ||
+          speed < 3.2 ||
+          Math.abs(ref.vy) < 2.0
+        ) {
+          landX = ref.x;
+          landY = ref.y;
+          complete = true;
+          break;
+        }
+        ref.vy = -ref.vy * params.restitution;
+        ref.vx *= params.friction;
+      }
+      if (ref.x < -80 || ref.x > terrain.width + 80 || ref.y > terrain.height + 120) {
+        complete = true;
+        break;
+      }
+      landX = ref.x;
+      landY = ref.y;
+    }
+
+    const simulated = simulateSmartShot(sx, sy, angle, power, wind, 220, terrain, "GRENADE", BALLISTICS_MAX_STEPS);
+    expect(simulated).toEqual({ landX, landY, hitTerrainEarly: false, complete, steps });
+  });
+
+  it("executes searchBallisticSolution across all wind regimes without per-step advanceProjectile dispatch", () => {
+    const terrain = flatTerrain(800, 480);
+    const advanceSpy = vi.spyOn(projectileMotion, "advanceProjectile");
+    const winds: readonly BallisticWind[] = [
+      12,
+      { model: "quadratic-v1", baseSpeed: 24, gustSpeed: 30, referenceY: 320 },
+      { model: "apex-gust-v3", baseSpeed: -15, gustSpeed: 0, referenceY: 320 },
+      { model: "apex-gust-v3", baseSpeed: 24, gustSpeed: 35, referenceY: 320 },
+    ];
+
+    for (const wind of winds) {
+      const result = searchBallisticSolution({
+        ...searchConfig(terrain),
+        wind,
+        gravity: 220,
+        aMin: 30,
+        aMax: 60,
+        coarseStep: 10,
+        fineStep: 0,
+        powerIterations: 5,
+      });
+      expect(result.complete).toBe(true);
+    }
+
+    expect(advanceSpy).not.toHaveBeenCalled();
   });
 });
