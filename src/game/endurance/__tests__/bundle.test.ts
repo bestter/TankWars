@@ -228,6 +228,84 @@ describe("progressive endurance bundle", () => {
       expect(await validateBundle(disk)).toEqual(current);
     } finally { await run.stop(); storage.close(); reader.close(); }
   });
+  it.each(["between exports", "during pagination"] as const)("keeps the frozen last incident when a later checkpoint is saved %s", async timing => {
+    vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    const storage = new IndexedEnduranceStorage(), reopened = new IndexedEnduranceStorage();
+    const f = fixture(), run = new EnduranceSession(f.config, storage, f.clock);
+    try {
+      await run.start();
+      // Keys sort in checkpoint order, so one-row pages read A, then B, then C.
+      vi.spyOn(f.clock, "id").mockReturnValueOnce("incident-a");
+      run.incident("warning", "CONFIRMED_A");
+      await run.bundleSource();
+      const save = storage.save.bind(storage);
+      vi.spyOn(storage, "appendJournal").mockRejectedValue(new Error("journal quota"));
+      vi.spyOn(storage, "save").mockImplementation(checkpoint => {
+        if (checkpoint.incident) return save(checkpoint);
+        throw new Error("checkpoint quota");
+      });
+      vi.spyOn(f.clock, "id").mockReturnValueOnce("incident-b");
+      run.incident("warning", "UNCONFIRMED_B");
+      await vi.waitFor(() => expect(run.running || run.busy).toBe(false));
+      storage.close();
+      const session = await reopened.latest(), status = await reopened.journalStatus(run.session.id), b = run.latestIncident;
+      if (!session || !status || !b) throw new Error("MISSING_RECOVERY_DATA");
+      const frozen = storedBundleSource(reopened, session, status), upper = status.persisted;
+      const [a, saved] = await frozen.collection("incidents");
+      expect(frozen.session.incidents).toBe(2);
+      expect([a, saved]).toMatchObject([{ key: "incident-a", incidentOrdinal: 1 }, { key: "incident-b", incidentOrdinal: 2, value: b }]);
+      expect(a.capturedAtSequence).toBeLessThanOrEqual(upper);
+      const sequence = saved.capturedAtSequence ?? 0;
+      expect(sequence).toBeGreaterThan(upper);
+      // Another tab records C after the snapshot froze two incidents.
+      const later = () => reopened.save({ journalSequence: sequence + 2, session: { ...session, incidents: 3 }, block: null,
+        incident: { ...b, id: "incident-c", reason: "LATER_C" } });
+      const proof = jsonBytes({ capturedAtSequence: null, exportedAtSequence: upper, record: b });
+      const path = "session/incidents/part-000001.jsonl", view = await identity("Examen / Review incident");
+      const exported = async (disk: MemoryDisk) => {
+        const manifest = await buildBundle(frozen, disk);
+        await writeZip(disk);
+        const zip = Buffer.from(await readBytes(disk, "bundle.zip"));
+        expect(manifest).toMatchObject({ complete: false, reportComplete: true, summaryAtSequence: upper,
+          journal: { persisted: upper, complete: false }, session: { incidents: 2 } });
+        expect(zip.indexOf(proof)).toBeGreaterThan(0);
+        expect(zip.lastIndexOf(proof)).toBe(zip.indexOf(proof));
+        expect(zip.includes("LATER_C")).toBe(false);
+        expect(zip.includes("incident-c")).toBe(false);
+        const prefix = `derived/${manifest.generation}/`;
+        const index = await readJson(disk, `${prefix}index/views/${view}-1.json`);
+        expect(index).toMatchObject({ metadata: { capturedAtSequence: null, record: { id: "incident-b", reason: "UNCONFIRMED_B" },
+          location: { path, length: proof.length } } });
+        expect(index).not.toHaveProperty("additionalMetadata");
+        const html = new TextDecoder().decode(await readBytes(disk, `${prefix}report/${view}-1.html`));
+        expect(html).toContain("Incident hors borne / Unconfirmed incident");
+        expect(html).toContain("UNCONFIRMED_B");
+        expect(html).toContain(`href="../../../${path}"`);
+        expect(html).not.toContain("LATER_C");
+        expect(await validateBundle(disk)).toEqual(manifest);
+      };
+      const pages: string[] = [];
+      if (timing === "between exports") {
+        const incremental = new MemoryDisk();
+        await exported(incremental);
+        await later();
+        await exported(incremental);
+      } else {
+        const read = frozen.collection;
+        frozen.collection = async (name, after) => {
+          const rows = (await read(name, after)).slice(0, 1);
+          if (name !== "incidents") return rows;
+          if (!pages.length) await later();
+          pages.push(...rows.map(row => String(row.key)));
+          return rows;
+        };
+      }
+      await exported(new MemoryDisk());
+      if (timing === "during pagination") expect(pages).toEqual(["incident-a", "incident-b", "incident-c"]);
+      expect((await reopened.collectionPage("incidents", run.session.id)).map(row => [row.key, row.incidentOrdinal]))
+        .toEqual([["incident-a", 1], ["incident-b", 2], ["incident-c", 3]]);
+    } finally { await run.stop(); storage.close(); reopened.close(); }
+  });
   it.each(["live", "recovered"] as const)("links an incident refused before journal admission in the %s ZIP", async mode => {
     vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);
     const storage = new IndexedEnduranceStorage(), reopened = new IndexedEnduranceStorage();
@@ -457,6 +535,22 @@ describe("progressive endurance bundle", () => {
         '{"capturedAtSequence":null,"exportedAtSequence":1,"record":{"id":"ordered"}}\n');
     },
   );
+  it("does not attribute a legacy incident without ordinal when the store outgrows the frozen count", async () => {
+    const input = source([entry(1)]), disk = new MemoryDisk();
+    input.status.complete = false;
+    input.session.incidents = 2;
+    // Without an ordinal, only the frozen count can tie the latest row to the snapshot.
+    const rows = [3, 5, 7].map((capturedAtSequence, i) => ({ key: `legacy-${i}`, capturedAtSequence, value: { id: `legacy-${i}` } }));
+    input.collection = async (name, after) => name === "incidents"
+      ? rows.slice(after === undefined ? 0 : rows.findIndex(row => row.key === after) + 1).slice(0, 1) : [];
+    await buildBundle(input, disk);
+    expect([...disk.files.keys()].filter(key => key.startsWith("session/incidents/"))).toEqual([]);
+    rows.pop();
+    const exact = new MemoryDisk(), manifest = await buildBundle(input, exact);
+    expect(manifest.complete).toBe(false);
+    expect(new TextDecoder().decode(await readBytes(exact, "session/incidents/part-000001.jsonl"))).toBe(
+      '{"capturedAtSequence":null,"exportedAtSequence":1,"record":{"id":"legacy-1"}}\n');
+  });
   it("appends the capture sequence once a later export confirms an unconfirmed incident", async () => {
     const { run } = fixture();
     await run.start();

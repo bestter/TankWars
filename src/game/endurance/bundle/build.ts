@@ -153,8 +153,10 @@ export async function buildBundle(source: BundleSource, disk: BundleDisk, input:
       }
       cursor = rows[rows.length - 1].key;
     }
-    // A later checkpoint in another tab can add incidents after the session snapshot was frozen.
-    if (latest && seen === source.session.incidents) {
+    // A later checkpoint in another tab can add incidents after the session snapshot was frozen,
+    // even while these pages are read. The frozen ordinal proves the candidate's membership on
+    // its own; only legacy rows without one still depend on the frozen incident count.
+    if (latest && (latest.ordered || seen === source.session.incidents)) {
       manifest.complete = false;
       await append(latest.key, latest.value, null);
       if (latest.tiesPrefix) {
