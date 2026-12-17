@@ -6,8 +6,8 @@ export const BALLISTICS_DT = 1 / 120;
 export const BALLISTICS_DRAG = 0.28;
 /** Apex pulse length of the historical apex-gust models (v1–v3). */
 export const GUST_DURATION = 0.5;
-const MIN_GUST_ASCENT = 30;
-const REFERENCE_GUST_VELOCITY_CHANGE = 100;
+export const MIN_GUST_ASCENT = 30;
+export const REFERENCE_GUST_VELOCITY_CHANGE = 100;
 /** gust-v4 launch kick decay constant (s). */
 const GUST_V4_KICK_DECAY = 0.23;
 /** gust-v4 sustained push rise constant (s). */
