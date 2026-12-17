@@ -8,6 +8,7 @@ import { extractShot, extractShotByHash, readManifest, validateBundle } from "..
 import { writeZip } from "../bundle/zip";
 import { fixture } from "./helpers";
 import type { JournalEntry } from "../journal";
+import type { Incident } from "../types";
 import { indexEntry, renderReport } from "../bundle/report";
 import { GameEngine } from "../../engine/GameEngine";
 import { makePlayer, makeTank, makeRoundMap } from "../../__tests__/helpers";
@@ -30,6 +31,14 @@ function source(rows: JournalEntry[]): BundleSource {
   const f = fixture();
   return { session: f.run.session, status: { schemaVersion: 1, sessionId: f.run.session.id, persisted: rows.length, emitted: rows.length, complete: true, error: null },
     journal: async after => rows.filter(row => row.sequence > after).slice(0, 256), terrain: async () => { throw new Error("MISSING_TERRAIN"); }, collection: async () => [] };
+}
+function tiedIncidentSource(incidents: Incident[], confirmedIndex: number): BundleSource {
+  const input = source([entry(1), entry(2, { kind: "incident", incident: incidents[confirmedIndex] })]);
+  input.status.complete = false;
+  input.session.incidents = incidents.length;
+  input.collection = async (kind, after) => kind === "incidents" && after === undefined
+    ? incidents.map(value => ({ key: value.id, value, capturedAtSequence: 2 })) : [];
+  return input;
 }
 describe("progressive endurance bundle", () => {
   it("validates safe integer export settings without changing game configuration", () => {
@@ -360,6 +369,75 @@ describe("progressive endurance bundle", () => {
     expect(new TextDecoder().decode(await readBytes(disk, paths[0]))).toBe(
       '{"capturedAtSequence":null,"exportedAtSequence":1,"record":{"id":"a"}}\n' +
       '{"capturedAtSequence":null,"exportedAtSequence":1,"record":{"id":"c"}}\n');
+  });
+  it.each([1, 0])("links both tied legacy incidents until the journal confirms incident %i", async confirmedIndex => {
+    const { run } = fixture();
+    await run.start();
+    run.incident("warning", "ÉCHEC <a>");
+    const a = { ...run.latestIncident!, id: "a" };
+    const incidents = [a, { ...a, id: "b", reason: "ÉCHEC B" }];
+    await run.stop();
+    const incident = incidents[confirmedIndex];
+    const input = tiedIncidentSource(incidents, confirmedIndex);
+    const disk = new MemoryDisk(), id = await identity("Examen / Review incident");
+    const path = "session/incidents/part-000001.jsonl";
+    const lines = incidents.map(record => jsonBytes({ capturedAtSequence: null, exportedAtSequence: 1, record }));
+    const original = Buffer.concat(lines);
+    const links = incidents.map(({ id, kind, reason }, i) => ({
+      record: { id, kind, reason }, capturedAtSequence: null,
+      location: { path, offset: i === 0 ? 0 : lines[0].length, length: lines[i].length },
+    }));
+    const review = async (persisted: number) => {
+      const manifest = await buildBundle({ ...input, status: { ...input.status, persisted } }, disk);
+      expect(manifest).toMatchObject({ complete: false, reportComplete: true, summaryAtSequence: persisted });
+      await writeZip(disk);
+      const prefix = `derived/${manifest.generation}/`;
+      const html = new TextDecoder().decode(await readBytes(disk, `${prefix}report/${id}-1.html`));
+      const index = await readJson(disk, `${prefix}index/views/${id}-1.json`);
+      const zip = Buffer.from(await readBytes(disk, "bundle.zip"));
+      expect(zip.includes(html)).toBe(true);
+      expect(zip.includes(Buffer.from(jsonBytes(index)))).toBe(true);
+      expect(zip.includes(original)).toBe(true);
+      expect(await readBytes(disk, path)).toEqual(new Uint8Array(original));
+      return { html, index };
+    };
+    const first = await review(1);
+    expect(first.index).toMatchObject({ metadata: links[0], additionalMetadata: [links[1]], rows: [] });
+    expect(first.html.match(/Incident hors borne/g)).toHaveLength(2);
+    expect(first.html).toContain("ÉCHEC &lt;a&gt;");
+    for (const { location, record } of links) {
+      expect(first.html).toContain(`href="../../../${path}">Preuve / Evidence ${location.offset}+${location.length} · ${record.id}</a>`);
+    }
+    const second = await review(2), remaining = links[1 - confirmedIndex];
+    expect(second.index).toMatchObject({ metadata: remaining, rows: [{ sequence: 2, detail: { incident } }] });
+    expect(second.index).not.toHaveProperty("additionalMetadata");
+    expect(second.html.match(/Incident hors borne/g)).toHaveLength(1);
+    expect(second.html).toContain(`href="../../../${path}">Preuve / Evidence ${remaining.location.offset}+${remaining.location.length}`);
+    expect(await readBytes(disk, "session/incidents/part-000002.jsonl")).toEqual(
+      jsonBytes({ capturedAtSequence: 2, exportedAtSequence: 2, record: incident }));
+    await validateBundle(disk);
+  });
+  it("refreshes a closed review page when a later link on it is confirmed", async () => {
+    const { run } = fixture();
+    await run.start();
+    run.incident("warning", "TIED");
+    await run.stop();
+    const incidents = Array.from({ length: 201 }, (_, i) => ({ ...run.latestIncident!, id: String(100 + i) }));
+    const input = tiedIncidentSource(incidents, 1);
+    const disk = new MemoryDisk(), id = await identity("Examen / Review incident");
+    const first = await buildBundle({ ...input, status: { ...input.status, persisted: 1 } }, disk);
+    const next = `index/views/${id}-2.json`;
+    expect(await readJson(disk, `derived/${first.generation}/index/views/${id}-1.json`)).toMatchObject({
+      metadata: { record: { id: "100" } }, additionalMetadata: incidents.slice(1, 200).map(({ id }) => ({ record: { id } })), next,
+    });
+    expect(await readJson(disk, `derived/${first.generation}/${next}`)).toMatchObject({ metadata: { record: { id: "300" } } });
+    const second = await buildBundle(input, disk);
+    expect(await readJson(disk, `derived/${second.generation}/index/views/${id}-1.json`)).toMatchObject({
+      metadata: { record: { id: "100" } }, additionalMetadata: incidents.slice(2).map(({ id }) => ({ record: { id } })), next,
+    });
+    const last = await readJson(disk, `derived/${second.generation}/${next}`);
+    expect(last).not.toHaveProperty("metadata");
+    expect(last).toMatchObject({ next: null, rows: [{ sequence: 2, detail: { incident: { id: "101" } } }] });
   });
   it.each([["legacy", "ordered"], ["ordered", "legacy"]] as const)(
     "lets the recorded ordinal identify the last incident among legacy rows (%s first)", async (...order) => {
