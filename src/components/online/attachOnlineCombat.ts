@@ -132,6 +132,7 @@ export function attachOnlineCombat(
   const assembler = new CombatCatchUpAssembler();
   let snapshotPending: { snapshot: CombatSnapshot; activeShotPaid: boolean } | null = null;
   let latestEconomicRevision = -1;
+  let roundOpeningRevision = -1;
   let reconstructionGeneration = 0;
   let deferredControl: unknown[] = [];
   let liveBuffered: (CombatEvent | ShotEarningsAppliedMessage | StateUpdateMessage)[] = [];
@@ -529,7 +530,15 @@ export function attachOnlineCombat(
     nextRound = null;
     seenBatchIds.clear();
     shotQueue.resetForNextRound();
-    for (const message of buffered) dispatchMessage(message);
+    // Payments carry no round number. Only a shot in the retained journal
+    // can authorize its payment, once, after the opening balances.
+    const unpaid = new Set<number>();
+    for (const message of buffered) {
+      if (message.type === "SHOT") unpaid.add(message.shotId);
+      if (message.type === "SHOT_EARNINGS_APPLIED" &&
+          (message.economicRevision <= latestEconomicRevision || !unpaid.delete(message.shotId))) continue;
+      dispatchMessage(message);
+    }
   }
 
   const applyFreeRoundStart = (message: FreeRoundStartMessage): void => {
@@ -830,6 +839,7 @@ export function attachOnlineCombat(
   // These callbacks drain the queue outside ws.onmessage. Catch around the
   // entire drain so an invalid transition cannot fall through to its unlock.
   function resumeReplay(resume: () => void): void {
+    if (recovery === "new-game-required") return;
     try {
       resume();
     } catch (error) {
@@ -914,6 +924,7 @@ export function attachOnlineCombat(
     if (
       !isMounted ||
       protocolMismatchRef.current ||
+      recovery === "new-game-required" ||
       opts.gamePhaseRef.current !== "SHOP" ||
       !opts.shopSessionRef.current.pendingIntent
     ) {
@@ -972,6 +983,19 @@ export function attachOnlineCombat(
   function dispatchMessage(parsed: unknown): void {
     const strict = isStrictOnlineMessage(parsed) ? parsed : null;
     if (recovery === "new-game-required") return;
+    // A terminal refusal also applies to a shop transition that never started.
+    // It must reach the UI immediately, before any round-specific buffering.
+    if (strict?.type === "ROUND_PREPARATION_FAILED" && strict.reason === "NEW_GAME_REQUIRED") {
+      recovery = "new-game-required";
+      synchronized = false;
+      receivingBatchId = null;
+      liveBuffered = [];
+      nextRound = null;
+      transitionBuffer.drain();
+      clearCombatReconnect();
+      clearFreeRoundPendingTimer();
+      dispatch({ type: "SET_NETWORK_ERROR", key: null });
+    }
     if (receivingBatchId && (strict?.type === "SHOT_EARNINGS_APPLIED" || strict?.type === "STATE_UPDATE")) {
       if (strict.type === "STATE_UPDATE" && strict.players) assertSameSeats(strict.players);
       liveBuffered.push(strict);
@@ -980,15 +1004,8 @@ export function attachOnlineCombat(
     // Even an idle queue can unlock input on the next live event. Only a complete
     // replacement batch can repair the prefix. Keep its concurrent live suffix.
     if (recovery === "awaiting-snapshot" && strict?.type !== "PROTOCOL_MISMATCH") {
-      if (strict?.type === "ROUND_PREPARATION_FAILED" && strict.reason === "NEW_GAME_REQUIRED") {
-        recovery = "new-game-required";
-        receivingBatchId = null;
-        liveBuffered = [];
-        dispatch({ type: "SET_NETWORK_ERROR", key: null });
-      } else {
-        if (receivingBatchId && isCombatEvent(strict)) liveBuffered.push(strict);
-        return;
-      }
+      if (receivingBatchId && isCombatEvent(strict)) liveBuffered.push(strict);
+      return;
     }
     if (strict && (strict.type === "GAME_START" || strict.type === "STATE_UPDATE" ||
         strict.type === "ROUND_END" || strict.type === "SHOP_STATE" ||
@@ -1015,6 +1032,14 @@ export function attachOnlineCombat(
       nextRound.messages.push(strict);
       return;
     }
+    if (strict?.type === "STATE_UPDATE" && strict.roundNumber === activeRound &&
+        strict.eventSequence === 0 && strict.players && strict.economicRevision !== undefined) {
+      if (strict.economicRevision < latestEconomicRevision) return;
+      roundOpeningRevision = strict.economicRevision;
+      latestEconomicRevision = strict.economicRevision;
+    }
+    // An older receipt must not confirm damage or show an award in this round.
+    if (strict?.type === "SHOT_EARNINGS_APPLIED" && strict.economicRevision <= roundOpeningRevision) return;
     if (opts.freeWeapons && strict) {
       switch (strict.type) {
         case "ROUND_READY_STATE":

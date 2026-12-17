@@ -8,6 +8,7 @@ import { createEmptyShopSession, gameCanvasReducer, INITIAL_STATE, type GameCanv
 import { getHudWaitCauseKey, getTerrainCursor } from "../../combatWaitStatus";
 import { attachOnlineCombat, type AttachOnlineCombatOptions } from "../attachOnlineCombat";
 import { OnlineAdvisorClient } from "../../advisor/OnlineAdvisorClient";
+import { applyAuthoritativeShopFinish } from "../../shop/completeShopRound";
 import { getRNG, setRNG } from "../../../utils/random";
 import type { RoundResult } from "../../../types/game";
 
@@ -629,6 +630,101 @@ describe("online authoritative economy updates", () => {
     expect(fire).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
       identity: expect.objectContaining({ shotId: 3 }),
     }));
+  });
+
+  it.each(["previous", "superseded", "stale revision", "no opening update", "after activation"] as const)(
+    "ignores a late payment while starting a paid round (%s)", fault => {
+      const { engine, players, opts, receive } = setup();
+      const tm = engine.getTurnManager();
+      vi.spyOn(tm, "executeRemoteFire").mockImplementation(() => {});
+      const confirm = vi.spyOn(engine, "confirmOnlineShotDamage");
+      mockAppliedShopFinish(engine, opts);
+      const roster = structuredClone(players);
+      roster[0].money = 400;
+      const round = fault === "superseded" ? 3 : 2;
+      receive(shot(1));
+      receive({ type: "ROUND_END", players, roundNumber: 1, roundWinnerId: null, isDraw: true });
+      if (round === 3) {
+        receive(shopFinish(players));
+        receive(shot(2, 2, 1));
+      }
+      receive(shopFinish(roster, round - 1));
+      if (fault === "after activation") tm.onAuthoritativeShotSettled?.(1, "LIVE_LOCAL");
+      if (fault !== "no opening update") receive({
+        type: "STATE_UPDATE", roundNumber: round, eventSequence: 0, economicRevision: 4,
+        currentPlayerIndex: 0, roundEnded: false, players: roster,
+      });
+      if (fault === "stale revision") receive(shot(3, round, 1));
+      receive({ ...result([{ playerId: "a", money: 800 }]), economicRevision: 3,
+        shotId: fault === "stale revision" ? 3 : round - 1 });
+      if (fault !== "after activation") tm.onAuthoritativeShotSettled?.(1, "LIVE_LOCAL");
+      expect(engine.getInitialRoundMap()?.roundNumber).toBe(round);
+      expect(engine.getTankManager().getPlayers()[0].money).toBe(400);
+      expect(engine.getRoundEarningsByPlayer()).toEqual({});
+      expect(opts.lastAppliedShotIdRef.current).toBe(0);
+      expect(confirm).not.toHaveBeenCalled();
+
+      if (fault !== "stale revision") receive(shot(3, round, 1));
+      receive({ ...result([{ playerId: "a", money: 600 }]), shotId: 3, economicRevision: 5 });
+      expect(engine.getTankManager().getPlayers()[0].money).toBe(600);
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(3);
+    },
+  );
+
+  it("keeps the new round's buffered payment exactly once when a shop transition is retried", () => {
+    const { engine, players, opts, receive } = setup();
+    const tm = engine.getTurnManager();
+    vi.spyOn(tm, "executeRemoteFire").mockImplementation(() => {});
+    const confirm = vi.spyOn(engine, "confirmOnlineShotDamage");
+    mockAppliedShopFinish(engine, opts).mockImplementationOnce(() => {});
+    const finish = shopFinish(players);
+    receive(finish);
+    receive({ type: "STATE_UPDATE", roundNumber: 2, eventSequence: 0, economicRevision: 4,
+      currentPlayerIndex: 0, roundEnded: false, players });
+    receive(shot(2, 2, 1));
+    const payment = { ...result([{ playerId: "a", money: 1200 }]), shotId: 2, economicRevision: 5 };
+    receive(payment);
+    receive(payment);
+    expect(confirm).not.toHaveBeenCalled();
+    receive(finish);
+    tm.onAuthoritativeShotSettled?.(2, "LIVE_LOCAL");
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(2);
+    expect(engine.getTankManager().getPlayers()[0].money).toBe(1200);
+    expect(engine.getRoundEarningsByPlayer()).toEqual({ a: 200, b: 0 });
+  });
+
+  it("stops retrying when the Worker requires a new game after a failed shop transition", () => {
+    const { engine, players, opts, receive, dispatch, handle, send } = setup();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    opts.gamePhaseRef.current = "SHOP";
+    opts.lastCompletedRoundNumberRef.current = 1;
+    const start = vi.spyOn(engine, "startNextRound").mockImplementationOnce(() => { throw new Error("failed"); });
+    vi.mocked(opts.applyShopFinish).mockImplementation((...args) => applyAuthoritativeShopFinish({
+      ...opts, gameMode: "online", initialPlayerCount: 2, engineRef: { current: engine },
+      shopFinishingRef: { current: false }, pendingShopFinishRef: { current: null },
+      currentShopIndexRef: { current: 0 }, shopAiTimeoutRef: { current: null },
+      clearShopAiTimeout: vi.fn(), sendCombatMessage: handle.send,
+    }, ...args));
+    const finish = shopFinish(players);
+    receive(finish);
+    expect(dispatch).toHaveBeenCalledWith({ type: "SET_ROUND_PREPARATION_ERROR", reason: "EXHAUSTED" });
+    const retry = { type: "REQUEST_GAME_START", protocolVersion: ONLINE_PROTOCOL_VERSION,
+      roundNumber: 2, lastSeenShotId: 0, lastAppliedShopEpoch: 0 };
+    handle.send(retry);
+    expect(send).toHaveBeenCalledWith(JSON.stringify(retry));
+    receive({ type: "ROUND_PREPARATION_FAILED", roundNumber: 2, reason: "NEW_GAME_REQUIRED" });
+    const state = dispatch.mock.calls.reduce((state, [action]) => gameCanvasReducer(state, action), INITIAL_STATE);
+    expect(state.roundPreparationError).toBe("NEW_GAME_REQUIRED");
+    expect(state.networkError).toBeNull();
+    send.mockClear();
+    handle.send(retry);
+    receive(finish);
+    expect(start).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
+    const ws = opts.gameWsRef.current!;
+    ws.onclose?.call(ws, { code: 1006 } as CloseEvent);
+    vi.advanceTimersByTime(2500);
+    expect(opts.gameWsRef.current).toBeNull();
   });
 
   it("keeps the current journal after a direct shop transition fails", () => {

@@ -10,11 +10,16 @@ import { Catalogue, exportOptions, PartWriter, publishDerived, type BundleManife
 import { escapeHtml, identity, jsonBytes, one, safeRelativeHref, sha256, type BundleDisk } from "./io";
 import { indexCollection, indexEntry, renderReport } from "./report";
 
+interface CollectionRow {
+  key: IDBValidKey;
+  value: unknown;
+  capturedAtSequence?: number | null;
+}
 export interface BundleSource {
   session: SessionRecord; status: JournalStatus;
   journal(after: number): Promise<JournalEntry[]>;
   terrain(id: string): Promise<TerrainRecord>;
-  collection(name: "blocks" | "rounds" | "incidents", after?: IDBValidKey): Promise<Array<{ key: IDBValidKey; value: unknown; capturedAtSequence?: number | null }>>;
+  collection(name: "blocks" | "rounds" | "incidents", after?: IDBValidKey): Promise<CollectionRow[]>;
   pending?: readonly JournalEntry[];
 }
 export function storedBundleSource(storage: EnduranceStorage, session: SessionRecord, status: JournalStatus): BundleSource {
@@ -108,45 +113,42 @@ export async function buildBundle(source: BundleSource, disk: BundleDisk, input:
     const writer = new PartWriter(disk, `session/${name}`, limit, publish);
     let cursor: IDBValidKey | undefined;
     let seen = 0;
-    let latest: { sequence: number; key: IDBValidKey; value: unknown } | undefined;
-    const append = async (row: { key: IDBValidKey; value: unknown }, capturedAtSequence: number | null) => {
-      const key = typeof row.value === "object" && row.value !== null && "id" in row.value ? String(row.value.id) : JSON.stringify(row.key);
-      // An exhausted action budget can reject the incident before it receives
-      // a sequence. The checkpoint then points at the preceding journal entry.
-      if (name === "incidents" && capturedAtSequence !== null && !source.status.complete &&
-          !(await disk.get("confirmed-incidents", key))) {
-        capturedAtSequence = null;
-        manifest.complete = false;
-      }
-      const signature = await identity(JSON.stringify(row.value));
+    let latest: { sequence: number; key: string; value: unknown } | undefined;
+    const append = async (key: string, value: unknown, capturedAtSequence: number | null) => {
+      const signature = await identity(JSON.stringify(value));
       if (await disk.get(`collection-${name}`, key) === signature) return;
-      const location = await writer.append(jsonBytes({ capturedAtSequence, exportedAtSequence: source.status.persisted, record: row.value }));
-      await indexCollection(disk, name, row.value, location, capturedAtSequence);
+      const location = await writer.append(jsonBytes({ capturedAtSequence, exportedAtSequence: source.status.persisted, record: value }));
+      await indexCollection(disk, name, value, location, capturedAtSequence);
       await disk.put(`collection-${name}`, key, signature);
+    };
+    const collect = async (row: CollectionRow) => {
+      const { value, capturedAtSequence: sequence = null } = row;
+      const key = typeof value === "object" && value !== null && "id" in value ? String(value.id) : JSON.stringify(row.key);
+      const newer = sequence !== null && sequence > source.status.persisted;
+      // An exhausted action can reuse the preceding journal sequence. Even at
+      // the boundary, defer unconfirmed incidents until the snapshot count is known.
+      if (name === "incidents" && !source.status.complete && sequence !== null &&
+          (newer || !(await disk.get("confirmed-incidents", key)))) {
+        if (!latest || sequence > latest.sequence) latest = { sequence, key, value };
+        return;
+      }
+      if (!newer) await append(key, value, sequence);
     };
     for (;;) {
       signal?.throwIfAborted();
       const rows = await source.collection(name, cursor); if (!rows.length) break;
       seen += rows.length;
       for (const row of rows) {
-        const sequence = row.capturedAtSequence ?? null;
-        if (sequence !== null && sequence > source.status.persisted) {
-          // The final journal error itself may not have reached IndexedDB. Keys are UUIDs, not chronological.
-          if (name === "incidents" && !source.status.complete && (!latest || sequence > latest.sequence)) {
-            latest = { sequence, key: row.key, value: row.value };
-          }
-          continue;
-        }
         // Each row advances the same bounded writer and its publication cursor.
         // react-doctor-disable-next-line react-doctor/async-await-in-loop
-        await append(row, sequence);
+        await collect(row);
       }
       cursor = rows[rows.length - 1].key;
     }
     // A later checkpoint in another tab can add incidents after the session snapshot was frozen.
     if (latest && seen === source.session.incidents) {
       manifest.complete = false;
-      await append(latest, null);
+      await append(latest.key, latest.value, null);
     }
     await writer.flush();
   }

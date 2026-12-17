@@ -140,6 +140,52 @@ describe("progressive endurance bundle", () => {
       expect(await reopened.collectionPage("incidents", run.session.id)).toEqual(saved);
     } finally { await run.stop(); storage.close(); reopened.close(); }
   });
+  it.each(["live", "recovered"] as const)("excludes a later incident at the same boundary from a frozen %s ZIP", async mode => {
+    vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    const storage = new IndexedEnduranceStorage(), reader = new IndexedEnduranceStorage();
+    const f = fixture(), run = new EnduranceSession(f.config, storage, f.clock);
+    try {
+      await run.start();
+      run.attach(f.host);
+      run.incident("warning", "EARLIER");
+      run.emit({ kind: "decision-start", playerId: f.players[0].id });
+      let before = await run.bundleSource();
+      if (mode === "recovered") {
+        const session = await reader.latest(), status = await reader.journalStatus(run.session.id);
+        if (!session || !status) throw new Error("MISSING_RECOVERY_DATA");
+        before = storedBundleSource(reader, session, status);
+      }
+      const upper = before.status.persisted;
+      // Both the diagnostic boundary and the incident miss the journal.
+      Reflect.set(run, "actionReserve", run.archiveMetrics.maxActionBytes);
+      run.markDiagnostic();
+      await vi.waitFor(() => expect(run.running || run.busy).toBe(false));
+      const after = await run.bundleSource();
+      expect(after.status).toMatchObject({ persisted: upper, emitted: upper, error: expect.stringContaining("RESERVATION_EXCEEDED") });
+      expect(await before.collection("incidents")).toContainEqual(expect.objectContaining({
+        capturedAtSequence: upper, value: run.latestIncident,
+      }));
+
+      const disk = new MemoryDisk(), view = await identity("Examen / Review incident");
+      const frozen = await buildBundle(before, disk);
+      await writeZip(disk);
+      const zip = Buffer.from(await readBytes(disk, "bundle.zip"));
+      expect(frozen).toMatchObject({ complete: true, reportComplete: true, summaryAtSequence: upper, session: { incidents: 1 } });
+      expect(zip.includes("EARLIER")).toBe(true);
+      expect(zip.includes("MANUAL_DIAGNOSTIC")).toBe(false);
+      expect(await readJson(disk, `derived/${frozen.generation}/index/views/${view}-1.json`)).not.toHaveProperty("metadata");
+      expect(await validateBundle(disk)).toEqual(frozen);
+
+      const current = await buildBundle(after, disk);
+      await writeZip(disk);
+      const updated = Buffer.from(await readBytes(disk, "bundle.zip"));
+      const proof = jsonBytes({ capturedAtSequence: null, exportedAtSequence: upper, record: run.latestIncident });
+      expect(current).toMatchObject({ complete: false, summaryAtSequence: upper, session: { incidents: 2 } });
+      expect(updated.indexOf(proof)).toBeGreaterThan(0);
+      expect(updated.lastIndexOf(proof)).toBe(updated.indexOf(proof));
+      expect(await validateBundle(disk)).toEqual(current);
+    } finally { await run.stop(); storage.close(); reader.close(); }
+  });
   it.each(["live", "recovered"] as const)("links an incident refused before journal admission in the %s ZIP", async mode => {
     vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);
     const storage = new IndexedEnduranceStorage(), reopened = new IndexedEnduranceStorage();
