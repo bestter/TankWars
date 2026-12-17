@@ -146,8 +146,7 @@ describe("real local endurance session integration", () => {
     await finish();
     expect(f.run.session.completed).toBe(1);
     expect(trackEvent).not.toHaveBeenCalled();
-    const data = await f.run.export();
-    expect(data.rounds.filter(r => r.completed)).toHaveLength(2);
+    expect(f.run.session.roundsCompleted).toBe(2);
   });
   it.each([250, 0])("journals and reconciles the real four-AI shop with %i starting money", async money => {
     const f = fixture();
@@ -176,7 +175,7 @@ describe("real local endurance session integration", () => {
     await act(async () => { vi.advanceTimersByTime(600); });
     expect(sessionRef.current?.state.gamePhase).toBe("COMBAT");
     expect(run.session.roundsStarted).toBe(2);
-    await run.journalPage();
+    await run.readJournalText();
     const visits = storage.entries.filter(row => row.event.kind === "shop-start");
     expect(visits).toHaveLength(4);
     expect(visits.map(row => row.event.kind === "shop-start" && row.event.player.id)).toEqual(players.map(player => player.id));
@@ -216,7 +215,7 @@ describe("real local endurance session integration", () => {
       expect(player.inventory).toEqual(ledger.get(player.id)!.inventory);
     }
     await finish();
-    await act(async () => { await run.journalPage(); });
+    await act(async () => { await run.readJournalText(); });
     expect(run.session.completed).toBe(1);
     expect(run.running).toBe(false);
     expect(storage.entries.filter(row => ["shop-start", "shop-end", "purchase"].includes(row.event.kind) && row.round === 2)).toHaveLength(0);

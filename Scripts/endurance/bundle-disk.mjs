@@ -36,5 +36,8 @@ export class NodeBundleDisk {
     const statement = this.db.prepare("SELECT k,v FROM rows WHERE t=? AND k>=? AND k<? ORDER BY k");
     for (const row of statement.iterate(table, prefix, prefix + "\uffff")) yield { key: row.k, value: JSON.parse(row.v) };
   }
+  async clear(table, prefix = "") {
+    this.db.prepare("DELETE FROM rows WHERE t=? AND k>=? AND k<?").run(table, prefix, prefix + "\uffff");
+  }
   close() { this.db.close(); }
 }

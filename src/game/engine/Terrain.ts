@@ -733,21 +733,6 @@ export class TerrainManager {
     this.dirtyEndX = this.width - 1;
   }
 
-  /** Load materials array. */
-  public loadMaterials(newMaterials: TerrainMaterial[]): void {
-    if (!Array.isArray(newMaterials) || newMaterials.length !== this.width) {
-      console.warn("[TerrainManager] loadMaterials: size mismatch, ignoring");
-      return;
-    }
-    for (let i = 0; i < this.width; i++) {
-      this.materials[i] = newMaterials[i];
-    }
-    this.isDirty = true;
-    this.needsFullRedraw = true;
-    this.dirtyStartX = 0;
-    this.dirtyEndX = this.width - 1;
-  }
-
   /** Y position of the lava "floor" at the bottom of the map. Exposed when terrain heights reach or exceed this (no ground left). Tanks that reach this y die instantly. */
   public get lavaTop(): number {
     return this.height - LAVA_TOP_MARGIN;

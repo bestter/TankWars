@@ -138,9 +138,6 @@ export const WEAPON_REGISTRY: Record<WeaponId, Weapon> = {
   },
 } as const;
 
-/** Helper: concrete weapon type from registry. */
-export type WeaponDef = (typeof WEAPON_REGISTRY)[WeaponId];
-
 /**
  * Safe default starting inventory for new players (human or AI).
  * MISSILE is unlimited (always available, never decrements, removed from shop);

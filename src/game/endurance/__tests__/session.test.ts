@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { validateConfig } from "../config";
 import { EnduranceSession } from "../session";
-import { markdownReport } from "../report";
 import { fixture } from "./helpers";
 
 async function settled() { for (let i = 0; i < 30; i++) await Promise.resolve(); }
@@ -78,9 +77,8 @@ describe("endurance session contracts", () => {
     await settled();
     expect(run.block).toMatchObject({ index: 2, seed: next });
     await run.stop();
-    const exported = await run.export();
-    expect(exported.session.config.seed).toBe(first);
-    expect(exported.blocks.map(block => block.seed)).toEqual([first, next]);
+    expect((await f.storage.latest())?.config.seed).toBe(first);
+    expect([...new Set(f.storage.writes.flatMap(({ block }) => block ? [block.seed] : []))]).toEqual([first, next]);
     expect(draw).not.toHaveBeenCalled();
   });
   it.each([-1, 1.5, 4294967296, NaN, Infinity, true, "0"])("rejects non-uint32 seed %s", seed => {
@@ -98,9 +96,9 @@ describe("endurance session contracts", () => {
     expect(f.host.stop).toHaveBeenCalledOnce();
     expect(f.run.session).toMatchObject({ attempted: 2, completed: 1, roundsCompleted: 2 });
     expect(f.run.block?.config.players.every(p => !p.isHuman && !p.tank.isDead)).toBe(true);
-    const data = await f.run.export();
-    expect(data.rounds.filter(r => r.completed).map(r => r.draw)).toEqual([false, true]);
-    expect(data.session.completedMetrics.players[f.players[0].id]).toMatchObject({ wins: 1, participations: 2, draws: 1 });
+    const completedRounds = f.storage.writes.flatMap(({ round }) => round?.completed ? [round] : []);
+    expect([...new Map(completedRounds.map(round => [round.id, round.draw])).values()]).toEqual([false, true]);
+    expect(f.run.session.completedMetrics.players[f.players[0].id]).toMatchObject({ wins: 1, participations: 2, draws: 1 });
   });
   it.each(["turns", "roundMs", "actionMs", "transitionMs"] as const)("abandons once on %s, counts the attempt and continues", async limit => {
     const f = fixture(); await f.run.start(); f.run.attach(f.host);
@@ -167,34 +165,26 @@ describe("endurance session contracts", () => {
     await g.run.start(); await settled();
     expect(g.run.session).toMatchObject({ status: "stopped", reason: "storage-failure", collection: "incomplete", attempted: 0 });
   });
-  it("serializes writes and exports coherent Markdown/JSON with physical metrics and limits", async () => {
+  it("serializes writes and persists the interrupted round and final session", async () => {
     const f = fixture(); await f.run.start(); f.run.attach(f.host);
     f.advance(15000); f.run.tick(); await f.run.stop();
-    const data = await f.run.export();
-    expect(f.storage.writes.at(-1)?.session).toEqual(data.session);
-    expect(data.rounds).toHaveLength(1);
-    expect(markdownReport(data)).toContain("Codex — GPT-6");
-    expect(markdownReport(data)).toContain("non applicable (0)");
-    expect(markdownReport(data)).toContain(data.session.id);
+    expect(await f.storage.latest()).toEqual(f.run.session);
+    expect(f.storage.writes.findLast(({ round }) => round !== undefined)?.round).toMatchObject({ number: 1, completed: false });
   });
   it("prevents a new action after the duration limit and preserves partial shot metrics", async () => {
     const f = fixture(); await f.run.start(); f.run.attach(f.host);
     f.run.emit({ kind: "shot", shotId: 1, playerId: f.players[0].id, command: { angle: 60, power: 60, weaponId: "MISSILE" } });
-    const active = await f.run.export(); expect(active.session.partialMetrics.total.shots).toBe(1);
     f.advance(f.config.maxDurationMs!);
     expect(f.run.emit({ kind: "turn", playerId: f.players[1].id, turn: 2 })).toBe(false);
     await settled();
     expect(f.run.session).toMatchObject({ status: "stopped", reason: "duration", interrupted: 1 });
-    expect((await f.run.export()).session.partialMetrics.total).toMatchObject({ shots: 1, resolved: 0, participations: 0 });
+    expect(f.run.session.partialMetrics.total).toMatchObject({ shots: 1, resolved: 0, participations: 0 });
   });
-  it("preserves the current in-memory record when a checkpoint fails but older storage is readable", async () => {
+  it("marks the active session incomplete when a checkpoint fails", async () => {
     const f = fixture(); await f.run.start(); f.run.attach(f.host);
     vi.spyOn(f.storage, "save").mockRejectedValue(new Error("quota"));
     f.run.emit({ kind: "failure", reason: "AI_DECISION_FAILED" }); await settled();
-    const data = await f.run.export();
-    expect(data.session).toMatchObject({ collection: "incomplete", reason: "storage-failure", abandoned: 1 });
-    expect(data.blocks.at(-1)?.status).toBe("abandoned");
-    expect(data.incidents).toHaveLength(1);
+    expect(f.run.session).toMatchObject({ collection: "incomplete", reason: "storage-failure", abandoned: 1 });
   });
   it("keeps the action watchdog armed if the result resolves but the turn never advances", async () => {
     const f = fixture(); await f.run.start(); f.run.attach(f.host);

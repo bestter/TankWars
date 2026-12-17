@@ -1,5 +1,5 @@
 import type { CombatCatchUpMessage } from "./combatCatchUp";
-import { encodedCombatBytes, MAX_COMBAT_MESSAGE_BYTES, utf8Bytes } from "./combatTransport";
+import { encodedCombatBytes, MAX_COMBAT_MESSAGE_BYTES } from "./combatTransport";
 import { isRoundMap, hasValidSpawnRoster, type RoundMap } from "../round/prepareRound";
 import {
   FIRE_COMMAND_MAX_ANGLE,
@@ -1042,17 +1042,6 @@ export function decodeFireMessage(value: unknown): FireDecodeResult {
     return { ok: false, actionId: value.actionId };
   }
   return { ok: false };
-}
-
-export function parseStrictOnlineMessage(raw: string): StrictOnlineMessage | null {
-  try {
-    const value: unknown = JSON.parse(raw);
-    if (isRecord(value) && typeof value.type === "string" && value.type.startsWith("COMBAT_CATCH_UP_") &&
-        utf8Bytes(raw) > MAX_COMBAT_MESSAGE_BYTES) return null;
-    return isStrictOnlineMessage(value) ? value : null;
-  } catch {
-    return null;
-  }
 }
 
 function isCombatCatchUpMessage(value: Record<string, unknown>): boolean {

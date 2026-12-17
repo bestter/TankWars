@@ -6,7 +6,6 @@
 import type {
   GameStartMessage,
   RoomSettings,
-  ClientFireMessage,
   ShotMessage,
   StateUpdateMessage,
 } from '../game/online/protocol';
@@ -24,14 +23,6 @@ export interface RoomSlotConfig {
    * may carry one; each guest chooses their own name when joining.
    */
   name?: string;
-}
-
-export interface CreateRoomRequest {
-  freeAdvisor?: boolean;
-  freeWeapons?: boolean;
-  numPlayers: 2 | 3 | 4;
-  /** When supplied, exactly numPlayers entries ordered by slot. */
-  slots?: RoomSlotConfig[];
 }
 
 export interface RoomSlotInfo {
@@ -64,7 +55,6 @@ export interface CreateRoomResponse extends LobbyRoomSettings {
 }
 
 /** Shared strict combat protocol aliases. */
-export type { ClientFireMessage };
 export type ServerShotMessage = ShotMessage;
 
 /** Shared protocol alias; protocol.ts owns the wire contract. */
@@ -90,12 +80,3 @@ export type ServerGameMessage =
   | ServerShotMessage
   | ServerStateUpdate
   | ServerRosterUpdate;
-
-export type ClientGameMessage = ClientFireMessage;
-
-/** Internal / helper for the DO (not sent on wire) */
-export interface RoomConfig {
-  roomId: string;
-  numPlayers: 2 | 3 | 4;
-  slotConfigs: RoomSlotConfig[];
-}

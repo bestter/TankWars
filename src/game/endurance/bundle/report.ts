@@ -13,6 +13,19 @@ interface Row {
   playerId?: string; name?: string; profile?: string; role: string;
   weapon?: string; durationMs?: number; detail: unknown; reasons: string[];
 }
+interface ViewMetadata {
+  record: Record<string, unknown>; location: Location; capturedAtSequence: number | null;
+}
+function isViewMetadata(value: unknown): value is ViewMetadata {
+  if (!object(value) || !object(value.record) || !object(value.location)) return false;
+  const { path, offset, length } = value.location;
+  return typeof path === "string" &&
+    typeof offset === "number" && Number.isSafeInteger(offset) && offset >= 0 &&
+    typeof length === "number" && Number.isSafeInteger(length) && length >= 0 &&
+    (value.capturedAtSequence === null ||
+      (typeof value.capturedAtSequence === "number" && Number.isSafeInteger(value.capturedAtSequence) && value.capturedAtSequence >= 0));
+}
+const incidentView = "Examen / Review incident";
 const pad = (n: number) => String(n).padStart(16, "0");
 const escape = (value: unknown): string => escapeHtml(value, "inconnu / unknown");
 const parentHref = (value: unknown): string => {
@@ -30,17 +43,24 @@ async function view(disk: BundleDisk, label: string, row: Row): Promise<void> {
 export async function indexCollection(disk: BundleDisk, kind: "blocks" | "rounds" | "incidents", record: unknown,
   location: Location, capturedAtSequence: number | null): Promise<void> {
   if (!object(record)) throw new Error("INVALID_COLLECTION_RECORD");
-  const label = kind === "blocks" ? `Bloc / Block ${String(record.id)}` : kind === "rounds" ? `Manche / Round ${String(record.blockId)}/${String(record.number)}` : "Examen / Review incident";
+  const label = kind === "blocks" ? `Bloc / Block ${String(record.id)}` : kind === "rounds" ? `Manche / Round ${String(record.blockId)}/${String(record.number)}` : incidentView;
   const id = await identity(label);
   await disk.put("views", id, { id, label });
-  // A block/round has one current immutable snapshot per export boundary. Incident
-  // history remains in the paginated event view rather than an accumulating root.
-  if (kind !== "incidents") await disk.put("view-metadata", id, { record, location, capturedAtSequence });
+  if (kind === "incidents") {
+    // Legacy checkpoints can tie. Keep one link per incident and leave its full context in the JSONL.
+    if (capturedAtSequence !== null) return;
+    const summary = { id: record.id, kind: record.kind, reason: record.reason };
+    await disk.put("incident-metadata", String(record.id), { record: summary, location, capturedAtSequence });
+  } else {
+    await disk.put("view-metadata", id, { record, location, capturedAtSequence });
+  }
 }
 export async function indexEntry(disk: BundleDisk, entry: JournalEntry, location: Location,
   capture: { record: ArchiveRecord; location: Location } | undefined, slowMs: number): Promise<void> {
   if (entry.context) await Promise.all(entry.context.players.map(player => disk.put("players", `${entry.blockId}/${entry.round}/${player.id}`, player)));
   const event = entry.event, combat = event.kind === "combat" ? event.event : undefined;
+  // A failed checkpoint may still have a confirmed journal entry.
+  if (event.kind === "incident") await disk.put("confirmed-incidents", event.incident.id, true);
   if (event.kind === "archive") {
     if (!capture) throw new Error("MISSING_CAPTURE_LOCATION");
     const record = capture.record;
@@ -180,17 +200,28 @@ export async function renderReport(disk: BundleDisk, manifest: BundleManifest, s
       throw new Error("INVALID_REPORT_VIEW");
     }
     const { id, label } = info;
-    const [metadataValue, totals] = await Promise.all([disk.get("view-metadata", id),
+    const [metadataValue, totals] = await Promise.all([label === incidentView ? undefined : disk.get("view-metadata", id),
       label.startsWith("Joueur / Player ") ? disk.get("player-totals", label.slice("Joueur / Player ".length)) : Promise.resolve(null)]);
-    const metadata = metadataValue as { record: unknown; location: Location; capturedAtSequence: number | null } | undefined;
+    if (metadataValue !== undefined && !isViewMetadata(metadataValue)) {
+      throw new Error("INVALID_REPORT_METADATA");
+    }
+    const snapshot = metadataValue;
     const link = `<li><a href="report/${id}-1.html">${escape(label)}</a></li>`;
     if (menu.length && (menu.length >= 200 || menuBytes + link.length * 6 + 4096 > maxBytes)) await flushMenu(true);
     menu.push(link); menuBytes += encoder.encode(link).length;
     menuRefs.push({ label, path: `index/views/${id}-1.json` });
-    let rows: Row[] = [], bytes = 0, number = 1;
+    let rows: Row[] = [], incidents: ViewMetadata[] = [], bytes = 0, number = 1;
+    const needsPage = (size: number) => {
+      const count = rows.length + incidents.length;
+      return count >= 200 || (count > 0 && bytes + size + 4096 > maxBytes);
+    };
     const flush = async (next: boolean) => {
       const htmlPath = `report/${id}-${number}.html`, indexPath = `index/views/${id}-${number}.json`;
-      const signature = await sha256(jsonBytes({ rows, metadata, totals })), cacheKey = `${id}/${number}`;
+      const proofs = snapshot ? [snapshot] : incidents;
+      incidents = [];
+      // Keep the original single-object field for readers of the v1 index.
+      const metadata = proofs[0], additionalMetadata = proofs.length > 1 ? proofs.slice(1) : undefined;
+      const signature = await sha256(jsonBytes({ rows, metadata, additionalMetadata, totals })), cacheKey = `${id}/${number}`;
       const cached = await disk.get("closed-views", cacheKey) as { signature: string; html: string; index: string } | undefined;
       if (next && cached?.signature === signature) {
         // Relative links have the same depth in every generation. Copy immutable
@@ -201,16 +232,35 @@ export async function renderReport(disk: BundleDisk, manifest: BundleManifest, s
         number++; rows = []; bytes = 0; return;
       }
       const content = rows.map(row => `<tr><td>${row.sequence}</td><td>${escape(row.kind)}</td><td>${escape(row.name)} (${escape(row.playerId)})<br>${escape(row.role)}</td><td>${escape(row.profile)} ${escape(row.weapon)}</td><td>${escape(row.durationMs)}</td><td><a href="${parentHref(row.location.path)}">Source ${row.location.offset}+${row.location.length} octets</a><pre>${escape(JSON.stringify(row.detail))}</pre>${row.shotHash ? `<a href="${safeRelativeHref(`shot-${row.shotHash}.html`)}">${escape(row.shotKey)}</a>` : ""}</td></tr>`).join("");
+      const evidence = proofs.map(({ record, location, capturedAtSequence }) => {
+        const incident = label === incidentView ? ` · ${escape(record.id)}` : "";
+        const summary = label === incidentView ? `Incident hors borne / Unconfirmed incident${incident}`
+          : `État enregistré / Recorded state · ${escape(capturedAtSequence)}`;
+        return `<details open><summary>${summary}</summary><a href="${parentHref(location.path)}">Preuve / Evidence ${location.offset}+${location.length}${incident}</a><pre>${escape(JSON.stringify(record, null, 2))}</pre></details>`;
+      }).join("");
+      const table = content ? `<table><tr><th>Séquence</th><th>Événement</th><th>Joueur / rôle</th><th>Profil / arme</th><th>ms</th><th>Preuves</th></tr>${content}</table>` : "";
       await output.write(htmlPath, one(page(label,
-        `<a href="../index.html">Index</a><p>Vue globale paginée / Paginated global view. Page ${number}.</p>${metadata ? `<details open><summary>État enregistré / Recorded state · ${escape(metadata.capturedAtSequence)}</summary><a href="${parentHref(metadata.location.path)}">Preuve / Evidence ${metadata.location.offset}+${metadata.location.length}</a><pre>${escape(JSON.stringify(metadata.record, null, 2))}</pre></details>` : ""}${totals ? `<pre>${escape(JSON.stringify(totals))}</pre>` : ""}<table><tr><th>Séquence</th><th>Événement</th><th>Joueur / rôle</th><th>Profil / arme</th><th>ms</th><th>Preuves</th></tr>${content}</table>` +
+        `<a href="../index.html">Index</a><p>Vue globale paginée / Paginated global view. Page ${number}.</p>${evidence}${totals ? `<pre>${escape(JSON.stringify(totals))}</pre>` : ""}${table}` +
         (number > 1 ? `<a href="${id}-${number - 1}.html">Précédente / Previous</a> ` : "") + (next ? `<a href="${id}-${number + 1}.html">Suite / Next</a>` : ""))));
-      await output.write(indexPath, one(jsonBytes({ label, page: number, next: next ? `index/views/${id}-${number + 1}.json` : null, metadata, rows })));
+      await output.write(indexPath, one(jsonBytes({ label, page: number, next: next ? `index/views/${id}-${number + 1}.json` : null, metadata, additionalMetadata, rows })));
       if (next) await disk.put("closed-views", cacheKey, { signature, html: prefix + htmlPath, index: prefix + indexPath });
       number++; rows = []; bytes = 0;
     };
+    if (label === incidentView) {
+      for await (const { key, value } of disk.scan("incident-metadata")) {
+        signal?.throwIfAborted();
+        // The journal can confirm an incident before or after its original collection part is indexed.
+        if (await disk.get("confirmed-incidents", key)) continue;
+        if (!isViewMetadata(value)) throw new Error("INVALID_REPORT_METADATA");
+        const size = jsonBytes(value).length * 6;
+        if (needsPage(size)) await flush(true);
+        incidents.push(value);
+        bytes += size;
+      }
+    }
     for await (const row of disk.scan(`view-${id}`)) {
       const value = row.value as Row, size = jsonBytes(value).length * 6;
-      if (rows.length && (rows.length >= 200 || bytes + size + 4096 > maxBytes)) await flush(true);
+      if (needsPage(size)) await flush(true);
       // A long diagnostic is referenced, not copied wholesale into every HTML view.
       if (size + 4096 > maxBytes) value.detail = "Détails dans la source / Details in source";
       rows.push(value); bytes += jsonBytes(value).length * 6;

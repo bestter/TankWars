@@ -10,7 +10,6 @@ import { VGA_PALETTE } from "../../types/game";
 import { ONLINE_PROTOCOL_VERSION } from "../../game/online/protocol";
 import type { ServerGameMessage } from "../../types/room";
 import { TerrainManager } from "../../game/engine/Terrain";
-import { TankManager } from "../../game/entities/TankManager";
 import * as wind from "../../game/wind";
 import { resetRNG } from "../../utils/random";
 
@@ -162,7 +161,6 @@ describe("Online GAME_START with materials integration", () => {
 
   it("useGameSession loads authoritative heights and materials into client game engine", () => {
     const generate = vi.spyOn(TerrainManager.prototype, "generate");
-    const spawn = vi.spyOn(TankManager.prototype, "spawnTanks");
     const roll = vi.spyOn(wind, "rollRoundWind");
     const fixedHeight = 320;
     const heights = Array.from({ length: CANVAS_WIDTH }, () => fixedHeight);
@@ -205,7 +203,6 @@ describe("Online GAME_START with materials integration", () => {
     render(<Harness />);
 
     expect(generate).not.toHaveBeenCalled();
-    expect(spawn).not.toHaveBeenCalled();
     expect(roll).not.toHaveBeenCalled();
 
     expect(sessionApi).not.toBeNull();

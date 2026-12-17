@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { EnduranceSession } from "../session";
 import { MemoryStorage, fixture } from "./helpers";
 import type { JournalEntry, JournalStatus } from "../journal";
+import type { TerrainRecord } from "../../diagnostics/types";
 import { autoBuyForAI } from "../../entities/ai/aiShopHelper";
 import { AISmartStrategy } from "../../entities/ai/AISmartStrategy";
 import { AISniperStrategy } from "../../entities/ai/AISniperStrategy";
@@ -14,7 +15,19 @@ class JournalMemory extends MemoryStorage {
   async appendJournal(rows: readonly JournalEntry[], status: JournalStatus) { this.entries.push(...structuredClone(rows)); this.meta = structuredClone(status); }
   async readJournal(sessionId: string, after: number, limit: number) { return this.entries.filter(e => e.sessionId === sessionId && e.sequence > after).slice(0, limit); }
   async journalStatus() { return this.meta; }
+  async collectionPage() { return []; }
+  async readTerrain(id: string): Promise<TerrainRecord> { throw new Error("Missing fixture terrain: " + id); }
 }
+async function readJournalRows(run: EnduranceSession): Promise<JournalEntry[]> {
+  const rows: JournalEntry[] = [];
+  let page = await run.readJournalText();
+  while (page.lastSequence !== null) {
+    rows.push(...page.text.trimEnd().split("\n").map(line => JSON.parse(line) as JournalEntry));
+    page = await run.readJournalText(page.lastSequence);
+  }
+  return rows;
+}
+
 async function settled() { for (let i = 0; i < 100; i++) await Promise.resolve(); }
 
 it("exports #370 ballistic counters through endurance JSONL with DEV false", async () => {
@@ -43,7 +56,7 @@ it("exports #370 ballistic counters through endurance JSONL with DEV false", asy
     }
     expect(results[0]).toEqual(results[1]);
     await run.stop();
-    const rows = (await run.journalJSONL()).trim().split("\n").map(line => JSON.parse(line) as JournalEntry);
+    const rows = await readJournalRows(run);
     const details = rows.filter(row => row.event?.kind === "combat" && row.event.event.kind === "ai-detail");
     expect(details).toHaveLength(1);
     expect(details[0]).toMatchObject({ event: { kind: "combat", event: { kind: "ai-detail", observation: {
@@ -106,9 +119,8 @@ describe("session journal lifecycle and reconciliation", () => {
           expect(stock).toBe((origin.inventory[weapon as keyof typeof origin.inventory] ?? 0) + purchases.filter(p => p.weaponId === weapon).length);
         }
       }
-      const lines = (await run.journalJSONL()).trim().split("\n").map(line => JSON.parse(line) as unknown);
-      expect(lines[0]).toMatchObject({ kind: "journal-status", status: { complete: true } });
-      expect(lines.slice(1)).toEqual(rows);
+      expect((await run.readJournalText()).status).toMatchObject({ complete: true });
+      expect(await readJournalRows(run)).toEqual(rows);
       expect(rows.map(e => e.sequence)).toEqual(rows.map((_e, i) => i + 1));
     } finally { setRNG(previous); }
   });
@@ -130,11 +142,12 @@ describe("session journal lifecycle and reconciliation", () => {
     const before = f.players[0].money;
     f.players[0].money += 10;
     run.emit({ kind: "credit", credit: { source: "shot", causalId: 1, playerId: f.players[0].id, amount: 10, before: f.players[0].money - 10, after: f.players[0].money, components: [] } });
-    await run.journalPage(); await settled();
+    await run.readJournalText(); await settled();
     expect(run.session).toMatchObject({ status: "stopped", reason: "journal-failure", collection: "incomplete" });
     expect(run.journalStatus?.complete).toBe(false);
     expect(f.players[0].money).toBe(before + 10);
-    expect(await run.journalJSONL()).toContain('"kind":"credit"');
+    const { pending } = await run.bundleSource();
+    expect(pending?.some(row => row.event.kind === "combat" && row.event.event.kind === "credit")).toBe(true);
   });
 });
 
@@ -167,8 +180,7 @@ it("persists #352 reasons with DEV false through ai-detail and JSONL without alt
     expect(results[0]).toEqual(results[1]);
     expect(results[0].targets).toHaveLength(1);
     await run.stop();
-    const jsonl = await run.journalJSONL();
-    const rows = jsonl.trim().split("\n").map(line => JSON.parse(line) as JournalEntry);
+    const rows = await readJournalRows(run);
     const details = rows.filter(row => row.event?.kind === "combat" && row.event.event.kind === "ai-detail");
     expect(details).toHaveLength(1);
     expect(JSON.stringify(details)).toContain('"lethalTransition"');
@@ -197,7 +209,7 @@ it("exports fallback target and weapon reasons through the endurance JSONL with 
     setRNG(createSeededRNG(12453));
     await strategy.executeTurn("s", state, flatTerrain(800, 480));
     await run.stop();
-    const rows = (await run.journalJSONL()).trim().split("\n").map(line => JSON.parse(line) as JournalEntry);
+    const rows = await readJournalRows(run);
     const detail = rows.find(row => row.event?.kind === "combat" && row.event.event.kind === "ai-detail");
     expect(detail).toMatchObject({ event: { kind: "combat", event: { kind: "ai-detail", observation: { diagnostics: {
       planner: { phase: "REPLI" }, targetSelection: { source: "fallback", reason: "ordinary-target-order", targetId: "c" },

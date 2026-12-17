@@ -7,7 +7,6 @@ import fr from './locales/fr.json';
 import {
   isFrenchEntryPath,
   readExplicitLanguageQuery,
-  type AppLanguage,
 } from './utils/siteRoutes';
 import { readHistoryLanguageChoice, restoreLanguageChoice } from './utils/languageChoice';
 
@@ -24,17 +23,6 @@ export const APP_I18N_DETECTION = {
   order: ['restoredChoice', 'historyLanguageChoice', 'routeFrPath', 'explicitLanguageQuery', 'navigator', 'localStorage', 'htmlTag'],
   caches: ['localStorage'],
 };
-
-export function detectRouteLanguage(
-  pathname: string,
-  base = '/',
-  search = '',
-): AppLanguage | undefined {
-  if (isFrenchEntryPath(pathname, base)) {
-    return 'fr';
-  }
-  return readExplicitLanguageQuery(search);
-}
 
 export function createAppLanguageDetector(base = import.meta.env.BASE_URL): LanguageDetector {
   const detector = new LanguageDetector();

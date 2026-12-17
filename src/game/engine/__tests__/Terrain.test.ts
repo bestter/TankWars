@@ -382,17 +382,6 @@ describe('TerrainManager', () => {
       expect(terrain.getMaterialAt(200)).toBe("SOFT");
     });
 
-    it("supports loading full material array via loadMaterials", () => {
-      const terrain = new TerrainManager(WIDTH, HEIGHT);
-      const mats = Array.from({ length: WIDTH }, (_, i) =>
-        i < 50 ? ("ROCK" as const) : ("SOFT" as const),
-      );
-      terrain.loadMaterials(mats);
-
-      expect(terrain.getMaterialAt(10)).toBe("ROCK");
-      expect(terrain.getMaterialAt(80)).toBe("SOFT");
-    });
-
     it("supports loading heights and materials together in loadHeights", () => {
       const terrain = new TerrainManager(WIDTH, HEIGHT);
       const heights = Array.from({ length: WIDTH }, () => 120);

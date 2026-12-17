@@ -707,7 +707,7 @@ describe("GameEngine audio", () => {
         },
       );
 
-      it("n'émet pas d'alerte en arrière-plan lors d'un tir déclenché onglet masqué, et gère associateActiveShotId et MISSILE", () => {
+      it("n'émet pas d'alerte en arrière-plan lors d'un tir déclenché onglet masqué et ne reprend que l’alerte du NUKE", () => {
         const vis = stubVisibilityEnvironment("hidden");
         const { shooter } = setupFlatCombat();
         engine.start();
@@ -722,7 +722,6 @@ describe("GameEngine audio", () => {
           ),
         ).toBe(true);
         expect(playFire).not.toHaveBeenCalled();
-        expect(engine.associateActiveShotId(42, true)).toBe(true);
 
         resumeFlightAlert.mockClear();
         vis.setVisibility("visible");

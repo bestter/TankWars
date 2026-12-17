@@ -1,4 +1,4 @@
-import type { BlockRecord, EnduranceExport, Incident, RoundRecord, SessionRecord } from "./types";
+import type { BlockRecord, Incident, RoundRecord, SessionRecord } from "./types";
 import { validateScenario } from "./scenario";
 import { metrics } from "./metrics";
 import { isPlayers } from "../online/protocol";
@@ -56,10 +56,16 @@ export interface Checkpoint {
   round?: RoundRecord & { blockId: string; sessionId: string; id: string };
   incident?: Incident;
 }
+export interface CollectionRow {
+  key: IDBValidKey;
+  value: unknown;
+  capturedAtSequence?: number | null;
+  incidentOrdinal?: number;
+}
 export interface EnduranceStorage {
   capturePage?(sessionId: string, upper: number, after: number): Promise<Array<{ key: number; record: ArchiveRecord }>>;
   readTerrain?(id: string): Promise<TerrainRecord>;
-  collectionPage?(name: "blocks" | "rounds" | "incidents", sessionId: string, after?: IDBValidKey): Promise<Array<{ key: IDBValidKey; value: unknown; capturedAtSequence?: number | null }>>;
+  collectionPage?(name: "blocks" | "rounds" | "incidents", sessionId: string, after?: IDBValidKey): Promise<CollectionRow[]>;
   readArchive?(sessionId: string, upper: number, filter?: ArchiveFilter): Promise<ArchiveWrite[]>;
   listShots?(sessionId: string, upper: number, query: string, page: number): Promise<ShotListPage>;
   appendJournal?: JournalStorage["appendJournal"];
@@ -67,7 +73,6 @@ export interface EnduranceStorage {
   journalStatus?: JournalStorage["journalStatus"];
   save(checkpoint: Checkpoint): Promise<void>;
   latest(): Promise<SessionRecord | null>;
-  exportSession(session: SessionRecord): Promise<EnduranceExport>;
   close(): void;
 }
 const STORES = ["sessions", "blocks", "rounds", "incidents"] as const;
@@ -108,7 +113,10 @@ export class IndexedEnduranceStorage implements EnduranceStorage {
       tx.objectStore("sessions").put(checkpoint.session);
       if (checkpoint.block) tx.objectStore("blocks").put({ ...checkpoint.block, bundleCheckpointSequence: checkpoint.journalSequence ?? null });
       if (checkpoint.round) tx.objectStore("rounds").put({ ...checkpoint.round, bundleCheckpointSequence: checkpoint.journalSequence ?? null });
-      if (checkpoint.incident) tx.objectStore("incidents").put({ ...checkpoint.incident, bundleCheckpointSequence: checkpoint.journalSequence ?? null });
+      if (checkpoint.incident) tx.objectStore("incidents").put({
+        ...checkpoint.incident, bundleCheckpointSequence: checkpoint.journalSequence ?? null,
+        bundleIncidentOrdinal: checkpoint.session.incidents,
+      });
     });
   }
   async appendJournal(entries: readonly JournalEntry[], status: JournalStatus): Promise<void> {
@@ -290,41 +298,6 @@ export class IndexedEnduranceStorage implements EnduranceStorage {
       request.onerror = () => reject(request.error);
     });
   }
-  /** Cursor batches avoid retaining an unbounded live history while running. Export allocates its requested document. */
-  private async rows<T>(name: Store, sessionId: string): Promise<T[]> {
-    const db = await this.db();
-    const result: T[] = [];
-    let after: IDBValidKey | undefined;
-    for (;;) {
-      const page: Array<{ key: IDBValidKey; value: T }> = await new Promise((resolve, reject) => {
-        const tx = db.transaction(name);
-        const request = tx.objectStore(name).index("sessionId").openCursor(IDBKeyRange.only(sessionId));
-        const page: Array<{ key: IDBValidKey; value: T }> = [];
-        request.onerror = () => reject(request.error);
-        request.onsuccess = () => {
-          const cursor = request.result;
-          if (!cursor || page.length === 128) { resolve(page); return; }
-          if (after === undefined || indexedDB.cmp(cursor.primaryKey, after) > 0) {
-            try { page.push({ key: cursor.primaryKey, value: stored<T>(cursor.value as unknown, name) }); }
-            catch (error) { reject(error); return; }
-          }
-          cursor.continue();
-        };
-      });
-      result.push(...page.map(row => row.value));
-      if (page.length < 128) return result;
-      after = page[page.length - 1].key;
-    }
-  }
-  async exportSession(session: SessionRecord): Promise<EnduranceExport> {
-    const [blocks, rounds, incidents] = await Promise.all([
-      this.rows<BlockRecord>("blocks", session.id),
-      this.rows<RoundRecord & { blockId: string }>("rounds", session.id),
-      this.rows<Incident>("incidents", session.id),
-    ]);
-    return { schemaVersion: 1, session: structuredClone(session), blocks: blocks.sort((a, b) => a.index - b.index), rounds, incidents,
-      diagnostics: { evaluatedCommand: "unavailable", perturbations: "unavailable", deterministicReplay: false, combatResume: false } };
-  }
   async readTerrain(id: string): Promise<TerrainRecord> {
     const db = await this.db();
     return new Promise((resolve, reject) => {
@@ -337,10 +310,10 @@ export class IndexedEnduranceStorage implements EnduranceStorage {
       };
     });
   }
-  async collectionPage(name: "blocks" | "rounds" | "incidents", sessionId: string, after?: IDBValidKey): Promise<Array<{ key: IDBValidKey; value: unknown; capturedAtSequence?: number | null }>> {
+  async collectionPage(name: "blocks" | "rounds" | "incidents", sessionId: string, after?: IDBValidKey): Promise<CollectionRow[]> {
     const db = await this.db();
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(name), page: Array<{ key: IDBValidKey; value: unknown; capturedAtSequence?: number | null }> = [];
+      const tx = db.transaction(name), page: CollectionRow[] = [];
       let bytes = 0;
       const request = tx.objectStore(name).index("sessionId").openCursor(IDBKeyRange.only(sessionId));
       request.onerror = () => reject(request.error);
@@ -350,9 +323,19 @@ export class IndexedEnduranceStorage implements EnduranceStorage {
         if (after === undefined || indexedDB.cmp(cursor.primaryKey, after) > 0) {
           try {
             const raw = stored<Record<string, unknown>>(cursor.value as unknown, name);
-            const { bundleCheckpointSequence, ...value } = raw;
-            const capturedAtSequence = typeof bundleCheckpointSequence === "number" ? bundleCheckpointSequence : null;
-            bytes += byteSize(value); page.push({ key: cursor.primaryKey, value, capturedAtSequence });
+            const { bundleCheckpointSequence, bundleIncidentOrdinal, ...value } = raw;
+            if (bundleCheckpointSequence != null && (typeof bundleCheckpointSequence !== "number" ||
+              !Number.isSafeInteger(bundleCheckpointSequence) || bundleCheckpointSequence < 0)) {
+              throw new Error("INVALID_CHECKPOINT_SEQUENCE");
+            }
+            const row: CollectionRow = { key: cursor.primaryKey, value, capturedAtSequence: bundleCheckpointSequence ?? null };
+            if (name === "incidents" && bundleIncidentOrdinal !== undefined) {
+              if (typeof bundleIncidentOrdinal !== "number" || !Number.isSafeInteger(bundleIncidentOrdinal) || bundleIncidentOrdinal < 1) {
+                throw new Error("INVALID_INCIDENT_ORDINAL");
+              }
+              row.incidentOrdinal = bundleIncidentOrdinal;
+            }
+            bytes += byteSize(value); page.push(row);
           } catch (error) { reject(error); tx.abort(); return; }
         }
         cursor.continue();

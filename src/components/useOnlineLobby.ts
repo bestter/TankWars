@@ -1170,5 +1170,3 @@ export function useOnlineLobby({
     onExitToLocalMenu,
   };
 }
-
-export type OnlineLobbyViewModel = ReturnType<typeof useOnlineLobby>;

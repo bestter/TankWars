@@ -12,16 +12,6 @@ export const HUMAN_FREE_WEAPONS_TARGETS = {
   THERMONUCLEAR: 1,
 } as const satisfies Partial<Record<WeaponId, number>>;
 
-export const HUMAN_FREE_WEAPON_IDS: readonly WeaponId[] = [
-  "BULLET",
-  "GRENADE",
-  "CLUSTER",
-  "DRILLER",
-  "BULLDOZER",
-  "NUKE",
-  "THERMONUCLEAR",
-];
-
 const DEFAULT_AI_FREE_WEAPONS_PROFILE: AiProfile = "v2-heuristic";
 
 export function resolveAiProfileForFreeWeapons(value: unknown): AiProfile {

@@ -56,33 +56,3 @@ export function formatJournalTextPage(
     text,
   };
 }
-
-export async function exportJournalJsonl(options: {
-  status: JournalStatus;
-  readPage: (after: number, limit: number) => Promise<JournalEntry[]>;
-  pending?: () => JournalEntry[];
-}): Promise<string> {
-  const { status, readPage, pending } = options;
-  const chunks: string[] = [];
-  chunks.push(JSON.stringify({ schemaVersion: 1, kind: "journal-status", status }) + "\n");
-  const upper = status.persisted;
-  let after = 0;
-  while (after < upper) {
-    const limit = 256;
-    // Each bounded page depends on the last sequence read; do not load the full history in parallel.
-    // react-doctor-disable-next-line react-doctor/async-await-in-loop
-    const entries = await readPage(after, limit);
-    const page = formatJournalTextPage(entries, status.sessionId, after, limit, status);
-    if (page.count === 0) throw new Error("JOURNAL_SEQUENCE_GAP");
-    chunks.push(page.text);
-    after = page.lastSequence!;
-  }
-  if (status.error && pending) {
-    for (const row of pending()) {
-      if (row.sequence <= upper) continue;
-      if (row.sequence !== ++after || row.sessionId !== status.sessionId) throw new Error("JOURNAL_SEQUENCE_GAP");
-      chunks.push(JSON.stringify(row) + "\n");
-    }
-  }
-  return chunks.join("");
-}

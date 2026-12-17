@@ -1,12 +1,14 @@
+import { Buffer } from "node:buffer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryDisk } from "./bundleMemory";
-import { buildBundle, type BundleSource } from "../bundle/build";
+import { buildBundle, storedBundleSource, type BundleSource } from "../bundle/build";
 import { exportOptions, PartWriter, type FileReference } from "../bundle/format";
 import { encoder, identity, jsonBytes, one, readBytes, readJson, safePath, safeRelativeHref, sha256 } from "../bundle/io";
 import { extractShot, extractShotByHash, readManifest, validateBundle } from "../bundle/read";
 import { writeZip } from "../bundle/zip";
 import { fixture } from "./helpers";
 import type { JournalEntry } from "../journal";
+import type { Incident } from "../types";
 import { indexEntry, renderReport } from "../bundle/report";
 import { GameEngine } from "../../engine/GameEngine";
 import { makePlayer, makeTank, makeRoundMap } from "../../__tests__/helpers";
@@ -29,6 +31,14 @@ function source(rows: JournalEntry[]): BundleSource {
   const f = fixture();
   return { session: f.run.session, status: { schemaVersion: 1, sessionId: f.run.session.id, persisted: rows.length, emitted: rows.length, complete: true, error: null },
     journal: async after => rows.filter(row => row.sequence > after).slice(0, 256), terrain: async () => { throw new Error("MISSING_TERRAIN"); }, collection: async () => [] };
+}
+function tiedIncidentSource(incidents: Incident[], confirmedIndex: number): BundleSource {
+  const input = source([entry(1), entry(2, { kind: "incident", incident: incidents[confirmedIndex] })]);
+  input.status.complete = false;
+  input.session.incidents = incidents.length;
+  input.collection = async (kind, after) => kind === "incidents" && after === undefined
+    ? incidents.map(value => ({ key: value.id, value, capturedAtSequence: 2 })) : [];
+  return input;
 }
 describe("progressive endurance bundle", () => {
   it("validates safe integer export settings without changing game configuration", () => {
@@ -66,16 +76,542 @@ describe("progressive endurance bundle", () => {
     vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);
     const storage = new IndexedEnduranceStorage(), f = fixture(), run = new EnduranceSession(f.config, storage);
     await run.start(); const snapshot = await run.bundleSource(), upper = snapshot.status.persisted;
+    run.incident("warning", "AFTER_SNAPSHOT");
     await run.stop("manual");
     const first = await snapshot.collection("blocks");
     expect(first).toHaveLength(1); expect(first[0].value).toMatchObject({ status: "running", reason: null });
     expect(await snapshot.collection("blocks", first[0].key)).toEqual([]);
     const disk = new MemoryDisk(), manifest = await buildBundle(snapshot, disk);
     expect(manifest.journal.persisted).toBe(upper); expect(manifest.session.status).toBe("running");
+    expect([...disk.files.keys()].some(path => path.startsWith("session/incidents/"))).toBe(false);
     const html = [...disk.files].filter(([path]) => path.endsWith(".html")).map(([, bytes]) => new TextDecoder().decode(bytes)).join("");
     expect(html).toContain("Recorded state"); expect(html).toContain("Configuration"); expect(html).toContain("running");
     expect(new TextDecoder().decode(await readBytes(disk, "journal/part-000001.jsonl"))).not.toContain('"kind":"session-stop"');
     storage.close();
+  });
+  it.each(["live", "recovered"] as const)("keeps a saved incident beyond the confirmed journal exactly once in the %s ZIP", async mode => {
+    vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    const storage = new IndexedEnduranceStorage(), f = fixture(), run = new EnduranceSession(f.config, storage, f.clock);
+    const reopened = new IndexedEnduranceStorage();
+    try {
+      await run.start();
+      const before = await run.bundleSource(), upper = before.status.persisted;
+      const confirmed = new MemoryDisk();
+      await buildBundle(before, confirmed);
+      const save = storage.save.bind(storage);
+      vi.spyOn(storage, "appendJournal").mockRejectedValue(new Error("journal quota"));
+      vi.spyOn(storage, "save").mockImplementation(checkpoint => {
+        if (checkpoint.incident) return save(checkpoint);
+        throw new Error("checkpoint quota");
+      });
+      run.incident("warning", "ÉCHEC_TARDIF");
+      await vi.waitFor(() => expect(run.running || run.busy).toBe(false));
+      expect(run.session.storageError).toContain("checkpoint quota");
+      const saved = await storage.collectionPage("incidents", run.session.id);
+      expect(saved).toMatchObject([{ capturedAtSequence: upper + 2, value: run.latestIncident }]);
+      let input = await run.bundleSource();
+      expect(input.pending).toContainEqual(expect.objectContaining({ sequence: upper + 2,
+        event: { kind: "incident", incident: run.latestIncident } }));
+      if (mode === "recovered") {
+        storage.close();
+        const session = await reopened.latest(), status = await reopened.journalStatus(run.session.id);
+        if (!session || !status) throw new Error("MISSING_RECOVERY_DATA");
+        input = storedBundleSource(reopened, session, status);
+      }
+      const disk = new MemoryDisk(), manifest = await buildBundle(input, disk);
+      await writeZip(disk);
+      const expected = jsonBytes({ capturedAtSequence: null, exportedAtSequence: upper, record: saved[0].value });
+      expect(disk.files.get("session/incidents/part-000001.jsonl")).toEqual(expected);
+      // ZIP64 STORE embeds each JSONL part verbatim.
+      const zip = Buffer.from(await readBytes(disk, "bundle.zip"));
+      expect(zip.indexOf(expected)).toBeGreaterThan(0);
+      expect(zip.lastIndexOf(expected)).toBe(zip.indexOf(expected));
+      expect(manifest).toMatchObject({ complete: false, reportComplete: true, summaryAtSequence: upper, journal: { persisted: upper, complete: false },
+        session: { collection: "incomplete" } });
+      const id = await identity("Examen / Review incident");
+      const prefix = `derived/${manifest.generation}/`;
+      const path = "session/incidents/part-000001.jsonl";
+      const index = await readJson(disk, `${prefix}index/views/${id}-1.json`);
+      expect(index).toMatchObject({ metadata: { capturedAtSequence: null,
+        record: { id: run.latestIncident?.id, reason: "ÉCHEC_TARDIF" },
+        location: { path, offset: 0, length: expected.length } }, rows: [] });
+      const html = new TextDecoder().decode(await readBytes(disk, `${prefix}report/${id}-1.html`));
+      expect(html).toContain("Incident hors borne / Unconfirmed incident");
+      expect(html).toContain("ÉCHEC_TARDIF");
+      expect(html).toContain(`href="../../../${path}"`);
+      expect(zip.includes(html)).toBe(true);
+      for (const path of ["journal/part-000001.jsonl", "captures/part-000001.jsonl"]) {
+        expect(disk.files.get(path)).toEqual(confirmed.files.get(path));
+      }
+      expect(disk.files.get("unconfirmed/journal/part-000001.jsonl")).toEqual(
+        input.pending && encoder.encode(input.pending.map(row => JSON.stringify(row) + "\n").join("")));
+      expect(await validateBundle(disk)).toEqual(manifest);
+      expect(await reopened.collectionPage("incidents", run.session.id)).toEqual(saved);
+    } finally { await run.stop(); storage.close(); reopened.close(); }
+  });
+  it.each([["a", "z"], ["z", "a"]])("uses checkpoint order for tied incidents %s then %s in both ZIPs", async (first, last) => {
+    vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    const storage = new IndexedEnduranceStorage(), reader = new IndexedEnduranceStorage();
+    const f = fixture(), run = new EnduranceSession(f.config, storage, f.clock);
+    try {
+      await run.start();
+      run.attach(f.host);
+      run.emit({ kind: "decision-start", playerId: f.players[0].id });
+      const upper = (await run.bundleSource()).status.persisted;
+      Reflect.set(run, "actionReserve", run.archiveMetrics.maxActionBytes);
+      vi.spyOn(f.clock, "id").mockReturnValueOnce(first).mockReturnValueOnce(last);
+      // Both checkpoints are queued before the journal failure stops the session.
+      run.markDiagnostic();
+      run.incident("exception", "BROWSER_ERROR", 0, "last error detail");
+      await vi.waitFor(() => expect(run.running || run.busy).toBe(false));
+      const live = await run.bundleSource();
+      const session = await reader.latest(), status = await reader.journalStatus(run.session.id);
+      if (!session || !status) throw new Error("MISSING_RECOVERY_DATA");
+      expect(run.latestIncident?.id).toBe(last);
+      expect((await reader.collectionPage("incidents", run.session.id)).map(row => row.capturedAtSequence)).toEqual([upper, upper]);
+      const proof = jsonBytes({ capturedAtSequence: null, exportedAtSequence: upper, record: run.latestIncident });
+      for (const input of [live, storedBundleSource(reader, session, status)]) {
+        const disk = new MemoryDisk(), manifest = await buildBundle(input, disk);
+        expect(manifest).toMatchObject({ complete: false, summaryAtSequence: upper, session: { incidents: 2 } });
+        await writeZip(disk);
+        const zip = Buffer.from(await readBytes(disk, "bundle.zip"));
+        expect(zip.indexOf(proof)).toBeGreaterThan(0);
+        expect(zip.lastIndexOf(proof)).toBe(zip.indexOf(proof));
+        expect(await readBytes(disk, "session/incidents/part-000001.jsonl")).toEqual(proof);
+        expect(await validateBundle(disk)).toEqual(manifest);
+      }
+    } finally { await run.stop(); storage.close(); reader.close(); }
+  });
+  it.each(["live", "recovered"] as const)("excludes a later incident at the same boundary from a frozen %s ZIP", async mode => {
+    vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    const storage = new IndexedEnduranceStorage(), reader = new IndexedEnduranceStorage();
+    const f = fixture(), run = new EnduranceSession(f.config, storage, f.clock);
+    try {
+      await run.start();
+      run.attach(f.host);
+      run.incident("warning", "EARLIER");
+      run.emit({ kind: "decision-start", playerId: f.players[0].id });
+      let before = await run.bundleSource();
+      if (mode === "recovered") {
+        const session = await reader.latest(), status = await reader.journalStatus(run.session.id);
+        if (!session || !status) throw new Error("MISSING_RECOVERY_DATA");
+        before = storedBundleSource(reader, session, status);
+      }
+      const upper = before.status.persisted;
+      // Both the diagnostic boundary and the incident miss the journal.
+      Reflect.set(run, "actionReserve", run.archiveMetrics.maxActionBytes);
+      run.markDiagnostic();
+      await vi.waitFor(() => expect(run.running || run.busy).toBe(false));
+      const after = await run.bundleSource();
+      expect(after.status).toMatchObject({ persisted: upper, emitted: upper, error: expect.stringContaining("RESERVATION_EXCEEDED") });
+      expect(await before.collection("incidents")).toContainEqual(expect.objectContaining({
+        capturedAtSequence: upper, value: run.latestIncident,
+      }));
+
+      const disk = new MemoryDisk(), view = await identity("Examen / Review incident");
+      const frozen = await buildBundle(before, disk);
+      await writeZip(disk);
+      const zip = Buffer.from(await readBytes(disk, "bundle.zip"));
+      expect(frozen).toMatchObject({ complete: true, reportComplete: true, summaryAtSequence: upper, session: { incidents: 1 } });
+      expect(zip.includes("EARLIER")).toBe(true);
+      expect(zip.includes("MANUAL_DIAGNOSTIC")).toBe(false);
+      expect(await readJson(disk, `derived/${frozen.generation}/index/views/${view}-1.json`)).not.toHaveProperty("metadata");
+      expect(await validateBundle(disk)).toEqual(frozen);
+
+      const current = await buildBundle(after, disk);
+      await writeZip(disk);
+      const updated = Buffer.from(await readBytes(disk, "bundle.zip"));
+      const proof = jsonBytes({ capturedAtSequence: null, exportedAtSequence: upper, record: run.latestIncident });
+      expect(current).toMatchObject({ complete: false, summaryAtSequence: upper, session: { incidents: 2 } });
+      expect(updated.indexOf(proof)).toBeGreaterThan(0);
+      expect(updated.lastIndexOf(proof)).toBe(updated.indexOf(proof));
+      expect(await validateBundle(disk)).toEqual(current);
+    } finally { await run.stop(); storage.close(); reader.close(); }
+  });
+  it.each(["between exports", "during pagination"] as const)("keeps the frozen last incident when a later checkpoint is saved %s", async timing => {
+    vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    const storage = new IndexedEnduranceStorage(), reopened = new IndexedEnduranceStorage();
+    const f = fixture(), run = new EnduranceSession(f.config, storage, f.clock);
+    try {
+      await run.start();
+      // Keys sort in checkpoint order, so one-row pages read A, then B, then C.
+      vi.spyOn(f.clock, "id").mockReturnValueOnce("incident-a");
+      run.incident("warning", "CONFIRMED_A");
+      await run.bundleSource();
+      const save = storage.save.bind(storage);
+      vi.spyOn(storage, "appendJournal").mockRejectedValue(new Error("journal quota"));
+      vi.spyOn(storage, "save").mockImplementation(checkpoint => {
+        if (checkpoint.incident) return save(checkpoint);
+        throw new Error("checkpoint quota");
+      });
+      vi.spyOn(f.clock, "id").mockReturnValueOnce("incident-b");
+      run.incident("warning", "UNCONFIRMED_B");
+      await vi.waitFor(() => expect(run.running || run.busy).toBe(false));
+      storage.close();
+      const session = await reopened.latest(), status = await reopened.journalStatus(run.session.id), b = run.latestIncident;
+      if (!session || !status || !b) throw new Error("MISSING_RECOVERY_DATA");
+      const frozen = storedBundleSource(reopened, session, status), upper = status.persisted;
+      const [a, saved] = await frozen.collection("incidents");
+      expect(frozen.session.incidents).toBe(2);
+      expect([a, saved]).toMatchObject([{ key: "incident-a", incidentOrdinal: 1 }, { key: "incident-b", incidentOrdinal: 2, value: b }]);
+      expect(a.capturedAtSequence).toBeLessThanOrEqual(upper);
+      const sequence = saved.capturedAtSequence ?? 0;
+      expect(sequence).toBeGreaterThan(upper);
+      // Another tab records C after the snapshot froze two incidents.
+      const later = () => reopened.save({ journalSequence: sequence + 2, session: { ...session, incidents: 3 }, block: null,
+        incident: { ...b, id: "incident-c", reason: "LATER_C" } });
+      const proof = jsonBytes({ capturedAtSequence: null, exportedAtSequence: upper, record: b });
+      const path = "session/incidents/part-000001.jsonl", view = await identity("Examen / Review incident");
+      const exported = async (disk: MemoryDisk) => {
+        const manifest = await buildBundle(frozen, disk);
+        await writeZip(disk);
+        const zip = Buffer.from(await readBytes(disk, "bundle.zip"));
+        expect(manifest).toMatchObject({ complete: false, reportComplete: true, summaryAtSequence: upper,
+          journal: { persisted: upper, complete: false }, session: { incidents: 2 } });
+        expect(zip.indexOf(proof)).toBeGreaterThan(0);
+        expect(zip.lastIndexOf(proof)).toBe(zip.indexOf(proof));
+        expect(zip.includes("LATER_C")).toBe(false);
+        expect(zip.includes("incident-c")).toBe(false);
+        const prefix = `derived/${manifest.generation}/`;
+        const index = await readJson(disk, `${prefix}index/views/${view}-1.json`);
+        expect(index).toMatchObject({ metadata: { capturedAtSequence: null, record: { id: "incident-b", reason: "UNCONFIRMED_B" },
+          location: { path, length: proof.length } } });
+        expect(index).not.toHaveProperty("additionalMetadata");
+        const html = new TextDecoder().decode(await readBytes(disk, `${prefix}report/${view}-1.html`));
+        expect(html).toContain("Incident hors borne / Unconfirmed incident");
+        expect(html).toContain("UNCONFIRMED_B");
+        expect(html).toContain(`href="../../../${path}"`);
+        expect(html).not.toContain("LATER_C");
+        expect(await validateBundle(disk)).toEqual(manifest);
+      };
+      const pages: string[] = [];
+      if (timing === "between exports") {
+        const incremental = new MemoryDisk();
+        await exported(incremental);
+        await later();
+        await exported(incremental);
+      } else {
+        const read = frozen.collection;
+        frozen.collection = async (name, after) => {
+          const rows = (await read(name, after)).slice(0, 1);
+          if (name !== "incidents") return rows;
+          if (!pages.length) await later();
+          pages.push(...rows.map(row => String(row.key)));
+          return rows;
+        };
+      }
+      await exported(new MemoryDisk());
+      if (timing === "during pagination") expect(pages).toEqual(["incident-a", "incident-b", "incident-c"]);
+      expect((await reopened.collectionPage("incidents", run.session.id)).map(row => [row.key, row.incidentOrdinal]))
+        .toEqual([["incident-a", 1], ["incident-b", 2], ["incident-c", 3]]);
+    } finally { await run.stop(); storage.close(); reopened.close(); }
+  });
+  it.each(["live", "recovered"] as const)("links an incident refused before journal admission in the %s ZIP", async mode => {
+    vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    const storage = new IndexedEnduranceStorage(), reopened = new IndexedEnduranceStorage();
+    const f = fixture(), run = new EnduranceSession(f.config, storage, f.clock);
+    try {
+      await run.start();
+      run.attach(f.host);
+      run.incident("warning", "CONFIRMED");
+      const confirmed = await run.bundleSource();
+      run.emit({ kind: "shot", shotId: 1, playerId: f.players[0].id, command: { angle: 60, power: 60, weaponId: "MISSILE" } });
+      const before = await run.bundleSource();
+      // Exhaust the action budget without allocating an oversized incident.
+      Reflect.set(run, "actionReserve", run.archiveMetrics.maxActionBytes + 4096);
+      run.markDiagnostic();
+      await vi.waitFor(() => expect(run.running || run.busy).toBe(false));
+      let input = await run.bundleSource();
+      if (mode === "recovered") {
+        storage.close();
+        const session = await reopened.latest(), status = await reopened.journalStatus(run.session.id);
+        if (!session || !status) throw new Error("MISSING_RECOVERY_DATA");
+        input = storedBundleSource(reopened, session, status);
+      }
+      // The recorder's boundary fits, but the incident itself never enters the journal.
+      const upper = before.status.persisted + 1;
+      expect(await input.journal(before.status.persisted)).toMatchObject([{ event: { kind: "archive" } }]);
+      expect(input.status).toMatchObject({ persisted: upper, emitted: upper, complete: false,
+        error: expect.stringContaining("ARCHIVE_ACTION_RESERVATION_EXCEEDED") });
+      const rows = await input.collection("incidents");
+      expect(rows).toContainEqual(expect.objectContaining({ capturedAtSequence: upper, value: run.latestIncident }));
+      const disk = new MemoryDisk(), manifest = await buildBundle(input, disk);
+      await writeZip(disk);
+      expect(manifest).toMatchObject({ complete: false, reportComplete: true, summaryAtSequence: upper });
+      const expected = jsonBytes({ capturedAtSequence: null, exportedAtSequence: upper, record: run.latestIncident });
+      const path = "session/incidents/part-000001.jsonl";
+      const bytes = Buffer.from(await readBytes(disk, path));
+      const offset = bytes.indexOf(expected);
+      expect(offset).toBeGreaterThanOrEqual(0);
+      const zip = Buffer.from(await readBytes(disk, "bundle.zip"));
+      expect(zip.indexOf(expected)).toBeGreaterThan(0);
+      expect(zip.lastIndexOf(expected)).toBe(zip.indexOf(expected));
+      const id = await identity("Examen / Review incident"), prefix = `derived/${manifest.generation}/`;
+      expect(await readJson(disk, `${prefix}index/views/${id}-1.json`)).toMatchObject({
+        rows: [{ sequence: confirmed.status.persisted, kind: "incident" }],
+        metadata: { capturedAtSequence: null, record: { reason: "MANUAL_DIAGNOSTIC" }, location: { path, offset, length: expected.length } },
+      });
+      const html = new TextDecoder().decode(await readBytes(disk, `${prefix}report/${id}-1.html`));
+      expect(html).toContain("MANUAL_DIAGNOSTIC");
+      expect(html).toContain(`href="../../../${path}"`);
+      expect(await validateBundle(disk)).toEqual(manifest);
+      // A crash can leave only the previous journal status, without the final error.
+      const interrupted = { ...input, status: { ...input.status, error: null } };
+      expect((await buildBundle(interrupted, disk)).complete).toBe(false);
+      expect([...disk.files.keys()].filter(key => key.startsWith("session/incidents/"))).toEqual([path]);
+    } finally { await run.stop(); storage.close(); reopened.close(); }
+  });
+  it("keeps the original checkpoint of an already confirmed incident after a later failure", async () => {
+    vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    const storage = new IndexedEnduranceStorage(), run = new EnduranceSession(fixture().config, storage);
+    try {
+      await run.start();
+      run.incident("warning", "CONFIRMED");
+      const before = await run.bundleSource();
+      vi.spyOn(storage, "save").mockRejectedValueOnce(new Error("checkpoint quota"));
+      await run.stop();
+      const disk = new MemoryDisk(), manifest = await buildBundle(await run.bundleSource(), disk);
+      expect(manifest.complete).toBe(false);
+      expect(await readBytes(disk, "session/incidents/part-000001.jsonl")).toEqual(jsonBytes({
+        capturedAtSequence: before.status.persisted, exportedAtSequence: manifest.journal.persisted, record: run.latestIncident,
+      }));
+      const id = await identity("Examen / Review incident");
+      const view = await readJson(disk, `derived/${manifest.generation}/index/views/${id}-1.json`);
+      expect(view).not.toHaveProperty("metadata");
+      expect(view).toMatchObject({ rows: [{ sequence: before.status.persisted, kind: "incident" }] });
+    } finally { storage.close(); }
+  });
+  it("removes the unconfirmed notice when a later export confirms the same incident", async () => {
+    const { run } = fixture();
+    await run.start();
+    run.incident("warning", "warn <tag>");
+    const incident = run.latestIncident!;
+    await run.stop();
+    const input = source([entry(1, { kind: "incident", incident })]);
+    input.collection = async (kind, after) => kind === "incidents" && after === undefined
+      ? [{ key: incident.id, value: incident, capturedAtSequence: null }] : [];
+    const disk = new MemoryDisk(), id = await identity("Examen / Review incident");
+    const first = await buildBundle({ ...input, status: { ...input.status, persisted: 0, complete: false } }, disk);
+    const html = new TextDecoder().decode(await readBytes(disk, `derived/${first.generation}/report/${id}-1.html`));
+    expect(html).toContain("warn &lt;tag&gt;");
+    const second = await buildBundle(input, disk);
+    const view = await readJson(disk, `derived/${second.generation}/index/views/${id}-1.json`);
+    expect(view).not.toHaveProperty("metadata");
+    expect(view).toMatchObject({ rows: [{ sequence: 1, kind: "incident" }] });
+  });
+  it("retains only the latest out-of-bounds incident across pages and skips writes newer than the snapshot", async () => {
+    const { run } = fixture();
+    await run.start();
+    run.incident("warning", "CONFIRMED");
+    await run.stop();
+    const input = source([entry(1, { kind: "incident", incident: { ...run.latestIncident!, id: "b" } })]);
+    input.status.complete = false;
+    input.session.incidents = 3;
+    const rows = [
+      { key: "a", capturedAtSequence: 7, value: { id: "a" } },
+      { key: "b", capturedAtSequence: 1, value: { id: "b" } },
+      { key: "c", capturedAtSequence: 5, value: { id: "c" } },
+    ];
+    input.collection = async (name, after) => name === "incidents"
+      ? rows.filter(row => after === undefined || row.key > String(after)).slice(0, 1) : [];
+    const disk = new MemoryDisk();
+    await buildBundle(input, disk);
+    await buildBundle(input, disk);
+    const path = "session/incidents/part-000001.jsonl";
+    expect([...disk.files.keys()].filter(key => key.startsWith("session/incidents/"))).toEqual([path]);
+    expect(new TextDecoder().decode(await readBytes(disk, path))).toBe(
+      '{"capturedAtSequence":1,"exportedAtSequence":1,"record":{"id":"b"}}\n' +
+      '{"capturedAtSequence":null,"exportedAtSequence":1,"record":{"id":"a"}}\n');
+
+    rows.push({ key: "d", capturedAtSequence: 9, value: { id: "d" } });
+    const stale = new MemoryDisk();
+    await buildBundle(input, stale);
+    expect(await readBytes(stale, path)).toEqual(jsonBytes({ capturedAtSequence: 1, exportedAtSequence: 1, record: { id: "b" } }));
+  });
+  it("preserves ambiguous legacy incidents at the last sequence without certifying either", async () => {
+    const input = source([entry(1)]), disk = new MemoryDisk();
+    input.status.complete = false;
+    input.session.incidents = 3;
+    const rows = [
+      { key: "a", capturedAtSequence: 5, value: { id: "a" } },
+      { key: "b", capturedAtSequence: 4, value: { id: "b" } },
+      { key: "c", capturedAtSequence: 5, value: { id: "c" } },
+    ];
+    input.collection = async (name, after) => name === "incidents"
+      ? rows.filter(row => after === undefined || row.key > String(after)).slice(0, 1) : [];
+    await buildBundle(input, disk);
+    const current = await buildBundle(input, disk);
+    expect(current.complete).toBe(false);
+    const paths = [...disk.files.keys()].filter(key => key.startsWith("session/incidents/"));
+    expect(paths).toHaveLength(1);
+    expect(new TextDecoder().decode(await readBytes(disk, paths[0]))).toBe(
+      '{"capturedAtSequence":null,"exportedAtSequence":1,"record":{"id":"a"}}\n' +
+      '{"capturedAtSequence":null,"exportedAtSequence":1,"record":{"id":"c"}}\n');
+    expect(disk.tables.get("legacy-incident-ties")?.size ?? 0).toBe(0);
+  });
+  it.each([1, 0])("links both tied legacy incidents until the journal confirms incident %i", async confirmedIndex => {
+    const { run } = fixture();
+    await run.start();
+    run.incident("warning", "ÉCHEC <a>");
+    const a = { ...run.latestIncident!, id: "a" };
+    const incidents = [a, { ...a, id: "b", reason: "ÉCHEC B" }];
+    await run.stop();
+    const incident = incidents[confirmedIndex];
+    const input = tiedIncidentSource(incidents, confirmedIndex);
+    const disk = new MemoryDisk(), id = await identity("Examen / Review incident");
+    const path = "session/incidents/part-000001.jsonl";
+    const lines = incidents.map(record => jsonBytes({ capturedAtSequence: null, exportedAtSequence: 1, record }));
+    const original = Buffer.concat(lines);
+    const links = incidents.map(({ id, kind, reason }, i) => ({
+      record: { id, kind, reason }, capturedAtSequence: null,
+      location: { path, offset: i === 0 ? 0 : lines[0].length, length: lines[i].length },
+    }));
+    const review = async (persisted: number) => {
+      const manifest = await buildBundle({ ...input, status: { ...input.status, persisted } }, disk);
+      expect(manifest).toMatchObject({ complete: false, reportComplete: true, summaryAtSequence: persisted });
+      await writeZip(disk);
+      const prefix = `derived/${manifest.generation}/`;
+      const html = new TextDecoder().decode(await readBytes(disk, `${prefix}report/${id}-1.html`));
+      const index = await readJson(disk, `${prefix}index/views/${id}-1.json`);
+      const zip = Buffer.from(await readBytes(disk, "bundle.zip"));
+      expect(zip.includes(html)).toBe(true);
+      expect(zip.includes(Buffer.from(jsonBytes(index)))).toBe(true);
+      expect(zip.includes(original)).toBe(true);
+      expect(await readBytes(disk, path)).toEqual(new Uint8Array(original));
+      return { html, index };
+    };
+    const first = await review(1);
+    expect(first.index).toMatchObject({ metadata: links[0], additionalMetadata: [links[1]], rows: [] });
+    expect(first.html.match(/Incident hors borne/g)).toHaveLength(2);
+    expect(first.html).toContain("ÉCHEC &lt;a&gt;");
+    for (const { location, record } of links) {
+      expect(first.html).toContain(`href="../../../${path}">Preuve / Evidence ${location.offset}+${location.length} · ${record.id}</a>`);
+    }
+    const second = await review(2), remaining = links[1 - confirmedIndex];
+    expect(second.index).toMatchObject({ metadata: remaining, rows: [{ sequence: 2, detail: { incident } }] });
+    expect(second.index).not.toHaveProperty("additionalMetadata");
+    expect(second.html.match(/Incident hors borne/g)).toHaveLength(1);
+    expect(second.html).toContain(`href="../../../${path}">Preuve / Evidence ${remaining.location.offset}+${remaining.location.length}`);
+    expect(await readBytes(disk, "session/incidents/part-000002.jsonl")).toEqual(
+      jsonBytes({ capturedAtSequence: 2, exportedAtSequence: 2, record: incident }));
+    await validateBundle(disk);
+  });
+  it("refreshes a closed review page when a later link on it is confirmed", async () => {
+    const { run } = fixture();
+    await run.start();
+    run.incident("warning", "TIED");
+    await run.stop();
+    const incidents = Array.from({ length: 201 }, (_, i) => ({ ...run.latestIncident!, id: String(100 + i) }));
+    const input = tiedIncidentSource(incidents, 1);
+    const disk = new MemoryDisk(), id = await identity("Examen / Review incident");
+    const first = await buildBundle({ ...input, status: { ...input.status, persisted: 1 } }, disk);
+    const next = `index/views/${id}-2.json`;
+    expect(await readJson(disk, `derived/${first.generation}/index/views/${id}-1.json`)).toMatchObject({
+      metadata: { record: { id: "100" } }, additionalMetadata: incidents.slice(1, 200).map(({ id }) => ({ record: { id } })), next,
+    });
+    expect(await readJson(disk, `derived/${first.generation}/${next}`)).toMatchObject({ metadata: { record: { id: "300" } } });
+    const second = await buildBundle(input, disk);
+    expect(await readJson(disk, `derived/${second.generation}/index/views/${id}-1.json`)).toMatchObject({
+      metadata: { record: { id: "100" } }, additionalMetadata: incidents.slice(2).map(({ id }) => ({ record: { id } })), next,
+    });
+    const last = await readJson(disk, `derived/${second.generation}/${next}`);
+    expect(last).not.toHaveProperty("metadata");
+    expect(last).toMatchObject({ next: null, rows: [{ sequence: 2, detail: { incident: { id: "101" } } }] });
+  });
+  it.each([["legacy", "ordered"], ["ordered", "legacy"]] as const)(
+    "lets the recorded ordinal identify the last incident among legacy rows (%s first)", async (...order) => {
+      const input = source([entry(1)]), disk = new MemoryDisk();
+      input.status.complete = false;
+      input.session.incidents = 2;
+      const candidates = {
+        legacy: { key: "legacy", capturedAtSequence: 5, value: { id: "legacy" } },
+        ordered: { key: "ordered", capturedAtSequence: 5, value: { id: "ordered" }, incidentOrdinal: 2 },
+      };
+      const rows = order.map(kind => candidates[kind]);
+      input.collection = async (name, after) => name === "incidents"
+        ? rows.slice(after === undefined ? 0 : rows.findIndex(row => row.key === after) + 1).slice(0, 1) : [];
+      const manifest = await buildBundle(input, disk);
+      expect(manifest.complete).toBe(false);
+      expect(new TextDecoder().decode(await readBytes(disk, "session/incidents/part-000001.jsonl"))).toBe(
+        '{"capturedAtSequence":null,"exportedAtSequence":1,"record":{"id":"ordered"}}\n');
+    },
+  );
+  it("does not attribute a legacy incident without ordinal when the store outgrows the frozen count", async () => {
+    const input = source([entry(1)]), disk = new MemoryDisk();
+    input.status.complete = false;
+    input.session.incidents = 2;
+    // Without an ordinal, only the frozen count can tie the latest row to the snapshot.
+    const rows = [3, 5, 7].map((capturedAtSequence, i) => ({ key: `legacy-${i}`, capturedAtSequence, value: { id: `legacy-${i}` } }));
+    input.collection = async (name, after) => name === "incidents"
+      ? rows.slice(after === undefined ? 0 : rows.findIndex(row => row.key === after) + 1).slice(0, 1) : [];
+    await buildBundle(input, disk);
+    expect([...disk.files.keys()].filter(key => key.startsWith("session/incidents/"))).toEqual([]);
+    rows.pop();
+    const exact = new MemoryDisk(), manifest = await buildBundle(input, exact);
+    expect(manifest.complete).toBe(false);
+    expect(new TextDecoder().decode(await readBytes(exact, "session/incidents/part-000001.jsonl"))).toBe(
+      '{"capturedAtSequence":null,"exportedAtSequence":1,"record":{"id":"legacy-1"}}\n');
+  });
+  it("appends the capture sequence once a later export confirms an unconfirmed incident", async () => {
+    const { run } = fixture();
+    await run.start();
+    run.incident("warning", "LATE_CONFIRMATION");
+    const incident = run.latestIncident!;
+    await run.stop();
+    const input = source([entry(1), entry(2, { kind: "incident", incident })]);
+    input.status.complete = false;
+    input.session.incidents = 1;
+    input.collection = async (kind, after) => kind === "incidents" && after === undefined
+      ? [{ key: incident.id, value: incident, capturedAtSequence: 2 }] : [];
+    const disk = new MemoryDisk(), id = await identity("Examen / Review incident");
+    const first = await buildBundle({ ...input, status: { ...input.status, persisted: 1 } }, disk);
+    expect(first.complete).toBe(false);
+    expect(await readBytes(disk, "session/incidents/part-000001.jsonl")).toEqual(
+      jsonBytes({ capturedAtSequence: null, exportedAtSequence: 1, record: incident }));
+    const second = await buildBundle(input, disk);
+    expect(second.complete).toBe(true);
+    expect(await readBytes(disk, "session/incidents/part-000002.jsonl")).toEqual(
+      jsonBytes({ capturedAtSequence: 2, exportedAtSequence: 2, record: incident }));
+    expect(await readJson(disk, `derived/${second.generation}/index/views/${id}-1.json`)).not.toHaveProperty("metadata");
+    expect(await validateBundle(disk)).toEqual(second);
+    await buildBundle(input, disk);
+    expect([...disk.files.keys()].filter(key => key.startsWith("session/incidents/"))).toHaveLength(2);
+  });
+  it("keeps partial metrics and the latest unsaved incident in an incomplete bundle", async () => {
+    vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    const storage = new IndexedEnduranceStorage(), f = fixture(), run = new EnduranceSession(f.config, storage);
+    try {
+      await run.start(); run.attach(f.host);
+      run.incident("warning", "SAVED_WARNING");
+      await run.bundleSource();
+      const saved = await storage.collectionPage("incidents", run.session.id);
+      expect(saved).toMatchObject([{ capturedAtSequence: expect.any(Number), value: { reason: "SAVED_WARNING" } }]);
+
+      run.emit({ kind: "shot", shotId: 1, playerId: f.players[0].id, command: { angle: 60, power: 60, weaponId: "MISSILE" } });
+      const active = await run.bundleSource();
+      expect(active.session.partialMetrics.total.shots).toBe(1);
+      expect(run.session.partialMetrics.total.shots).toBe(0);
+
+      vi.spyOn(storage, "save").mockRejectedValueOnce(new Error("quota"));
+      run.emit({ kind: "failure", reason: "AI_DECISION_FAILED" });
+      await vi.waitFor(() => expect(run.running || run.busy).toBe(false));
+      expect(await storage.collectionPage("incidents", run.session.id)).toEqual(saved);
+      const disk = new MemoryDisk();
+      const manifest = await buildBundle(await run.bundleSource(), disk);
+      expect(manifest).toMatchObject({ complete: false, journal: { complete: false, error: expect.stringContaining("quota") },
+        session: { collection: "incomplete", reason: "storage-failure", abandoned: 1, partialMetrics: { total: { shots: 1 } } } });
+      const blockBytes = await readBytes(disk, "session/blocks/part-000001.jsonl");
+      expect(JSON.parse(new TextDecoder().decode(blockBytes)) as unknown).toMatchObject({
+        capturedAtSequence: null, record: { status: "abandoned", partialMetrics: { total: { shots: 1 } } },
+      });
+      const bytes = await readBytes(disk, "session/incidents/part-000001.jsonl");
+      const incidents = new TextDecoder().decode(bytes).trimEnd().split("\n").map(line => JSON.parse(line) as unknown);
+      expect(incidents).toMatchObject([
+        { capturedAtSequence: null, record: { reason: "AI_DECISION_FAILED" } },
+        { capturedAtSequence: saved[0].capturedAtSequence, record: { reason: "SAVED_WARNING" } },
+      ]);
+      expect(await validateBundle(disk)).toEqual(manifest);
+    } finally { await run.stop(); storage.close(); }
   });
   it("rejects holes, changed files and missing parts instead of presenting a full export", async () => {
     await expect(buildBundle(source([entry(2)]), new MemoryDisk())).rejects.toThrow("JOURNAL_SEQUENCE_GAP");
@@ -419,5 +955,57 @@ describe("progressive endurance bundle", () => {
     for await (const row of disk.scan(`view-${viewId}`)) rows.push(row.value);
     expect(rows.some((r) => (r as { sequence: number }).sequence === 1)).toBe(true);
     expect(rows.some((r) => (r as { sequence: number }).sequence === 2)).toBe(false);
+  });
+  it.each(["view-metadata", "incident-metadata"] as const)(
+    "marks the derived report incomplete when %s contains corrupt metadata", async (table) => {
+      const disk = new MemoryDisk();
+      const viewId = table === "view-metadata"
+        ? await identity("Corrupt view")
+        : await identity("Examen / Review incident");
+      await disk.put("views", viewId, {
+        id: viewId,
+        label: table === "view-metadata" ? "Corrupt view" : "Examen / Review incident",
+      });
+      await disk.put(table, table === "view-metadata" ? viewId : "inc-bad", {
+        record: { id: "bad" },
+        location: { path: "session/incidents/part-000001.jsonl", offset: -1, length: 10 },
+        capturedAtSequence: null,
+      });
+
+      const manifest = await buildBundle(source([entry(1)]), disk);
+      expect(manifest.reportComplete).toBe(false);
+      expect(manifest.reportError).toContain("INVALID_REPORT_METADATA");
+    },
+  );
+  it("warns without failing export or masking AbortError when legacy tie cleanup rejects", async () => {
+    const input = source([entry(1)]);
+    input.status.complete = false;
+    input.session.incidents = 2;
+    const rows = [
+      { key: "a", capturedAtSequence: 5, value: { id: "a" } },
+      { key: "b", capturedAtSequence: 5, value: { id: "b" } },
+    ];
+    input.collection = async (name, after) => name === "incidents"
+      ? rows.filter(row => after === undefined || row.key > String(after)).slice(0, 1) : [];
+
+    const clearFailure = new Error("CLEAR_FAILED");
+    const disk = new MemoryDisk();
+    vi.spyOn(disk, "clear").mockRejectedValue(clearFailure);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const manifest = await buildBundle(input, disk);
+    expect(manifest.complete).toBe(false);
+    expect(warn).toHaveBeenCalledWith("[Endurance] Legacy incident ties cleanup failed", clearFailure);
+
+    const abortDisk = new MemoryDisk();
+    const controller = new AbortController();
+    vi.spyOn(abortDisk, "clear").mockRejectedValue(clearFailure);
+    const baseCollection = input.collection;
+    input.collection = async (name, after) => {
+      const page = await baseCollection(name, after);
+      if (name === "incidents" && after !== undefined) controller.abort(new DOMException("Aborted", "AbortError"));
+      return page;
+    };
+    await expect(buildBundle(input, abortDisk, {}, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
   });
 });

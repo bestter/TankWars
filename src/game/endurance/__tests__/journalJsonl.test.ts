@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  exportJournalJsonl,
   formatJournalTextPage,
   validateJournalPageRequest,
 } from "../journalJsonl";
@@ -204,117 +203,6 @@ describe("formatJournalTextPage & pagination", () => {
         status,
       ),
     ).toThrow("JOURNAL_SEQUENCE_GAP");
-  });
-});
-
-describe("Concurrency and exportJournalJsonl", () => {
-  const sessionId = "concurrency-sess";
-
-  it("freezes upper bound to status.persisted and ignores concurrent writes beyond it", async () => {
-    const status: JournalStatus = {
-      schemaVersion: 1,
-      sessionId,
-      emitted: 5,
-      persisted: 3,
-      complete: false,
-      error: null,
-    };
-    // Storage has 5 entries, but status.persisted is 3
-    const allEntries = Array.from({ length: 5 }, (_, i) => makeEntry(i + 1, sessionId));
-    const jsonl = await exportJournalJsonl({
-      status,
-      readPage: async (after, limit) => allEntries.filter(e => e.sequence > after).slice(0, limit),
-    });
-
-    const lines = jsonl.trim().split("\n");
-    expect(lines).toHaveLength(4); // 1 header + 3 entries
-    expect(JSON.parse(lines[0])).toMatchObject({ kind: "journal-status", status: { persisted: 3 } });
-    expect(JSON.parse(lines[1])).toMatchObject({ sequence: 1 });
-    expect(JSON.parse(lines[2])).toMatchObject({ sequence: 2 });
-    expect(JSON.parse(lines[3])).toMatchObject({ sequence: 3 });
-  });
-
-  it("on clean state without error, concatenating text pages matches full export lines without header", async () => {
-    const status: JournalStatus = {
-      schemaVersion: 1,
-      sessionId,
-      emitted: 20,
-      persisted: 20,
-      complete: true,
-      error: null,
-    };
-    const allEntries = Array.from({ length: 20 }, (_, i) => makeEntry(i + 1, sessionId));
-
-    // Collect pages of limit 7
-    const pageTexts: string[] = [];
-    let after = 0;
-    while (after < status.persisted) {
-      const limit = 7;
-      const raw = allEntries.filter(e => e.sequence > after).slice(0, limit);
-      const page = formatJournalTextPage(raw, sessionId, after, limit, status);
-      pageTexts.push(page.text);
-      after = page.lastSequence!;
-    }
-    const concatenatedPages = pageTexts.join("");
-
-    const fullExport = await exportJournalJsonl({
-      status,
-      readPage: async (a, l) => allEntries.filter(e => e.sequence > a).slice(0, l),
-    });
-    const headerEnd = fullExport.indexOf("\n") + 1;
-    const fullWithoutHeader = fullExport.slice(headerEnd);
-
-    expect(concatenatedPages).toBe(fullWithoutHeader);
-    expect(new TextEncoder().encode(concatenatedPages)).toEqual(new TextEncoder().encode(fullWithoutHeader));
-  });
-
-  it("appends pending rows as suffix only after confirmed prefix when status has error", async () => {
-    const status: JournalStatus = {
-      schemaVersion: 1,
-      sessionId,
-      emitted: 5,
-      persisted: 2,
-      complete: false,
-      error: "STORAGE_DISK_FULL",
-    };
-    const confirmed = [makeEntry(1, sessionId), makeEntry(2, sessionId)];
-    // Pending includes sequence 2 (already confirmed), 3, 4, 5
-    const pending = [makeEntry(2, sessionId), makeEntry(3, sessionId), makeEntry(4, sessionId), makeEntry(5, sessionId)];
-
-    const jsonl = await exportJournalJsonl({
-      status,
-      readPage: async (after, limit) => confirmed.filter(e => e.sequence > after).slice(0, limit),
-      pending: () => pending,
-    });
-
-    const lines = jsonl.trim().split("\n");
-    expect(lines).toHaveLength(6); // 1 header + 2 confirmed + 3 pending
-    expect(JSON.parse(lines[0])).toMatchObject({ kind: "journal-status", status: { error: "STORAGE_DISK_FULL" } });
-    expect(JSON.parse(lines[1])).toMatchObject({ sequence: 1 });
-    expect(JSON.parse(lines[2])).toMatchObject({ sequence: 2 });
-    expect(JSON.parse(lines[3])).toMatchObject({ sequence: 3 });
-    expect(JSON.parse(lines[4])).toMatchObject({ sequence: 4 });
-    expect(JSON.parse(lines[5])).toMatchObject({ sequence: 5 });
-  });
-
-  it("recovery export ignores pending rows even if error is present (none passed)", async () => {
-    const status: JournalStatus = {
-      schemaVersion: 1,
-      sessionId,
-      emitted: 5,
-      persisted: 2,
-      complete: false,
-      error: "CRASH",
-    };
-    const confirmed = [makeEntry(1, sessionId), makeEntry(2, sessionId)];
-
-    const jsonl = await exportJournalJsonl({
-      status,
-      readPage: async (after, limit) => confirmed.filter(e => e.sequence > after).slice(0, limit),
-    });
-
-    const lines = jsonl.trim().split("\n");
-    expect(lines).toHaveLength(3); // 1 header + 2 confirmed
   });
 });
 

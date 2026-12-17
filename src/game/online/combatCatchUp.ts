@@ -70,6 +70,14 @@ export function isCombatEvent(value: unknown): value is CombatEvent {
   return isStrictOnlineMessage(value) && (value.type === "SHOT" || value.type === "ZEUS_APPOINTED" || value.type === "ZEUS_STRIKE" || value.type === "ZEUS_STRIKE_APPLIED");
 }
 
+export function validateZeusResult(strike: ZeusStrikeMessage | null, result: ZeusStrikeAppliedMessage): void {
+  if (!strike || result.roundNumber !== strike.roundNumber || result.eventSequence !== strike.eventSequence + 1 ||
+      result.afterShotId !== strike.afterShotId || result.strikeId !== strike.strikeId ||
+      result.zeusId !== strike.zeusId || result.targetId !== strike.targetId) {
+    throw new Error("Invalid Zeus result");
+  }
+}
+
 function validateSnapshot(snapshot: CombatSnapshot, roundNumber: number, boundary: number): void {
   const integer = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
   if (snapshot.roundNumber !== roundNumber || snapshot.events.length !== boundary ||
@@ -101,11 +109,15 @@ function validateSnapshot(snapshot: CombatSnapshot, roundNumber: number, boundar
       throw new Error("Invalid abandoned shot");
     }
   }
-  let lastShotId = 0;
-  let strike: ZeusStrikeMessage | null = null;
-  for (const event of snapshot.events) {
+  validateEventOrder(snapshot.initialPlayers, ids, snapshot.events);
+}
+
+function validateEventOrder(players: readonly Player[], ids: ReadonlySet<string>, events: readonly CombatEvent[], previous?: CombatEvent): void {
+  let lastShotId = previous?.type === "SHOT" ? previous.shotId : previous?.afterShotId ?? 0;
+  let strike = previous?.type === "ZEUS_STRIKE" ? previous : null;
+  for (const event of events) {
     if (event.type === "SHOT") {
-      if (strike || event.shotId <= lastShotId || snapshot.initialPlayers[event.slot]?.id !== event.ownerId) throw new Error("Invalid shot ordering");
+      if (strike || event.shotId <= lastShotId || players[event.slot]?.id !== event.ownerId) throw new Error("Invalid shot ordering");
       lastShotId = event.shotId;
     } else {
       if (event.afterShotId !== lastShotId) throw new Error("Invalid Zeus boundary");
@@ -113,11 +125,32 @@ function validateSnapshot(snapshot: CombatSnapshot, roundNumber: number, boundar
         if (strike || !ids.has(event.zeusId) || !ids.has(event.targetId) || event.zeusId === event.targetId) throw new Error("Invalid Zeus strike");
         strike = event;
       } else if (event.type === "ZEUS_STRIKE_APPLIED") {
-        if (!strike || strike.strikeId !== event.strikeId || strike.zeusId !== event.zeusId || strike.targetId !== event.targetId) throw new Error("Invalid Zeus result");
+        validateZeusResult(strike, event);
         strike = null;
       } else if (strike || !ids.has(event.zeusId)) throw new Error("Invalid Zeus appointment");
     }
   }
+}
+
+/** Verify the entire live continuation before any of its payments can take effect. */
+export function validatedCombatSuffix(
+  snapshot: { roundNumber: number; initialPlayers: readonly Player[]; events: readonly CombatEvent[] },
+  events: readonly CombatEvent[],
+): CombatEvent[] {
+  const bySequence = new Map<number, CombatEvent>();
+  for (const event of events) {
+    const previous = bySequence.get(event.eventSequence);
+    if (previous && JSON.stringify(previous) !== JSON.stringify(event)) throw new Error("Contradictory combat event");
+    bySequence.set(event.eventSequence, event);
+  }
+  const ordered: CombatEvent[] = [];
+  for (let i = 1; i <= bySequence.size; i++) {
+    const event = bySequence.get(snapshot.events.length + i);
+    if (!event || event.roundNumber !== snapshot.roundNumber) throw new Error("Discontinuous combat journal");
+    ordered.push(event);
+  }
+  validateEventOrder(snapshot.initialPlayers, new Set(snapshot.initialPlayers.map(p => p.id)), ordered, snapshot.events.at(-1));
+  return ordered;
 }
 
 function validateFreeRoundEnd(snapshot: CombatSnapshot): void {

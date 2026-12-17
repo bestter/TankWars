@@ -8,7 +8,7 @@ import { TerrainManager } from "../Terrain";
 import { createZeusState } from "../../zeus/zeusDomain";
 import { TERRAIN_MATERIAL, type TerrainMaterial } from "../../../types/terrain";
 import { COMBAT_GRAVITY } from "../../combatConstants";
-import { initialRoomScene, replayRoomEvent, replayRoomEventInPlace, resolveRoomShot } from "../../online/roomPhysics";
+import { initialRoomScene, replayRoomEventInPlace, resolveRoomShot } from "../../online/roomPhysics";
 import { earningsPlayers } from "../../online/earningsValidation";
 import type { ShotMessage, ZeusStrikeAppliedMessage } from "../../online/protocol";
 
@@ -82,8 +82,6 @@ describe("deterministic v3 scene reconstruction", () => {
     replayRoomEventInPlace(rebuilt, shot, map.wind);
     replayRoomEventInPlace(rebuilt, zeus, map.wind);
     expect(clone).not.toHaveBeenCalled();
-    const afterZeus = replayRoomEvent(scene, zeus, map.wind);
-    expect(afterZeus.players).toEqual(rebuilt.players);
     expect(earningsPlayers(scene.players)).toEqual(earningsPlayers(engine.getTankManager().getPlayers()));
     engine.applyRemoteZeusStrikeResult(zeus);
     expect(earningsPlayers(rebuilt.players)).toEqual(earningsPlayers(engine.getTankManager().getPlayers()));

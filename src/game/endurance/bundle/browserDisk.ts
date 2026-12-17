@@ -74,6 +74,13 @@ export class BrowserDisk implements BundleDisk {
       after = page[page.length - 1].key;
     }
   }
+  async clear(table: string, prefix = ""): Promise<void> {
+    await new Promise<void>((resolve, reject) => {
+      const tx = this.db.transaction("rows", "readwrite");
+      tx.objectStore("rows").delete(IDBKeyRange.bound([table, prefix], [table, prefix + "\uffff"]));
+      tx.oncomplete = () => resolve(); tx.onabort = () => reject(tx.error); tx.onerror = () => reject(tx.error);
+    });
+  }
   async download(path: string, name: string): Promise<void> {
     const url = URL.createObjectURL(await (await this.file(path)).getFile());
     try {

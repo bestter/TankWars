@@ -1,6 +1,5 @@
 import { TANK_HITBOX_WIDTH, TANK_HITBOX_HEIGHT, insideTankHitbox, BOTTOM_SUPPORT_MARGIN, THERMONUCLEAR_INSTANT_KILL_RADIUS } from "../combatConstants";
 import { ADVISOR_TOKEN_MAX_STOCK } from "../shop/shopTransaction";
-import { secureRandom } from "../../utils/random";
 /**
  * TankWars - TankManager
  *
@@ -21,9 +20,8 @@ import type {
   DestructionCause,
   HitClassification,
 } from "../economy/shotRewards";
-import { displayedShieldCapacity, hasReinforcedShield, standardShieldCapacity } from "../round/shield";
+import { displayedShieldCapacity, hasReinforcedShield } from "../round/shield";
 import { drawTankSprite } from "../rendering/tankSprite";
-import { selectSpawnPositions } from "../round/spawnPlacement";
 
 /** Falling damage constants: pixels of downward travel per 1 HP of damage. */
 const FALL_DAMAGE_LEVEL_HEIGHT_NORMAL = 2; // normal/slope fall
@@ -246,64 +244,6 @@ export class TankManager {
     return false;
   }
 
-  /**
-   * Place les tanks avec positions X aléatoires biaisées vers les creux (distance minimale garantie).
-   * Local : humains 25 % moins souvent sur le sable. IA : 25 % moins souvent sur la roche (tous modes).
-   * Ajuste précisément la position Y pour qu'ils reposent sur le sol.
-   * Placement initial au bouclier standard. Les transitions de manche passent par resetPlayersForSpawn.
-   * Tous les joueurs sont réinitialisés (health=100, isDead=false) et repositionnés.
-   */
-  public spawnTanks(
-    players: Player[],
-    terrain: TerrainManager,
-    options?: { localMode?: boolean },
-  ): void {
-    const xs = selectSpawnPositions(players, terrain, options?.localMode ?? true, secureRandom);
-    if (xs === null) throw new Error("ROUND_PREPARATION_FAILED");
-    this.setPlayers(players);
-
-    players.forEach((player, index) => {
-      const tank = player.tank;
-
-      const x = xs[index];
-
-      // Ancrage vertical exact sur le terrain
-      const groundY = terrain.getHeightAt(x);
-
-      tank.position = { x, y: groundY };
-
-      // Réinitialisation complète de l'état de combat pour le début de manche
-      tank.health = tank.maxHealth;
-      tank.maxShield = standardShieldCapacity(tank);
-      tank.shield = tank.maxShield;
-      tank.isDead = false;
-      this.invalidateAliveCache();
-
-      // Angle de départ par défaut (sensé pour le côté du terrain)
-      tank.angle = x < terrain.width / 2 ? 45 : 135;
-
-      // Defaults for the new round (power + MISSILE as the always-available unlimited default)
-      tank.power = 50;
-      tank.currentWeapon = "MISSILE";
-
-      // Clear per-round AI revenge data and hit reaction
-      tank.lastHitBy = undefined;
-      tank.lastDirectAttackerId = undefined;
-      tank.hitReaction = undefined;
-    });
-
-    // Initialize velocities and fall tracking for new spawns
-    this.velocities.clear();
-    this.fallenDistances.clear();
-    this.isVoidFall.clear();
-    this.recoilState.clear();
-    this.clearShotAttribution();
-    for (const p of players) {
-      this.velocities.set(p.tank.id, 0);
-      this.fallenDistances.set(p.tank.id, 0);
-    }
-  }
-
   public beginShotAttribution(
     shotId: number,
     shooterId: string,
@@ -328,12 +268,6 @@ export class TankManager {
     if (!attribution) return;
     attribution.classification = "direct";
     if (munitionId !== undefined) attribution.munitionId = munitionId;
-  }
-
-  public reassignShotAttribution(previousShotId: number, shotId: number): void {
-    for (const attribution of this.fallAttributions.values()) {
-      if (attribution.shotId === previousShotId) attribution.shotId = shotId;
-    }
   }
 
   public clearShotAttribution(): void {

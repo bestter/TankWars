@@ -7,12 +7,12 @@ import { randomUUID } from "../../utils/randomUUID";
 import { assertRoster, validateConfig } from "./config";
 import { addMetrics, groups, RoundCollector } from "./metrics";
 import type { Checkpoint, EnduranceStorage } from "./storage";
-import type { BlockRecord, CombatObserver, EnduranceConfig, EnduranceEvent, EnduranceExport, Incident, RecentEvent, RoundRecord, SessionRecord } from "./types";
+import type { BlockRecord, CombatObserver, EnduranceConfig, EnduranceEvent, Incident, RecentEvent, RoundRecord, SessionRecord } from "./types";
 import type { Player } from "../../types/player";
 import { WEAPON_REGISTRY } from "../../types/weapon";
-import { EnduranceJournal, type JournalEvent, type JournalEntry, type JournalStatus } from "./journal";
+import { EnduranceJournal, type JournalEvent, type JournalStatus } from "./journal";
 import type { PurchaseObservation } from "../observation";
-import { exportJournalJsonl, formatJournalTextPage, validateJournalPageRequest, type JournalTextPage } from "./journalJsonl";
+import { formatJournalTextPage, validateJournalPageRequest, type JournalTextPage } from "./journalJsonl";
 import { storedBundleSource, type BundleSource } from "./bundle/build";
 
 export interface EnduranceHost {
@@ -106,6 +106,7 @@ export class EnduranceSession implements CombatObserver {
   get busy(): boolean { return this.working || this.finalizing; }
   phase = "PREPARATION";
   latestIncident: Incident | null = null;
+  private savedIncident: { id: string; sequence: number } | null = null;
   private host: EnduranceHost | null = null;
   private active = false;
   private started: number;
@@ -126,7 +127,6 @@ export class EnduranceSession implements CombatObserver {
   private listeners = new Set<() => void>();
   private writes: Promise<void> = Promise.resolve();
   private pendingWrites = 0;
-  private fallback: Checkpoint[] = [];
   private stopped = false;
   private storageUnavailable = false;
   private finishing: Promise<void> | null = null;
@@ -192,10 +192,6 @@ export class EnduranceSession implements CombatObserver {
     }
     this.journal.append(entry);
   }
-  async journalPage(after = 0, limit = 256): Promise<{ status: JournalStatus | null; entries: JournalEntry[] }> {
-    await this.journal?.flush();
-    return { status: this.journalStatus, entries: await this.storage.readJournal?.(this.session.id, after, limit) ?? [] };
-  }
   async readJournalText(after = 0, limit = 256): Promise<JournalTextPage> {
     const validated = validateJournalPageRequest(after, limit);
     await this.journal?.flush();
@@ -207,29 +203,29 @@ export class EnduranceSession implements CombatObserver {
     const entries = await this.storage.readJournal?.(this.session.id, validated.after, validated.limit) ?? [];
     return formatJournalTextPage(entries, this.session.id, validated.after, validated.limit, status);
   }
-  async journalJSONL(): Promise<string> {
-    await this.journal?.flush();
-    const status = this.journalStatus;
-    if (!status) throw new Error("JOURNAL_UNAVAILABLE");
-    return exportJournalJsonl({
-      status,
-      readPage: (after, limit) => this.storage.readJournal?.(this.session.id, after, limit) ?? Promise.resolve([]),
-      pending: () => this.journal?.pending() ?? [],
-    });
-  }
   async bundleSource(): Promise<BundleSource> {
     await this.writes; await this.journal?.flush();
     const status = this.journalStatus;
     if (!status) throw new Error("JOURNAL_UNAVAILABLE");
     const source = storedBundleSource(this.storage, this.session, status);
-    const mutable = { blocks: this.block ? structuredClone(this.block) : null,
-      rounds: this.collector && this.block ? structuredClone(this.roundRecord(false, [])) : null };
-    if (this.collector && mutable.blocks) addMetrics(mutable.blocks.partialMetrics, this.collector.data);
+    const mutable = {
+      blocks: this.block ? structuredClone(this.block) : null,
+      rounds: this.collector && this.block ? this.roundRecord(false, []) : null,
+      // The incident checkpoint can commit even when its journal batch fails.
+      incidents: status.error !== null && this.latestIncident &&
+        (this.latestIncident.id !== this.savedIncident?.id || this.savedIncident.sequence > status.persisted)
+        ? structuredClone(this.latestIncident) : null,
+    };
+    if (this.collector) {
+      addMetrics(source.session.partialMetrics, this.collector.data);
+      if (mutable.blocks) addMetrics(mutable.blocks.partialMetrics, this.collector.data);
+    }
     const readCollection = source.collection;
     source.collection = async (name, after) => {
-      const frozen = name === "incidents" ? null : mutable[name];
+      const frozen = mutable[name];
       const marker = "__bundle_frozen_current__";
-      if (after === undefined && frozen) return [{ key: marker, value: frozen, capturedAtSequence: status.persisted }];
+      // An in-memory snapshot after a write failure has no confirmed checkpoint sequence.
+      if (after === undefined && frozen) return [{ key: marker, value: frozen, capturedAtSequence: status.error === null ? status.persisted : null }];
       let cursor = after === marker ? undefined : after;
       for (;;) {
         const rows = await readCollection(name, cursor);
@@ -237,8 +233,7 @@ export class EnduranceSession implements CombatObserver {
         const filtered = rows.filter(row => {
           if (row.capturedAtSequence !== undefined && row.capturedAtSequence !== null && row.capturedAtSequence > status.persisted) return false;
           if (!frozen || typeof row.value !== "object" || row.value === null) return true;
-          const value = row.value as Record<string, unknown>;
-          return name === "blocks" ? value.id !== mutable.blocks?.id : value.id !== mutable.rounds?.id;
+          return !("id" in row.value) || row.value.id !== frozen.id;
         });
         if (filtered.length) {
           // Always advance past the physical page, including any filtered tail.
@@ -467,21 +462,21 @@ export class EnduranceSession implements CombatObserver {
     this.pendingWrites++;
     this.writes = this.writes.then(async () => {
       try {
-        if (this.storageUnavailable) { this.retainFallback(checkpoint); return; }
+        if (this.storageUnavailable) return;
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
           await Promise.race([this.storage.save(checkpoint), new Promise<never>((_resolve, reject) => {
             timer = setTimeout(() => reject(new Error("STORAGE_TIMEOUT")), 10000);
           })]);
+          if (checkpoint.incident && checkpoint.journalSequence !== undefined) {
+            this.savedIncident = { id: checkpoint.incident.id, sequence: checkpoint.journalSequence };
+          }
         } finally { if (timer !== undefined) clearTimeout(timer); }
       }
-      catch (error) { this.retainFallback(checkpoint); this.storageFailed(error); }
+      catch (error) { this.storageFailed(error); }
       finally { this.pendingWrites--; }
     });
     return this.writes;
-  }
-  private retainFallback(checkpoint: Checkpoint): void {
-    this.fallback.push(checkpoint); if (this.fallback.length > 8) this.fallback.shift();
   }
   private halt(): void {
     if (this.decisionId && (this.decisionState === "computing" || this.decisionState === "ready")) {
@@ -540,34 +535,6 @@ export class EnduranceSession implements CombatObserver {
     this.recordJournal({ kind: "session-stop", reason, players: [] });
     await this.journal?.finish();
     await this.save(); this.finalizing = false; this.changed();
-  }
-  async export(): Promise<EnduranceExport> {
-    await this.writes;
-    let data: EnduranceExport;
-    try { data = await this.storage.exportSession(this.session); }
-    catch (error) {
-      this.storageFailed(error);
-      data = { schemaVersion: 1, session: structuredClone(this.session), blocks: [], rounds: [], incidents: [],
-        diagnostics: { evaluatedCommand: "unavailable", perturbations: "unavailable", deterministicReplay: false, combatResume: false } };
-    }
-    const blocks = new Map(data.blocks.map(b => [b.id, b]));
-    const rounds = new Map(data.rounds.map(r => [`${r.blockId}/${r.number}`, r]));
-    const incidents = new Map(data.incidents.map(i => [i.id, i]));
-    for (const checkpoint of this.fallback) {
-      if (checkpoint.block) blocks.set(checkpoint.block.id, checkpoint.block);
-      if (checkpoint.round) rounds.set(`${checkpoint.round.blockId}/${checkpoint.round.number}`, checkpoint.round);
-      if (checkpoint.incident) incidents.set(checkpoint.incident.id, checkpoint.incident);
-    }
-    const session = structuredClone(this.session);
-    if (this.collector) addMetrics(session.partialMetrics, this.collector.data);
-    if (this.block) {
-      const block = structuredClone(this.block);
-      if (this.collector) addMetrics(block.partialMetrics, this.collector.data);
-      blocks.set(block.id, block);
-    }
-    if (this.collector && this.block) rounds.set(`${this.block.id}/${this.roundNumber}`, this.roundRecord(false, []));
-    if (this.latestIncident) incidents.set(this.latestIncident.id, structuredClone(this.latestIncident));
-    return { ...data, session, blocks: [...blocks.values()], rounds: [...rounds.values()], incidents: [...incidents.values()] };
   }
   close(): void { if (!this.running && !this.busy) this.storage.close(); }
 }

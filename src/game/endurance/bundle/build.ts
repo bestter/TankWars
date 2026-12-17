@@ -5,7 +5,7 @@ import type { ArchiveRecord, TerrainRecord } from "../../diagnostics/types";
 import type { JournalEntry, JournalStatus } from "../journal";
 import type { SessionRecord } from "../types";
 import { formatJournalTextPage } from "../journalJsonl";
-import type { EnduranceStorage } from "../storage";
+import type { CollectionRow, EnduranceStorage } from "../storage";
 import { Catalogue, exportOptions, PartWriter, publishDerived, type BundleManifest, type ExportOptions, type Location } from "./format";
 import { escapeHtml, identity, jsonBytes, one, safeRelativeHref, sha256, type BundleDisk } from "./io";
 import { indexCollection, indexEntry, renderReport } from "./report";
@@ -14,7 +14,7 @@ export interface BundleSource {
   session: SessionRecord; status: JournalStatus;
   journal(after: number): Promise<JournalEntry[]>;
   terrain(id: string): Promise<TerrainRecord>;
-  collection(name: "blocks" | "rounds" | "incidents", after?: IDBValidKey): Promise<Array<{ key: IDBValidKey; value: unknown; capturedAtSequence?: number | null }>>;
+  collection(name: "blocks" | "rounds" | "incidents", after?: IDBValidKey): Promise<CollectionRow[]>;
   pending?: readonly JournalEntry[];
 }
 export function storedBundleSource(storage: EnduranceStorage, session: SessionRecord, status: JournalStatus): BundleSource {
@@ -107,21 +107,76 @@ export async function buildBundle(source: BundleSource, disk: BundleDisk, input:
   for (const name of ["blocks", "rounds", "incidents"] as const) {
     const writer = new PartWriter(disk, `session/${name}`, limit, publish);
     let cursor: IDBValidKey | undefined;
-    for (;;) {
-      signal?.throwIfAborted();
-      const rows = await source.collection(name, cursor); if (!rows.length) break;
-      for (const row of rows) {
-        const key = typeof row.value === "object" && row.value !== null && "id" in row.value ? String(row.value.id) : JSON.stringify(row.key);
-        // Each row advances the same bounded writer and its publication cursor.
-        // react-doctor-disable-next-line react-doctor/async-await-in-loop
-        const signature = await identity(JSON.stringify(row.value));
-        if (await disk.get(`collection-${name}`, key) === signature) continue;
-        if (row.capturedAtSequence !== undefined && row.capturedAtSequence !== null && row.capturedAtSequence > source.status.persisted) continue;
-        const location = await writer.append(jsonBytes({ capturedAtSequence: row.capturedAtSequence ?? null, exportedAtSequence: source.status.persisted, record: row.value }));
-        await indexCollection(disk, name, row.value, location, row.capturedAtSequence ?? null);
-        await disk.put(`collection-${name}`, key, signature);
+    let seen = 0;
+    let wroteLegacyTies = false;
+    let latest: { sequence: number; key: string; value: unknown; ordered: boolean; tiesPrefix?: string } | undefined;
+    const append = async (key: string, value: unknown, capturedAtSequence: number | null) => {
+      // An incident record never changes, but its confirmation can: a later export
+      // appends it again once its checkpoint enters the journal. Blocks and rounds
+      // keep a value-only signature, since every checkpoint moves their sequence.
+      const signature = await identity(JSON.stringify(name === "incidents" ? { capturedAtSequence, value } : value));
+      if (await disk.get(`collection-${name}`, key) === signature) return;
+      const location = await writer.append(jsonBytes({ capturedAtSequence, exportedAtSequence: source.status.persisted, record: value }));
+      await indexCollection(disk, name, value, location, capturedAtSequence);
+      await disk.put(`collection-${name}`, key, signature);
+    };
+    const collect = async (row: CollectionRow) => {
+      const { value, capturedAtSequence: sequence = null } = row;
+      const key = typeof value === "object" && value !== null && "id" in value ? String(value.id) : JSON.stringify(row.key);
+      const newer = sequence !== null && sequence > source.status.persisted;
+      // Several incidents can share the last sequence after an exhausted action.
+      // Only the ordinal recorded with the frozen session count identifies its last incident.
+      if (name === "incidents" && !source.status.complete && sequence !== null &&
+          (newer || !(await disk.get("confirmed-incidents", key)))) {
+        const ordered = row.incidentOrdinal !== undefined;
+        if (ordered && row.incidentOrdinal !== source.session.incidents) return;
+        // At the same sequence, the recorded ordinal outranks rows without one.
+        if (!latest || sequence > latest.sequence || (sequence === latest.sequence && ordered && !latest.ordered)) {
+          latest = { sequence, key, value, ordered };
+        } else if (sequence === latest.sequence && !ordered && !latest.ordered) {
+          // Older databases have no ordinal. Keep every tie on disk rather than
+          // inferring chronology from UUIDs or buffering incident payloads in RAM.
+          latest.tiesPrefix ??= `${manifest.generation}/${sequence}/`;
+          wroteLegacyTies = true;
+          await disk.put("legacy-incident-ties", latest.tiesPrefix + key, value);
+        }
+        return;
       }
-      cursor = rows[rows.length - 1].key;
+      if (!newer) await append(key, value, sequence);
+    };
+    try {
+      for (;;) {
+        signal?.throwIfAborted();
+        const rows = await source.collection(name, cursor); if (!rows.length) break;
+        seen += rows.length;
+        for (const row of rows) {
+          // Each row advances the same bounded writer and its publication cursor.
+          // react-doctor-disable-next-line react-doctor/async-await-in-loop
+          await collect(row);
+        }
+        cursor = rows[rows.length - 1].key;
+      }
+      // A later checkpoint in another tab can add incidents after the session snapshot was frozen,
+      // even while these pages are read. The frozen ordinal proves the candidate's membership on
+      // its own; only legacy rows without one still depend on the frozen incident count.
+      if (latest && (latest.ordered || seen === source.session.incidents)) {
+        manifest.complete = false;
+        await append(latest.key, latest.value, null);
+        if (latest.tiesPrefix) {
+          for await (const { key, value } of disk.scan("legacy-incident-ties", latest.tiesPrefix)) {
+            signal?.throwIfAborted();
+            await append(key.slice(latest.tiesPrefix.length), value, null);
+          }
+        }
+      }
+    } finally {
+      if (wroteLegacyTies) {
+        try {
+          await disk.clear?.("legacy-incident-ties", `${manifest.generation}/`);
+        } catch (error) {
+          console.warn("[Endurance] Legacy incident ties cleanup failed", error);
+        }
+      }
     }
     await writer.flush();
   }
@@ -180,5 +235,3 @@ export async function buildBundle(source: BundleSource, disk: BundleDisk, input:
   }
   return manifest;
 }
-
-export async function shotIndexPath(key: string): Promise<string> { return `index/shots/${await identity(key)}.json`; }
