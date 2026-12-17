@@ -1,5 +1,5 @@
 import { emptyArchive, sealArchive, SUPPORTED_BUNDLE_RULES_IDS } from "../../diagnostics/archive";
-import { validateArchive, object } from "../../diagnostics/validate";
+import { validateArchive, validateScenarioWeatherRules, object } from "../../diagnostics/validate";
 import type { ArchiveRecord, ShotArchive, TerrainRecord } from "../../diagnostics/types";
 import type { BundleManifest, CataloguePage, FileReference, Location } from "./format";
 import { exportOptions } from "./format";
@@ -28,7 +28,11 @@ export async function readManifest(disk: BundleDisk): Promise<BundleManifest> {
     typeof value.index !== "string" || !value.index.endsWith("index/root.json") || typeof value.generation !== "string" ||
     typeof value.journal.complete !== "boolean" || !(value.journal.error === null || typeof value.journal.error === "string") ||
     !Number.isSafeInteger(value.journal.emitted) || Number(value.journal.emitted) < Number(value.journal.persisted)) throw new Error("INVALID_BUNDLE_MANIFEST");
-  validateSessionRecord(value.session); safePath(value.index);
+  const session = validateSessionRecord(value.session);
+  validateScenarioWeatherRules(value.terrain, value.rules);
+  validateScenarioWeatherRules(session.terrain, value.rules);
+  validateScenarioWeatherRules(session.config.scenario, value.rules);
+  safePath(value.index);
   exportOptions(value.options);
   return value as unknown as BundleManifest;
 }

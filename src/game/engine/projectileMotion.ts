@@ -212,6 +212,10 @@ export function advanceProjectile(p: BallisticMotion, dt: number, gravity: numbe
   p.y += p.vy * dt;
 }
 
+export function projectilePositionOutOfBounds(x: number, y: number, width: number, height: number): boolean {
+  return x < -60 || x > width + 60 || y > height + 150;
+}
+
 export function projectileOutOfBounds(p: BallisticMotion, width: number, height: number): boolean {
-  return p.x < -60 || p.x > width + 60 || p.y > height + 150;
+  return projectilePositionOutOfBounds(p.x, p.y, width, height);
 }

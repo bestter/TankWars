@@ -1,5 +1,6 @@
 import { isLocalWeather, type LocalWeather } from "../wind";
 import { GUST_DURATION } from "../engine/projectileMotion";
+import { ROUND_HEIGHT } from "../round/prepareRound";
 import { isPlayers } from "../online/protocol";
 import { ALL_WEAPON_IDS } from "../../types/weapon";
 import { APEX_GUST_V1_RULES_ID, APEX_GUST_V2_RULES_ID, APEX_GUST_V3_RULES_ID, canonical, fingerprint, QUADRATIC_WIND_RULES_ID, RULES_ID, sealArchive, SUPPORTED_ARCHIVE_RULES_IDS } from "./archive";
@@ -18,6 +19,20 @@ const WEATHER_COMPATIBILITY: Readonly<Record<LocalWeather["model"], readonly str
 
 export function object(v: unknown): v is Record<string, unknown> { return typeof v === "object" && v !== null && !Array.isArray(v); }
 function requireValue(ok: unknown, code: string): asserts ok { if (!ok) throw new Error(code); }
+
+function requireWeatherRules(weather: LocalWeather | undefined, rules: string): void {
+  requireValue(!weather || WEATHER_COMPATIBILITY[weather.model].includes(rules), "INCOMPATIBLE_PHYSICS_RULES");
+}
+
+/** An imposed scenario can be the only weather information before the first shot. */
+export function validateScenarioWeatherRules(source: unknown, rules: string): void {
+  if (source == null) return;
+  requireValue(object(source), "INVALID_SCENARIO_WEATHER");
+  if (source.weather === undefined && source.schemaVersion !== 2) return;
+  requireValue(isLocalWeather(source.weather, ROUND_HEIGHT), "INVALID_SCENARIO_WEATHER");
+  requireWeatherRules(source.weather, rules);
+}
+
 function finite(v: unknown): v is number { return typeof v === "number" && Number.isFinite(v); }
 function integer(v: unknown): v is number { return finite(v) && Number.isSafeInteger(v) && v >= 0; }
 function point(v: unknown): boolean { return object(v) && finite(v.x) && finite(v.y); }
@@ -110,12 +125,14 @@ export function validateArchive(value: unknown): ShotArchive {
       const p = input.projectile;
       requireValue(projectile(p) && object(p) && p.munitionId === 0 && typeof p.ownerId === "string" && integer(input.step), "INVALID_LAUNCHED_PROJECTILE");
     }
-    if (input.kind === "boundary") requireValue(typeof input.status === "string", "INVALID_BOUNDARY_EVENT");
+    if (input.kind === "boundary") {
+      requireValue(typeof input.status === "string", "INVALID_BOUNDARY_EVENT");
+      if (input.status === "initial-scenario") validateScenarioWeatherRules(input.detail, value.rules);
+    }
     if (["pre-shot", "settled", "current", "interrupted"].includes(String(input.kind))) {
       requireValue(input.requestId === undefined || integer(input.requestId), "INVALID_CAPTURE_REQUEST_ID");
       state(input.snapshot);
-      const model = input.snapshot.state.weather?.model;
-      requireValue(!model || WEATHER_COMPATIBILITY[model].includes(value.rules), "INCOMPATIBLE_PHYSICS_RULES");
+      requireWeatherRules(input.snapshot.state.weather, value.rules);
       const terrain = terrains.get(input.snapshot.terrainId);
       requireValue(terrain && terrain.width === input.snapshot.width && terrain.height === input.snapshot.height, "MISSING_TERRAIN_REFERENCE");
       if (input.kind === "pre-shot") {

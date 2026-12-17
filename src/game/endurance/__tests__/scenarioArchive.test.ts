@@ -11,7 +11,7 @@ import { APEX_GUST_V1_RULES_ID, APEX_GUST_V2_RULES_ID, APEX_GUST_V3_RULES_ID, fi
 import { validateArchive } from "../../diagnostics/validate";
 import { replayShot } from "../../diagnostics/replay";
 import { buildBundle } from "../bundle/build";
-import { validateBundle, extractShot } from "../bundle/read";
+import { validateBundle, extractShot, readManifest } from "../bundle/read";
 import { MemoryDisk } from "./bundleMemory";
 import { jsonBytes } from "../bundle/io";
 import { createSeededRNG, resetRNG, setRNG } from "../../../utils/random";
@@ -96,6 +96,58 @@ it("persists initial terrain before firing, deduplicates modified terrain, repla
     expect(validateSessionRecord(legacy).config.scenario).toBeUndefined();
     expect(fingerprint({ width: 800, height: 480, heights: scenario.heights, materials: scenario.materials })).toBe(scenario.terrainId);
   } finally { engine.stop(); storage.close(); }
+});
+
+it("checks the weather rules of initial-scenario before any shot snapshot exists", async () => {
+  const { wind: legacyWind, ...mapFields } = reference;
+  expect(legacyWind).toBeTypeOf("number");
+  const weather = { model: "gust-v4", baseSpeed: 0, gustSpeed: -300, referenceY: Math.max(...reference.heights) };
+  const scenario = validateScenario({ ...mapFields, schemaVersion: 2, weather });
+  const storage = new IndexedEnduranceStorage();
+  const run = new EnduranceSession({ ...fixture().config, scenario }, storage);
+  try {
+    await run.start();
+    const initial = validateArchive(await run.exportArchive());
+    expect(initial.records.every(record => record.input.kind === "boundary")).toBe(true);
+    expect(initial.records.some(record => record.input.kind === "boundary" && record.input.status === "initial-scenario")).toBe(true);
+    const disk = new MemoryDisk();
+    const manifest = await buildBundle(await run.bundleSource(), disk);
+    expect(await validateBundle(disk)).toEqual(manifest);
+    for (const rules of [LINEAR_WIND_RULES_ID, APEX_GUST_V3_RULES_ID]) {
+      expect(() => validateArchive(sealArchive({ ...initial, rules }))).toThrow("INCOMPATIBLE_PHYSICS_RULES");
+      disk.files.set("manifest.json", jsonBytes({ ...manifest, rules }));
+      await expect(validateBundle(disk)).rejects.toThrow("INCOMPATIBLE_PHYSICS_RULES");
+    }
+  } finally { await run.stop(); storage.close(); }
+});
+
+it("checks each source of weather in a pre-shot bundle even when the other sources are compatible", async () => {
+  const { wind: legacyWind, ...mapFields } = reference;
+  expect(legacyWind).toBeTypeOf("number");
+  const weather = { model: "apex-gust-v3", baseSpeed: 15, gustSpeed: 0, referenceY: Math.max(...reference.heights) };
+  const scenario = validateScenario({ ...mapFields, schemaVersion: 2, weather });
+  const storage = new IndexedEnduranceStorage();
+  const run = new EnduranceSession({ ...fixture().config, scenario }, storage);
+  try {
+    await run.start();
+    const disk = new MemoryDisk();
+    const manifest = await buildBundle(await run.bundleSource(), disk);
+    const historical = { ...manifest, rules: APEX_GUST_V3_RULES_ID };
+    disk.files.set("manifest.json", jsonBytes(historical));
+    expect(await validateBundle(disk)).toEqual(historical);
+    const { session } = historical;
+    const future = { ...weather, model: "gust-v4", gustSpeed: -300 };
+    for (const incompatible of [
+      { ...historical, terrain: { ...historical.terrain, weather: future } },
+      { ...historical, session: { ...session, terrain: { ...session.terrain, weather: future } } },
+      { ...historical, session: { ...session, config: { ...session.config, scenario: { ...scenario, weather: future } } } },
+    ]) {
+      disk.files.set("manifest.json", jsonBytes(incompatible));
+      await expect(readManifest(disk)).rejects.toThrow("INCOMPATIBLE_PHYSICS_RULES");
+    }
+    disk.files.set("manifest.json", jsonBytes({ ...manifest, terrain: { ...manifest.terrain, weather: { ...weather, model: "unknown" } } }));
+    await expect(readManifest(disk)).rejects.toThrow("INVALID_SCENARIO_WEATHER");
+  } finally { await run.stop(); storage.close(); }
 });
 
 it.each([
