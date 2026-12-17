@@ -56,10 +56,16 @@ export interface Checkpoint {
   round?: RoundRecord & { blockId: string; sessionId: string; id: string };
   incident?: Incident;
 }
+export interface CollectionRow {
+  key: IDBValidKey;
+  value: unknown;
+  capturedAtSequence?: number | null;
+  incidentOrdinal?: number;
+}
 export interface EnduranceStorage {
   capturePage?(sessionId: string, upper: number, after: number): Promise<Array<{ key: number; record: ArchiveRecord }>>;
   readTerrain?(id: string): Promise<TerrainRecord>;
-  collectionPage?(name: "blocks" | "rounds" | "incidents", sessionId: string, after?: IDBValidKey): Promise<Array<{ key: IDBValidKey; value: unknown; capturedAtSequence?: number | null }>>;
+  collectionPage?(name: "blocks" | "rounds" | "incidents", sessionId: string, after?: IDBValidKey): Promise<CollectionRow[]>;
   readArchive?(sessionId: string, upper: number, filter?: ArchiveFilter): Promise<ArchiveWrite[]>;
   listShots?(sessionId: string, upper: number, query: string, page: number): Promise<ShotListPage>;
   appendJournal?: JournalStorage["appendJournal"];
@@ -107,7 +113,10 @@ export class IndexedEnduranceStorage implements EnduranceStorage {
       tx.objectStore("sessions").put(checkpoint.session);
       if (checkpoint.block) tx.objectStore("blocks").put({ ...checkpoint.block, bundleCheckpointSequence: checkpoint.journalSequence ?? null });
       if (checkpoint.round) tx.objectStore("rounds").put({ ...checkpoint.round, bundleCheckpointSequence: checkpoint.journalSequence ?? null });
-      if (checkpoint.incident) tx.objectStore("incidents").put({ ...checkpoint.incident, bundleCheckpointSequence: checkpoint.journalSequence ?? null });
+      if (checkpoint.incident) tx.objectStore("incidents").put({
+        ...checkpoint.incident, bundleCheckpointSequence: checkpoint.journalSequence ?? null,
+        bundleIncidentOrdinal: checkpoint.session.incidents,
+      });
     });
   }
   async appendJournal(entries: readonly JournalEntry[], status: JournalStatus): Promise<void> {
@@ -301,10 +310,10 @@ export class IndexedEnduranceStorage implements EnduranceStorage {
       };
     });
   }
-  async collectionPage(name: "blocks" | "rounds" | "incidents", sessionId: string, after?: IDBValidKey): Promise<Array<{ key: IDBValidKey; value: unknown; capturedAtSequence?: number | null }>> {
+  async collectionPage(name: "blocks" | "rounds" | "incidents", sessionId: string, after?: IDBValidKey): Promise<CollectionRow[]> {
     const db = await this.db();
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(name), page: Array<{ key: IDBValidKey; value: unknown; capturedAtSequence?: number | null }> = [];
+      const tx = db.transaction(name), page: CollectionRow[] = [];
       let bytes = 0;
       const request = tx.objectStore(name).index("sessionId").openCursor(IDBKeyRange.only(sessionId));
       request.onerror = () => reject(request.error);
@@ -314,9 +323,16 @@ export class IndexedEnduranceStorage implements EnduranceStorage {
         if (after === undefined || indexedDB.cmp(cursor.primaryKey, after) > 0) {
           try {
             const raw = stored<Record<string, unknown>>(cursor.value as unknown, name);
-            const { bundleCheckpointSequence, ...value } = raw;
+            const { bundleCheckpointSequence, bundleIncidentOrdinal, ...value } = raw;
             const capturedAtSequence = typeof bundleCheckpointSequence === "number" ? bundleCheckpointSequence : null;
-            bytes += byteSize(value); page.push({ key: cursor.primaryKey, value, capturedAtSequence });
+            const row: CollectionRow = { key: cursor.primaryKey, value, capturedAtSequence };
+            if (name === "incidents" && bundleIncidentOrdinal !== undefined) {
+              if (typeof bundleIncidentOrdinal !== "number" || !Number.isSafeInteger(bundleIncidentOrdinal) || bundleIncidentOrdinal < 1) {
+                throw new Error("INVALID_INCIDENT_ORDINAL");
+              }
+              row.incidentOrdinal = bundleIncidentOrdinal;
+            }
+            bytes += byteSize(value); page.push(row);
           } catch (error) { reject(error); tx.abort(); return; }
         }
         cursor.continue();

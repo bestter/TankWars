@@ -133,6 +133,10 @@ Si la réserve d’une action est épuisée avant l’inscription de l’inciden
 
 If an action runs out of reserved space before the journal records the incident, its checkpoint may carry the preceding entry’s sequence. For an incomplete journal, the exporter checks the incident ID against confirmed entries. Before including the latest unconfirmed incident, it checks that the number of incidents read matches the snapshot count. A later incident stays out of the frozen export even if the sequence is unchanged. The next export keeps it with `capturedAtSequence: null` and links to the JSONL evidence from the incident review page.
 
+Si plusieurs incidents non confirmés partagent la même séquence, IndexedDB conserve leur ordre d’enregistrement grâce au compteur d’incidents de la session. Le ZIP inclut le dernier une seule fois. Ce compteur privé ne modifie ni les octets des incidents ni le format du ZIP. Pour les anciennes séances sans cet ordre, `session/incidents/` conserve tous les incidents non confirmés à égalité à la dernière séquence, avec `capturedAtSequence: null`.
+
+When several unconfirmed incidents share a sequence, IndexedDB records their order using the session’s incident count. The ZIP includes the last one once. This private metadata leaves incident bytes and the ZIP format unchanged. For older sessions without this ordering information, `session/incidents/` keeps all unconfirmed incidents tied at the highest sequence with `capturedAtSequence: null`.
+
 La première page « Examen / Review incident » signale l’incident hors borne et donne accès à sa preuve JSONL. L’index JSON en indique le fichier, la position et la longueur en octets dans `metadata`. Dès que le journal confirme cet incident, seule la ligne du journal figure dans la vue.
 
 The first “Examen / Review incident” page flags the unconfirmed incident and links to its JSONL evidence. The JSON index includes the file, byte offset and length in `metadata`. Once the journal confirms the incident, the view shows only its journal entry.

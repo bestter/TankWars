@@ -133,7 +133,10 @@ function validateEventOrder(players: readonly Player[], ids: ReadonlySet<string>
 }
 
 /** Verify the entire live continuation before any of its payments can take effect. */
-export function validatedCombatSuffix(snapshot: CombatSnapshot, events: readonly CombatEvent[]): CombatEvent[] {
+export function validatedCombatSuffix(
+  snapshot: { roundNumber: number; initialPlayers: readonly Player[]; events: readonly CombatEvent[] },
+  events: readonly CombatEvent[],
+): CombatEvent[] {
   const bySequence = new Map<number, CombatEvent>();
   for (const event of events) {
     const previous = bySequence.get(event.eventSequence);

@@ -140,6 +140,39 @@ describe("progressive endurance bundle", () => {
       expect(await reopened.collectionPage("incidents", run.session.id)).toEqual(saved);
     } finally { await run.stop(); storage.close(); reopened.close(); }
   });
+  it.each([["a", "z"], ["z", "a"]])("uses checkpoint order for tied incidents %s then %s in both ZIPs", async (first, last) => {
+    vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    const storage = new IndexedEnduranceStorage(), reader = new IndexedEnduranceStorage();
+    const f = fixture(), run = new EnduranceSession(f.config, storage, f.clock);
+    try {
+      await run.start();
+      run.attach(f.host);
+      run.emit({ kind: "decision-start", playerId: f.players[0].id });
+      const upper = (await run.bundleSource()).status.persisted;
+      Reflect.set(run, "actionReserve", run.archiveMetrics.maxActionBytes);
+      vi.spyOn(f.clock, "id").mockReturnValueOnce(first).mockReturnValueOnce(last);
+      // Both checkpoints are queued before the journal failure stops the session.
+      run.markDiagnostic();
+      run.incident("exception", "BROWSER_ERROR", 0, "last error detail");
+      await vi.waitFor(() => expect(run.running || run.busy).toBe(false));
+      const live = await run.bundleSource();
+      const session = await reader.latest(), status = await reader.journalStatus(run.session.id);
+      if (!session || !status) throw new Error("MISSING_RECOVERY_DATA");
+      expect(run.latestIncident?.id).toBe(last);
+      expect((await reader.collectionPage("incidents", run.session.id)).map(row => row.capturedAtSequence)).toEqual([upper, upper]);
+      const proof = jsonBytes({ capturedAtSequence: null, exportedAtSequence: upper, record: run.latestIncident });
+      for (const input of [live, storedBundleSource(reader, session, status)]) {
+        const disk = new MemoryDisk(), manifest = await buildBundle(input, disk);
+        expect(manifest).toMatchObject({ complete: false, summaryAtSequence: upper, session: { incidents: 2 } });
+        await writeZip(disk);
+        const zip = Buffer.from(await readBytes(disk, "bundle.zip"));
+        expect(zip.indexOf(proof)).toBeGreaterThan(0);
+        expect(zip.lastIndexOf(proof)).toBe(zip.indexOf(proof));
+        expect(await readBytes(disk, "session/incidents/part-000001.jsonl")).toEqual(proof);
+        expect(await validateBundle(disk)).toEqual(manifest);
+      }
+    } finally { await run.stop(); storage.close(); reader.close(); }
+  });
   it.each(["live", "recovered"] as const)("excludes a later incident at the same boundary from a frozen %s ZIP", async mode => {
     vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);
     const storage = new IndexedEnduranceStorage(), reader = new IndexedEnduranceStorage();
@@ -307,6 +340,26 @@ describe("progressive endurance bundle", () => {
     const stale = new MemoryDisk();
     await buildBundle(input, stale);
     expect(await readBytes(stale, path)).toEqual(jsonBytes({ capturedAtSequence: 1, exportedAtSequence: 1, record: { id: "b" } }));
+  });
+  it("preserves ambiguous legacy incidents at the last sequence without certifying either", async () => {
+    const input = source([entry(1)]), disk = new MemoryDisk();
+    input.status.complete = false;
+    input.session.incidents = 3;
+    const rows = [
+      { key: "a", capturedAtSequence: 5, value: { id: "a" } },
+      { key: "b", capturedAtSequence: 4, value: { id: "b" } },
+      { key: "c", capturedAtSequence: 5, value: { id: "c" } },
+    ];
+    input.collection = async (name, after) => name === "incidents"
+      ? rows.filter(row => after === undefined || row.key > String(after)).slice(0, 1) : [];
+    await buildBundle(input, disk);
+    const current = await buildBundle(input, disk);
+    expect(current.complete).toBe(false);
+    const paths = [...disk.files.keys()].filter(key => key.startsWith("session/incidents/"));
+    expect(paths).toHaveLength(1);
+    expect(new TextDecoder().decode(await readBytes(disk, paths[0]))).toBe(
+      '{"capturedAtSequence":null,"exportedAtSequence":1,"record":{"id":"a"}}\n' +
+      '{"capturedAtSequence":null,"exportedAtSequence":1,"record":{"id":"c"}}\n');
   });
   it("keeps partial metrics and the latest unsaved incident in an incomplete bundle", async () => {
     vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);

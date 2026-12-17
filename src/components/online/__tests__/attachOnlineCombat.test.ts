@@ -671,6 +671,77 @@ describe("online authoritative economy updates", () => {
     },
   );
 
+  it.each(["deferred", "failed"])("keeps the first live shot during a new-round batch after a %s shop transition", mode => {
+    const { engine, players, opts, receive } = setup(undefined, false, undefined, 1);
+    const tm = engine.getTurnManager();
+    const fire = vi.spyOn(tm, "executeRemoteFire").mockImplementation(() => {});
+    const confirm = vi.spyOn(engine, "confirmOnlineShotDamage");
+    const apply = mockAppliedShopFinish(engine, opts);
+    if (mode === "failed") apply.mockImplementationOnce(() => {});
+    const finish = shopFinish(players), next = shot(2, 2, 1);
+    receive(shot(1));
+    receive({ type: "ROUND_END", players, roundNumber: 1, roundWinnerId: null, isDraw: true });
+    receive(finish);
+    if (mode === "failed") tm.onAuthoritativeShotSettled?.(1, "LIVE_REMOTE");
+    expect(opts.lastAppliedShopEpochRef.current).toBe(0);
+    const snapshot = { ...relaySnapshot(structuredClone(players), [next]), roundNumber: 2, map: finish.map,
+      completedShop: finish, events: [], activeShot: null, activeShotId: null, economicRevision: 4 };
+    const parts = fragmentCombat(snapshot, "shop-recovery");
+    for (const part of parts.slice(0, -1)) receive(part);
+    receive(next);
+    receive({ ...result([{ playerId: "a", money: 1200 }]), shotId: 2, economicRevision: 5 });
+    receive({ type: "STATE_UPDATE", roundNumber: 2, eventSequence: 1, economicRevision: 5,
+      currentPlayerIndex: 1, roundEnded: false });
+    expect(fire).toHaveBeenCalledTimes(1);
+    expect(confirm).not.toHaveBeenCalled();
+    const sync = vi.spyOn(tm, "syncTurn");
+    receive(parts.at(-1)!);
+    expect(fire).toHaveBeenCalledTimes(2);
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(2);
+    expect(engine.getTankManager().getPlayers()[0].money).toBe(1200);
+    expect(sync).not.toHaveBeenCalledWith(1, { eventSequence: 1 });
+    tm.onAuthoritativeShotSettled?.(2, "LIVE_REMOTE");
+    expect(sync).toHaveBeenCalledWith(1, { eventSequence: 1 });
+    receive(shot(3, 2, 2));
+    expect(fire.mock.calls.map(([, options]) => options?.identity?.shotId)).toEqual([1, 2, 3]);
+  });
+
+  it.each(["gap", "late gap", "reused shot id"])("rejects a deferred %s before confirming any payment", fault => {
+    const { engine, players, opts, receive, dispatch } = setup();
+    const tm = engine.getTurnManager();
+    const fire = vi.spyOn(tm, "executeRemoteFire").mockImplementation(() => {});
+    const confirm = vi.spyOn(engine, "confirmOnlineShotDamage");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    mockAppliedShopFinish(engine, opts);
+    const next = shot(2, 2, 1);
+    receive(shot(1));
+    receive({ type: "ROUND_END", players, roundNumber: 1, roundWinnerId: null, isDraw: true });
+    receive(shopFinish(players));
+    receive({ type: "STATE_UPDATE", roundNumber: 2, eventSequence: 0, economicRevision: 4,
+      currentPlayerIndex: 0, roundEnded: false, players });
+    receive(next);
+    if (fault === "gap") receive(shot(4, 2, 3));
+    receive({ ...result([{ playerId: "a", money: 1200 }]), shotId: fault === "gap" ? 4 : 2, economicRevision: 5 });
+    if (fault === "late gap") receive(shot(4, 2, 3));
+    if (fault === "reused shot id") receive(shot(2, 2, 2));
+    tm.onAuthoritativeShotSettled?.(1, "LIVE_LOCAL");
+    expect(confirm).not.toHaveBeenCalled();
+    expect(fire).toHaveBeenCalledTimes(1);
+    expect(opts.lastAppliedShotIdRef.current).toBe(0);
+    expect(dispatch).toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
+    expect(tm.getCurrentTurnInfo()?.isCatchUp).toBe(true);
+    dispatch.mockClear();
+    const snapshot = { ...relaySnapshot(players, [next]), roundNumber: 2, map: makeRoundMap(2),
+      events: [], activeShot: null, activeShotId: null, economicRevision: 4 };
+    for (const part of fragmentCombat(snapshot, "clean-round")) receive(part);
+    expect(engine.getTankManager().getPlayers()[0].money).toBe(1000);
+    expect(tm.getCurrentTurnInfo()?.isCatchUp).toBe(false);
+    receive(next);
+    receive({ ...result([{ playerId: "a", money: 1100 }]), shotId: 2, economicRevision: 5 });
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(2);
+    expect(engine.getTankManager().getPlayers()[0].money).toBe(1100);
+  });
+
   it("keeps the new round's buffered payment exactly once when a shop transition is retried", () => {
     const { engine, players, opts, receive } = setup();
     const tm = engine.getTurnManager();
@@ -685,6 +756,8 @@ describe("online authoritative economy updates", () => {
     const payment = { ...result([{ playerId: "a", money: 1200 }]), shotId: 2, economicRevision: 5 };
     receive(payment);
     receive(payment);
+    receive(shot(2, 2, 1));
+    receive({ ...payment, economicRevision: 6, balances: [{ playerId: "a", money: 1400 }] });
     expect(confirm).not.toHaveBeenCalled();
     receive(finish);
     tm.onAuthoritativeShotSettled?.(2, "LIVE_LOCAL");

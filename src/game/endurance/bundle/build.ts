@@ -5,16 +5,11 @@ import type { ArchiveRecord, TerrainRecord } from "../../diagnostics/types";
 import type { JournalEntry, JournalStatus } from "../journal";
 import type { SessionRecord } from "../types";
 import { formatJournalTextPage } from "../journalJsonl";
-import type { EnduranceStorage } from "../storage";
+import type { CollectionRow, EnduranceStorage } from "../storage";
 import { Catalogue, exportOptions, PartWriter, publishDerived, type BundleManifest, type ExportOptions, type Location } from "./format";
 import { escapeHtml, identity, jsonBytes, one, safeRelativeHref, sha256, type BundleDisk } from "./io";
 import { indexCollection, indexEntry, renderReport } from "./report";
 
-interface CollectionRow {
-  key: IDBValidKey;
-  value: unknown;
-  capturedAtSequence?: number | null;
-}
 export interface BundleSource {
   session: SessionRecord; status: JournalStatus;
   journal(after: number): Promise<JournalEntry[]>;
@@ -113,7 +108,7 @@ export async function buildBundle(source: BundleSource, disk: BundleDisk, input:
     const writer = new PartWriter(disk, `session/${name}`, limit, publish);
     let cursor: IDBValidKey | undefined;
     let seen = 0;
-    let latest: { sequence: number; key: string; value: unknown } | undefined;
+    let latest: { sequence: number; key: string; value: unknown; tiesPrefix?: string } | undefined;
     const append = async (key: string, value: unknown, capturedAtSequence: number | null) => {
       const signature = await identity(JSON.stringify(value));
       if (await disk.get(`collection-${name}`, key) === signature) return;
@@ -125,11 +120,18 @@ export async function buildBundle(source: BundleSource, disk: BundleDisk, input:
       const { value, capturedAtSequence: sequence = null } = row;
       const key = typeof value === "object" && value !== null && "id" in value ? String(value.id) : JSON.stringify(row.key);
       const newer = sequence !== null && sequence > source.status.persisted;
-      // An exhausted action can reuse the preceding journal sequence. Even at
-      // the boundary, defer unconfirmed incidents until the snapshot count is known.
+      // Several incidents can share the last sequence after an exhausted action.
+      // Only the ordinal recorded with the frozen session count identifies its last incident.
       if (name === "incidents" && !source.status.complete && sequence !== null &&
           (newer || !(await disk.get("confirmed-incidents", key)))) {
+        if (row.incidentOrdinal !== undefined && row.incidentOrdinal !== source.session.incidents) return;
         if (!latest || sequence > latest.sequence) latest = { sequence, key, value };
+        else if (sequence === latest.sequence && row.incidentOrdinal === undefined) {
+          // Older databases have no ordinal. Keep every tie on disk rather than
+          // inferring chronology from UUIDs or buffering incident payloads in RAM.
+          latest.tiesPrefix ??= `${manifest.generation}/${sequence}/`;
+          await disk.put("legacy-incident-ties", latest.tiesPrefix + key, value);
+        }
         return;
       }
       if (!newer) await append(key, value, sequence);
@@ -149,6 +151,12 @@ export async function buildBundle(source: BundleSource, disk: BundleDisk, input:
     if (latest && seen === source.session.incidents) {
       manifest.complete = false;
       await append(latest.key, latest.value, null);
+      if (latest.tiesPrefix) {
+        for await (const { key, value } of disk.scan("legacy-incident-ties", latest.tiesPrefix)) {
+          signal?.throwIfAborted();
+          await append(key.slice(latest.tiesPrefix.length), value, null);
+        }
+      }
     }
     await writer.flush();
   }
