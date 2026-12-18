@@ -11,7 +11,6 @@ const mirror = 'https://bestter.github.io/TankWars';
 const sitemapNamespace = 'http://www.sitemaps.org/schemas/sitemap/0.9';
 const officialUrls = new Set(officialPaths.map((path) => officialOrigin + path));
 let documents;
-let documentsPromise;
 const redirects = new Set([301, 302, 303, 307, 308]);
 const retryable = new Set([429, 500, 502, 503, 504]);
 const retryDelayMs = 250;
@@ -34,8 +33,9 @@ const valueRobotsParameter = /(?<=^|[\s:])(?:(?:max-snippet|max-video-preview)\s
 // Both expressions must find every prefix, even a malformed one. Missing it would leave
 // its rules to the previous crawler or make later rules look global.
 const robotsAgentPrefix = /^([^\s,:]+)\s*:/;
-// A colon between two digits belongs to a time or an offset, not to a prefix.
-const nextRobotsRule = /(?<!\S)(?:[^\s,:]+\s*:(?<!\d:(?=\d))|(?:all|none|index|noindex|follow|nofollow|nosnippet|noimageindex|indexifembedded|notranslate|noarchive|nocache)(?!\S))/;
+// In a time or an offset such as 12:00:00 or gmt-04:00, every colon separates one- or
+// two-digit numbers. Any other colon in the token reveals a prefix, as in "008:360spider:all".
+const nextRobotsRule = /(?<!\S)(?:(?=[^\s,]*\s*:(?<!(?<!\d)\d{1,2}:(?=\d{1,2}(?!\d))))[^\s,:]+\s*:|(?:all|none|index|noindex|follow|nofollow|nosnippet|noimageindex|indexifembedded|notranslate|noarchive|nocache)(?!\S))/;
 
 function requireCheck(condition, message) {
   if (!condition) throw new Error(message);
@@ -43,6 +43,13 @@ function requireCheck(condition, message) {
 
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error);
+}
+
+// Response data may reach the report through a rule, a header or a parser error. Escape
+// its control and bidirectional characters like JSON so they cannot alter the output.
+function printable(text) {
+  return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (character) => character.split('')
+    .map((unit) => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0')).join(''));
 }
 
 function workerOrigin(value) {
@@ -189,9 +196,10 @@ function expiryTime(text) {
     ?? value.match(/^(?:[a-z]+,[ \t]*)?([a-z]+[ \t]+(\d{1,2}),?[ \t]+\d{2,4})\b/);
   if (!date || new Date(date[1] + ' GMT').getUTCDate() !== Number(date[2])) return NaN;
   // Avoid local timezone dependence when an explicit time has no zone suffix.
-  const hasZone = /(?:z|[+-]\d{2}:?\d{2}|\b(?:gmt|ut|utc|[a-z]{2,4}t))$/i.test(value);
+  const hasZone = /(?:z|[+-](?:\d{2}:?|\d:)\d{2}|\b(?:gmt|ut|utc|[a-z]{2,4}t))$/i.test(value);
   if (hasZone || /^\d{4}-\d{2}-\d{2}$/.test(value)) return Date.parse(value);
-  const isoTimeSeparator = /^(\d{4}-\d{2}-\d{2})(?:t|[ \t]+)(?=\d{2}:\d{2})/;
+  // A suffix such as "pm" is not ISO 8601. Leave it to the fallback below.
+  const isoTimeSeparator = /^(\d{4}-\d{2}-\d{2})(?:t|[ \t]+)(?=\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$)/;
   if (isoTimeSeparator.test(value)) return Date.parse(value.replace(isoTimeSeparator, '$1T') + 'Z');
   return Date.parse(`${value} GMT`);
 }
@@ -624,10 +632,10 @@ async function check(spec, fetcher, deadline) {
   }
 }
 
-async function getDocumentParser() {
+async function createDocumentParser() {
+  const { JSDOM } = await import('jsdom');
   // DOMParser builds inert documents without requesting page assets.
-  documentsPromise ??= import('jsdom').then(({ JSDOM }) => new new JSDOM().window.DOMParser());
-  return documentsPromise;
+  return new new JSDOM().window.DOMParser();
 }
 
 export async function runPublicChecks({ worker, fetcher = fetch, deadline = timeoutMs, log = console.log, now = Date.now() } = {}) {
@@ -637,7 +645,9 @@ export async function runPublicChecks({ worker, fetcher = fetch, deadline = time
     requireCheck(Number.isFinite(now), 'Horodatage invalide.');
     timestamp = new Date(now).toISOString();
     specs = checks(workerOrigin(worker), protocolVersions(), now);
-    documents ??= await getDocumentParser();
+    // Every queried document leaves listeners on the parser's window. Sharing it
+    // between runs would make each one slower than the last.
+    documents = await createDocumentParser();
   } catch (error) {
     log(`ERREUR – ${errorMessage(error)}`);
     return 1;
@@ -654,7 +664,7 @@ export async function runPublicChecks({ worker, fetcher = fetch, deadline = time
   let warnings = 0;
   for (const [index, { status, observed }] of results.entries()) {
     const { url, expectation, accept } = specs[index];
-    log(`${status} – ${url}${accept ? ' (Accept: ' + accept + ')' : ''} | attendu ${expectation} | observé ${observed}`);
+    log(`${status} – ${url}${accept ? ' (Accept: ' + accept + ')' : ''} | attendu ${expectation} | observé ${printable(observed)}`);
     if (status === 'ERREUR') errors++;
     if (status === 'AVERTISSEMENT') warnings++;
   }

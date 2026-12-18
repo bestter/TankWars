@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import fs, { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
-import timers, { setTimeout as wait } from 'node:timers/promises';
+import timers, { setImmediate as nextTask, setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { runPublicChecks } from './check-public-discovery.mjs';
 
@@ -109,6 +109,9 @@ async function observe(overrides = {}, options = {}) {
     return overrides[url] ? overrides[url](request) : fixture(url);
   };
   const code = await runPublicChecks({ worker, fetcher, log: (line) => lines.push(line), ...options });
+  // Simulated runs may only use microtasks. End the current task so V8 can free the jsdom
+  // windows that weak references keep alive until then.
+  await nextTask();
   for (const call of calls) {
     assert.equal(call.method, 'GET');
     assert.equal(call.redirect, 'manual');
@@ -470,6 +473,12 @@ for (const [name, fields, failure] of [
     /X-Robots-Tag pour y!j-brw — all contredit noindex, nofollow$/],
   ['a numeric-only crawler after a date', [exclusions, `${future} 008: all`],
     /X-Robots-Tag pour 008 — all contredit noindex, nofollow$/],
+  ['consecutive numeric prefixes after a date', [exclusions, `${future} 008:360Spider:all`],
+    /X-Robots-Tag pour 360spider — all contredit noindex, nofollow$/],
+  ['consecutive prefixes with a digit on both sides of the colon', [exclusions, `${future} bot1:360Spider : follow`],
+    /X-Robots-Tag pour 360spider — follow contredit noindex, nofollow$/],
+  ['exclusions only for a crawler after consecutive prefixes', [`${future} 008:360Spider: noindex nofollow`],
+    /X-Robots-Tag attendu noindex, nofollow; observé absent$/],
   ['exclusions only after a punctuated crawler', ['Y!J-BRW: nosnippet', exclusions],
     /X-Robots-Tag attendu noindex, nofollow; observé absent \(portée globale invérifiable après un préfixe\)$/],
   ['exclusions only after a malformed crawler name', ['Googlebot/2.1: nosnippet', exclusions],
@@ -524,6 +533,8 @@ for (const [name, meta, header, failure, checkedAt = now] of [
   ['scoped image preview disabled', {}, 'googlebot:max-image-preview: none'],
   ['noindex after scoped image preview', {}, 'googlebot:max-image-preview: none noindex', /noindex ou none présent dans X-Robots-Tag/],
   ['noindex after inline agent prefix following date', {}, 'unavailable_after: 2020-09-23 googlebot: noindex', /noindex ou none présent dans X-Robots-Tag/],
+  ['HTTP noindex after consecutive prefixes following a date', {}, `${future} 008:360Spider:noindex`, /noindex ou none présent dans X-Robots-Tag/],
+  ['HTML noindex after consecutive prefixes following a date', { robotsTag: `${future} bot1:360Spider:noindex` }, '', /noindex ou none présent dans le HTML/],
   ['GoogleOther HTML noindex', { robotsName: 'GoogleOther', robotsTag: 'noindex' }, '', /noindex ou none présent dans le HTML/],
   ['GoogleOther-Video HTML noindex', { robotsName: 'GoogleOther-Video', robotsTag: 'noindex' }, '', /noindex ou none présent dans le HTML/],
   ['archive.org_bot HTML noindex', { robotsName: 'archive.org_bot', robotsTag: 'noindex' }, '', /noindex ou none présent dans le HTML/],
@@ -583,7 +594,18 @@ for (const [name, meta, header, failure, checkedAt = now] of [
     /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
   ['expired date with a Canadian English time', {}, 'unavailable_after: 2020-09-21, 3:00:00 p.m.',
     /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['expired date with a two-digit Canadian English time', {}, 'unavailable_after: 2020-09-21, 10:00:00 p.m.',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['future date with a two-digit Canadian English time', {}, 'unavailable_after: 2020-09-21, 10:00:00 p.m.', undefined,
+    Date.parse('2020-09-21T21:59:59Z')],
+  ['expired date at midnight in Canadian English', {}, 'unavailable_after: 2020-09-21, 12:00:00 a.m.',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/, Date.parse('2020-09-21T00:00:00Z')],
+  ['expired HTML date with a two-digit 12-hour time', { robotsTag: 'unavailable_after: 2020-09-21 10:00:00 pm' }, '',
+    /unavailable_after échu pour Googlebot dans le HTML/],
+  ['expired date with a two-digit 12-hour time without seconds', {}, 'unavailable_after: 2020-09-21 10:00 pm',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
   ['future instant with a GMT offset', {}, 'unavailable_after: 2020-09-21 23:30:00 GMT-04:00'],
+  ['future instant with a one-digit GMT offset', {}, 'unavailable_after: 2020-09-21 23:30:00 GMT-4:00'],
   ['expired instant with a positive GMT offset', {}, 'unavailable_after: 2020-09-22 02:00:00 GMT+04:00',
     /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
   ['expired instant with a spaced positive offset', {}, 'unavailable_after: 2020-09-22 02:00:00 +04:00',
@@ -830,6 +852,31 @@ test('reports a malformed X-Robots-Tag crawler as uncertain without copying its 
   assert.match(report, /1 erreur\(s\), 0 avertissement\(s\)/);
   assert.match(reportLine(report, 'ERREUR', notFound), scopeUnverifiable('all', 'follow'));
   assert.ok(!report.includes('\x9b'), report);
+});
+
+test('escapes control and bidirectional characters from every response field in the report', async () => {
+  const excluded = { headers: { 'X-Robots-Tag': exclusions } };
+  const overrides = {
+    [contactUrl]: [() => reply(html({ path: '/contact/', robotsTag: '\x1b[31mFAKE\x1b[0m \u202eevil \u{e0041}' }), 'text/html', excluded),
+      'observé \\u001b[31mfake\\u001b[0m, \\u202eevil, \\udb40\\udc41'],
+    [worker + '/robots.txt']: [withRobotsHeader(worker + '/robots.txt', 'bad\x9b31m'), 'observé bad\\u009b31m'],
+    [worker + '/api/health']: [() => reply('\n::error::FAKE', 'application/json', excluded), '\\u000a::error::FAKE'],
+    [site + '/llms.txt']: [() => reply(llms, 'text/html\x9b31m'), 'observé 200 text/html\\u009b31m · type de contenu divergent'],
+    [site + '/guide/']: [() => siteDocument(html({ path: '/guide/' }).replace('lang="en"', 'lang="\x9b\u2028"'), 'text/html'),
+      'observée "\\u009b\\u2028"'],
+    [site + '/faq/']: [() => siteDocument(html({ path: '/faq/' }), 'text/html', { 'Content-Signal': 'x\x9b31m' }),
+      'observé "x\\u009b31m"'],
+  };
+  const { code, report } = await observe(Object.fromEntries(
+    Object.entries(overrides).map(([url, [response]]) => [url, response]),
+  ));
+  assert.equal(code, 1, report);
+  for (const [url, [, diagnostic]] of Object.entries(overrides)) {
+    const line = reportLine(report, 'ERREUR', url);
+    assert.ok(line.includes(diagnostic), JSON.stringify(line));
+  }
+  assert.doesNotMatch(report, /[^\P{Cc}\n]|[\p{Cf}\p{Zl}\p{Zp}]/u);
+  assert.doesNotMatch(report, /^::/m);
 });
 
 for (const [path, header, failure] of [
