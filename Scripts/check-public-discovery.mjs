@@ -23,7 +23,11 @@ const robotMetaNames = new Set(
   ['robots', 'yandex', 'googleother', ...allowedAgents, ...otherAllowedAgents].map((agent) => agent.toLowerCase()),
 );
 const robotsParameters = new Set(['max-snippet', 'max-image-preview', 'max-video-preview', 'unavailable_after']);
-const indexingPermissions = new Set(['index', 'all']);
+// "none" means "noindex, nofollow": it only contradicts an expected follow.
+const robotsConflicts = {
+  follow: new Set(['index', 'all', 'nofollow', 'none']),
+  nofollow: new Set(['index', 'all', 'follow']),
+};
 const valueRobotsParameter = /(?<=^|[\s:])(?:max-snippet|max-image-preview|max-video-preview)\s*:\s*\S+/g;
 const robotsAgentPrefix = /^([\w*-]+)\s*:/;
 // Date components can also contain colons and start with digits or a signed offset.
@@ -157,9 +161,13 @@ function robotsParts(value) {
 }
 
 // global: certainly global rules. uncertain: rules that may continue a named robot's
-// list or start a new global field. all: every rule, whatever its scope.
+// list or start a new global field. Retain the agent for each explicit rule,
+// and all directives regardless of scope for the indexable pages.
 function robotsRules() {
-  return { global: [], uncertain: [], all: [], ambiguous: false, expiresAt: Infinity, ambiguousExpiry: Infinity };
+  return {
+    global: [], uncertain: [], targeted: [], all: [],
+    ambiguous: false, expiresAt: Infinity, ambiguousExpiry: Infinity,
+  };
 }
 
 function expiryTime(value) {
@@ -215,7 +223,9 @@ function addRobotsRules(result, value, { agent, ambiguous = false, inlineAgents 
         if (!token || token.includes(':')) continue;
       }
       result.all.push(token);
-      if (!scoped) (ambiguous ? result.uncertain : result.global).push(token);
+      if (ambiguous || (scoped && !agent)) result.uncertain.push(token);
+      else if (agent) result.targeted.push({ agent, rule: token });
+      else result.global.push(token);
     }
   }
   return agent;
@@ -255,16 +265,22 @@ function pageRobots(root) {
   return result;
 }
 
-function requireRobots({ global, uncertain, ambiguous }, follow, source) {
-  // "none" means "noindex, nofollow": it only contradicts an expected follow.
-  const conflict = new Set([...indexingPermissions, ...(follow === 'follow' ? ['nofollow', 'none'] : ['follow'])]);
-  const hint = ambiguous ? ' (portée globale invérifiable après un préfixe)' : '';
-  requireCheck(global.includes('noindex') && global.includes(follow) && !global.some((rule) => conflict.has(rule)),
-    `${source} attendu noindex, ${follow}; observé ${global.join(', ') || 'absent'}${hint}`);
-  requireNoUncertainConflict(uncertain, conflict, follow, source);
-}
+function requireRobots({ global, uncertain, targeted, ambiguous }, follow, source, { optional = false } = {}) {
+  const conflict = robotsConflicts[follow];
+  const globalConflict = global.find((rule) => conflict.has(rule));
+  if (optional) {
+    // Partial HTTP rules on the 404 and mirror must still agree with the HTML.
+    requireCheck(!globalConflict, `${source} global ${globalConflict} contredit noindex, ${follow} dans le HTML`);
+  } else {
+    const prefix = globalConflict ? `Conflit global (${globalConflict}) — ` : '';
+    const hint = ambiguous ? ' (portée globale invérifiable après un préfixe)' : '';
+    requireCheck(!globalConflict && global.includes('noindex') && global.includes(follow),
+      `${prefix}${source} attendu noindex, ${follow}; observé ${global.join(', ') || 'absent'}${hint}`);
+  }
 
-function requireNoUncertainConflict(uncertain, conflict, follow, source) {
+  const target = targeted.find(({ rule }) => conflict.has(rule));
+  if (target) throw new Error(`${source} pour ${target.agent} — ${target.rule} contredit noindex, ${follow}`);
+
   // Not every engine keeps the most restrictive rule (Yandex favours allow rules),
   // so a rule that would contradict the exclusion if global prevents certifying it.
   const doubtful = [...new Set(uncertain.filter((rule) => conflict.has(rule)))];
@@ -274,20 +290,9 @@ function requireNoUncertainConflict(uncertain, conflict, follow, source) {
 
 function requirePageRobots(document, headers, follow) {
   // Google also reads body tags. Reject conflicts anywhere but require a complete head.
-  const page = pageRobots(document);
-  requireRobots(page, follow, 'robots HTML');
+  requireRobots(pageRobots(document), follow, 'robots HTML');
   requireRobots(pageRobots(document.head), follow, 'robots HTML dans <head>');
-  if (follow === 'follow') {
-    // The 404 and mirror need no HTTP exclusion, but a global permission conflicts with the HTML.
-    const http = robotsHeaders(headers);
-    const permission = http.global.find((rule) => indexingPermissions.has(rule));
-    requireCheck(!permission, `X-Robots-Tag global ${permission} contredit noindex dans le HTML`);
-    requireNoUncertainConflict(http.uncertain, indexingPermissions, follow, 'X-Robots-Tag');
-    // A more restrictive crawler-specific rule overrides the global follow.
-    for (const [source, rules] of [['le HTML', page], ['X-Robots-Tag', http]]) {
-      requireCheck(!rules.all.includes('nofollow') && !rules.all.includes('none'), 'nofollow ou none contredit follow dans ' + source);
-    }
-  }
+  requireRobots(robotsHeaders(headers), follow, 'X-Robots-Tag', { optional: follow === 'follow' });
 }
 
 // RFC 8288: commas and semicolons inside a target or quoted parameter are data.
@@ -480,7 +485,6 @@ function checks(worker, versions, now) {
       const document = html(text);
       requireContact(document);
       requirePageRobots(document, headers, 'nofollow');
-      requireRobots(robotsHeaders(headers), 'nofollow', 'X-Robots-Tag');
     }), { contact: true }));
   const mirrorPage = (path, canonical) => page(mirror + path, `200 HTML, noindex, follow, canonique ${canonical}`, (text, headers) => {
     const document = html(text);

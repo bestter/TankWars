@@ -380,7 +380,18 @@ const contactUrls = [site + '/contact', contactUrl];
 const scopeUnverifiable = (rules, follow = 'nofollow') => new RegExp(`X-Robots-Tag invérifiable : portée globale possible de ${rules} \\(après un robot nommé ou \\*:\\), en contradiction avec noindex, ${follow}$`);
 for (const [name, fields, failure] of [
   ['exclusions alone', ['noindex, nofollow']],
-  ['a later global all', ['noindex, nofollow', 'all'], /X-Robots-Tag attendu noindex, nofollow; observé noindex, nofollow, all$/],
+  ['a later global all', ['noindex, nofollow', 'all'],
+    /Conflit global \(all\) — X-Robots-Tag attendu noindex, nofollow; observé noindex, nofollow, all$/],
+  ['a targeted index', [exclusions, 'Bingbot: index'], /X-Robots-Tag pour bingbot — index contredit noindex, nofollow$/],
+  ['a targeted all', [exclusions, 'Googlebot: all'], /X-Robots-Tag pour googlebot — all contredit noindex, nofollow$/],
+  ['a targeted follow', [exclusions, 'Bingbot: follow'], /X-Robots-Tag pour bingbot — follow contredit noindex, nofollow$/],
+  ['a mixed-case prefix', [exclusions, 'BiNgBoT : InDeX'], /X-Robots-Tag pour bingbot — index contredit noindex, nofollow$/],
+  ['a new prefix after a harmless continuation', [exclusions, 'Bingbot: nosnippet', 'noarchive', 'Googlebot: all'],
+    /X-Robots-Tag pour googlebot — all contredit noindex, nofollow$/],
+  ['an inline prefix after a harmless continuation', [exclusions, 'Bingbot: nosnippet', 'noarchive Googlebot: follow'],
+    /X-Robots-Tag pour googlebot — follow contredit noindex, nofollow$/],
+  ['a targeted rule after a date and parameter', [exclusions, `Bingbot: ${future} Googlebot: max-image-preview: none index`],
+    /X-Robots-Tag pour googlebot — index contredit noindex, nofollow$/],
   ['all after a named robot', ['noindex, nofollow', 'Bingbot: nosnippet', 'all'], scopeUnverifiable('all')],
   ['index after a named robot', ['noindex, nofollow', 'Bingbot: nosnippet', 'index'], scopeUnverifiable('index')],
   ['follow after a named robot', ['noindex, nofollow', 'Bingbot: nosnippet', 'follow'], scopeUnverifiable('follow')],
@@ -394,6 +405,8 @@ for (const [name, fields, failure] of [
   ['repeated exclusions after a named robot', ['noindex, nofollow', 'Bingbot: nosnippet', 'NOINDEX, nofollow']],
   ['none after a named robot', ['noindex, nofollow', 'Bingbot: nosnippet', 'none']],
   ['a redundant global none', ['noindex, nofollow', 'none']],
+  ['a redundant targeted none', [exclusions, 'Yandex: none']],
+  ['only targeted exclusions', ['Yandex: none', 'Googlebot: noindex nofollow'], /X-Robots-Tag attendu noindex, nofollow; observé absent$/],
   ['several named robots', ['noindex, nofollow', 'Googlebot: nosnippet', 'Bingbot: noarchive, notranslate']],
   ['parameters with colons after a named robot', ['noindex, nofollow', 'Bingbot: nosnippet', 'max-image-preview: none, max-snippet: 0, max-video-preview: -1']],
   ['a date with a comma before a harmless rule', ['noindex, nofollow', 'Bingbot: unavailable_after: Tue, 25 Jun 2025 15:00:00 PST', 'noarchive']],
@@ -627,6 +640,55 @@ function withRobotsHeader(url, value) {
   };
 }
 
+function withRobotsMeta(url, agent, rule, location = 'head') {
+  return async () => {
+    const response = fixture(url);
+    const close = `</${location}>`;
+    const meta = `<meta name="${agent}" content="${rule}">`;
+    return new Response((await response.text()).replace(close, meta + close), response);
+  };
+}
+
+for (const [location, agent, rule] of [['head', 'yandex', 'all'], ['body', 'googlebot', 'follow']]) {
+  test(`rejects ${agent} ${rule} in the Contact ${location} on both paths`, async () => {
+    const { code, report } = await observe({ [contactUrl]: withRobotsMeta(contactUrl, agent, rule, location) });
+    assert.equal(code, 1, report);
+    assert.match(report, /2 erreur\(s\), 0 avertissement\(s\)/);
+    for (const url of contactUrls) {
+      assert.ok(reportLine(report, 'ERREUR', url).endsWith(`robots HTML pour ${agent} — ${rule} contredit noindex, nofollow`), report);
+    }
+  });
+}
+
+for (const [path, header, failure] of [
+  ['/robots.txt', 'Bingbot: index', /X-Robots-Tag pour bingbot — index contredit noindex, nofollow$/],
+  ['/api/health', 'Googlebot: follow', /X-Robots-Tag pour googlebot — follow contredit noindex, nofollow$/],
+]) {
+  test(`rejects ${header} on Worker ${path}`, async () => {
+    const url = worker + path;
+    const { code, report } = await observe({ [url]: withRobotsHeader(url, `${exclusions}, ${header}`) });
+    assert.equal(code, 1, report);
+    assert.match(report, /1 erreur\(s\), 0 avertissement\(s\)/);
+    assert.match(reportLine(report, 'ERREUR', url), failure);
+  });
+}
+
+const mirrorGuide = mirror + '/guide/';
+for (const [url, agent] of [[notFound, 'yandex'], [mirrorGuide, 'googlebot'], [mirror + '/contact/', 'yandex']]) {
+  for (const [source, serve, failure] of [
+    ['HTML', withRobotsMeta(url, agent, 'index'), `robots HTML pour ${agent} — index contredit noindex, follow`],
+    ['HTTP', withRobotsHeader(url, 'noindex, Bingbot: all'), 'X-Robots-Tag pour bingbot — all contredit noindex, follow'],
+  ]) {
+    test(`reports a targeted ${source} permission on ${url}`, async () => {
+      const { code, report } = await observe({ [url]: serve });
+      const official = url === notFound;
+      assert.equal(code, official ? 1 : 0, report);
+      assert.match(report, official ? /1 erreur\(s\), 0 avertissement\(s\)/ : /0 erreur\(s\), 1 avertissement\(s\)/);
+      assert.ok(reportLine(report, official ? 'ERREUR' : 'AVERTISSEMENT', url).endsWith(failure), report);
+    });
+  }
+}
+
 for (const [header, directive] of [
   ['index', 'index'],
   ['all', 'all'],
@@ -651,6 +713,8 @@ for (const [header, directive] of [
 
 for (const [fields, directive] of [
   [['Bingbot: nosnippet', 'all'], 'all'],
+  [['Bingbot: nosnippet', 'nofollow'], 'nofollow'],
+  [['*: none'], 'none'],
   [['*: index'], 'index'],
   [[`Bingbot: ${future} *: index`], 'index'],
 ]) {
@@ -668,41 +732,53 @@ for (const [fields, directive] of [
       observe({ [mirrorUrl]: mirrorPage }),
     ]);
     assert.equal(official.code, 1, official.report);
+    assert.match(official.report, /1 erreur\(s\), 0 avertissement\(s\)/);
     assert.match(reportLine(official.report, 'ERREUR', notFound), scopeUnverifiable(directive, 'follow'));
     assert.equal(mirrored.code, 0, mirrored.report);
+    assert.match(mirrored.report, /0 erreur\(s\), 1 avertissement\(s\)/);
     assert.match(reportLine(mirrored.report, 'AVERTISSEMENT', mirrorUrl), scopeUnverifiable(directive, 'follow'));
   });
 }
 
 test('accepts partial and compatible X-Robots-Tag rules on the 404 and mirror', async () => {
   const { code, report } = await observe({
-    [notFound]: withRobotsHeader(notFound, 'noindex, Bingbot: all'),
+    [notFound]: withRobotsHeader(notFound, 'noindex, Bingbot: nosnippet'),
     [mirror + '/']: withRobotsHeader(mirror + '/', 'follow, Bingbot: nosnippet, noarchive'),
     [mirror + '/guide/']: withRobotsHeader(mirror + '/guide/', 'noindex, follow, max-image-preview: none, Bingbot: nosnippet'),
+    [mirror + '/faq/']: withRobotsHeader(mirror + '/faq/', 'googlebot: noarchive, Yandex: noindex'),
   });
   assert.equal(code, 0, report);
   assert.match(report, /0 erreur\(s\), 0 avertissement\(s\)/);
 });
 
-for (const [name, meta, header] of [
-  ['scoped HTML nofollow', '<meta name="googlebot" content="nofollow">'],
-  ['scoped HTML none', '<meta name="yandex" content="none">'],
-  ['global HTTP nofollow', '', 'nofollow'],
-  ['scoped HTTP none', '', 'Googlebot: none'],
+test('accepts a redundant Yandex none alongside complete global exclusions on Contact and the Worker', async () => {
+  const { code, report } = await observe({
+    [contactUrl]: withRobotsMeta(contactUrl, 'yandex', 'none'),
+    [worker + '/api/health']: withRobotsHeader(worker + '/api/health', `${exclusions}, Yandex: none`),
+  });
+  assert.equal(code, 0, report);
+  assert.match(report, /0 erreur\(s\), 0 avertissement\(s\)/);
+});
+
+for (const [name, serve, failure] of [
+  ['scoped HTML nofollow', (url) => withRobotsMeta(url, 'googlebot', 'nofollow'),
+    /robots HTML pour googlebot — nofollow contredit noindex, follow$/],
+  ['scoped HTML none', (url) => withRobotsMeta(url, 'yandex', 'none'),
+    /robots HTML pour yandex — none contredit noindex, follow$/],
+  ['global HTTP nofollow', (url) => withRobotsHeader(url, 'nofollow'),
+    /X-Robots-Tag global nofollow contredit noindex, follow dans le HTML$/],
+  ['scoped HTTP none', (url) => withRobotsHeader(url, 'Googlebot: none'),
+    /X-Robots-Tag pour googlebot — none contredit noindex, follow$/],
 ]) {
   test(`detects ${name} overriding follow on the 404 and mirror`, async () => {
-    const restricted = async (url) => {
-      const response = fixture(url);
-      if (header) response.headers.set('X-Robots-Tag', header);
-      return new Response((await response.text()).replace('</head>', meta + '</head>'), response);
-    };
     const { code, report } = await observe({
-      [notFound]: () => restricted(notFound),
-      [mirror + '/guide/']: () => restricted(mirror + '/guide/'),
+      [notFound]: serve(notFound),
+      [mirrorGuide]: serve(mirrorGuide),
     });
     assert.equal(code, 1, report);
     assert.match(report, /1 erreur\(s\), 1 avertissement\(s\)/);
-    assert.equal(report.match(/nofollow ou none/g)?.length, 2, report);
+    assert.match(reportLine(report, 'ERREUR', notFound), failure);
+    assert.match(reportLine(report, 'AVERTISSEMENT', mirrorGuide), failure);
   });
 }
 
