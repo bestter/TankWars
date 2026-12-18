@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import timers from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import {
-  allowedAgents, contentSignal, officialOrigin, officialPaths, officialRobotsProblems,
+  allowedAgents, contentSignal, deniedAgents, officialOrigin, officialPaths, officialRobotsProblems,
   otherAllowedAgents, parseRobots, signalMatches, signalTokens, workerRobotsProblems,
 } from './robots-policy.ts';
 
@@ -19,19 +19,21 @@ const contactUrls = new Set(['/contact', '/contact/'].map((path) => officialOrig
 const timeoutMs = 6_000;
 const bodyLimit = 1024 * 1024;
 const robotsLimit = 500 * 1024;
-const robotMetaNames = new Set(
-  ['robots', 'yandex', 'googleother', ...allowedAgents, ...otherAllowedAgents].map((agent) => agent.toLowerCase()),
-);
+const robotMetaNames = new Set([
+  'robots', 'yandex', 'baiduspider', '360spider', 'slurp',
+  ...allowedAgents, ...otherAllowedAgents, ...deniedAgents,
+].map((agent) => agent.toLowerCase()));
 const robotsParameters = new Set(['max-snippet', 'max-image-preview', 'max-video-preview', 'unavailable_after']);
 // "none" means "noindex, nofollow": it only contradicts an expected follow.
 const robotsConflicts = {
-  follow: new Set(['index', 'all', 'nofollow', 'none']),
-  nofollow: new Set(['index', 'all', 'follow']),
+  follow: new Set(['index', 'all', 'indexifembedded', 'nofollow', 'none']),
+  nofollow: new Set(['index', 'all', 'indexifembedded', 'follow']),
 };
-const valueRobotsParameter = /(?<=^|[\s:])(?:max-snippet|max-image-preview|max-video-preview)\s*:\s*\S+/g;
+// Consume only complete values. A missing value may be followed by another rule or agent.
+const valueRobotsParameter = /(?<=^|[\s:])(?:(?:max-snippet|max-video-preview)\s*:\s*-?\d+|max-image-preview\s*:\s*(?:none|standard|large))(?=$|[\s:])/g;
 const robotsAgentPrefix = /^([\w*-]+)\s*:/;
-// Date components can also contain colons and start with digits or a signed offset.
-const nextRobotsRule = /(?<!\S)(?:(?!-?\d)[\w*-]+\s*:|(?:all|none|index|noindex|follow|nofollow|nosnippet|noimageindex|indexifembedded|notranslate|noarchive|nocache)(?!\S))/;
+// Allow a numeric prefix before a letter (360Spider), but skip times, ISO dates and offsets.
+const nextRobotsRule = /(?<!\S)(?:(?:\d+[a-z]|(?!-?\d)[\w*-])[\w*-]*\s*:|(?:all|none|index|noindex|follow|nofollow|nosnippet|noimageindex|indexifembedded|notranslate|noarchive|nocache)(?!\S))/;
 
 function requireCheck(condition, message) {
   if (!condition) throw new Error(message);
@@ -156,8 +158,9 @@ function redirectDestination(response, from) {
 }
 
 function robotsParts(value) {
-  // An RFC date in unavailable_after may contain a comma before the day.
-  return value.toLowerCase().split(/,(?!\s*\d)/);
+  // Keep the comma before "21 Sep 2020", "21-Sep-20" or the year in "Sep 21, 2020".
+  // A numeric crawler prefix such as "360Spider:" still starts a new field.
+  return value.toLowerCase().split(/,(?![ \t]*(?:\d{1,2}[ \t-]+[a-z]+[ \t-]+)?\d{2,4}(?=$|[ \t,])(?!\s*:))/);
 }
 
 // global: certainly global rules. uncertain: rules that may continue a named robot's
@@ -255,7 +258,8 @@ function pageRobots(root) {
   const result = robotsRules();
   for (const meta of root.querySelectorAll('meta[name][content]')) {
     const name = meta.getAttribute('name').trim().toLowerCase();
-    if (!robotMetaNames.has(name) && !/bot(?:-.+)?$/.test(name)) continue;
+    if (!/^[\w-]+$/.test(name)) continue;
+    if (!robotMetaNames.has(name) && !/(?:bot|^googleother)(?:-.+)?$/.test(name)) continue;
     for (const part of robotsParts(meta.content)) {
       addRobotsRules(result, part.trim(), { agent: name === 'robots' ? undefined : name });
     }
@@ -282,8 +286,9 @@ function requireRobots({ global, uncertain, targeted, ambiguous }, follow, sourc
   // Not every engine keeps the most restrictive rule (Yandex favours allow rules),
   // so a rule that would contradict the exclusion if global prevents certifying it.
   const doubtful = [...new Set(uncertain.filter((rule) => conflict.has(rule)))];
+  const reason = ambiguous ? 'après un robot nommé ou *:' : 'après un paramètre ou un préfixe invalide';
   requireCheck(!doubtful.length, `${source} invérifiable : portée globale possible de ${doubtful.join(', ')}` +
-    ` (après un robot nommé ou *:), en contradiction avec noindex, ${follow}`);
+    ` (${reason}), en contradiction avec noindex, ${follow}`);
 }
 
 function requirePageRobots(document, headers, follow) {
