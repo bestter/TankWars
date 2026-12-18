@@ -31,11 +31,11 @@ const robotsConflicts = {
 };
 // Consume only complete values. A missing value may be followed by another rule or agent.
 const valueRobotsParameter = /(?<=^|[\s:])(?:(?:max-snippet|max-video-preview)\s*:\s*-?\d+|max-image-preview\s*:\s*(?:none|standard|large))(?=$|[\s:])/g;
-// Both expressions must accept periods, as in archive.org_bot. An unrecognized prefix
-// would leave its rules to the previous crawler or make later rules look global.
-const robotsAgentPrefix = /^([\w.*-]+)\s*:/;
-// Allow a numeric prefix before a letter (360Spider), but skip times, ISO dates and offsets.
-const nextRobotsRule = /(?<!\S)(?:(?:\d+[a-z]|(?!-?\d)[\w.*-])[\w.*-]*\s*:|(?:all|none|index|noindex|follow|nofollow|nosnippet|noimageindex|indexifembedded|notranslate|noarchive|nocache)(?!\S))/;
+// Both expressions must find every prefix, even a malformed one. Missing it would leave
+// its rules to the previous crawler or make later rules look global.
+const robotsAgentPrefix = /^([^\s,:]+)\s*:/;
+// A colon between two digits belongs to a time or an offset, not to a prefix.
+const nextRobotsRule = /(?<!\S)(?:[^\s,:]+\s*:(?<!\d:(?=\d))|(?:all|none|index|noindex|follow|nofollow|nosnippet|noimageindex|indexifembedded|notranslate|noarchive|nocache)(?!\S))/;
 
 function requireCheck(condition, message) {
   if (!condition) throw new Error(message);
@@ -160,11 +160,13 @@ function redirectDestination(response, from) {
 }
 
 function robotsParts(value) {
+  // A comma before a time adds nothing: read "Sep 21, 2020, 12:00" as "Sep 21, 2020 12:00".
+  const text = value.toLowerCase().replace(/(?<=\d),(?=[ \t]*\d{1,2}:\d{2})/g, ' ');
   // Keep the comma before "21 Sep 2020", "21-Sep-20" or the year in "Sep 21, 2020".
   // Any whitespace may follow the year, since a line break can end the rule.
   // expiryTime still rejects a line break inside the date.
   // A numeric crawler prefix such as "360Spider:" still starts a new field.
-  return value.toLowerCase().split(/,(?![ \t]*(?:\d{1,2}[ \t-]+[a-z]+[ \t-]+)?\d{2,4}(?=$|[\s,])(?!\s*:))/);
+  return text.split(/,(?![ \t]*(?:\d{1,2}[ \t-]+[a-z]+[ \t-]+)?\d{2,4}(?=$|[\s,])(?!\s*:))/);
 }
 
 // Group uncertain rules by their original cause. A later merged field can make
@@ -176,8 +178,10 @@ function robotsRules() {
   };
 }
 
-function expiryTime(value) {
-  if (/[^\S \t]/.test(value)) return NaN;
+function expiryTime(text) {
+  if (/[^\S \t]/.test(text)) return NaN;
+  // Date.parse does not accept the Canadian English "p.m.".
+  const value = text.replace(/(?<![a-z])([ap])\.m\./, '$1m');
   // Date.parse rolls dates like February 31 into March. Check the calendar
   // day separately so the time zone offset cannot change it.
   const date = value.match(/^(\d{4}-\d{2}-(\d{2}))(?=$|[t \t])/)
@@ -190,6 +194,13 @@ function expiryTime(value) {
   const isoTimeSeparator = /^(\d{4}-\d{2}-\d{2})(?:t|[ \t]+)(?=\d{2}:\d{2})/;
   if (isoTimeSeparator.test(value)) return Date.parse(value.replace(isoTimeSeparator, '$1T') + 'Z');
   return Date.parse(`${value} GMT`);
+}
+
+// Crawlers identify themselves with a product token (RFC 9110, section 10.1.5), such as
+// archive.org_bot or Y!J-BRW. Any other prefix has an unknown scope, like "*:", and
+// stays out of the report.
+function robotsAgent(label) {
+  return /^[\w!#$%&'*+.^`|~-]+$/.test(label) ? label : '*';
 }
 
 function addRobotsRules(result, value, { agent, ambiguous = false, inlineAgents = false } = {}) {
@@ -219,7 +230,7 @@ function addRobotsRules(result, value, { agent, ambiguous = false, inlineAgents 
         scoped = true;
         const label = token.match(robotsAgentPrefix)?.[1];
         if (inlineAgents && label && !robotsParameters.has(label)) {
-          agent = label;
+          agent = robotsAgent(label);
           ambiguous = agent === '*';
           if (ambiguous) result.ambiguous = true;
           scoped = !ambiguous;
@@ -246,7 +257,7 @@ function robotsHeaders(headers) {
     const label = value.match(robotsAgentPrefix);
     const explicitAgent = label && !robotsParameters.has(label[1]);
     if (explicitAgent) {
-      agent = label[1];
+      agent = robotsAgent(label[1]);
       value = value.slice(label[0].length).trim();
     }
     // Fetch, Cloudflare Pages and intermediaries (RFC 9110, section 5.3) may merge

@@ -465,6 +465,17 @@ for (const [name, fields, failure] of [
   ['a permission of uncertain scope after a dotted crawler', [exclusions, 'archive.org_bot: nosnippet', 'all'], scopeUnverifiable('all')],
   ['a compatible dotted crawler', [exclusions, 'archive.org_bot: nosnippet']],
   ['a redundant none for a dotted crawler', [exclusions, 'Mail.RU_Bot: none']],
+  ['global exclusions after a date with a comma before its time', ['unavailable_after: Sep 21, 2020, 12:00:00 GMT', exclusions]],
+  ['a punctuated crawler after a date', [exclusions, `${future} Y!J-BRW:all`],
+    /X-Robots-Tag pour y!j-brw — all contredit noindex, nofollow$/],
+  ['a numeric-only crawler after a date', [exclusions, `${future} 008: all`],
+    /X-Robots-Tag pour 008 — all contredit noindex, nofollow$/],
+  ['exclusions only after a punctuated crawler', ['Y!J-BRW: nosnippet', exclusions],
+    /X-Robots-Tag attendu noindex, nofollow; observé absent \(portée globale invérifiable après un préfixe\)$/],
+  ['exclusions only after a malformed crawler name', ['Googlebot/2.1: nosnippet', exclusions],
+    /X-Robots-Tag attendu noindex, nofollow; observé absent \(portée globale invérifiable après un préfixe\)$/],
+  ['a permission for a malformed crawler name', [exclusions, `${future} Googlebot/2.1: all`], scopeUnverifiable('all')],
+  ['a harmless rule for a malformed crawler name', [exclusions, 'Googlebot/2.1: nosnippet']],
   ['a new crawler after an image preview parameter', [exclusions, 'Bingbot: nosnippet', `${afterImagePreview} Yandex: all`],
     /X-Robots-Tag pour yandex — all contredit noindex, nofollow$/],
   ['two rules for the new crawler', [exclusions, 'Bingbot: nosnippet', `${afterImagePreview} Yandex: index follow`],
@@ -555,6 +566,29 @@ for (const [name, meta, header, failure] of [
     /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
   ['future ISO date with milliseconds and a spaced offset', {}, 'unavailable_after: 2020-09-21 23:30:00.000 -04:00'],
   ['expired date for a new dotted crawler scope', {}, `Googlebot: ${future} archive.org_bot: ${past}`],
+  ['future month-first date with a comma before the time', {}, 'unavailable_after: Sep 22, 2020, 12:00:00 GMT'],
+  ['future RFC 822 date with a comma before the time', {}, 'unavailable_after: Tue, 22 Sep 2020, 12:00:00 GMT'],
+  ['future RFC 850 date with a comma before the time', { robotsTag: 'unavailable_after: Tuesday, 22-Sep-20, 3:00:00 PM' }],
+  ['future ISO date with a comma before the time', {}, 'unavailable_after: 2020-09-22, 12:00:00'],
+  ['future date with a Canadian English time', {}, 'unavailable_after: 2020-09-22, 3:00:00 p.m.'],
+  ['expired month-first date with a comma before the time and a numeric crawler', {},
+    'unavailable_after: Sep 21, 2020, 12:00:00 GMT, 360Spider: nosnippet', /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['expired ISO date with a comma before the time', {}, 'unavailable_after: 2020-09-21, 23:00:00',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['expired date with a Canadian English time', {}, 'unavailable_after: 2020-09-21, 3:00:00 p.m.',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['future instant with a GMT offset', {}, 'unavailable_after: 2020-09-21 23:30:00 GMT-04:00'],
+  ['expired instant with a positive GMT offset', {}, 'unavailable_after: 2020-09-22 02:00:00 GMT+04:00',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['expired instant with a spaced positive offset', {}, 'unavailable_after: 2020-09-22 02:00:00 +04:00',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['expired date before a parameter with a numeric value', {}, `${past} max-snippet:0`,
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['expired date only for a punctuated crawler', {}, `Y!J-BRW: ${past}`],
+  ['ambiguous expired date after a punctuated crawler', {}, `Y!J-BRW: nosnippet, ${past}`, uncertain],
+  ['expired Googlebot date before a punctuated crawler', {}, `Googlebot: ${past} Y!J-BRW: nosnippet`,
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['expired date for a malformed crawler name', {}, `Googlebot/2.1: ${past}`, uncertain],
   ['impossible month-first date', {}, 'unavailable_after: Sep 31, 2020'],
   ['expired ISO datetime without timezone (UTC)', {}, 'unavailable_after: 2020-09-21 15:00:00', /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
   ['expired ISO datetime with horizontal spacing', {}, 'unavailable_after: 2020-09-21 \t 15:00:00', /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
@@ -784,6 +818,14 @@ test('ignores malformed crawler names without copying control characters into th
   assert.ok(!report.includes('\x1b') && !report.includes('bad\nbot'), report);
 });
 
+test('reports a malformed X-Robots-Tag crawler as uncertain without copying its control characters', async () => {
+  const { code, report } = await observe({ [notFound]: withRobotsHeader(notFound, 'bad\x9b31mbot: all') });
+  assert.equal(code, 1, report);
+  assert.match(report, /1 erreur\(s\), 0 avertissement\(s\)/);
+  assert.match(reportLine(report, 'ERREUR', notFound), scopeUnverifiable('all', 'follow'));
+  assert.ok(!report.includes('\x9b'), report);
+});
+
 for (const [path, header, failure] of [
   ['/robots.txt', 'Bingbot: index', /X-Robots-Tag pour bingbot — index contredit noindex, nofollow$/],
   ['/api/health', 'Googlebot: follow', /X-Robots-Tag pour googlebot — follow contredit noindex, nofollow$/],
@@ -832,6 +874,7 @@ for (const [header, agent, rule] of [
   ['Googlebot: nosnippet, archive.org_bot: all', 'archive.org_bot', 'all'],
   ['archive.org_bot: nofollow', 'archive.org_bot', 'nofollow'],
   ['Mail.RU_Bot : InDeX', 'mail.ru_bot', 'index'],
+  [`${future} Y!J-BRW : InDeX`, 'y!j-brw', 'index'],
 ]) {
   for (const [url, status] of [[notFound, 'ERREUR'], [mirrorGuide, 'AVERTISSEMENT']]) {
     test(`attributes X-Robots-Tag ${header} to ${agent} on ${url}`, async () => {
