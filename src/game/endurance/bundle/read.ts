@@ -214,6 +214,9 @@ export async function validateBundle(disk: BundleDisk): Promise<BundleManifest> 
       if (await disk.get("journal-captures", String(value.journalSequence)) !== await sha256(jsonBytes(record))) throw new Error("CAPTURE_JOURNAL_MISMATCH");
       const dependencies = "snapshot" in record.input ? [await terrain(disk, record.input.snapshot.terrainId)] : [];
       validateArchive({ ...archiveHeader(manifest), records: [record], terrains: dependencies, firstSequence: record.sequence, lastSequence: record.sequence });
+      // Checked alone, a record without a snapshot has no terrain to bound its weather; extraction later bounds it by its
+      // turn's terrain. Endurance terrains are ROUND_HEIGHT tall, the bound also applied to pending writes and direct copies.
+      validateEventWeatherRules(record.input, manifest.rules);
       if (record.input.kind === "pre-shot") {
         if (typeof record.shotKey !== "string" || await disk.get("validated-shots", record.shotKey)) throw new Error("DUPLICATE_SHOT_KEY");
         await disk.put("validated-shots", record.shotKey, true);
