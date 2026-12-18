@@ -283,6 +283,78 @@ async function replacePart(files: ReadonlyMap<string, Uint8Array>, manifest: Bun
   return { files: edited, manifest: { ...manifest, catalogueSha256: await sha256(catalogueBytes) } };
 }
 
+/** A bundle whose confirmed journal holds one real shot on an 800 × 480 terrain. */
+async function confirmedShotBundle() {
+  const { config } = fixture(), storage = new IndexedEnduranceStorage(), run = new EnduranceSession(config, storage);
+  const engine = new GameEngine(800, 480, { headless: true });
+  try {
+    await run.start();
+    engine.diagnosticSink = input => run.diagnostic(input);
+    engine.combatObserver = run; engine.getTurnManager().combatObserver = run;
+    run.attach({ stop: () => engine.stop(), context: () => ({ players: [...engine.getTankManager().getPlayers()],
+      ...engine.getCombatMap(1), phase: "COMBAT", windForce: 0 }) });
+    engine.setPlayers(config.players.map((player, index) => ({ ...player, isHuman: true,
+      tank: { ...player.tank, angle: 45, position: { x: 120 + 500 * index, y: 300 } } })), makeRoundMap());
+    expect(engine.getTurnManager().tryFire()).toBe(true);
+    await run.stop();
+    const disk = new MemoryDisk(), manifest = await buildBundle(await run.bundleSource(), disk);
+    return { files: disk.files as ReadonlyMap<string, Uint8Array>, manifest };
+  } finally { engine.stop(); await run.stop(); storage.close(); }
+}
+
+interface ArchiveWriteLine { record?: { shotKey: string | null; input: unknown }; terrains: unknown[] }
+const CONFIRMED_JOURNAL = "journal/part-000001.jsonl", CONFIRMED_CAPTURES = "captures/part-000001.jsonl";
+
+/** Edits the pre-shot in one part. Trailing spaces keep the byte ranges recorded by the shot index. */
+async function editPreShot(bundle: Awaited<ReturnType<typeof confirmedShotBundle>>, path: string, edit: (write: ArchiveWriteLine) => void) {
+  let edited = 0;
+  const text = new TextDecoder().decode(bundle.files.get(path)).trimEnd().split("\n").map(line => {
+    const value = JSON.parse(line) as ArchiveWriteLine & { event?: { write?: ArchiveWriteLine } };
+    const write = path === CONFIRMED_JOURNAL ? value.event?.write : value;
+    const input = write?.record?.input as { kind?: string } | undefined;
+    if (!write || input?.kind !== "pre-shot") return line;
+    edit(write); edited++;
+    return JSON.stringify(value).padEnd(line.length);
+  }).join("\n") + "\n";
+  expect(edited).toBe(1);
+  return replacePart(bundle.files, bundle.manifest, path, new TextEncoder().encode(text));
+}
+
+it.each([
+  { label: "a null input", change: () => null, error: "INVALID_ARCHIVE_RECORD" },
+  { label: "a string input", change: () => "pre-shot", error: "INVALID_ARCHIVE_RECORD" },
+  { label: "a null snapshot", change: (input: object) => ({ ...input, snapshot: null }), error: "MISSING_TERRAIN_REFERENCE" },
+  { label: "a snapshot without terrainId", change: (input: object) => ({ ...input, snapshot: {} }), error: "MISSING_TERRAIN_REFERENCE" },
+  { label: "a numeric terrainId", change: (input: object) => ({ ...input, snapshot: { terrainId: 42 } }), error: "MISSING_TERRAIN_REFERENCE" },
+])("rejects a confirmed capture with $label before reading its terrain", async ({ change, error }) => {
+  const original = await confirmedShotBundle();
+  let key: string | null = null;
+  const edit = ({ record }: ArchiveWriteLine) => { key = record!.shotKey; record!.input = change(record!.input as object); };
+  // The journal and its capture stay identical: only the shape of the record can be at fault.
+  const { files, manifest } = await editPreShot(await editPreShot(original, CONFIRMED_JOURNAL, edit), CONFIRMED_CAPTURES, edit);
+  expect(await validateBundle(bundleCopy(original.files, original.manifest))).toEqual(original.manifest);
+  expect((await extractShot(bundleCopy(original.files, original.manifest), key!)).records.map(r => r.shotKey)).toContain(key);
+  await expect(validateBundle(bundleCopy(files, manifest))).rejects.toThrow(error);
+  await expect(extractShot(bundleCopy(files, manifest), key!)).rejects.toThrow(error);
+});
+
+it("rejects a dimension mismatch confined to a terrain supplied in the confirmed journal", async () => {
+  const original = await confirmedShotBundle();
+  const { heights, materials } = makeRoundMap();
+  const supply = (height: number) => editPreShot(original, CONFIRMED_JOURNAL, write => {
+    const terrain = { width: heights.length, height, heights, materials };
+    write.terrains = [{ id: fingerprint(terrain), ...terrain }];
+  });
+  const matching = await supply(480), mismatched = await supply(600);
+  expect(await validateBundle(bundleCopy(matching.files, matching.manifest))).toEqual(matching.manifest);
+  await expect(validateBundle(bundleCopy(mismatched.files, mismatched.manifest))).rejects.toThrow("BUNDLE_DIMENSION_MISMATCH");
+});
+
+it("names the malformed confirmed archive write instead of blaming its capture", async () => {
+  const { files, manifest } = await editPreShot(await confirmedShotBundle(), CONFIRMED_JOURNAL, write => { delete write.record; });
+  await expect(validateBundle(bundleCopy(files, manifest))).rejects.toThrow("INVALID_ARCHIVE_RECORD");
+});
+
 it("rejects a dimension mismatch confined to the separate unconfirmed terrain copy", async () => {
   const { config } = fixture(), scenario = validateScenario(reference), storage = new IndexedEnduranceStorage();
   vi.spyOn(storage, "appendJournal").mockRejectedValue(new Error("quota"));

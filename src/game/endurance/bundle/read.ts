@@ -99,6 +99,14 @@ function requireSessionDimensions(value: unknown, runtime: BundleManifest["sessi
   }
 }
 
+/** Checks what the reader needs from a JSONL record before validateArchive can see it with its terrain. */
+function snapshotTerrainId({ input }: Record<string, unknown>): string | undefined {
+  if (!object(input)) throw new Error("INVALID_ARCHIVE_RECORD");
+  if (!("snapshot" in input)) return undefined;
+  if (!object(input.snapshot) || typeof input.snapshot.terrainId !== "string") throw new Error("MISSING_TERRAIN_REFERENCE");
+  return input.snapshot.terrainId;
+}
+
 async function terrain(disk: BundleDisk, id: string, manifest: BundleManifest): Promise<TerrainRecord> {
   const path = `index/terrains/${await identity(id)}.json`;
   await verifyFile(disk, path);
@@ -141,12 +149,10 @@ async function readIndexedShot(disk: BundleDisk, hash: string, key?: string): Pr
       // react-doctor-disable-next-line react-doctor/async-await-in-loop
       const value = await locationJson(disk, ref.location as unknown as Location);
       if (!object(value) || value.journalSequence !== ref.journalSequence || !object(value.record) || value.record.sequence !== ref.sequence || Number(value.record.sequence) <= previous) throw new Error("INVALID_CAPTURE_REFERENCE");
+      const terrainId = snapshotTerrainId(value.record);
       const record = value.record as unknown as ArchiveRecord; previous = record.sequence;
       records.push(record);
-      if ("snapshot" in record.input && !terrains.has(record.input.snapshot.terrainId)) {
-        const id = record.input.snapshot.terrainId;
-        terrains.set(id, await terrain(disk, id, manifest));
-      }
+      if (terrainId !== undefined && !terrains.has(terrainId)) terrains.set(terrainId, await terrain(disk, terrainId, manifest));
     }
     path = page.next !== null ? prefix + page.next : null;
   }
@@ -178,21 +184,21 @@ async function* recoveryRows(disk: BundleDisk, prefix: string): AsyncIterable<Re
 /** Check retained copies without extending either confirmed sequence or requiring missing dependencies. */
 async function validateRecoveryRecords(disk: BundleDisk, { rules, session }: BundleManifest): Promise<void> {
   for await (const { event, context } of recoveryRows(disk, "unconfirmed/journal/")) {
-    validateEventWeatherRules(event, rules, context);
+    validateEventWeatherRules(event, rules, context, session.runtime.height);
     // Pending archive writes have no corresponding record in captures/.
     if (object(event) && event.kind === "archive" && object(event.write)) {
       const { record, terrains } = event.write;
       if (object(record) && object(record.input)) {
         if ("snapshot" in record.input) requireSessionDimensions(record.input.snapshot, session.runtime);
-        validateEventWeatherRules(record.input, rules);
+        validateEventWeatherRules(record.input, rules, undefined, session.runtime.height);
       }
       if (Array.isArray(terrains)) for (const t of terrains) requireSessionDimensions(t, session.runtime);
     }
   }
   for await (const copy of recoveryRows(disk, "unconfirmed/terrains/")) requireSessionDimensions(copy, session.runtime);
-  for await (const { record } of recoveryRows(disk, "session/incidents/")) validateIncidentWeatherRules(record, rules);
+  for await (const { record } of recoveryRows(disk, "session/incidents/")) validateIncidentWeatherRules(record, rules, session.runtime.height);
   for await (const { record } of recoveryRows(disk, "session/blocks/")) validateSessionWeatherRules(record, rules);
-  for await (const { session } of recoveryRows(disk, "session/metadata/")) validateSessionWeatherRules(session, rules);
+  for await (const { session: storedSession } of recoveryRows(disk, "session/metadata/")) validateSessionWeatherRules(storedSession, rules);
 }
 
 export async function validateBundle(disk: BundleDisk): Promise<BundleManifest> {
@@ -213,10 +219,14 @@ export async function validateBundle(disk: BundleDisk): Promise<BundleManifest> 
     for await (const line of lines(disk, row.key)) {
       const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(line.bytes));
       if (!object(value) || value.sessionId !== manifest.session.id || value.sequence !== ++journalSequence) throw new Error("JOURNAL_SEQUENCE_GAP");
-      validateEventWeatherRules(value.event, manifest.rules, value.context);
+      validateEventWeatherRules(value.event, manifest.rules, value.context, manifest.session.runtime.height);
       if (object(value.event) && value.event.kind === "archive") {
+        const { write } = value.event;
+        if (!object(write) || !object(write.record)) throw new Error("INVALID_ARCHIVE_RECORD");
+        // Storage keeps terrains apart and confirms an empty list. A copy left here still belongs to this session.
+        if (Array.isArray(write.terrains)) for (const t of write.terrains) requireSessionDimensions(t, manifest.session.runtime);
         journalArchives++;
-        if (object(value.event.write)) await disk.put("journal-captures", String(journalSequence), await sha256(jsonBytes(value.event.write.record)));
+        await disk.put("journal-captures", String(journalSequence), await sha256(jsonBytes(write.record)));
       }
     }
   }
@@ -230,10 +240,11 @@ export async function validateBundle(disk: BundleDisk): Promise<BundleManifest> 
       if (!object(value) || !object(value.record) || value.record.sequence !== ++captureSequence) throw new Error("CAPTURE_SEQUENCE_GAP");
       const record = value.record as unknown as ArchiveRecord;
       if (await disk.get("journal-captures", String(value.journalSequence)) !== await sha256(jsonBytes(record))) throw new Error("CAPTURE_JOURNAL_MISMATCH");
-      const dependencies = "snapshot" in record.input ? [await terrain(disk, record.input.snapshot.terrainId, manifest)] : [];
+      const terrainId = snapshotTerrainId(value.record);
+      const dependencies = terrainId !== undefined ? [await terrain(disk, terrainId, manifest)] : [];
       validateArchive({ ...archiveHeader(manifest), records: [record], terrains: dependencies, firstSequence: record.sequence, lastSequence: record.sequence });
       // validateArchive ties snapshots to their terrain. A standalone observation has no such dependency.
-      if (!("snapshot" in record.input)) validateEventWeatherRules(record.input, manifest.rules, undefined, manifest.session.runtime.height);
+      if (terrainId === undefined) validateEventWeatherRules(record.input, manifest.rules, undefined, manifest.session.runtime.height);
       if (record.input.kind === "pre-shot") {
         if (typeof record.shotKey !== "string" || await disk.get("validated-shots", record.shotKey)) throw new Error("DUPLICATE_SHOT_KEY");
         await disk.put("validated-shots", record.shotKey, true);
