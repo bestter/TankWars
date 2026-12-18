@@ -20,6 +20,7 @@ import {
   createEmptyBarrelLaunchGeometry,
   fillBarrelLaunchGeometry,
   gustV4Acceleration,
+  gustV4Pushes,
   launchFromBarrel,
   advanceProjectile,
   projectileOutOfBounds,
@@ -460,12 +461,11 @@ function runBaseWindTrajectory(
 ): void {
   const { baseSpeed } = wind;
   const useEngineBounds = wind.model === "gust-v4";
-  // Like gustV4Acceleration, an unvalidated non-finite speed or one under GUST_V4_MIN_SPEED pushes nothing.
-  const flightGustSpeed = useEngineBounds && Number.isFinite(wind.gustSpeed) &&
-    Math.abs(wind.gustSpeed) >= GUST_V4_MIN_SPEED ? wind.gustSpeed : 0;
+  let flightTime = motion.gustElapsed ?? 0;
+  // An unvalidated speed or flight time outside the engine's domain pushes nothing for the whole flight.
+  const flightGustSpeed = useEngineBounds && gustV4Pushes(wind.gustSpeed, flightTime) ? wind.gustSpeed : 0;
   const { width, height } = terrain;
   const gustDirection = Math.sign(flightGustSpeed);
-  let flightTime = motion.gustElapsed ?? 0;
   const useTable = motion.gustElapsed === undefined;
   const s = flightGustSpeed !== 0
     ? (Math.abs(flightGustSpeed) - GUST_V4_MIN_SPEED) / (GUST_V4_MAX_SPEED - GUST_V4_MIN_SPEED)

@@ -1,5 +1,5 @@
 import { CLUSTER_SUBMUNITION_COUNT, insideTankHitbox } from "../combatConstants";
-import { BALLISTICS_BASE_SPEED, GUST_DURATION, advanceProjectile, projectileOutOfBounds, type BallisticMotion } from "./projectileMotion";
+import { BALLISTICS_BASE_SPEED, GUST_DURATION, advanceProjectile, gustV4Pushes, projectileOutOfBounds, type BallisticMotion } from "./projectileMotion";
 import { applyBulldozerHit } from "./bulldozerImpact";
 import { secureRandom, createSeededRNG } from '../../utils/random';
 import type { PhysicalObservation } from "../observation";
@@ -216,7 +216,7 @@ export type ProjectileTrailMode = "none" | "apex" | "gust" | "calm";
 
 export function projectileTrailMode(weather: LocalWeather | undefined): ProjectileTrailMode {
   if (!weather || weather.model === "quadratic-v1") return "none";
-  if (weather.model === "gust-v4") return weather.gustSpeed !== 0 ? "gust" : "calm";
+  if (weather.model === "gust-v4") return gustV4Pushes(weather.gustSpeed) ? "gust" : "calm";
   return "apex";
 }
 

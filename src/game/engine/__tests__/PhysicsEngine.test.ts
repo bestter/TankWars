@@ -70,7 +70,13 @@ describe('PhysicsEngine', () => {
     { weather: { model: 'gust-v4', baseSpeed: 0, gustSpeed: -5, referenceY: 400 }, mode: 'gust' },
     { weather: { model: 'gust-v4', baseSpeed: 0, gustSpeed: 300, referenceY: 400 }, mode: 'gust' },
     { weather: { model: 'gust-v4', baseSpeed: 145, gustSpeed: 0, referenceY: 400 }, mode: 'calm' },
-  ] as const)('selects the $mode trail for $weather.model', ({ weather, mode }) => {
+    // Out of domain, the engine pushes nothing: a yellow trail would announce a gust that does not exist.
+    { weather: { model: 'gust-v4', baseSpeed: 0, gustSpeed: 3, referenceY: 400 }, mode: 'calm' },
+    { weather: { model: 'gust-v4', baseSpeed: 0, gustSpeed: -4, referenceY: 400 }, mode: 'calm' },
+    { weather: { model: 'gust-v4', baseSpeed: 0, gustSpeed: Number.NaN, referenceY: 400 }, mode: 'calm' },
+    { weather: { model: 'gust-v4', baseSpeed: 0, gustSpeed: Number.POSITIVE_INFINITY, referenceY: 400 }, mode: 'calm' },
+    { weather: { model: 'gust-v4', baseSpeed: 0, gustSpeed: Number.NEGATIVE_INFINITY, referenceY: 400 }, mode: 'calm' },
+  ] as const)('selects the $mode trail for $weather.model at $weather.gustSpeed px/s', ({ weather, mode }) => {
     expect(projectileTrailMode(weather)).toBe(mode);
   });
 

@@ -288,8 +288,8 @@ describe('projectileMotion', () => {
         expect(gustV4Acceleration(gustSpeed, flightTime)).toBe(0);
       });
 
-      it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
-        'keeps a non-finite gust speed (%s) on the calm trajectory instead of corrupting it',
+      it.each([3, -4, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+        'keeps an out-of-domain gust speed (%s) on the calm trajectory without starting its flight time',
         (gustSpeed) => {
           const motion = launchFromBarrel(200, 365, 65, 80);
           const calm = { ...motion };
@@ -300,8 +300,29 @@ describe('projectileMotion', () => {
           expect(Number.isFinite(motion.x) && Number.isFinite(motion.vx)).toBe(true);
           expect({ x: motion.x, y: motion.y, vx: motion.vx, vy: motion.vy })
             .toEqual({ x: calm.x, y: calm.y, vx: calm.vx, vy: calm.vy });
+          expect(motion.gustElapsed).toBeUndefined();
         },
       );
+
+      it.each([-2.5 * BALLISTICS_DT, Number.NaN, Number.POSITIVE_INFINITY])(
+        'never starts pushing in mid-flight from an invalid flight time (%s s)',
+        (gustElapsed) => {
+          const motion = { ...launchFromBarrel(200, 365, 65, 80), gustElapsed };
+          const calm = launchFromBarrel(200, 365, 65, 80);
+          for (let step = 0; step < 10; step++) {
+            advanceProjectile(motion, BALLISTICS_DT, 260, flat(300));
+            advanceProjectile(calm, BALLISTICS_DT, 260, flat(0));
+          }
+          expect(motion).toEqual({ ...calm, gustElapsed });
+        },
+      );
+
+      it('keeps counting the flight time once a 5 px/s push underflows to 0', () => {
+        expect(gustV4Acceleration(5, 200)).toBe(0);
+        const motion = { ...launchFromBarrel(200, 365, 65, 80), gustElapsed: 200 };
+        advanceProjectile(motion, BALLISTICS_DT, 260, flat(5));
+        expect(motion.gustElapsed).toBe(200 + BALLISTICS_DT);
+      });
 
       /** MISSILE fired right from the barrel on flat ground at Y = 365, measured at the first step with Y ≥ 365. */
       function landingX(angle: number, power: number, gustSpeed: number): number {

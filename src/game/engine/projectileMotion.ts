@@ -167,16 +167,23 @@ function applyApexGust(p: BallisticMotion, dt: number, gustSpeed: number): void 
 }
 
 /**
+ * Domain of the gust-v4 push, shared by the engine, the aiming simulator and the trail:
+ * a finite speed of at least GUST_V4_MIN_SPEED and a finite, non-negative flight time.
+ */
+export function gustV4Pushes(gustSpeed: number, flightTime = 0): boolean {
+  // NaN and Infinity defeat ordered comparisons, so they must be rejected explicitly.
+  return Number.isFinite(gustSpeed) && Math.abs(gustSpeed) >= GUST_V4_MIN_SPEED &&
+    Number.isFinite(flightTime) && flightTime >= 0;
+}
+
+/**
  * Unsigned gust-v4 horizontal acceleration (px/s²) for a gust of `gustSpeed` px/s
  * after `flightTime` seconds of flight: a launch kick that fades plus a push that builds.
- * Returns 0 outside its domain: a non-finite speed or one under GUST_V4_MIN_SPEED,
- * or a non-finite or negative flight time.
+ * Returns 0 outside the gustV4Pushes domain.
  */
 export function gustV4Acceleration(gustSpeed: number, flightTime: number): number {
-  const magnitude = Math.abs(gustSpeed);
-  // NaN and Infinity defeat ordered comparisons, so they must be rejected explicitly.
-  if (!Number.isFinite(magnitude) || magnitude < GUST_V4_MIN_SPEED || !Number.isFinite(flightTime) || flightTime < 0) return 0;
-  const s = (magnitude - GUST_V4_MIN_SPEED) / (GUST_V4_MAX_SPEED - GUST_V4_MIN_SPEED);
+  if (!gustV4Pushes(gustSpeed, flightTime)) return 0;
+  const s = (Math.abs(gustSpeed) - GUST_V4_MIN_SPEED) / (GUST_V4_MAX_SPEED - GUST_V4_MIN_SPEED);
   return (110 + 10 * s) * Math.exp(-flightTime / GUST_V4_KICK_DECAY) +
     s * s * (40 + 150 * (1 - Math.exp(-flightTime / GUST_V4_SUSTAIN_RISE)));
 }
@@ -184,9 +191,9 @@ export function gustV4Acceleration(gustSpeed: number, flightTime: number): numbe
 /** gust-v4: pushes from the first step at any height; gustElapsed is the flight time at the start of the step. */
 function applyFlightGust(p: BallisticMotion, dt: number, gustSpeed: number): void {
   const flightTime = p.gustElapsed ?? 0;
-  const acceleration = gustV4Acceleration(gustSpeed, flightTime);
-  // Math.sign(NaN) would turn even a zero push into NaN.
-  if (acceleration !== 0) p.vx += Math.sign(gustSpeed) * acceleration * dt;
+  // Test the domain, not a zero acceleration: a weak push can underflow to 0 while its flight time still runs.
+  if (!gustV4Pushes(gustSpeed, flightTime)) return;
+  p.vx += Math.sign(gustSpeed) * gustV4Acceleration(gustSpeed, flightTime) * dt;
   p.gustElapsed = flightTime + dt;
 }
 
