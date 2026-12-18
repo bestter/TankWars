@@ -203,14 +203,13 @@ function addRobotsRules(result, value, { agent, ambiguous = false, inlineAgents 
       if (next < 0) continue;
       rules = part.slice(next);
     }
-    // Keep parameters such as "max-image-preview: none" out of standalone rules,
-    // while preserving directives following an inline crawler prefix (e.g. "googlebot: noindex").
-    const cleaned = rules.replace(valueRobotsParameter, ' ');
+    // Removing a parameter can leave consecutive prefixes ("googlebot: yandex: all").
+    // Read each prefix as a separate token so the last one scopes the next rule.
+    const cleaned = rules.replace(valueRobotsParameter, ' ').replace(/\s*:\s*/g, ': ');
     let scoped = Boolean(agent) && !ambiguous;
-    for (let token of cleaned.replace(/\s*:\s*/g, ':').split(/\s+/)) {
+    for (const token of cleaned.split(/\s+/)) {
       if (!token) continue;
-      const colon = token.indexOf(':');
-      if (colon >= 0) {
+      if (token.endsWith(':')) {
         scoped = true;
         const label = token.match(robotsAgentPrefix)?.[1];
         if (inlineAgents && label && !robotsParameters.has(label)) {
@@ -219,8 +218,7 @@ function addRobotsRules(result, value, { agent, ambiguous = false, inlineAgents 
           if (ambiguous) result.ambiguous = true;
           scoped = !ambiguous;
         }
-        token = token.slice(colon + 1);
-        if (!token || token.includes(':')) continue;
+        continue;
       }
       result.all.push(token);
       if (ambiguous || (scoped && !agent)) result.uncertain.push(token);

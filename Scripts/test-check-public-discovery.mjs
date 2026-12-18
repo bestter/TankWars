@@ -424,7 +424,15 @@ for (const [name, fields, failure] of [
   });
 }
 
+const afterImagePreview = 'noarchive Googlebot: max-image-preview: none';
 for (const [name, fields, failure] of [
+  ['a new crawler after an image preview parameter', [exclusions, 'Bingbot: nosnippet', `${afterImagePreview} Yandex: all`],
+    /X-Robots-Tag pour yandex — all contredit noindex, nofollow$/],
+  ['two rules for the new crawler', [exclusions, 'Bingbot: nosnippet', `${afterImagePreview} Yandex: index follow`],
+    /X-Robots-Tag pour yandex — index contredit noindex, nofollow$/],
+  ['a later conflict under the new prefix', [exclusions, 'Bingbot: nosnippet', 'noarchive Googlebot:max-snippet:0 Yandex:noindex follow'],
+    /X-Robots-Tag pour yandex — follow contredit noindex, nofollow$/],
+  ['a compatible rule after a parameter', [exclusions, 'Bingbot: nosnippet', `${afterImagePreview} Yandex: noindex`]],
   ['a contradiction of uncertain scope', ['noindex, nofollow', 'Bingbot: nosnippet', 'follow'], scopeUnverifiable('follow')],
   ['a harmless rule of uncertain scope', ['noindex, nofollow', 'Bingbot: nosnippet', 'noarchive']],
 ]) {
@@ -492,6 +500,8 @@ for (const [name, meta, header, failure] of [
   ['future date before a preview parameter', {}, future + ' max-image-preview: none follow'],
   ['multiple dates without commas', {}, 'Googlebot: index ' + future + ' ' + past, /unavailable_after.*X-Robots-Tag/],
   ['expired date for a new inline Googlebot scope', {}, `Bingbot: ${future} googlebot:${past}`, /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['expired Googlebot date after a scoped parameter', {}, `nosnippet Bingbot: max-video-preview: -1 Googlebot: ${past}`,
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
   ['expired date for a new inline wildcard scope', {}, `Bingbot: ${future} *: ${past}`, uncertain],
   ['expired date only for a new inline Bingbot scope', {}, `Googlebot: ${future} Bingbot: nosnippet ${past}`],
   ['expired date continuing a new inline Googlebot scope', {}, `Bingbot: ${future} googlebot: nosnippet, ${past}`, /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
@@ -678,8 +688,10 @@ for (const [url, agent] of [[notFound, 'yandex'], [mirrorGuide, 'googlebot'], [m
   for (const [source, serve, failure] of [
     ['HTML', withRobotsMeta(url, agent, 'index'), `robots HTML pour ${agent} — index contredit noindex, follow`],
     ['HTTP', withRobotsHeader(url, 'noindex, Bingbot: all'), 'X-Robots-Tag pour bingbot — all contredit noindex, follow'],
+    ['HTTP after a parameter', withRobotsHeader(url, 'noindex Bingbot: max-image-preview: none Googlebot: all'),
+      'X-Robots-Tag pour googlebot — all contredit noindex, follow'],
   ]) {
-    test(`reports a targeted ${source} permission on ${url}`, async () => {
+    test(`reports a targeted permission on ${url} (${source})`, async () => {
       const { code, report } = await observe({ [url]: serve });
       const official = url === notFound;
       assert.equal(code, official ? 1 : 0, report);
@@ -716,6 +728,7 @@ for (const [fields, directive] of [
   [['Bingbot: nosnippet', 'nofollow'], 'nofollow'],
   [['*: none'], 'none'],
   [['*: index'], 'index'],
+  [['Bingbot: nosnippet', `${afterImagePreview} *: index`], 'index'],
   [[`Bingbot: ${future} *: index`], 'index'],
 ]) {
   test(`reports possibly global X-Robots-Tag ${directive} on the 404 and mirror (${fields.join(' | ')})`, async (t) => {
