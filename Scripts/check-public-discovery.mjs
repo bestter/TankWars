@@ -10,7 +10,6 @@ import {
 const mirror = 'https://bestter.github.io/TankWars';
 const sitemapNamespace = 'http://www.sitemaps.org/schemas/sitemap/0.9';
 const officialUrls = new Set(officialPaths.map((path) => officialOrigin + path));
-let documents;
 const redirects = new Set([301, 302, 303, 307, 308]);
 const retryable = new Set([429, 500, 502, 503, 504]);
 const retryDelayMs = 250;
@@ -39,7 +38,9 @@ const valueRobotsParameter = /(?<=^|[\s:])(?:(?:max-snippet|max-video-preview)\s
 const robotsAgentPrefix = /^([^\s,:]+)\s*:/;
 // In a time or an offset such as 12:00:00 or gmt-04:00, every colon separates one- or
 // two-digit numbers. Any other colon in the token reveals a prefix, as in "008:360spider:all".
-const nextRobotsRule = /(?<!\S)(?:(?=[^\s,]*\s*:(?<!(?<!\d)\d{1,2}:(?=\d{1,2}(?!\d))))[^\s,:]+\s*:|(?:all|none|index|noindex|follow|nofollow|nosnippet|noimageindex|indexifembedded|notranslate|noarchive|nocache)(?!\S))/;
+// A spaced colon belongs to a label only if the label has no colon of its own.
+// Otherwise stop at the isolated colon itself, leaving the preceding time intact.
+const nextRobotsRule = /(?<!\S)(?:[^\s,:]+\s+:|[^\s,]*:(?<!(?<!\d)\d{1,2}:(?=\d{1,2}(?!\d)))|(?:all|none|index|noindex|follow|nofollow|nosnippet|noimageindex|indexifembedded|notranslate|noarchive|nocache|nopagereadaloud)(?!\S))/;
 
 function requireCheck(condition, message) {
   if (!condition) throw new Error(message);
@@ -192,7 +193,7 @@ function robotsRules() {
 function expiryTime(text) {
   if (/[^\S \t]/.test(text)) return NaN;
   // Date.parse does not accept the Canadian English "p.m.".
-  const value = text.replace(/(?<![a-z])([ap])\.m\./, '$1m');
+  const value = text.replace(/(?<![a-z])([ap])\.m\.(?![a-z])/, '$1m');
   // Date.parse rolls dates like February 31 into March. Check the calendar
   // day separately so the time zone offset cannot change it.
   const date = value.match(/^(\d{4}-\d{2}-(\d{2}))(?=$|[t \t])/)
@@ -200,7 +201,9 @@ function expiryTime(text) {
     ?? value.match(/^(?:[a-z]+,[ \t]*)?([a-z]+[ \t]+(\d{1,2}),?[ \t]+\d{2,4})\b/);
   if (!date || new Date(date[1] + ' GMT').getUTCDate() !== Number(date[2])) return NaN;
   // Avoid local timezone dependence when an explicit time has no zone suffix.
-  const hasZone = /(?:z|[+-](?:\d{2}:?|\d:)\d{2}|\b(?:gmt|ut|utc|[a-z]{2,4}t))$/i.test(value);
+  // Require a zone name or horizontal space before whole hours so "21-Sep-20" stays a date.
+  const hasZone = /(?:z|[+-](?:\d{2}:?|\d:)\d{2}|\b(?:gmt|ut|utc|[a-z]{2,4}t))$/i.test(value)
+    || /(?:\b(?:gmt|ut|utc)|[ \t])[+-]\d{1,2}$/i.test(value);
   if (hasZone || /^\d{4}-\d{2}-\d{2}$/.test(value)) return Date.parse(value);
   // A suffix such as "pm" is not ISO 8601. Leave it to the fallback below.
   const isoTimeSeparator = /^(\d{4}-\d{2}-\d{2})(?:t|[ \t]+)(?=\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$)/;
@@ -428,8 +431,7 @@ function withSignalHeader(verify) {
   };
 }
 
-function requireSitemap(text) {
-  const document = documents.parseFromString(text, 'application/xml');
+function requireSitemap(document) {
   const root = document.documentElement;
   requireCheck(root?.localName === 'urlset' && root.namespaceURI === sitemapNamespace, 'XML sitemap urlset invalide');
   const urls = [...root.children].map((entry) => {
@@ -499,10 +501,6 @@ async function requireLlms(text) {
   requireCheck(!missing.length, `liens llms.txt manquants : ${missing.join(', ')}`);
 }
 
-function html(text) {
-  return documents.parseFromString(text, 'text/html');
-}
-
 function requireContact(document) {
   requireCheck(/contact/i.test(document.title) && /tankwars/i.test(document.title), 'titre de la page Contact absent');
 }
@@ -512,7 +510,8 @@ function requireRules(text, problems) {
   requireCheck(!failures.length, failures.join(' / '));
 }
 
-function checks(worker, versions, now) {
+function checks(worker, versions, now, documents) {
+  const html = (text) => documents.parseFromString(text, 'text/html');
   const plain = new Set(['text/plain']);
   const htmlType = new Set(['text/html']);
   const xml = new Set(['application/xml', 'text/xml']);
@@ -544,7 +543,7 @@ function checks(worker, versions, now) {
     },
     {
       url: officialOrigin + '/sitemap.xml', expectation: `200 XML, huit URL officielles uniques, ${signalHeader}`,
-      types: xml, verify: withSignalHeader(requireSitemap),
+      types: xml, verify: withSignalHeader((text) => requireSitemap(documents.parseFromString(text, 'application/xml'))),
     },
     {
       url: officialOrigin + '/llms.txt', expectation: `200 texte, titre TankWars et huit liens, ${signalHeader}`,
@@ -645,7 +644,8 @@ async function check(spec, fetcher, deadline) {
 async function createDocumentParser() {
   const { JSDOM } = await import('jsdom');
   // DOMParser builds inert documents without requesting page assets.
-  return new new JSDOM().window.DOMParser();
+  const { DOMParser } = new JSDOM().window;
+  return new DOMParser();
 }
 
 export async function runPublicChecks({ worker, fetcher = fetch, deadline = timeoutMs, log = console.log, now = Date.now() } = {}) {
@@ -654,10 +654,12 @@ export async function runPublicChecks({ worker, fetcher = fetch, deadline = time
   try {
     requireCheck(Number.isFinite(now), 'Horodatage invalide.');
     timestamp = new Date(now).toISOString();
-    specs = checks(workerOrigin(worker), protocolVersions(), now);
+    const origin = workerOrigin(worker);
+    const versions = protocolVersions();
     // Every queried document leaves listeners on the parser's window. Sharing it
     // between runs would make each one slower than the last.
-    documents = await createDocumentParser();
+    const documents = await createDocumentParser();
+    specs = checks(origin, versions, now, documents);
   } catch (error) {
     log(`ERREUR – ${errorMessage(error)}`);
     return 1;

@@ -132,6 +132,30 @@ test('checks all published URLs over GET, accepts the HTML fallback and treats t
   assert.match(report, /0 erreur\(s\), 0 avertissement\(s\)/);
 });
 
+test('keeps HTML and XML parsing local to each concurrent run', async (t) => {
+  const { JSDOM } = await import('jsdom');
+  const windows = t.mock.getter(JSDOM.prototype, 'window');
+  let firstParser;
+  let second;
+  // Hold every response until another run has created and used its own parser.
+  const fetcher = async (url) => {
+    if (!second) {
+      const { DOMParser } = windows.mock.calls[0].result;
+      firstParser = t.mock.method(DOMParser.prototype, 'parseFromString');
+      second = observe();
+    }
+    await second;
+    return fixture(url);
+  };
+  const first = await observe({}, { fetcher });
+  assert.equal(first.code, 0, first.report);
+  const other = await second;
+  assert.equal(other.code, 0, other.report);
+  const types = firstParser.mock.calls.map((call) => call.arguments[1]);
+  assert.equal(types.filter((type) => type === 'application/xml').length, 1);
+  assert.ok(types.includes('text/html'));
+});
+
 test('accepts harmless comments and Content-Signal field order in robots.txt', async () => {
   const changed = robots.replace('User-agent: Bingbot', '# harmless\n\nUser-agent: Bingbot # comment')
     .replaceAll(signal, 'ai-train=no, search=yes, ai-input=yes');
@@ -397,6 +421,8 @@ for (const [name, fields, failure] of [
     /X-Robots-Tag pour googlebot — follow contredit noindex, nofollow$/],
   ['a targeted rule after a date and parameter', [exclusions, `Bingbot: ${future} Googlebot: max-image-preview: none index`],
     /X-Robots-Tag pour googlebot — index contredit noindex, nofollow$/],
+  ['a permission after a time and an isolated colon', [exclusions, 'unavailable_after: 2020-09-21 23:30:00 : all'],
+    /X-Robots-Tag invérifiable : portée globale possible de all \(après un paramètre ou un préfixe invalide\)/],
   ['all after a named robot', ['noindex, nofollow', 'Bingbot: nosnippet', 'all'], scopeUnverifiable('all')],
   ['index after a named robot', ['noindex, nofollow', 'Bingbot: nosnippet', 'index'], scopeUnverifiable('index')],
   ['follow after a named robot', ['noindex, nofollow', 'Bingbot: nosnippet', 'follow'], scopeUnverifiable('follow')],
@@ -638,6 +664,24 @@ for (const [name, meta, header, failure, checkedAt = now] of [
     /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
   ['future instant with a GMT offset', {}, 'unavailable_after: 2020-09-21 23:30:00 GMT-04:00'],
   ['future instant with a one-digit GMT offset', {}, 'unavailable_after: 2020-09-21 23:30:00 GMT-4:00'],
+  ['future instant with a negative whole-hour offset', {}, 'unavailable_after: 2020-09-21 23:30:00 GMT-4'],
+  ['deadline at the exact instant with GMT-4', {}, 'unavailable_after: 2020-09-21 23:30:00 GMT-4',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/, Date.parse('2020-09-22T03:30:00Z')],
+  ['one second before a deadline with GMT+4', {}, 'unavailable_after: 2020-09-22 02:00:00 GMT+4', undefined,
+    Date.parse('2020-09-21T21:59:59Z')],
+  ...['GMT+4', 'GMT+04', 'UT+4', 'UTC+04', '+04'].map((zone) => [
+    'expired instant with whole-hour offset ' + zone, {}, 'unavailable_after: 2020-09-22 02:00:00 ' + zone,
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/,
+  ]),
+  ['RFC 850 date without a zone at midnight GMT', {}, 'unavailable_after: Monday, 21-Sep-20',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/, Date.parse('2020-09-21T00:00:00Z')],
+  ['future time before an isolated colon', {}, 'unavailable_after: 2020-09-21 23:30:00 : noarchive', undefined,
+    Date.parse('2020-09-21T20:00:00Z')],
+  ['expired time before an isolated colon', {}, 'unavailable_after: 2020-09-21 23:30:00 : noarchive',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['expired date before nopagereadaloud', {}, past + ' nopagereadaloud',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['invalid word starting with p.m.', { robotsTag: 'unavailable_after: 2020-09-21 10:00:00 p.m.extra' }],
   ['expired instant with a positive GMT offset', {}, 'unavailable_after: 2020-09-22 02:00:00 GMT+04:00',
     /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
   ['expired instant with a spaced positive offset', {}, 'unavailable_after: 2020-09-22 02:00:00 +04:00',
