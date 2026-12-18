@@ -22,6 +22,9 @@ const robotMetaNames = new Set([
   'robots', 'yandex', 'baiduspider', '360spider', 'slurp',
   ...allowedAgents, ...otherAllowedAgents, ...deniedAgents,
 ].map((agent) => agent.toLowerCase()));
+// robots.txt already turns these crawlers away, so a rule that keeps one of them from
+// indexing a page does not contradict the policy.
+const deniedRobots = new Set(deniedAgents.map((agent) => agent.toLowerCase()));
 const robotsParameters = new Set(['max-snippet', 'max-image-preview', 'max-video-preview', 'unavailable_after']);
 // "none" means "noindex, nofollow": it only contradicts an expected follow.
 const robotsConflicts = {
@@ -180,7 +183,7 @@ function robotsParts(value) {
 // the header ambiguous without changing the cause of an earlier conflict.
 function robotsRules() {
   return {
-    global: [], uncertain: new Map(), targeted: [], all: [],
+    global: [], uncertain: new Map(), targeted: [],
     ambiguous: false, expiresAt: Infinity, ambiguousExpiry: Infinity,
   };
 }
@@ -245,7 +248,6 @@ function addRobotsRules(result, value, { agent, ambiguous = false, inlineAgents 
         }
         continue;
       }
-      result.all.push(token);
       if (ambiguous || (scoped && !agent)) {
         const reason = ambiguous ? 'après un robot nommé ou *:' : 'après un paramètre ou un préfixe invalide';
         if (!result.uncertain.has(reason)) result.uncertain.set(reason, new Set());
@@ -377,8 +379,12 @@ function requireCanonical(document, headers, url, responseUrl = url) {
 }
 
 function requireIndexable(document, headers, now) {
-  function verify({ all, expiresAt, ambiguousExpiry }, source) {
-    requireCheck(!all.includes('noindex') && !all.includes('none'), `noindex ou none présent dans ${source}`);
+  const excludes = (rule) => rule === 'noindex' || rule === 'none';
+  function verify({ global, uncertain, targeted, expiresAt, ambiguousExpiry }, source) {
+    // A rule of uncertain scope may be global, even after a denied crawler.
+    const excluded = global.some(excludes) || [...uncertain.values()].some((rules) => [...rules].some(excludes)) ||
+      targeted.some(({ agent, rule }) => excludes(rule) && !deniedRobots.has(agent));
+    requireCheck(!excluded, `noindex ou none présent dans ${source}`);
     requireCheck(expiresAt > now, `unavailable_after échu pour Googlebot dans ${source}`);
     requireCheck(ambiguousExpiry > now, `indexabilité invérifiable pour Googlebot (portée incertaine de la directive unavailable_after échue dans ${source})`);
   }

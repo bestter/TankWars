@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import timers, { setImmediate as nextTask, setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { runPublicChecks } from './check-public-discovery.mjs';
+import { deniedAgents } from './robots-policy.ts';
 
 const site = 'https://tankwars-game.com';
 const worker = 'https://tankwars-api.example-account.workers.dev';
@@ -538,6 +539,20 @@ for (const [name, meta, header, failure, checkedAt = now] of [
   ['GoogleOther HTML noindex', { robotsName: 'GoogleOther', robotsTag: 'noindex' }, '', /noindex ou none présent dans le HTML/],
   ['GoogleOther-Video HTML noindex', { robotsName: 'GoogleOther-Video', robotsTag: 'noindex' }, '', /noindex ou none présent dans le HTML/],
   ['archive.org_bot HTML noindex', { robotsName: 'archive.org_bot', robotsTag: 'noindex' }, '', /noindex ou none présent dans le HTML/],
+  ...['Google-Extended', 'MistralAI-Training'].flatMap((agent) => ['noindex', 'none'].flatMap((rule) => [
+    [`${agent} HTML ${rule}`, { robotsName: agent, robotsTag: rule }],
+    [`${agent} HTTP ${rule}`, {}, `${agent}: ${rule}`],
+  ])),
+  ['Google-Extended noindex after an inline Googlebot rule', {}, 'Googlebot: nosnippet Google-Extended: noindex'],
+  ['Googlebot HTML noindex', { robotsName: 'Googlebot', robotsTag: 'noindex' }, '', /noindex ou none présent dans le HTML/],
+  ['Googlebot HTML none', { robotsName: 'Googlebot', robotsTag: 'none' }, '', /noindex ou none présent dans le HTML/],
+  ['global HTML noindex alongside Google-Extended', { robotsName: 'Google-Extended', robotsTag: 'none', bodyRobots: 'noindex' }, '',
+    /noindex ou none présent dans le HTML/],
+  ['global HTTP none before Google-Extended', {}, 'none, Google-Extended: noindex', /noindex ou none présent dans X-Robots-Tag/],
+  ['Googlebot HTTP none after MistralAI-Training', { robotsName: 'Google-Extended', robotsTag: 'noindex' },
+    'MistralAI-Training: noindex, Googlebot: none', /noindex ou none présent dans X-Robots-Tag/],
+  ['possibly global noindex after Google-Extended', {}, 'Google-Extended: nosnippet, noindex', /noindex ou none présent dans X-Robots-Tag/],
+  ['noindex for a malformed Google-Extended name', {}, 'Google-Extended/1.0: noindex', /noindex ou none présent dans X-Robots-Tag/],
   ['noindex instead of a snippet length', { robotsTag: 'max-snippet: noindex' }, '', /noindex ou none présent dans le HTML/],
   ['noindex instead of a video duration', {}, 'max-video-preview:noindex', /noindex ou none présent dans X-Robots-Tag/],
   ['indexifembedded without noindex', { robotsTag: 'indexifembedded' }, 'Googlebot: indexifembedded'],
@@ -834,6 +849,18 @@ for (const [location, agent, rule] of [
   });
 }
 
+test('accepts an indexable page that excludes every crawler refused by the policy', async () => {
+  const path = '/guide/';
+  const metas = deniedAgents.map((agent, index) => `<meta name="${agent}" content="${index % 2 ? 'none' : 'noindex'}">`).join('');
+  const { code, report } = await observe({
+    [site + path]: () => reply(html({ path }).replace('</head>', metas + '</head>'), 'text/html', {
+      headers: { 'Content-Signal': signal, 'X-Robots-Tag': deniedAgents.map((agent) => agent + ': noindex').join(', ') },
+    }),
+  });
+  assert.equal(code, 0, report);
+  assert.match(report, /0 erreur\(s\), 0 avertissement\(s\)/);
+});
+
 test('ignores malformed crawler names without copying control characters into the report', async () => {
   const { code, report } = await observe({
     [contactUrl]: withRobotsMeta(contactUrl, 'bad\nbot', 'all'),
@@ -893,13 +920,18 @@ for (const [path, header, failure] of [
 }
 
 const mirrorGuide = mirror + '/guide/';
-for (const [url, rule, status] of [[notFound, 'nofollow', 'ERREUR'], [mirrorGuide, 'none', 'AVERTISSEMENT']]) {
-  test(`reports archive.org_bot ${rule} on ${url}`, async () => {
-    const { code, report } = await observe({ [url]: withRobotsMeta(url, 'archive.org_bot', rule) });
+for (const [url, agent, rule, status] of [
+  [notFound, 'archive.org_bot', 'nofollow', 'ERREUR'],
+  [mirrorGuide, 'archive.org_bot', 'none', 'AVERTISSEMENT'],
+  [notFound, 'Google-Extended', 'all', 'ERREUR'],
+  [mirrorGuide, 'MistralAI-Training', 'index', 'AVERTISSEMENT'],
+]) {
+  test(`reports ${agent} ${rule} on ${url}`, async () => {
+    const { code, report } = await observe({ [url]: withRobotsMeta(url, agent, rule) });
     const official = url === notFound;
     assert.equal(code, official ? 1 : 0, report);
     assert.match(report, official ? /1 erreur\(s\), 0 avertissement\(s\)/ : /0 erreur\(s\), 1 avertissement\(s\)/);
-    assert.ok(reportLine(report, status, url).endsWith(`robots HTML pour archive.org_bot — ${rule} contredit noindex, follow`), report);
+    assert.ok(reportLine(report, status, url).endsWith(`robots HTML pour ${agent.toLowerCase()} — ${rule} contredit noindex, follow`), report);
   });
 }
 
