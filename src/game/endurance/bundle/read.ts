@@ -216,7 +216,8 @@ export async function validateBundle(disk: BundleDisk): Promise<BundleManifest> 
       validateArchive({ ...archiveHeader(manifest), records: [record], terrains: dependencies, firstSequence: record.sequence, lastSequence: record.sequence });
       // Checked alone, a record without a snapshot has no terrain to bound its weather; extraction later bounds it by its
       // turn's terrain. Endurance terrains are ROUND_HEIGHT tall, the bound also applied to pending writes and direct copies.
-      validateEventWeatherRules(record.input, manifest.rules);
+      // A snapshot keeps the bound of its own terrain above, exactly as extraction applies it.
+      if (!("snapshot" in record.input)) validateEventWeatherRules(record.input, manifest.rules);
       if (record.input.kind === "pre-shot") {
         if (typeof record.shotKey !== "string" || await disk.get("validated-shots", record.shotKey)) throw new Error("DUPLICATE_SHOT_KEY");
         await disk.put("validated-shots", record.shotKey, true);
