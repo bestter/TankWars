@@ -516,7 +516,7 @@ test('accepts a redundant none in the Contact HTML exclusions but not on the 404
   assert.match(reportLine(report, 'ERREUR', notFound), /Conflit global \(none\) — robots HTML attendu noindex, follow; observé noindex, follow, none$/);
 });
 
-for (const [name, meta, header, failure] of [
+for (const [name, meta, header, failure, checkedAt = now] of [
   ['image preview disabled', { robotsTag: 'max-image-preview: none' }],
   ['HTTP image preview disabled', {}, 'Bingbot: nosnippet, max-image-preview: none'],
   ['HTML image preview disabled with spaces', { robotsTag: 'max-image-preview : none' }],
@@ -573,6 +573,12 @@ for (const [name, meta, header, failure] of [
   ['future date with a Canadian English time', {}, 'unavailable_after: 2020-09-22, 3:00:00 p.m.'],
   ['expired month-first date with a comma before the time and a numeric crawler', {},
     'unavailable_after: Sep 21, 2020, 12:00:00 GMT, 360Spider: nosnippet', /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['future date with a space before the time comma', {}, 'unavailable_after: Sep 21, 2020 , 23:30:00 GMT-04:00'],
+  ['future date with a tab before the time comma', {}, 'unavailable_after: Sep 21, 2020\t, 23:30:00 GMT-04:00'],
+  ['expired date with a space before the time comma', {}, 'unavailable_after: Sep 22, 2020 , 01:00:00 GMT+04:00',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/, Date.parse('2020-09-21T22:00:00Z')],
+  ['expired date with a tab before the time comma', {}, 'unavailable_after: Sep 22, 2020\t, 01:00:00 GMT+04:00',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/, Date.parse('2020-09-21T22:00:00Z')],
   ['expired ISO date with a comma before the time', {}, 'unavailable_after: 2020-09-21, 23:00:00',
     /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
   ['expired date with a Canadian English time', {}, 'unavailable_after: 2020-09-21, 3:00:00 p.m.',
@@ -652,7 +658,7 @@ for (const [name, meta, header, failure] of [
     if (header) headers['X-Robots-Tag'] = header;
     const { code, report } = await observe({
       [site + path]: () => reply(html({ path, ...meta }), 'text/html', { headers }),
-    }, { now });
+    }, { now: checkedAt });
     assert.equal(code, failure ? 1 : 0, report);
     assert.match(report, failure ? /1 erreur\(s\), 0 avertissement\(s\)/ : /0 erreur\(s\), 0 avertissement\(s\)/);
     if (failure) assert.match(reportLine(report, 'ERREUR', site + path), failure);

@@ -160,8 +160,8 @@ function redirectDestination(response, from) {
 }
 
 function robotsParts(value) {
-  // A comma before a time adds nothing: read "Sep 21, 2020, 12:00" as "Sep 21, 2020 12:00".
-  const text = value.toLowerCase().replace(/(?<=\d),(?=[ \t]*\d{1,2}:\d{2})/g, ' ');
+  // Treat a comma between the date and time as spacing, including any spaces or tabs before it.
+  const text = value.toLowerCase().replace(/(?<=\d)[ \t]*,(?=[ \t]*\d{1,2}:\d{2})/g, ' ');
   // Keep the comma before "21 Sep 2020", "21-Sep-20" or the year in "Sep 21, 2020".
   // Any whitespace may follow the year, since a line break can end the rule.
   // expiryTime still rejects a line break inside the date.
