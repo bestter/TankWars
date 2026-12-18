@@ -847,9 +847,14 @@ describe("BallisticsSimulator", () => {
     expect(simulated).toEqual({ landX, landY, hitTerrainEarly: false, complete, steps });
   });
 
-  it("matches advanceProjectile bit-for-bit across and beyond the 600-step gust-v4 lookup table", () => {
+  it.each([
+    { gustSpeed: 50, label: "across and beyond the 600-step gust-v4 lookup table" },
+    // Unvalidated speeds under GUST_V4_MIN_SPEED push nothing in the engine, so the table must not either.
+    { gustSpeed: 3, label: "for an out-of-domain gust-v4 speed below 5 px/s" },
+    { gustSpeed: -4, label: "for an out-of-domain westward gust-v4 speed below 5 px/s" },
+  ])("matches advanceProjectile bit-for-bit $label", ({ gustSpeed }) => {
     const terrain = flatTerrain(800, 480, 0.9);
-    const weather = { model: "gust-v4" as const, baseSpeed: -20, gustSpeed: 50, referenceY: 432 };
+    const weather = { model: "gust-v4" as const, baseSpeed: -20, gustSpeed, referenceY: 432 };
     const sx = 400;
     const sy = 432;
     const angle = 90;

@@ -74,17 +74,24 @@ function finite(v: unknown): v is number { return typeof v === "number" && Numbe
 function integer(v: unknown): v is number { return finite(v) && Number.isSafeInteger(v) && v >= 0; }
 function point(v: unknown): boolean { return object(v) && finite(v.x) && finite(v.y); }
 /**
- * Validates one captured projectile. Under gust-v4, gustElapsed is the flight time and has
- * no upper bound; apex-gust captures and launches keep the GUST_DURATION cap.
+ * How a captured projectile may carry gustElapsed: capped at GUST_DURATION for apex-gust captures
+ * and launches, uncapped flight time under a gust-v4 gust, absent in calm gust-v4.
  */
-function projectile(p: unknown, flightGust = false): boolean {
+type GustElapsedRule = "capped" | "uncapped" | "absent";
+function gustElapsedAllowed(value: unknown, rule: GustElapsedRule): boolean {
+  if (value === undefined) return true;
+  if (rule === "absent" || !finite(value) || value < 0) return false;
+  return rule === "uncapped" || value <= GUST_DURATION;
+}
+/** Validates one captured projectile. */
+function projectile(p: unknown, gustElapsedRule: GustElapsedRule = "capped"): boolean {
   if (!object(p) || !integer(p.shotId) || !integer(p.munitionId) || !point(p) || !finite(p.vx) || !finite(p.vy) ||
     Math.abs(p.vx) > 100000 || Math.abs(p.vy) > 100000 || !ALL_WEAPON_IDS.includes(p.weaponId as typeof ALL_WEAPON_IDS[number])) return false;
   return ["lastVy", "initialAngle", "initialPower", "bounceCount"].every(k => p[k] === undefined || finite(p[k])) &&
     ["isSubmunition", "hasLeftOwnerHitbox"].every(k => p[k] === undefined || typeof p[k] === "boolean") &&
     ["ownerId", "ownerColor"].every(k => p[k] === undefined || typeof p[k] === "string") &&
     (p.gustAscent === undefined || (finite(p.gustAscent) && p.gustAscent >= 0)) &&
-    (p.gustElapsed === undefined || (finite(p.gustElapsed) && p.gustElapsed >= 0 && (flightGust || p.gustElapsed <= GUST_DURATION))) &&
+    gustElapsedAllowed(p.gustElapsed, gustElapsedRule) &&
     Object.keys(p).every(k => PROJECTILE_KEYS.has(k));
 }
 function command(v: unknown): boolean {
@@ -110,8 +117,10 @@ function state(v: unknown): asserts v is StoredState {
   const tankIds = new Set(v.state.players.map(p => p.tank.id));
   const playerIds = new Set(v.state.players.map(p => p.id));
   requireValue(v.state.players.length >= 2 && v.state.players.length <= 4 && tankIds.size === v.state.players.length && playerIds.size === v.state.players.length, "INVALID_CAPTURE_ROSTER");
-  const flightGust = object(v.state.weather) && v.state.weather.model === "gust-v4" && v.state.weather.gustSpeed !== 0;
-  requireValue(v.projectiles.length <= 256 && v.projectiles.every(p => projectile(p, flightGust)), "INVALID_CAPTURE_PROJECTILES");
+  const weather = v.state.weather;
+  const gustElapsedRule: GustElapsedRule = !object(weather) || weather.model !== "gust-v4" ? "capped"
+    : weather.gustSpeed === 0 ? "absent" : "uncapped";
+  requireValue(v.projectiles.length <= 256 && v.projectiles.every(p => projectile(p, gustElapsedRule)), "INVALID_CAPTURE_PROJECTILES");
   for (const key of ["velocities", "fallenDistances", "isVoidFall", "fallAttributions"]) {
     const rows = v.motion[key as keyof typeof v.motion];
     requireValue(Array.isArray(rows) && rows.length <= 4 && new Set(rows.map(row => Array.isArray(row) ? row[0] : null)).size === rows.length,
@@ -139,6 +148,8 @@ export function validateArchive(value: unknown): ShotArchive {
     (value.error === null || typeof value.error === "string") && Array.isArray(value.records) && Array.isArray(value.terrains) &&
     finiteTree(value), "INVALID_ARCHIVE_MANIFEST");
   const terrains = new Map<string, { width: number; height: number }>();
+  // Tracked in the loop: spreading an untrusted terrain list into Math.max can overflow the call stack.
+  let tallestTerrain = 0;
   for (const t of value.terrains) {
     requireValue(object(t) && typeof t.id === "string" && integer(t.width) && t.width > 0 && t.width <= 16384 &&
       integer(t.height) && t.height > 0 && t.height <= 16384 && Array.isArray(t.heights) && t.heights.length === t.width &&
@@ -146,10 +157,10 @@ export function validateArchive(value: unknown): ShotArchive {
       t.materials.every(m => ["DIRT", "SOFT", "ROCK"].includes(String(m))), "INVALID_TERRAIN_DATA");
     requireValue(t.id === fingerprint({ width: t.width, height: t.height, heights: t.heights, materials: t.materials }), "TERRAIN_INTEGRITY_FAILED");
     requireValue(!terrains.has(t.id), "DUPLICATE_TERRAIN_ID"); terrains.set(t.id, { width: t.width, height: t.height });
+    tallestTerrain = Math.max(tallestTerrain, t.height);
   }
-  const archiveMaxHeight = terrains.size > 0
-    ? Math.max(...Array.from(terrains.values(), t => t.height))
-    : 16384;
+  // Every accepted terrain is at least 1 px tall, so 0 means the archive carries none.
+  const archiveMaxHeight = tallestTerrain > 0 ? tallestTerrain : 16384;
   let previous = 0;
   const starts = new Set<string>();
   for (const record of value.records) {

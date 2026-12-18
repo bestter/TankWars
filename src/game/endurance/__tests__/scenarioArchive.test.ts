@@ -14,6 +14,7 @@ import { buildBundle } from "../bundle/build";
 import { validateBundle, extractShot, readManifest } from "../bundle/read";
 import { MemoryDisk } from "./bundleMemory";
 import { jsonBytes, sha256 } from "../bundle/io";
+import type { BundleManifest, CataloguePage } from "../bundle/format";
 import { createSeededRNG, resetRNG, setRNG } from "../../../utils/random";
 import { makeGameState, makePlayer, makeTank } from "../../__tests__/helpers";
 import * as wind from "../../wind";
@@ -152,51 +153,80 @@ it("checks imposed weather when only the session-start metadata remains", () => 
   expect(() => validateArchive(sealArchive({ ...archive, rules: APEX_GUST_V3_RULES_ID }))).toThrow("INCOMPATIBLE_PHYSICS_RULES");
 });
 
-it.each(["context", "recent"] as const)("checks weather recorded inside journal incident.%s", async (source) => {
-  const { config, host } = fixture(), storage = new IndexedEnduranceStorage();
+/** A fresh disk with only these bytes: validation re-verifies every file and catalogue page instead of reusing its read cache. */
+function bundleCopy(files: ReadonlyMap<string, Uint8Array>, manifest: BundleManifest): MemoryDisk {
+  const disk = new MemoryDisk();
+  disk.files = new Map(files);
+  disk.files.set("manifest.json", jsonBytes(manifest));
+  return disk;
+}
+
+interface RecordedWeatherHolder { weather?: unknown }
+interface JournalIncident {
+  context: { game: RecordedWeatherHolder };
+  recent: { event: { kind: string; observation?: { environment: RecordedWeatherHolder | null } } }[];
+}
+
+/** Edits the single incident line of a one-page bundle journal and re-seals its catalogue reference. */
+async function editJournalIncident(disk: MemoryDisk, manifest: BundleManifest, edit: (incident: JournalIncident) => void) {
+  const files = new Map(disk.files);
+  const journalPaths = [...files.keys()].filter(path => path.startsWith("journal/"));
+  expect(journalPaths).toHaveLength(1);
+  const [journalPath] = journalPaths;
+  let edited = 0;
+  const lines = new TextDecoder().decode(files.get(journalPath)).trimEnd().split("\n").map(line => {
+    const entry = JSON.parse(line) as { event: { kind: string; incident?: JournalIncident } };
+    if (entry.event.kind !== "incident" || !entry.event.incident) return line;
+    edit(entry.event.incident); edited++;
+    return JSON.stringify(entry);
+  });
+  expect(edited).toBe(1);
+  const journal = new TextEncoder().encode(lines.join("\n") + "\n");
+  files.set(journalPath, journal);
+  const cataloguePath = manifest.catalogue!;
+  const catalogue = JSON.parse(new TextDecoder().decode(files.get(cataloguePath))) as CataloguePage;
+  const reference = catalogue.files.find(file => file.path === journalPath);
+  if (!reference) throw new Error("journal reference outside the root catalogue page");
+  Object.assign(reference, { bytes: journal.length, sha256: await sha256(journal), count: lines.length });
+  const catalogueBytes = jsonBytes(catalogue);
+  files.set(cataloguePath, catalogueBytes);
+  return { files, manifest: { ...manifest, catalogueSha256: await sha256(catalogueBytes) } };
+}
+
+it.each(["context", "recent"] as const)("checks weather recorded only inside journal incident.%s", async source => {
+  const { config, host, players: [self, target] } = fixture(), storage = new IndexedEnduranceStorage();
   const run = new EnduranceSession(config, storage);
   const weather = { model: "gust-v4" as const, baseSpeed: 0, gustSpeed: -75, referenceY: 300 };
-  const [self, target] = fixture().players;
   try {
     await run.start();
-    run.attach({ ...host, context: () => ({ ...host.context(), windForce: 0, weather }) });
-    if (source === "recent") {
-      run.emit({ kind: "ai-detail", observation: {
-        playerId: self.id, tankId: self.tank.id, profile: self.aiProfile ?? null, shooter: self, target: null,
-        point: null, nominal: null, evaluated: null, final: { angle: 45, power: 50, weaponId: "MISSILE" },
-        environment: { windForce: 0, gravity: 260, weather },
-        initial: { state: { ...makeGameState(self, target), weather }, memory: null, opponentNuclearStocks: "archived-only-never-known" },
-        steps: [], reason: null, diagnostics: null,
-      } });
-    }
+    // No natural record carries weather: only the tested incident path receives it below.
+    run.attach({ ...host, context: () => ({ ...host.context(), windForce: 0 }) });
+    expect(run.emit({ kind: "ai-detail", observation: {
+      playerId: self.id, tankId: self.tank.id, profile: self.aiProfile ?? null, shooter: self, target: null,
+      point: null, nominal: null, evaluated: null, final: { angle: 45, power: 50, weaponId: "MISSILE" },
+      environment: { windForce: 0, gravity: 260 },
+      initial: { state: makeGameState(self, target), memory: null, opponentNuclearStocks: "archived-only-never-known" },
+      steps: [], reason: null, diagnostics: null,
+    } })).toBe(true);
     run.incident("warning", "TEST_INCIDENT");
     await run.stop();
     const disk = new MemoryDisk(), manifest = await buildBundle(await run.bundleSource(), disk);
-    expect(await validateBundle(disk)).toEqual(manifest);
-
-    // Strip the journal round-start context weather when testing `recent` so only incident.* carries it.
-    if (source === "recent") {
-      const journalKey = [...disk.files.keys()].find(path => path.startsWith("journal/"))!;
-      const lines = new TextDecoder().decode(disk.files.get(journalKey)!).trimEnd().split("\n").map(line => {
-        const entry = JSON.parse(line) as { context: { weather?: unknown } | null; event: { kind: string } };
-        if (entry.context?.weather) delete entry.context.weather;
-        if (entry.event.kind === "combat") return JSON.stringify({ ...entry, event: { kind: "phase", reason: "COMBAT", players: [] } });
-        return JSON.stringify(entry);
-      });
-      const bytes = new TextEncoder().encode(lines.join("\n") + "\n");
-      disk.files.set(journalKey, bytes);
-      const hash = await sha256(bytes);
-      const catKey = manifest.catalogue!;
-      const cat = JSON.parse(new TextDecoder().decode(disk.files.get(catKey)!)) as { files: Array<{ path: string; bytes: number; sha256: string; count: number }> };
-      const ref = cat.files.find(f => f.path === journalKey)!;
-      ref.bytes = bytes.length; ref.sha256 = hash; ref.count = lines.length;
-      const catBytes = jsonBytes(cat);
-      disk.files.set(catKey, catBytes);
-      manifest.catalogueSha256 = await sha256(catBytes);
-    }
-
-    disk.files.set("manifest.json", jsonBytes({ ...manifest, rules: APEX_GUST_V3_RULES_ID }));
-    await expect(validateBundle(disk)).rejects.toThrow("INCOMPATIBLE_PHYSICS_RULES");
+    // Control: the journal, the captures and the manifest bind nothing to gust-v4 before the injection.
+    const historical = { ...manifest, rules: APEX_GUST_V3_RULES_ID };
+    expect(await validateBundle(bundleCopy(disk.files, historical))).toEqual(historical);
+    const recordIn = (recorded: unknown) => (incident: JournalIncident) => {
+      const holder = source === "context"
+        ? incident.context.game
+        : incident.recent.find(row => row.event.kind === "ai-detail")?.event.observation?.environment;
+      if (!holder) throw new Error(`no incident.${source} weather holder`);
+      holder.weather = recorded;
+    };
+    const tagged = await editJournalIncident(disk, manifest, recordIn(weather));
+    expect(await validateBundle(bundleCopy(tagged.files, tagged.manifest))).toEqual(tagged.manifest);
+    await expect(validateBundle(bundleCopy(tagged.files, { ...tagged.manifest, rules: APEX_GUST_V3_RULES_ID })))
+      .rejects.toThrow("INCOMPATIBLE_PHYSICS_RULES");
+    const malformed = await editJournalIncident(disk, manifest, recordIn({ ...weather, gustSpeed: 3 }));
+    await expect(validateBundle(bundleCopy(malformed.files, malformed.manifest))).rejects.toThrow("INVALID_RECORDED_WEATHER");
   } finally { await run.stop(); storage.close(); }
 });
 
@@ -214,54 +244,6 @@ it.each(["environment", "initial"] as const)("checks pre-shot weather recorded o
   } } });
   const archive = validateArchive(recorder.export());
   expect(() => validateArchive(sealArchive({ ...archive, rules: APEX_GUST_V3_RULES_ID }))).toThrow("INCOMPATIBLE_PHYSICS_RULES");
-});
-
-it.each(["context", "recent"] as const)("checks weather recorded inside journal incident.%s", async (source) => {
-  const { config, host } = fixture(), storage = new IndexedEnduranceStorage();
-  const run = new EnduranceSession(config, storage);
-  const weather = { model: "gust-v4" as const, baseSpeed: 0, gustSpeed: -75, referenceY: 300 };
-  const [self, target] = fixture().players;
-  try {
-    await run.start();
-    run.attach({ ...host, context: () => ({ ...host.context(), windForce: 0, weather }) });
-    if (source === "recent") {
-      run.emit({ kind: "ai-detail", observation: {
-        playerId: self.id, tankId: self.tank.id, profile: self.aiProfile ?? null, shooter: self, target: null,
-        point: null, nominal: null, evaluated: null, final: { angle: 45, power: 50, weaponId: "MISSILE" },
-        environment: { windForce: 0, gravity: 260, weather },
-        initial: { state: { ...makeGameState(self, target), weather }, memory: null, opponentNuclearStocks: "archived-only-never-known" },
-        steps: [], reason: null, diagnostics: null,
-      } });
-    }
-    run.incident("warning", "TEST_INCIDENT");
-    await run.stop();
-    const disk = new MemoryDisk(), manifest = await buildBundle(await run.bundleSource(), disk);
-    expect(await validateBundle(disk)).toEqual(manifest);
-
-    // Strip the journal round-start context weather when testing `recent` so only incident.* carries it.
-    if (source === "recent") {
-      const journalKey = [...disk.files.keys()].find(path => path.startsWith("journal/"))!;
-      const lines = new TextDecoder().decode(disk.files.get(journalKey)!).trimEnd().split("\n").map(line => {
-        const entry = JSON.parse(line) as { context: { weather?: unknown } | null; event: { kind: string } };
-        if (entry.context?.weather) delete entry.context.weather;
-        if (entry.event.kind === "combat") return JSON.stringify({ ...entry, event: { kind: "phase", reason: "COMBAT", players: [] } });
-        return JSON.stringify(entry);
-      });
-      const bytes = new TextEncoder().encode(lines.join("\n") + "\n");
-      disk.files.set(journalKey, bytes);
-      const hash = await sha256(bytes);
-      const catKey = manifest.catalogue!;
-      const cat = JSON.parse(new TextDecoder().decode(disk.files.get(catKey)!)) as { files: Array<{ path: string; bytes: number; sha256: string; count: number }> };
-      const ref = cat.files.find(f => f.path === journalKey)!;
-      ref.bytes = bytes.length; ref.sha256 = hash; ref.count = lines.length;
-      const catBytes = jsonBytes(cat);
-      disk.files.set(catKey, catBytes);
-      manifest.catalogueSha256 = await sha256(catBytes);
-    }
-
-    disk.files.set("manifest.json", jsonBytes({ ...manifest, rules: APEX_GUST_V3_RULES_ID }));
-    await expect(validateBundle(disk)).rejects.toThrow("INCOMPATIBLE_PHYSICS_RULES");
-  } finally { await run.stop(); storage.close(); }
 });
 
 it("checks each source of weather in a pre-shot bundle even when the other sources are compatible", async () => {

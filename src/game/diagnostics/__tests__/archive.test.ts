@@ -132,6 +132,18 @@ describe("single-shot archives against the real local engine", () => {
     }
     resign(calm);
     expect(() => validateArchive(calm)).toThrow("INVALID_CAPTURE_PROJECTILES");
+
+    // The engine never starts the gust clock in calm gust-v4, even within the historical 0.5 s cap.
+    const calmCaptures = calm.records.flatMap(record =>
+      record.input.kind === "current" || record.input.kind === "interrupted" ? [record.input.snapshot] : []);
+    for (const gustElapsed of [0, GUST_DURATION]) {
+      for (const snapshot of calmCaptures) for (const p of snapshot.projectiles) p.gustElapsed = gustElapsed;
+      resign(calm);
+      expect(() => validateArchive(calm)).toThrow("INVALID_CAPTURE_PROJECTILES");
+    }
+    for (const snapshot of calmCaptures) for (const p of snapshot.projectiles) delete p.gustElapsed;
+    resign(calm);
+    expect(() => validateArchive(calm)).not.toThrow();
   });
 
   it("validates ai-detail recorded weather against the archive terrain height", () => {
@@ -162,6 +174,29 @@ describe("single-shot archives against the real local engine", () => {
     const invalidRecorder = new ShotRecorder("invalid-height");
     invalidRecorder.record(makeObservation(650), terrain);
     expect(() => validateArchive(invalidRecorder.export())).toThrow("INVALID_RECORDED_WEATHER");
+  });
+
+  it("bounds recorded weather by the tallest of more terrains than one call can take as arguments", () => {
+    // 150,000 distinct one-column terrains exceed the ~125,000 arguments a 1 MiB stack accepts in one spread call.
+    const terrains: TerrainRecord[] = Array.from({ length: 150_000 }, (_, index) => {
+      const width = 1, height = 10 + index % 16_000, heights = [Math.floor(index / 16_000)], materials: ["DIRT"] = ["DIRT"];
+      return { id: fingerprint({ width, height, heights, materials }), width, height, heights, materials };
+    });
+    const tallest = 10 + 15_999;
+    expect(terrains.at(-1)!.height).toBeLessThan(tallest);
+    const self = makePlayer({ id: "a", tank: makeTank("ta", 0, 5) });
+    const withReferenceY = (referenceY: number) => {
+      const recorder = new ShotRecorder("many-terrains");
+      recorder.record({ kind: "combat", event: { kind: "ai-detail", observation: {
+        playerId: self.id, tankId: self.tank.id, profile: null, shooter: self, target: null,
+        point: null, nominal: null, evaluated: null, final: { angle: 45, power: 50, weaponId: "MISSILE" },
+        environment: { windForce: 0, gravity: 260, weather: { model: "gust-v4", baseSpeed: 0, gustSpeed: 75, referenceY } },
+        steps: [], reason: null, diagnostics: null,
+      } } });
+      return sealArchive({ ...recorder.export(), terrains });
+    };
+    expect(validateArchive(withReferenceY(tallest)).terrains).toHaveLength(terrains.length);
+    expect(() => validateArchive(withReferenceY(tallest + 1))).toThrow("INVALID_RECORDED_WEATHER");
   });
 
   it.each([null, undefined, 42, "broken", [], {}, { terrainId: 42 }])("ignores corrupt snapshot terrain references: %j", snapshot => {
