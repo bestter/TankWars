@@ -163,12 +163,11 @@ function robotsParts(value) {
   return value.toLowerCase().split(/,(?![ \t]*(?:\d{1,2}[ \t-]+[a-z]+[ \t-]+)?\d{2,4}(?=$|[ \t,])(?!\s*:))/);
 }
 
-// global: certainly global rules. uncertain: rules that may continue a named robot's
-// list or start a new global field. Retain the agent for each explicit rule,
-// and all directives regardless of scope for the indexable pages.
+// Group uncertain rules by their original cause. A later merged field can make
+// the header ambiguous without changing the cause of an earlier conflict.
 function robotsRules() {
   return {
-    global: [], uncertain: [], targeted: [], all: [],
+    global: [], uncertain: new Map(), targeted: [], all: [],
     ambiguous: false, expiresAt: Infinity, ambiguousExpiry: Infinity,
   };
 }
@@ -224,8 +223,11 @@ function addRobotsRules(result, value, { agent, ambiguous = false, inlineAgents 
         continue;
       }
       result.all.push(token);
-      if (ambiguous || (scoped && !agent)) result.uncertain.push(token);
-      else if (agent) result.targeted.push({ agent, rule: token });
+      if (ambiguous || (scoped && !agent)) {
+        const reason = ambiguous ? 'après un robot nommé ou *:' : 'après un paramètre ou un préfixe invalide';
+        if (!result.uncertain.has(reason)) result.uncertain.set(reason, new Set());
+        result.uncertain.get(reason).add(token);
+      } else if (agent) result.targeted.push({ agent, rule: token });
       else result.global.push(token);
     }
   }
@@ -258,7 +260,8 @@ function pageRobots(root) {
   const result = robotsRules();
   for (const meta of root.querySelectorAll('meta[name][content]')) {
     const name = meta.getAttribute('name').trim().toLowerCase();
-    if (!/^[\w-]+$/.test(name)) continue;
+    // Preserve punctuation in names like archive.org_bot, but keep controls out of diagnostics.
+    if (/[\s\p{Cc}\p{Cf}]/u.test(name)) continue;
     if (!robotMetaNames.has(name) && !/(?:bot|^googleother)(?:-.+)?$/.test(name)) continue;
     for (const part of robotsParts(meta.content)) {
       addRobotsRules(result, part.trim(), { agent: name === 'robots' ? undefined : name });
@@ -285,10 +288,13 @@ function requireRobots({ global, uncertain, targeted, ambiguous }, follow, sourc
 
   // Not every engine keeps the most restrictive rule (Yandex favours allow rules),
   // so a rule that would contradict the exclusion if global prevents certifying it.
-  const doubtful = [...new Set(uncertain.filter((rule) => conflict.has(rule)))];
-  const reason = ambiguous ? 'après un robot nommé ou *:' : 'après un paramètre ou un préfixe invalide';
-  requireCheck(!doubtful.length, `${source} invérifiable : portée globale possible de ${doubtful.join(', ')}` +
-    ` (${reason}), en contradiction avec noindex, ${follow}`);
+  const doubtful = [];
+  for (const [reason, rules] of uncertain) {
+    const conflicts = [...rules].filter((rule) => conflict.has(rule));
+    if (conflicts.length) doubtful.push(`${conflicts.join(', ')} (${reason})`);
+  }
+  requireCheck(!doubtful.length, `${source} invérifiable : portée globale possible de ${doubtful.join(' et de ')}` +
+    `, en contradiction avec noindex, ${follow}`);
 }
 
 function requirePageRobots(document, headers, follow) {

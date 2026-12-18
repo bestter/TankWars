@@ -436,6 +436,10 @@ for (const [name, fields, failure] of [
     /X-Robots-Tag pour 360spider — all contredit noindex, nofollow$/],
   ['a permission instead of a global preview value', [exclusions, 'max-image-preview: all'],
     /X-Robots-Tag invérifiable : portée globale possible de all \(après un paramètre ou un préfixe invalide\), en contradiction avec noindex, nofollow$/],
+  ['an invalid preview before a harmless continuation', [exclusions, 'max-image-preview: all', 'Bingbot: nosnippet', 'noarchive'],
+    /X-Robots-Tag invérifiable : portée globale possible de all \(après un paramètre ou un préfixe invalide\), en contradiction avec noindex, nofollow$/],
+  ['two causes of uncertainty with repeated conflicts', [exclusions, 'max-snippet: all all', 'Bingbot: nosnippet', 'follow, all, follow'],
+    /X-Robots-Tag invérifiable : portée globale possible de all \(après un paramètre ou un préfixe invalide\) et de follow, all \(après un robot nommé ou \*:\), en contradiction avec noindex, nofollow$/],
   ['an exclusion instead of a snippet value', ['max-snippet: noindex, nofollow'],
     /X-Robots-Tag attendu noindex, nofollow; observé nofollow$/],
   ['a missing preview value before a permission', [exclusions, 'Googlebot: max-image-preview: all'],
@@ -497,6 +501,7 @@ for (const [name, meta, header, failure] of [
   ['noindex after inline agent prefix following date', {}, 'unavailable_after: 2020-09-23 googlebot: noindex', /noindex ou none présent dans X-Robots-Tag/],
   ['GoogleOther HTML noindex', { robotsName: 'GoogleOther', robotsTag: 'noindex' }, '', /noindex ou none présent dans le HTML/],
   ['GoogleOther-Video HTML noindex', { robotsName: 'GoogleOther-Video', robotsTag: 'noindex' }, '', /noindex ou none présent dans le HTML/],
+  ['archive.org_bot HTML noindex', { robotsName: 'archive.org_bot', robotsTag: 'noindex' }, '', /noindex ou none présent dans le HTML/],
   ['noindex instead of a snippet length', { robotsTag: 'max-snippet: noindex' }, '', /noindex ou none présent dans le HTML/],
   ['noindex instead of a video duration', {}, 'max-video-preview:noindex', /noindex ou none présent dans X-Robots-Tag/],
   ['indexifembedded without noindex', { robotsTag: 'indexifembedded' }, 'Googlebot: indexifembedded'],
@@ -706,6 +711,8 @@ for (const [location, agent, rule] of [
   ['body', 'GoogleOther-Image', 'index'],
   ['head', 'Baiduspider', 'all'],
   ['head', '360Spider', 'index'],
+  ['head', 'archive.org_bot', 'all'],
+  ['body', 'Mail.RU_Bot', 'follow'],
   ['head', 'Slurp', 'index'],
   ['body', 'Googlebot-News', 'indexifembedded'],
 ]) {
@@ -722,6 +729,7 @@ for (const [location, agent, rule] of [
 test('ignores malformed crawler names without copying control characters into the report', async () => {
   const { code, report } = await observe({
     [contactUrl]: withRobotsMeta(contactUrl, 'bad\nbot', 'all'),
+    [site + '/guide/']: withRobotsMeta(site + '/guide/', 'archive.org_\u202ebot', 'noindex'),
     [notFound]: withRobotsMeta(notFound, 'googlebot-\x1b[31m', 'index'),
     [mirror + '/']: withRobotsMeta(mirror + '/', 'googleother-image extra', 'index'),
   });
@@ -744,6 +752,16 @@ for (const [path, header, failure] of [
 }
 
 const mirrorGuide = mirror + '/guide/';
+for (const [url, rule, status] of [[notFound, 'nofollow', 'ERREUR'], [mirrorGuide, 'none', 'AVERTISSEMENT']]) {
+  test(`reports archive.org_bot ${rule} on ${url}`, async () => {
+    const { code, report } = await observe({ [url]: withRobotsMeta(url, 'archive.org_bot', rule) });
+    const official = url === notFound;
+    assert.equal(code, official ? 1 : 0, report);
+    assert.match(report, official ? /1 erreur\(s\), 0 avertissement\(s\)/ : /0 erreur\(s\), 1 avertissement\(s\)/);
+    assert.ok(reportLine(report, status, url).endsWith(`robots HTML pour archive.org_bot — ${rule} contredit noindex, follow`), report);
+  });
+}
+
 for (const [url, agent] of [[notFound, 'yandex'], [mirrorGuide, 'googlebot'], [mirror + '/contact/', 'yandex']]) {
   for (const [source, serve, failure] of [
     ['HTML', withRobotsMeta(url, agent, 'index'), `robots HTML pour ${agent} — index contredit noindex, follow`],
