@@ -31,9 +31,11 @@ const robotsConflicts = {
 };
 // Consume only complete values. A missing value may be followed by another rule or agent.
 const valueRobotsParameter = /(?<=^|[\s:])(?:(?:max-snippet|max-video-preview)\s*:\s*-?\d+|max-image-preview\s*:\s*(?:none|standard|large))(?=$|[\s:])/g;
-const robotsAgentPrefix = /^([\w*-]+)\s*:/;
+// Both expressions must accept periods, as in archive.org_bot. An unrecognized prefix
+// would leave its rules to the previous crawler or make later rules look global.
+const robotsAgentPrefix = /^([\w.*-]+)\s*:/;
 // Allow a numeric prefix before a letter (360Spider), but skip times, ISO dates and offsets.
-const nextRobotsRule = /(?<!\S)(?:(?:\d+[a-z]|(?!-?\d)[\w*-])[\w*-]*\s*:|(?:all|none|index|noindex|follow|nofollow|nosnippet|noimageindex|indexifembedded|notranslate|noarchive|nocache)(?!\S))/;
+const nextRobotsRule = /(?<!\S)(?:(?:\d+[a-z]|(?!-?\d)[\w.*-])[\w.*-]*\s*:|(?:all|none|index|noindex|follow|nofollow|nosnippet|noimageindex|indexifembedded|notranslate|noarchive|nocache)(?!\S))/;
 
 function requireCheck(condition, message) {
   if (!condition) throw new Error(message);
@@ -159,8 +161,10 @@ function redirectDestination(response, from) {
 
 function robotsParts(value) {
   // Keep the comma before "21 Sep 2020", "21-Sep-20" or the year in "Sep 21, 2020".
+  // Any whitespace may follow the year, since a line break can end the rule.
+  // expiryTime still rejects a line break inside the date.
   // A numeric crawler prefix such as "360Spider:" still starts a new field.
-  return value.toLowerCase().split(/,(?![ \t]*(?:\d{1,2}[ \t-]+[a-z]+[ \t-]+)?\d{2,4}(?=$|[ \t,])(?!\s*:))/);
+  return value.toLowerCase().split(/,(?![ \t]*(?:\d{1,2}[ \t-]+[a-z]+[ \t-]+)?\d{2,4}(?=$|[\s,])(?!\s*:))/);
 }
 
 // Group uncertain rules by their original cause. A later merged field can make
