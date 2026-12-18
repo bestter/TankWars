@@ -364,6 +364,7 @@ const now = Date.parse('2020-09-22T00:00:00Z');
 const past = 'unavailable_after: 2020-09-21';
 const future = 'unavailable_after: 2020-09-23';
 const uncertain = /indexabilité invérifiable.*unavailable_after.*X-Robots-Tag/;
+const uncertainExclusion = /indexabilité invérifiable \(noindex ou none présent dans X-Robots-Tag avec une portée incertaine\)$/;
 for (const [first, second, failure] of [
   ['Bingbot: nosnippet', past, uncertain],
   [past, 'Bingbot: nosnippet', /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
@@ -493,6 +494,9 @@ for (const [name, fields, failure] of [
   ['a later conflict under the new prefix', [exclusions, 'Bingbot: nosnippet', 'noarchive Googlebot:max-snippet:0 Yandex:noindex follow'],
     /X-Robots-Tag pour yandex — follow contredit noindex, nofollow$/],
   ['a compatible rule after a parameter', [exclusions, 'Bingbot: nosnippet', `${afterImagePreview} Yandex: noindex`]],
+  ['a permission after a snippet length that may be a prefix', [exclusions, 'Googlebot: max-snippet: 008: all'], scopeUnverifiable('all')],
+  ['exclusions after a preview value that may be a prefix', ['max-image-preview: none: noindex nofollow'],
+    /X-Robots-Tag attendu noindex, nofollow; observé absent \(portée globale invérifiable après un préfixe\)$/],
   ['a contradiction of uncertain scope', ['noindex, nofollow', 'Bingbot: nosnippet', 'follow'], scopeUnverifiable('follow')],
   ['a harmless rule of uncertain scope', ['noindex, nofollow', 'Bingbot: nosnippet', 'noarchive']],
 ]) {
@@ -553,6 +557,19 @@ for (const [name, meta, header, failure, checkedAt = now] of [
     'MistralAI-Training: noindex, Googlebot: none', /noindex ou none présent dans X-Robots-Tag/],
   ['possibly global noindex after Google-Extended', {}, 'Google-Extended: nosnippet, noindex', /noindex ou none présent dans X-Robots-Tag/],
   ['noindex for a malformed Google-Extended name', {}, 'Google-Extended/1.0: noindex', /noindex ou none présent dans X-Robots-Tag/],
+  ['noindex after a snippet length that may be a prefix', {}, 'Google-Extended: max-snippet: 008: noindex', uncertainExclusion],
+  ['noindex after a snippet length and a spaced colon', {}, 'Google-Extended: max-snippet: 008 : noindex', uncertainExclusion],
+  ['none after a video duration that may be a prefix', {}, 'Google-Extended:max-video-preview:-1:none', uncertainExclusion],
+  ['noindex after an image preview value that may be a prefix', {}, 'Google-Extended: max-image-preview: none: noindex', uncertainExclusion],
+  ['expired Googlebot date after a snippet length that may be a prefix', {}, `Googlebot: max-snippet: 8: ${past}`, uncertain],
+  ['global noindex before a snippet length that may be a prefix', {}, 'noindex max-snippet: 8: nosnippet',
+    /· noindex ou none présent dans X-Robots-Tag$/],
+  ['noindex for a denied crawler after a snippet length that may be a prefix', {},
+    'Google-Extended: max-snippet: 008: Bytespider: noindex'],
+  ['noindex for a numeric crawler after a snippet length', {}, 'Google-Extended: max-snippet: 8 008: noindex',
+    /· noindex ou none présent dans X-Robots-Tag$/],
+  ['Google-Extended noindex after a snippet length', {}, 'Google-Extended: max-snippet: 8 noindex'],
+  ['global noindex after a snippet length', {}, 'max-snippet: 8 noindex', /· noindex ou none présent dans X-Robots-Tag$/],
   ['noindex instead of a snippet length', { robotsTag: 'max-snippet: noindex' }, '', /noindex ou none présent dans le HTML/],
   ['noindex instead of a video duration', {}, 'max-video-preview:noindex', /noindex ou none présent dans X-Robots-Tag/],
   ['indexifembedded without noindex', { robotsTag: 'indexifembedded' }, 'Googlebot: indexifembedded'],

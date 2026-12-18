@@ -32,7 +32,8 @@ const robotsConflicts = {
   nofollow: new Set(['index', 'all', 'indexifembedded', 'follow']),
 };
 // Consume only complete values. A missing value may be followed by another rule or agent.
-const valueRobotsParameter = /(?<=^|[\s:])(?:(?:max-snippet|max-video-preview)\s*:\s*-?\d+|max-image-preview\s*:\s*(?:none|standard|large))(?=$|[\s:])/g;
+// Capture a colon after the value: in "max-snippet: 008: noindex", "008:" may be a prefix.
+const valueRobotsParameter = /(?<=^|[\s:])(?:(?:max-snippet|max-video-preview)\s*:\s*-?\d+|max-image-preview\s*:\s*(?:none|standard|large))(?:(\s*:)|(?=$|\s))/g;
 // Both expressions must find every prefix, even a malformed one. Missing it would leave
 // its rules to the previous crawler or make later rules look global.
 const robotsAgentPrefix = /^([^\s,:]+)\s*:/;
@@ -233,7 +234,9 @@ function addRobotsRules(result, value, { agent, ambiguous = false, inlineAgents 
     }
     // Removing a parameter can leave consecutive prefixes ("googlebot: yandex: all").
     // Read each prefix as a separate token so the last one scopes the next rule.
-    const cleaned = rules.replace(valueRobotsParameter, ' ').replace(/\s*:\s*/g, ': ');
+    // A value that may itself be a prefix leaves the scope unknown, like "*:". Keeping the previous
+    // crawler could hide a noindex, and switching to the new one could hide an expired Googlebot date.
+    const cleaned = rules.replace(valueRobotsParameter, (match, colon) => colon ? ' *: ' : ' ').replace(/\s*:\s*/g, ': ');
     let scoped = Boolean(agent) && !ambiguous;
     for (const token of cleaned.split(/\s+/)) {
       if (!token) continue;
@@ -381,11 +384,12 @@ function requireCanonical(document, headers, url, responseUrl = url) {
 function requireIndexable(document, headers, now) {
   const excludes = (rule) => rule === 'noindex' || rule === 'none';
   function verify({ global, uncertain, targeted, expiresAt, ambiguousExpiry }, source) {
-    // A rule of uncertain scope may be global, even after a denied crawler.
-    const excluded = global.some(excludes) || [...uncertain.values()].some((rules) => [...rules].some(excludes)) ||
-      targeted.some(({ agent, rule }) => excludes(rule) && !deniedRobots.has(agent));
+    const excluded = global.some(excludes) || targeted.some(({ agent, rule }) => excludes(rule) && !deniedRobots.has(agent));
     requireCheck(!excluded, `noindex ou none présent dans ${source}`);
     requireCheck(expiresAt > now, `unavailable_after échu pour Googlebot dans ${source}`);
+    // A rule of uncertain scope may be global, even after a denied crawler.
+    const doubtful = [...uncertain.values()].some((rules) => [...rules].some(excludes));
+    requireCheck(!doubtful, `indexabilité invérifiable (noindex ou none présent dans ${source} avec une portée incertaine)`);
     requireCheck(ambiguousExpiry > now, `indexabilité invérifiable pour Googlebot (portée incertaine de la directive unavailable_after échue dans ${source})`);
   }
   verify(pageRobots(document), 'le HTML');
