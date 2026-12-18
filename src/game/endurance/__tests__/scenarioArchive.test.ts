@@ -229,6 +229,80 @@ it("checks a snapshot in a partial journal suffix without requiring a confirmed 
   } finally { engine.stop(); await run.stop(); storage.close(); }
 });
 
+/** Drops every captures/ part from a one-page catalogue, as if the journal's archive writes had no capture. */
+async function withoutCaptures(files: ReadonlyMap<string, Uint8Array>, manifest: BundleManifest) {
+  const stripped = new Map([...files].filter(([path]) => !path.startsWith("captures/")));
+  const cataloguePath = manifest.catalogue!;
+  const catalogue = JSON.parse(new TextDecoder().decode(files.get(cataloguePath))) as CataloguePage;
+  expect(catalogue.next).toBeNull();
+  const kept = catalogue.files.filter(file => !file.path.startsWith("captures/"));
+  expect(kept.length).toBeLessThan(catalogue.files.length);
+  const catalogueBytes = jsonBytes({ ...catalogue, files: kept });
+  stripped.set(cataloguePath, catalogueBytes);
+  return { files: stripped, manifest: { ...manifest, captureFirst: 0, captureLast: 0, catalogueSha256: await sha256(catalogueBytes) } };
+}
+
+it("rejects a confirmed journal archive write that has no capture, whatever its weather", async () => {
+  const { config } = fixture(), storage = new IndexedEnduranceStorage();
+  const run = new EnduranceSession(config, storage), engine = new GameEngine(800, 480, { headless: true });
+  try {
+    await run.start();
+    engine.setPlayers([makePlayer({ id: "a", tank: makeTank("ta", 120, 300) }),
+      makePlayer({ id: "b", tank: makeTank("tb", 620, 300) })], { ...makeRoundMap(),
+      weather: { model: "gust-v4", baseSpeed: 0, gustSpeed: 225, referenceY: 300 } });
+    run.diagnostic({ kind: "current", snapshot: engine.captureDiagnosticState() });
+    await run.stop();
+    const disk = new MemoryDisk(), manifest = await buildBundle(await run.bundleSource(), disk);
+    expect(manifest).toMatchObject({ unconfirmed: false, captureLast: expect.any(Number) as number });
+    expect(manifest.captureLast).toBeGreaterThan(0);
+    // Control: the capture carries the only gust-v4 weather, so its rules check rejects the historical identifier.
+    expect(await validateBundle(bundleCopy(disk.files, manifest))).toEqual(manifest);
+    await expect(validateBundle(bundleCopy(disk.files, { ...manifest, rules: APEX_GUST_V3_RULES_ID })))
+      .rejects.toThrow("INCOMPATIBLE_PHYSICS_RULES");
+    // Without captures/, the journal's archive writes would otherwise escape every record check.
+    const orphan = await withoutCaptures(disk.files, manifest);
+    for (const rules of [manifest.rules, APEX_GUST_V3_RULES_ID]) {
+      await expect(validateBundle(bundleCopy(orphan.files, { ...orphan.manifest, rules })))
+        .rejects.toThrow("CAPTURE_BOUNDARY_MISMATCH");
+    }
+  } finally { engine.stop(); await run.stop(); storage.close(); }
+});
+
+/** Appends one raw JSON line to a part listed on a one-page catalogue and re-seals its reference. */
+async function appendLine(files: ReadonlyMap<string, Uint8Array>, manifest: BundleManifest, path: string, line: string) {
+  const edited = new Map(files);
+  const bytes = new Uint8Array([...files.get(path)!, ...new TextEncoder().encode(line + "\n")]);
+  edited.set(path, bytes);
+  const cataloguePath = manifest.catalogue!;
+  const catalogue = JSON.parse(new TextDecoder().decode(files.get(cataloguePath))) as CataloguePage;
+  const reference = catalogue.files.find(file => file.path === path);
+  if (!reference) throw new Error(`${path} outside the root catalogue page`);
+  Object.assign(reference, { bytes: bytes.length, sha256: await sha256(bytes), count: reference.count + 1 });
+  const catalogueBytes = jsonBytes(catalogue);
+  edited.set(cataloguePath, catalogueBytes);
+  return { files: edited, manifest: { ...manifest, catalogueSha256: await sha256(catalogueBytes) } };
+}
+
+it.each(["42", "\"session\"", "null", "array"])("rejects a %s line among the retained session records", async line => {
+  const { config } = fixture(), storage = new IndexedEnduranceStorage();
+  const run = new EnduranceSession(config, storage);
+  try {
+    await run.start();
+    await run.stop();
+    const disk = new MemoryDisk(), manifest = await buildBundle(await run.bundleSource(), disk);
+    const historical = { ...manifest, rules: APEX_GUST_V3_RULES_ID };
+    expect(await validateBundle(bundleCopy(disk.files, historical))).toEqual(historical);
+    const { wind: legacyWind, ...fields } = reference;
+    expect(legacyWind).toBeTypeOf("number");
+    const scenario = validateScenario({ ...fields, schemaVersion: 2,
+      weather: { model: "gust-v4", baseSpeed: 0, gustSpeed: -300, referenceY: Math.max(...fields.heights) } });
+    // An array would wrap the gust-v4 session out of reach of the historical rules check.
+    const raw = line === "array" ? JSON.stringify([{ session: { ...run.session, terrain: scenarioProvenance(scenario) } }]) : line;
+    const edited = await appendLine(disk.files, historical, "session/metadata/part-000001.jsonl", raw);
+    await expect(validateBundle(bundleCopy(edited.files, edited.manifest))).rejects.toThrow("INVALID_RECOVERY_RECORD");
+  } finally { await run.stop(); storage.close(); }
+});
+
 it.each(["blocks", "metadata"])("checks imposed weather preserved only in session/%s", async collection => {
   const { config } = fixture(), storage = new IndexedEnduranceStorage();
   const run = new EnduranceSession(config, storage);

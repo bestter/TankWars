@@ -460,8 +460,9 @@ function runBaseWindTrajectory(
 ): void {
   const { baseSpeed } = wind;
   const useEngineBounds = wind.model === "gust-v4";
-  // Like gustV4Acceleration, an unvalidated speed under GUST_V4_MIN_SPEED (or NaN) pushes nothing.
-  const flightGustSpeed = useEngineBounds && Math.abs(wind.gustSpeed) >= GUST_V4_MIN_SPEED ? wind.gustSpeed : 0;
+  // Like gustV4Acceleration, an unvalidated non-finite speed or one under GUST_V4_MIN_SPEED pushes nothing.
+  const flightGustSpeed = useEngineBounds && Number.isFinite(wind.gustSpeed) &&
+    Math.abs(wind.gustSpeed) >= GUST_V4_MIN_SPEED ? wind.gustSpeed : 0;
   const { width, height } = terrain;
   const gustDirection = Math.sign(flightGustSpeed);
   let flightTime = motion.gustElapsed ?? 0;

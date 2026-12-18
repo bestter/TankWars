@@ -852,6 +852,10 @@ describe("BallisticsSimulator", () => {
     // Unvalidated speeds under GUST_V4_MIN_SPEED push nothing in the engine, so the table must not either.
     { gustSpeed: 3, label: "for an out-of-domain gust-v4 speed below 5 px/s" },
     { gustSpeed: -4, label: "for an out-of-domain westward gust-v4 speed below 5 px/s" },
+    // Non-finite speeds push nothing either: neither side may propagate NaN or Infinity.
+    { gustSpeed: Number.NaN, label: "for a NaN gust-v4 speed" },
+    { gustSpeed: Number.POSITIVE_INFINITY, label: "for an eastward infinite gust-v4 speed" },
+    { gustSpeed: Number.NEGATIVE_INFINITY, label: "for a westward infinite gust-v4 speed" },
   ])("matches advanceProjectile bit-for-bit $label", ({ gustSpeed }) => {
     const terrain = flatTerrain(800, 480, 0.9);
     const weather = { model: "gust-v4" as const, baseSpeed: -20, gustSpeed, referenceY: 432 };

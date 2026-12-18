@@ -1,6 +1,6 @@
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-import { APEX_GUST_V2_MAX_SPEED, formatWindDisplay, GUST_V4_BANDS, LEGACY_MAX_GUST_SPEED, MAX_BASE_WIND_SPEED, MAX_GUST_SPEED, WIND_ACCEL_MAX, type LocalWeather, type WindDisplay } from "../game/wind";
+import { APEX_GUST_V2_MAX_SPEED, formatWindDisplay, GUST_V4_BANDS, LEGACY_MAX_GUST_SPEED, MAX_BASE_WIND_SPEED, MAX_GUST_SPEED, WIND_ACCEL_MAX, type GustV4Band, type LocalWeather, type WindDisplay } from "../game/wind";
 import { VGA_PALETTE } from "../types/game";
 import { getWindDirectionKey } from "./windI18n";
 import { gustDirection, gustHudLabel, readGust, type GustReading } from "./gustReading";
@@ -34,7 +34,7 @@ interface GaugeProps {
 }
 
 const GUST_V4_STEP_PERCENT = 100 / GUST_V4_BANDS.length;
-const GUST_V4_LEVEL_COLOR: Record<1 | 2 | 3 | 4 | 5, string> = {
+const GUST_V4_LEVEL_COLOR: Record<GustV4Band["level"], string> = {
   1: VGA_PALETTE.GREEN,
   2: VGA_PALETTE.YELLOW,
   3: VGA_PALETTE.YELLOW,

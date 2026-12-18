@@ -81,8 +81,15 @@ export function validateEventWeatherRules(
   if (event.kind === "session-start") validateSessionWeatherRules(event.metadata, rules);
   if (event.kind === "incident") validateIncidentWeatherRules(event.incident, rules, maxHeight);
   if (event.kind === "combat") validateCombatObservationWeather(event.event, rules, maxHeight);
-  if (event.kind === "advisor" && object(event.detail)) validateRecordedWeather(event.detail.state, rules, maxHeight);
-  if (object(event.snapshot)) validateRecordedWeather(event.snapshot.state, rules, maxHeight);
+  if (event.kind === "advisor" && object(event.detail)) {
+    validateRecordedWeather(event.detail.state, rules, recordedHeightBound(event.detail.height, maxHeight));
+  }
+  if (object(event.snapshot)) validateRecordedWeather(event.snapshot.state, rules, recordedHeightBound(event.snapshot.height, maxHeight));
+}
+
+/** A height recorded beside the weather can only tighten the bound; a missing or malformed one keeps it. */
+function recordedHeightBound(height: unknown, maxHeight: number): number {
+  return integer(height) && height > 0 ? Math.min(maxHeight, height) : maxHeight;
 }
 
 function finite(v: unknown): v is number { return typeof v === "number" && Number.isFinite(v); }

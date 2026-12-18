@@ -5,7 +5,7 @@ import { GUST_DURATION, BALLISTICS_DT } from "../../engine/projectileMotion";
 import { makePlayer, makeTank, makeRoundMap } from "../../__tests__/helpers";
 import { APEX_GUST_V1_RULES_ID, APEX_GUST_V2_RULES_ID, APEX_GUST_V3_RULES_ID, LINEAR_WIND_RULES_ID, QUADRATIC_WIND_RULES_ID, RULES_ID, ShotRecorder, byteSize, fingerprint, sealArchive, recordTerrainId } from "../archive";
 import { replayShot } from "../replay";
-import { validateArchive } from "../validate";
+import { validateArchive, validateEventWeatherRules } from "../validate";
 import { filterArchive, exportStoredArchive } from "../export";
 import { IndexedEnduranceStorage } from "../../endurance/storage";
 import { EnduranceJournal } from "../../endurance/journal";
@@ -180,6 +180,44 @@ describe("single-shot archives against the real local engine", () => {
     expect(() => validateArchive(recorder.export())).toThrow("INVALID_RECORDED_WEATHER");
   });
 
+  it.each([
+    { terrainHeight: undefined, label: "without any archived terrain" },
+    { terrainHeight: 600, label: "under a taller archived terrain" },
+  ])("bounds advisor weather by the height recorded beside it $label", ({ terrainHeight }) => {
+    const advisorArchive = (referenceY: number, height: unknown) => {
+      const recorder = new ShotRecorder("advisor-height");
+      const terrain: TerrainRecord | undefined = terrainHeight === undefined ? undefined : {
+        id: fingerprint({ width: 1, height: terrainHeight, heights: [0], materials: ["DIRT"] }),
+        width: 1, height: terrainHeight, heights: [0], materials: ["DIRT"],
+      };
+      recorder.record({ kind: "advisor", status: "calculating", requestId: 1, detail: {
+        state: { weather: { model: "gust-v4", baseSpeed: 0, gustSpeed: 75, referenceY } }, width: 800, height,
+      } }, terrain);
+      return recorder.export();
+    };
+    expect(validateArchive(advisorArchive(480, 480)).terrains).toHaveLength(terrainHeight === undefined ? 0 : 1);
+    expect(() => validateArchive(advisorArchive(481, 480))).toThrow("INVALID_RECORDED_WEATHER");
+    // A missing or malformed height can only fall back to the archive-wide bound, never loosen it.
+    const archiveBound = terrainHeight ?? 16384;
+    for (const height of [undefined, 0, -480, 480.5, "480", 20_000]) {
+      expect(() => validateArchive(advisorArchive(archiveBound, height))).not.toThrow();
+      expect(() => validateArchive(advisorArchive(archiveBound + 1, height))).toThrow("INVALID_RECORDED_WEATHER");
+    }
+  });
+
+  it("bounds an event snapshot's weather by its own height, never above the given bound", () => {
+    const snapshotEvent = (referenceY: number, height: unknown) => ({ kind: "current", snapshot: {
+      height, state: { weather: { model: "gust-v4", baseSpeed: 0, gustSpeed: 75, referenceY } },
+    } });
+    expect(() => validateEventWeatherRules(snapshotEvent(300, 300), RULES_ID)).not.toThrow();
+    expect(() => validateEventWeatherRules(snapshotEvent(301, 300), RULES_ID)).toThrow("INVALID_RECORDED_WEATHER");
+    // A taller or malformed snapshot keeps the caller's bound (480 px by default).
+    for (const height of [600, undefined, 0, "300"]) {
+      expect(() => validateEventWeatherRules(snapshotEvent(480, height), RULES_ID)).not.toThrow();
+      expect(() => validateEventWeatherRules(snapshotEvent(481, height), RULES_ID)).toThrow("INVALID_RECORDED_WEATHER");
+    }
+  });
+
   it("validates ai-detail recorded weather against the archive terrain height", () => {
     const recorder = new ShotRecorder("custom-height");
     const terrain: TerrainRecord = {
@@ -210,6 +248,8 @@ describe("single-shot archives against the real local engine", () => {
     expect(() => validateArchive(invalidRecorder.export())).toThrow("INVALID_RECORDED_WEATHER");
   });
 
+  // About 1.5 s alone, but the setup and both validations each fingerprint 150,000 terrains:
+  // a loaded parallel run can exceed Vitest's 5 s default, hence the explicit timeout.
   it("bounds recorded weather by the tallest of more terrains than one call can take as arguments", () => {
     // 150,000 distinct one-column terrains exceed the ~125,000 arguments a 1 MiB stack accepts in one spread call.
     const terrains: TerrainRecord[] = Array.from({ length: 150_000 }, (_, index) => {
@@ -227,11 +267,12 @@ describe("single-shot archives against the real local engine", () => {
         environment: { windForce: 0, gravity: 260, weather: { model: "gust-v4", baseSpeed: 0, gustSpeed: 75, referenceY } },
         steps: [], reason: null, diagnostics: null,
       } } });
-      return sealArchive({ ...recorder.export(), terrains });
+      // The bound does not depend on the archive seal: leaving it out skips its integrity passes.
+      return { ...recorder.export(), terrains, integrity: undefined };
     };
     expect(validateArchive(withReferenceY(tallest)).terrains).toHaveLength(terrains.length);
     expect(() => validateArchive(withReferenceY(tallest + 1))).toThrow("INVALID_RECORDED_WEATHER");
-  });
+  }, 15_000);
 
   it.each([null, undefined, 42, "broken", [], {}, { terrainId: 42 }])("ignores corrupt snapshot terrain references: %j", snapshot => {
     const record = { input: { kind: "pre-shot", snapshot } } as unknown as ArchiveRecord;

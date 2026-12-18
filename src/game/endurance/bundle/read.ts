@@ -157,7 +157,9 @@ async function* recoveryRows(disk: BundleDisk, prefix: string): AsyncIterable<Re
   for await (const row of disk.scan("read-files", prefix)) {
     for await (const line of lines(disk, row.key)) {
       const value: unknown = JSON.parse(decoder.decode(line.bytes));
-      if (object(value)) yield value;
+      // The exporter writes only objects here: any other value could hide a record from the weather checks.
+      if (!object(value)) throw new Error("INVALID_RECOVERY_RECORD");
+      yield value;
     }
   }
 }
@@ -180,7 +182,7 @@ export async function validateBundle(disk: BundleDisk): Promise<BundleManifest> 
   const manifest = await readManifest(disk); await loadCatalogue(disk, manifest);
   for await (const row of disk.scan("read-files")) await verifyFile(disk, row.key);
   // Sequence ordering is global even when catalog pages are linked backwards.
-  let journalSequence = 0, captureSequence = 0;
+  let journalSequence = 0, captureSequence = 0, journalArchives = 0;
   for await (const row of disk.scan("read-files", "terrains/")) {
     for await (const line of lines(disk, row.key)) {
       const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(line.bytes));
@@ -194,10 +196,16 @@ export async function validateBundle(disk: BundleDisk): Promise<BundleManifest> 
       const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(line.bytes));
       if (!object(value) || value.sessionId !== manifest.session.id || value.sequence !== ++journalSequence) throw new Error("JOURNAL_SEQUENCE_GAP");
       validateEventWeatherRules(value.event, manifest.rules, value.context);
-      if (object(value.event) && value.event.kind === "archive" && object(value.event.write)) await disk.put("journal-captures", String(journalSequence), await sha256(jsonBytes(value.event.write.record)));
+      if (object(value.event) && value.event.kind === "archive") {
+        journalArchives++;
+        if (object(value.event.write)) await disk.put("journal-captures", String(journalSequence), await sha256(jsonBytes(value.event.write.record)));
+      }
     }
   }
   if (journalSequence !== manifest.journal.persisted) throw new Error("JOURNAL_BOUNDARY_MISMATCH");
+  // The exporter writes exactly one capture per confirmed archive write. Each capture below must match its
+  // own journal write, so equal counts leave no confirmed write outside the full record validation.
+  if (journalArchives !== manifest.captureLast) throw new Error("CAPTURE_BOUNDARY_MISMATCH");
   for await (const row of disk.scan("read-files", "captures/")) {
     for await (const line of lines(disk, row.key)) {
       const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(line.bytes));

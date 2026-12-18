@@ -278,6 +278,31 @@ describe('projectileMotion', () => {
         expect(gustV4Acceleration(-300, -1)).toBe(0);
       });
 
+      it.each([
+        { gustSpeed: Number.NaN, flightTime: 0 },
+        { gustSpeed: Number.POSITIVE_INFINITY, flightTime: 0 },
+        { gustSpeed: Number.NEGATIVE_INFINITY, flightTime: 0.5 },
+        { gustSpeed: 150, flightTime: Number.NaN },
+        { gustSpeed: -300, flightTime: Number.POSITIVE_INFINITY },
+      ])('returns 0 acceleration for a non-finite input (gust $gustSpeed px/s after $flightTime s)', ({ gustSpeed, flightTime }) => {
+        expect(gustV4Acceleration(gustSpeed, flightTime)).toBe(0);
+      });
+
+      it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+        'keeps a non-finite gust speed (%s) on the calm trajectory instead of corrupting it',
+        (gustSpeed) => {
+          const motion = launchFromBarrel(200, 365, 65, 80);
+          const calm = { ...motion };
+          for (let step = 0; step < 240; step++) {
+            advanceProjectile(motion, BALLISTICS_DT, 260, flat(gustSpeed));
+            advanceProjectile(calm, BALLISTICS_DT, 260, flat(0));
+          }
+          expect(Number.isFinite(motion.x) && Number.isFinite(motion.vx)).toBe(true);
+          expect({ x: motion.x, y: motion.y, vx: motion.vx, vy: motion.vy })
+            .toEqual({ x: calm.x, y: calm.y, vx: calm.vx, vy: calm.vy });
+        },
+      );
+
       /** MISSILE fired right from the barrel on flat ground at Y = 365, measured at the first step with Y ≥ 365. */
       function landingX(angle: number, power: number, gustSpeed: number): number {
         const motion = launchFromBarrel(100, 365, angle, power);

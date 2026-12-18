@@ -169,10 +169,13 @@ function applyApexGust(p: BallisticMotion, dt: number, gustSpeed: number): void 
 /**
  * Unsigned gust-v4 horizontal acceleration (px/s²) for a gust of `gustSpeed` px/s
  * after `flightTime` seconds of flight: a launch kick that fades plus a push that builds.
+ * Returns 0 outside its domain: a non-finite speed or one under GUST_V4_MIN_SPEED,
+ * or a non-finite or negative flight time.
  */
 export function gustV4Acceleration(gustSpeed: number, flightTime: number): number {
   const magnitude = Math.abs(gustSpeed);
-  if (magnitude < GUST_V4_MIN_SPEED || flightTime < 0) return 0;
+  // NaN and Infinity defeat ordered comparisons, so they must be rejected explicitly.
+  if (!Number.isFinite(magnitude) || magnitude < GUST_V4_MIN_SPEED || !Number.isFinite(flightTime) || flightTime < 0) return 0;
   const s = (magnitude - GUST_V4_MIN_SPEED) / (GUST_V4_MAX_SPEED - GUST_V4_MIN_SPEED);
   return (110 + 10 * s) * Math.exp(-flightTime / GUST_V4_KICK_DECAY) +
     s * s * (40 + 150 * (1 - Math.exp(-flightTime / GUST_V4_SUSTAIN_RISE)));
@@ -181,7 +184,9 @@ export function gustV4Acceleration(gustSpeed: number, flightTime: number): numbe
 /** gust-v4: pushes from the first step at any height; gustElapsed is the flight time at the start of the step. */
 function applyFlightGust(p: BallisticMotion, dt: number, gustSpeed: number): void {
   const flightTime = p.gustElapsed ?? 0;
-  p.vx += Math.sign(gustSpeed) * gustV4Acceleration(gustSpeed, flightTime) * dt;
+  const acceleration = gustV4Acceleration(gustSpeed, flightTime);
+  // Math.sign(NaN) would turn even a zero push into NaN.
+  if (acceleration !== 0) p.vx += Math.sign(gustSpeed) * acceleration * dt;
   p.gustElapsed = flightTime + dt;
 }
 
