@@ -15,6 +15,8 @@ import { validateBundle, extractShot, readManifest } from "../bundle/read";
 import { MemoryDisk } from "./bundleMemory";
 import { jsonBytes, sha256 } from "../bundle/io";
 import type { BundleManifest, CataloguePage } from "../bundle/format";
+import type { ArchiveRecord } from "../../diagnostics/types";
+import { BALLISTICS_DT, GUST_DURATION } from "../../engine/projectileMotion";
 import { createSeededRNG, resetRNG, setRNG } from "../../../utils/random";
 import { makeGameState, makePlayer, makeRoundMap, makeTank } from "../../__tests__/helpers";
 import * as wind from "../../wind";
@@ -283,41 +285,71 @@ async function replacePart(files: ReadonlyMap<string, Uint8Array>, manifest: Bun
   return { files: edited, manifest: { ...manifest, catalogueSha256: await sha256(catalogueBytes) } };
 }
 
-/** A bundle whose confirmed journal holds one real shot on an 800 × 480 terrain. */
-async function confirmedShotBundle() {
+type RecordLocation = "confirmed" | "pending";
+
+/** A bundle that holds one real shot on an 800 × 480 terrain and a `current` capture 0.75 s into its flight. */
+async function shotBundle(location: RecordLocation, weather?: wind.LocalWeather) {
   const { config } = fixture(), storage = new IndexedEnduranceStorage(), run = new EnduranceSession(config, storage);
   const engine = new GameEngine(800, 480, { headless: true });
   try {
     await run.start();
+    // Every later write fails, so the whole shot stays in the unconfirmed suffix.
+    if (location === "pending") vi.spyOn(storage, "appendJournal").mockRejectedValue(new Error("journal quota"));
     engine.diagnosticSink = input => run.diagnostic(input);
     engine.combatObserver = run; engine.getTurnManager().combatObserver = run;
     run.attach({ stop: () => engine.stop(), context: () => ({ players: [...engine.getTankManager().getPlayers()],
       ...engine.getCombatMap(1), phase: "COMBAT", windForce: 0 }) });
     engine.setPlayers(config.players.map((player, index) => ({ ...player, isHuman: true,
-      tank: { ...player.tank, angle: 45, position: { x: 120 + 500 * index, y: 300 } } })), makeRoundMap());
+      tank: { ...player.tank, angle: 45, position: { x: 120 + 500 * index, y: 300 } } })), { ...makeRoundMap(), ...(weather && { weather }) });
     expect(engine.getTurnManager().tryFire()).toBe(true);
+    const update = Reflect.get(engine, "update") as (dt: number) => void;
+    for (let step = 0; step < 90; step++) update.call(engine, BALLISTICS_DT);
+    run.diagnostic({ kind: "current", snapshot: engine.captureDiagnosticState() });
     await run.stop();
     const disk = new MemoryDisk(), manifest = await buildBundle(await run.bundleSource(), disk);
     return { files: disk.files as ReadonlyMap<string, Uint8Array>, manifest };
   } finally { engine.stop(); await run.stop(); storage.close(); }
 }
 
+type ShotBundle = Pick<Awaited<ReturnType<typeof shotBundle>>, "files" | "manifest">;
 interface ArchiveWriteLine { record?: { shotKey: string | null; input: unknown }; terrains: unknown[] }
 const CONFIRMED_JOURNAL = "journal/part-000001.jsonl", CONFIRMED_CAPTURES = "captures/part-000001.jsonl";
+const PENDING_JOURNAL = "unconfirmed/journal/part-000001.jsonl";
 
-/** Edits the pre-shot in one part. Trailing spaces keep the byte ranges recorded by the shot index. */
-async function editPreShot(bundle: Awaited<ReturnType<typeof confirmedShotBundle>>, path: string, edit: (write: ArchiveWriteLine) => void) {
+/** Edits the only record of this kind in one part. Trailing spaces keep the byte ranges recorded by the shot index. */
+async function editWrite(bundle: ShotBundle, path: string, kind: ArchiveRecord["input"]["kind"], edit: (write: ArchiveWriteLine) => void) {
   let edited = 0;
   const text = new TextDecoder().decode(bundle.files.get(path)).trimEnd().split("\n").map(line => {
     const value = JSON.parse(line) as ArchiveWriteLine & { event?: { write?: ArchiveWriteLine } };
-    const write = path === CONFIRMED_JOURNAL ? value.event?.write : value;
+    const write = path === CONFIRMED_CAPTURES ? value : value.event?.write;
     const input = write?.record?.input as { kind?: string } | undefined;
-    if (!write || input?.kind !== "pre-shot") return line;
+    if (!write || input?.kind !== kind) return line;
     edit(write); edited++;
     return JSON.stringify(value).padEnd(line.length);
   }).join("\n") + "\n";
   expect(edited).toBe(1);
   return replacePart(bundle.files, bundle.manifest, path, new TextEncoder().encode(text));
+}
+const editPreShot = (bundle: ShotBundle, path: string, edit: (write: ArchiveWriteLine) => void) => editWrite(bundle, path, "pre-shot", edit);
+
+interface EditedInput {
+  current: Extract<ArchiveRecord["input"], { kind: "settled" | "current" | "interrupted" }>;
+  "projectile-launched": Extract<ArchiveRecord["input"], { kind: "projectile-launched" }>;
+}
+
+/** Edits one record wherever this location stores it and re-seals it, so only the edited value can be at fault. */
+async function editRecord<K extends keyof EditedInput>(
+  location: RecordLocation, bundle: ShotBundle, kind: K, edit: (input: EditedInput[K]) => void,
+): Promise<ShotBundle> {
+  let edited = bundle;
+  for (const path of location === "pending" ? [PENDING_JOURNAL] : [CONFIRMED_JOURNAL, CONFIRMED_CAPTURES]) {
+    edited = await editWrite(edited, path, kind, write => {
+      const record = write.record as ArchiveRecord;
+      edit(record.input as EditedInput[K]);
+      record.integrity = fingerprint({ ...record, integrity: undefined });
+    });
+  }
+  return edited;
 }
 
 it.each([
@@ -327,7 +359,7 @@ it.each([
   { label: "a snapshot without terrainId", change: (input: object) => ({ ...input, snapshot: {} }), error: "MISSING_TERRAIN_REFERENCE" },
   { label: "a numeric terrainId", change: (input: object) => ({ ...input, snapshot: { terrainId: 42 } }), error: "MISSING_TERRAIN_REFERENCE" },
 ])("rejects a confirmed capture with $label before reading its terrain", async ({ change, error }) => {
-  const original = await confirmedShotBundle();
+  const original = await shotBundle("confirmed");
   let key: string | null = null;
   const edit = ({ record }: ArchiveWriteLine) => { key = record!.shotKey; record!.input = change(record!.input as object); };
   // The journal and its capture stay identical: only the shape of the record can be at fault.
@@ -339,7 +371,7 @@ it.each([
 });
 
 it("rejects a dimension mismatch confined to a terrain supplied in the confirmed journal", async () => {
-  const original = await confirmedShotBundle();
+  const original = await shotBundle("confirmed");
   const { heights, materials } = makeRoundMap();
   const supply = (height: number) => editPreShot(original, CONFIRMED_JOURNAL, write => {
     const terrain = { width: heights.length, height, heights, materials };
@@ -351,8 +383,66 @@ it("rejects a dimension mismatch confined to a terrain supplied in the confirmed
 });
 
 it("names the malformed confirmed archive write instead of blaming its capture", async () => {
-  const { files, manifest } = await editPreShot(await confirmedShotBundle(), CONFIRMED_JOURNAL, write => { delete write.record; });
+  const { files, manifest } = await editPreShot(await shotBundle("confirmed"), CONFIRMED_JOURNAL, write => { delete write.record; });
   await expect(validateBundle(bundleCopy(files, manifest))).rejects.toThrow("INVALID_ARCHIVE_RECORD");
+});
+
+const CALM_V4 = { model: "gust-v4", baseSpeed: 0, gustSpeed: 0, referenceY: 300 } as const;
+const GUST_V4 = { ...CALM_V4, gustSpeed: 225 } as const;
+const APEX_V3 = { ...CALM_V4, model: "apex-gust-v3", gustSpeed: 25 } as const;
+
+it.each([
+  { label: "no gustElapsed in calm gust-v4", weather: CALM_V4, gustElapsed: undefined, accepted: true },
+  { label: "gustElapsed 0 in calm gust-v4", weather: CALM_V4, gustElapsed: 0, accepted: false },
+  { label: "gustElapsed 0.75 in calm gust-v4", weather: CALM_V4, gustElapsed: 0.75, accepted: false },
+  { label: "no gustElapsed yet under a gust-v4 gust", weather: GUST_V4, gustElapsed: undefined, accepted: true },
+  { label: "gustElapsed 0.75 under a gust-v4 gust", weather: GUST_V4, gustElapsed: 0.75, accepted: true },
+  { label: "a negative gustElapsed under a gust-v4 gust", weather: GUST_V4, gustElapsed: -BALLISTICS_DT, accepted: false },
+  { label: "a completed apex-gust-v3 pulse", weather: APEX_V3, gustElapsed: GUST_DURATION, accepted: true },
+  { label: "gustElapsed 0.75 under apex-gust-v3", weather: APEX_V3, gustElapsed: 0.75, accepted: false },
+  { label: "gustElapsed 0.75 without structured weather", weather: undefined, gustElapsed: 0.75, accepted: false },
+])("gives a confirmed and a pending in-flight capture the same verdict: $label", async ({ weather, gustElapsed, accepted }) => {
+  for (const location of ["confirmed", "pending"] as const) {
+    const original = await shotBundle(location, weather);
+    expect(await validateBundle(bundleCopy(original.files, original.manifest)), location).toEqual(original.manifest);
+    const { files, manifest } = await editRecord(location, original, "current", ({ snapshot }) => {
+      expect(snapshot.projectiles).toHaveLength(1);
+      // The second projectile carries the value: checking only the first one would miss it.
+      delete snapshot.projectiles[0].gustElapsed;
+      snapshot.projectiles.push({ ...snapshot.projectiles[0], munitionId: 1, gustElapsed });
+    });
+    const result = validateBundle(bundleCopy(files, manifest));
+    if (accepted) expect(await result, location).toEqual(manifest);
+    else await expect(result, location).rejects.toThrow("INVALID_CAPTURE_PROJECTILES");
+  }
+});
+
+it.each(["confirmed", "pending"] as const)("keeps the 0.5 s launch limit of a %s projectile-launched record", async location => {
+  const original = await shotBundle(location, GUST_V4);
+  const launchedAt = (gustElapsed: number) =>
+    editRecord(location, original, "projectile-launched", ({ projectile }) => { projectile.gustElapsed = gustElapsed; });
+  const limit = await launchedAt(GUST_DURATION), beyond = await launchedAt(GUST_DURATION + BALLISTICS_DT);
+  expect(await validateBundle(bundleCopy(limit.files, limit.manifest))).toEqual(limit.manifest);
+  await expect(validateBundle(bundleCopy(beyond.files, beyond.manifest))).rejects.toThrow("INVALID_LAUNCHED_PROJECTILE");
+});
+
+it.each([
+  { label: "calm", weather: CALM_V4, flightTime: undefined },
+  { label: "gust", weather: GUST_V4, flightTime: expect.closeTo(0.75, 10) as number },
+])("keeps a real $label in-flight capture recoverable and unconfirmed when its terrain is missing", async ({ weather, flightTime }) => {
+  const original = await shotBundle("pending", weather);
+  const { files, manifest } = await editRecord("pending", original, "current", ({ snapshot }) => {
+    expect(snapshot.projectiles.map(p => p.gustElapsed)).toEqual([flightTime]);
+    snapshot.terrainId = "missing";
+  });
+  expect(manifest).toMatchObject({ complete: false, unconfirmed: true, journal: { complete: false } });
+  expect(manifest.journal.persisted).toBeLessThan(manifest.journal.emitted);
+  for (const path of [CONFIRMED_JOURNAL, CONFIRMED_CAPTURES]) {
+    expect(new TextDecoder().decode(files.get(path))).not.toContain('"kind":"current"');
+  }
+  const disk = bundleCopy(files, manifest), before = structuredClone(disk.files);
+  expect(await validateBundle(disk)).toEqual(manifest);
+  expect(disk.files).toEqual(before);
 });
 
 it("rejects a dimension mismatch confined to the separate unconfirmed terrain copy", async () => {

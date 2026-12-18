@@ -84,7 +84,20 @@ export function validateEventWeatherRules(
   if (event.kind === "advisor" && object(event.detail)) {
     validateRecordedWeather(event.detail.state, rules, recordedHeightBound(event.detail.height, maxHeight));
   }
-  if (object(event.snapshot)) validateRecordedWeather(event.snapshot.state, rules, recordedHeightBound(event.snapshot.height, maxHeight));
+  if (event.kind === "projectile-launched" && object(event.projectile)) {
+    requireValue(gustElapsedAllowed(event.projectile.gustElapsed, "capped"), "INVALID_LAUNCHED_PROJECTILE");
+  }
+  if (object(event.snapshot)) {
+    validateRecordedWeather(event.snapshot.state, rules, recordedHeightBound(event.snapshot.height, maxHeight));
+    validateSnapshotGust(event.snapshot);
+  }
+}
+
+/** The flight time depends only on the snapshot's own weather, so a retained copy needs no terrain to be checked. */
+function validateSnapshotGust({ state: captured, projectiles }: Record<string, unknown>): void {
+  if (!Array.isArray(projectiles)) return;
+  const rule = gustElapsedRule(object(captured) ? captured.weather : undefined);
+  requireValue(projectiles.every(p => !object(p) || gustElapsedAllowed(p.gustElapsed, rule)), "INVALID_CAPTURE_PROJECTILES");
 }
 
 /** A height recorded beside the weather can only tighten the bound; a missing or malformed one keeps it. */
@@ -100,20 +113,24 @@ function point(v: unknown): boolean { return object(v) && finite(v.x) && finite(
  * and launches, uncapped flight time under a gust-v4 gust, absent in calm gust-v4.
  */
 type GustElapsedRule = "capped" | "uncapped" | "absent";
+function gustElapsedRule(weather: unknown): GustElapsedRule {
+  if (!object(weather) || weather.model !== "gust-v4") return "capped";
+  return weather.gustSpeed === 0 ? "absent" : "uncapped";
+}
 function gustElapsedAllowed(value: unknown, rule: GustElapsedRule): boolean {
   if (value === undefined) return true;
   if (rule === "absent" || !finite(value) || value < 0) return false;
   return rule === "uncapped" || value <= GUST_DURATION;
 }
 /** Validates one captured projectile. */
-function projectile(p: unknown, gustElapsedRule: GustElapsedRule = "capped"): boolean {
+function projectile(p: unknown, gustRule: GustElapsedRule = "capped"): boolean {
   if (!object(p) || !integer(p.shotId) || !integer(p.munitionId) || !point(p) || !finite(p.vx) || !finite(p.vy) ||
     Math.abs(p.vx) > 100000 || Math.abs(p.vy) > 100000 || !ALL_WEAPON_IDS.includes(p.weaponId as typeof ALL_WEAPON_IDS[number])) return false;
   return ["lastVy", "initialAngle", "initialPower", "bounceCount"].every(k => p[k] === undefined || finite(p[k])) &&
     ["isSubmunition", "hasLeftOwnerHitbox"].every(k => p[k] === undefined || typeof p[k] === "boolean") &&
     ["ownerId", "ownerColor"].every(k => p[k] === undefined || typeof p[k] === "string") &&
     (p.gustAscent === undefined || (finite(p.gustAscent) && p.gustAscent >= 0)) &&
-    gustElapsedAllowed(p.gustElapsed, gustElapsedRule) &&
+    gustElapsedAllowed(p.gustElapsed, gustRule) &&
     Object.keys(p).every(k => PROJECTILE_KEYS.has(k));
 }
 function command(v: unknown): boolean {
@@ -139,10 +156,8 @@ function state(v: unknown): asserts v is StoredState {
   const tankIds = new Set(v.state.players.map(p => p.tank.id));
   const playerIds = new Set(v.state.players.map(p => p.id));
   requireValue(v.state.players.length >= 2 && v.state.players.length <= 4 && tankIds.size === v.state.players.length && playerIds.size === v.state.players.length, "INVALID_CAPTURE_ROSTER");
-  const weather = v.state.weather;
-  const gustElapsedRule: GustElapsedRule = !object(weather) || weather.model !== "gust-v4" ? "capped"
-    : weather.gustSpeed === 0 ? "absent" : "uncapped";
-  requireValue(v.projectiles.length <= 256 && v.projectiles.every(p => projectile(p, gustElapsedRule)), "INVALID_CAPTURE_PROJECTILES");
+  const gustRule = gustElapsedRule(v.state.weather);
+  requireValue(v.projectiles.length <= 256 && v.projectiles.every(p => projectile(p, gustRule)), "INVALID_CAPTURE_PROJECTILES");
   for (const key of ["velocities", "fallenDistances", "isVoidFall", "fallAttributions"]) {
     const rows = v.motion[key as keyof typeof v.motion];
     requireValue(Array.isArray(rows) && rows.length <= 4 && new Set(rows.map(row => Array.isArray(row) ? row[0] : null)).size === rows.length,
