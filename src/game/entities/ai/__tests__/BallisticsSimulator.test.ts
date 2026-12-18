@@ -11,6 +11,7 @@ import {
   resetMotionFromAngle,
 } from "../../../engine/projectileMotion";
 import { TerrainManager } from "../../../engine/Terrain";
+import { PhysicsEngine } from "../../../engine/PhysicsEngine";
 import { GRENADE_MAX_BOUNCES, grenadeBounceParams, TERRAIN_MATERIAL, type TerrainMaterial } from "../../../../types/terrain";
 import type { BallisticWind } from "../../../wind";
 import {
@@ -21,8 +22,27 @@ import {
   simulateSmartShot,
   type BallisticSearchConfig,
 } from "../BallisticsSimulator";
-import { flatTerrain, terrainWithMidObstacle } from "../../../__tests__/helpers";
+import { flatTerrain, makeGameState, makePlayer, makeTank, terrainWithMidObstacle } from "../../../__tests__/helpers";
+import { AISimpleStrategy } from "../AISimpleStrategy";
+import { resolvePhysicalShot } from "../physicalShotForecast";
 import * as random from "../../../../utils/random";
+
+function cliffTerrain(mirror = false): TerrainManager {
+  const terrain = new TerrainManager(800, 480);
+  terrain.loadHeights(Array.from({ length: 800 }, (_, x) => {
+    const column = mirror ? 799 - x : x;
+    if (column <= 570) return 280;
+    return column >= 595 && column <= 604 ? 213 : 410;
+  }), Array.from({ length: 800 }, () => TERRAIN_MATERIAL.DIRT));
+  return terrain;
+}
+
+function referenceExit(ref: projectileMotion.BallisticMotion, wind: BallisticWind, terrain: TerrainManager): boolean {
+  if (typeof wind !== "number" && wind.model === "gust-v4") {
+    return projectileMotion.projectileOutOfBounds(ref, terrain.width, terrain.height);
+  }
+  return ref.x < -80 || ref.x > terrain.width + 80 || ref.y > terrain.height + 120;
+}
 
 function searchConfig(terrain: TerrainManager): BallisticSearchConfig {
   return {
@@ -55,6 +75,33 @@ describe("BallisticsSimulator", () => {
       expect(simulateSmartShot(170, y, 61, 62, weather, 220, terrain, "MISSILE")).toMatchObject(expected);
     },
   );
+
+  it("tells apart gust-v4 speeds that share a displayed band, without drawing weather", () => {
+    const terrain = flatTerrain(800, 480);
+    const y = terrain.getHeightAt(170);
+    const rng = vi.spyOn(random, "secureRandom");
+    const landing = (gustSpeed: number) => {
+      const weather = { model: "gust-v4" as const, baseSpeed: 0, gustSpeed, referenceY: y };
+      const shot = simulateShot(170, y, 61, 62, weather, 260, terrain);
+      const p = launchFromBarrel(170, y, 61, 62);
+      let steps = 0;
+      do {
+        advanceProjectile(p, BALLISTICS_DT, 260, weather);
+        steps++;
+      } while (!terrain.checkCollision(p.x, p.y) && steps < BALLISTICS_MAX_STEPS);
+      expect(shot).toMatchObject({ landX: p.x, landY: p.y, steps, complete: true });
+      expect(simulateSmartShot(170, y, 61, 62, weather, 260, terrain, "MISSILE")).toMatchObject({ landX: p.x, steps });
+      return shot.landX;
+    };
+    const calm = landing(0);
+    const low = landing(75);
+    const high = landing(149);
+    // Both read « 75–149 px/s » on screen, yet the simulator follows the exact speed.
+    expect(low).toBeGreaterThan(calm);
+    expect(high - low).toBeGreaterThan(20);
+    expect(landing(-149)).toBeLessThan(landing(-75));
+    expect(rng).not.toHaveBeenCalled();
+  });
 
   it.each([
     { sx: 100, tx: 550, isRight: true, aMin: 15, aMax: 85 },
@@ -503,6 +550,53 @@ describe("BallisticsSimulator", () => {
   });
 
   it.each([
+    { edge: "east", sx: 550, angle: 51.5, power: 90, gustSpeed: -300 },
+    { edge: "west", sx: 250, angle: 128.5, power: 90, gustSpeed: 300 },
+    { edge: "bottom in calm air", sx: 5, angle: 100, power: 15, gustSpeed: 0 },
+  ])("ends gust-v4 at the real engine's $edge exit, even if the shot could return", ({ edge, sx, angle, power, gustSpeed }) => {
+    const terrain = cliffTerrain(edge === "west");
+    const sy = terrain.getHeightAt(sx);
+    const weather = { model: "gust-v4" as const, baseSpeed: 0, gustSpeed, referenceY: 410 };
+    const physics = new PhysicsEngine(() => 0.5, false);
+    const removed = vi.fn();
+    physics.onProjectileRemoved = removed;
+    const launch = launchFromBarrel(sx, sy, angle, power);
+    physics.launchProjectile(launch.x, launch.y, angle, power, "MISSILE", "shooter");
+    let steps = 0, landX = launch.x, landY = launch.y;
+    while (physics.hasActiveProjectiles() && steps < BALLISTICS_MAX_STEPS) {
+      // An exit reports the last position before removal, not a terrain impact.
+      const projectile = physics.getProjectiles()[0];
+      landX = projectile.x;
+      landY = projectile.y;
+      physics.updateProjectiles(BALLISTICS_DT, 260, weather, terrain);
+      steps++;
+    }
+    expect(removed).toHaveBeenCalledWith(expect.objectContaining({ reason: "out-of-bounds" }));
+    if (gustSpeed !== 0) expect(steps).toBe(200);
+    const expected = { landX, landY, hitTerrainEarly: false, complete: true, steps };
+    expect(simulateShot(sx, sy, angle, power, weather, 260, terrain)).toEqual(expected);
+    expect(simulateSmartShot(sx, sy, angle, power, weather, 260, terrain, "MISSILE")).toEqual(expected);
+  });
+
+  it("keeps SIMPLE's shot inside the east limit instead of aiming at a fictitious gust-v4 return", async () => {
+    const terrain = cliffTerrain();
+    const shooter = makePlayer({ id: "simple", tank: makeTank("s", 550, 280), isHuman: false });
+    const target = makePlayer({ id: "target", tank: makeTank("t", 669, 410) });
+    const state = makeGameState(shooter, target);
+    state.roundNumber = 12;
+    state.weather = { model: "gust-v4", baseSpeed: 0, gustSpeed: -300, referenceY: 410 };
+    const simple = new AISimpleStrategy(() => true, {
+      random: () => 0.8,
+      memories: new Map([[shooter.id, { currentTargetId: target.id, currentTargetAttempts: 6, lastRoundNumber: 12 }]]),
+    });
+    const command = await simple.executeTurn(shooter.tank.id, state, terrain);
+    expect(command).toEqual({ angle: 51.5, power: 89, weaponId: "MISSILE" });
+    const resolved = resolvePhysicalShot(state, terrain, shooter, "MISSILE", command);
+    const targetDamage = resolved.damage.filter(event => event.victimId === target.id);
+    expect(targetDamage.reduce((total, event) => total + event.healthDamageMilli, 0)).toBe(46_548);
+  });
+
+  it.each([
     {
       label: "quadratic-v1 with ceiling shear",
       wind: { model: "quadratic-v1" as const, baseSpeed: 28, gustSpeed: 35, referenceY: 320 },
@@ -562,6 +656,18 @@ describe("BallisticsSimulator", () => {
       },
     },
     {
+      label: "gust-v4 exiting east map boundary against the base wind",
+      wind: { model: "gust-v4" as const, baseSpeed: -45, gustSpeed: 300, referenceY: 320 },
+      angle: 60,
+      power: 70,
+      sx: 680,
+      assertState: (ref: projectileMotion.BallisticMotion, hitTerrainEarly: boolean) => {
+        expect(hitTerrainEarly).toBe(false);
+        expect(projectileMotion.projectileOutOfBounds(ref, 800, 480)).toBe(true);
+        expect(ref.gustElapsed).toBeGreaterThan(GUST_DURATION);
+      },
+    },
+    {
       label: "apex-gust-v3 exiting east map boundary",
       wind: { model: "apex-gust-v3" as const, baseSpeed: 90, gustSpeed: 75, referenceY: 320 },
       angle: 38,
@@ -592,7 +698,7 @@ describe("BallisticsSimulator", () => {
         complete = true;
         break;
       }
-      if (ref.x < -80 || ref.x > terrain.width + 80 || ref.y > terrain.height + 120) {
+      if (referenceExit(ref, wind, terrain)) {
         complete = true;
         break;
       }
@@ -685,6 +791,7 @@ describe("BallisticsSimulator", () => {
   });
 
   it.each<[string, BallisticWind, TerrainMaterial, number]>([
+    ["DIRT with gust-v4", { model: "gust-v4", baseSpeed: 20, gustSpeed: -225, referenceY: 336 }, TERRAIN_MATERIAL.DIRT, 2],
     ["DIRT with apex-gust-v3", { model: "apex-gust-v3", baseSpeed: 20, gustSpeed: -30, referenceY: 336 }, TERRAIN_MATERIAL.DIRT, 2],
     ["DIRT with quadratic-v1", { model: "quadratic-v1", baseSpeed: -18, gustSpeed: 25, referenceY: 336 }, TERRAIN_MATERIAL.DIRT, 2],
     ["SOFT with quadratic-v1", { model: "quadratic-v1", baseSpeed: -18, gustSpeed: 25, referenceY: 336 }, TERRAIN_MATERIAL.SOFT, 1],
@@ -727,7 +834,7 @@ describe("BallisticsSimulator", () => {
         ref.vy = -ref.vy * params.restitution;
         ref.vx *= params.friction;
       }
-      if (ref.x < -80 || ref.x > terrain.width + 80 || ref.y > terrain.height + 120) {
+      if (referenceExit(ref, wind, terrain)) {
         complete = true;
         break;
       }
@@ -740,6 +847,55 @@ describe("BallisticsSimulator", () => {
     expect(simulated).toEqual({ landX, landY, hitTerrainEarly: false, complete, steps });
   });
 
+  it.each([
+    { gustSpeed: 50, label: "across and beyond the 600-step gust-v4 lookup table" },
+    // Unvalidated speeds under GUST_V4_MIN_SPEED push nothing in the engine, so the table must not either.
+    { gustSpeed: 3, label: "for an out-of-domain gust-v4 speed below 5 px/s" },
+    { gustSpeed: -4, label: "for an out-of-domain westward gust-v4 speed below 5 px/s" },
+    // Non-finite speeds push nothing either: neither side may propagate NaN or Infinity.
+    { gustSpeed: Number.NaN, label: "for a NaN gust-v4 speed" },
+    { gustSpeed: Number.POSITIVE_INFINITY, label: "for an eastward infinite gust-v4 speed" },
+    { gustSpeed: Number.NEGATIVE_INFINITY, label: "for a westward infinite gust-v4 speed" },
+  ])("matches advanceProjectile bit-for-bit $label", ({ gustSpeed }) => {
+    const terrain = flatTerrain(800, 480, 0.9);
+    const weather = { model: "gust-v4" as const, baseSpeed: -20, gustSpeed, referenceY: 432 };
+    const sx = 400;
+    const sy = 432;
+    const angle = 90;
+    const power = 99;
+    const gravity = 100;
+    const maxSteps = 700;
+
+    const ref = projectileMotion.launchFromBarrel(sx, sy, angle, power);
+    let landX = ref.x;
+    let landY = ref.y;
+    let hitTerrainEarly = false;
+    let complete = false;
+    let steps = 0;
+    for (let step = 0; step < maxSteps; step++) {
+      steps = step + 1;
+      projectileMotion.advanceProjectile(ref, BALLISTICS_DT, gravity, weather);
+      if (projectileMotion.projectileOutOfBounds(ref, terrain.width, terrain.height)) {
+        complete = true;
+        break;
+      }
+      if (terrain.checkCollision(ref.x, ref.y)) {
+        landX = ref.x;
+        landY = ref.y;
+        hitTerrainEarly = true;
+        complete = true;
+        break;
+      }
+      landX = ref.x;
+      landY = ref.y;
+    }
+
+    expect(steps).toBeGreaterThan(EXPERT_OWN_OPEN_FLIGHT_MAX_STEPS);
+    expect(simulateShot(sx, sy, angle, power, weather, gravity, terrain, maxSteps)).toEqual({
+      landX, landY, hitTerrainEarly, complete, steps,
+    });
+  });
+
   it("executes searchBallisticSolution across all wind regimes without per-step advanceProjectile dispatch", () => {
     const terrain = flatTerrain(800, 480);
     const advanceSpy = vi.spyOn(projectileMotion, "advanceProjectile");
@@ -748,6 +904,8 @@ describe("BallisticsSimulator", () => {
       { model: "quadratic-v1", baseSpeed: 24, gustSpeed: 30, referenceY: 320 },
       { model: "apex-gust-v3", baseSpeed: -15, gustSpeed: 0, referenceY: 320 },
       { model: "apex-gust-v3", baseSpeed: 24, gustSpeed: 35, referenceY: 320 },
+      { model: "gust-v4", baseSpeed: -15, gustSpeed: 0, referenceY: 320 },
+      { model: "gust-v4", baseSpeed: 24, gustSpeed: -75, referenceY: 320 },
     ];
 
     for (const wind of winds) {

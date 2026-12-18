@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { PhysicsEngine } from '../PhysicsEngine';
+import { PhysicsEngine, projectileTrailMode } from '../PhysicsEngine';
 import { TerrainManager } from '../Terrain';
 import { TERRAIN_MATERIAL } from '../../../types/terrain';
 import { VGA_PALETTE } from '../../../types/game';
@@ -12,7 +12,7 @@ describe('PhysicsEngine', () => {
     engine = new PhysicsEngine();
   });
 
-  it('traces real positions and highlights only the active gust', () => {
+  it('traces real positions and highlights only the active apex gust', () => {
     const { ctx } = createRecordingCanvasContext();
     const colors: Array<typeof ctx.strokeStyle> = [];
     const moveTo = vi.spyOn(ctx, 'moveTo');
@@ -20,21 +20,74 @@ describe('PhysicsEngine', () => {
     const stroke = vi.spyOn(ctx, 'stroke').mockImplementation(() => { colors.push(ctx.strokeStyle); });
     engine.launchProjectile(400, 160, 90, 40, 'MISSILE');
     const projectile = engine.getProjectiles()[0];
-    engine.draw(ctx, 0, true);
+    engine.draw(ctx, 0, 'apex');
     Object.assign(projectile, { x: 400, y: 150 });
-    engine.draw(ctx, 20, true);
+    engine.draw(ctx, 20, 'apex');
     Object.assign(projectile, { x: 402, y: 149, gustElapsed: 0.25 });
-    engine.draw(ctx, 40, true);
+    engine.draw(ctx, 40, 'apex');
     expect(moveTo).toHaveBeenLastCalledWith(400, 160);
     expect(lineTo).toHaveBeenLastCalledWith(402, 149);
     Object.assign(projectile, { x: 404, y: 150, gustElapsed: 0.5 });
-    engine.draw(ctx, 60, true);
+    engine.draw(ctx, 60, 'apex');
     expect(colors).toEqual([VGA_PALETTE.CYAN, VGA_PALETTE.YELLOW, VGA_PALETTE.CYAN]);
 
     engine.clear(false);
     engine.launchProjectile(100, 100, 45, 50, 'MISSILE');
-    engine.draw(ctx, 80, true);
+    engine.draw(ctx, 80, 'apex');
     expect(stroke).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    { mode: 'gust', color: VGA_PALETTE.YELLOW, alpha: 0.95, width: 2.5 },
+    { mode: 'calm', color: VGA_PALETTE.CYAN, alpha: 0.55, width: 1.5 },
+  ] as const)('keeps a $mode gust-v4 trail for the whole flight, within the 180 ms window', ({ mode, color, alpha, width }) => {
+    const { ctx } = createRecordingCanvasContext();
+    const styles: Array<{ color: typeof ctx.strokeStyle; alpha: number; width: number }> = [];
+    const moveTo = vi.spyOn(ctx, 'moveTo');
+    vi.spyOn(ctx, 'stroke').mockImplementation(() => {
+      styles.push({ color: ctx.strokeStyle, alpha: ctx.globalAlpha, width: ctx.lineWidth });
+    });
+    engine.launchProjectile(400, 160, 90, 40, 'MISSILE');
+    const projectile = engine.getProjectiles()[0];
+    engine.draw(ctx, 0, mode);
+    // Before, during and long after the historical 0.5 s apex window.
+    for (const [index, gustElapsed] of [undefined, 0.25, 0.5, 1.75, 3].entries()) {
+      Object.assign(projectile, { x: 400 + index, y: 150 - index, gustElapsed });
+      engine.draw(ctx, 20 + index * 50, mode);
+    }
+    expect(styles).toHaveLength(5);
+    expect(styles.every(style => style.color === color && style.alpha === alpha && style.width === width)).toBe(true);
+    // At 220 ms the launch point (0 ms) and the 20 ms sample are past the 180 ms window.
+    expect(moveTo).toHaveBeenLastCalledWith(401, 149);
+  });
+
+  it.each([
+    { weather: undefined, mode: 'none' },
+    { weather: { model: 'quadratic-v1', baseSpeed: 40, gustSpeed: 80, referenceY: 400 }, mode: 'none' },
+    { weather: { model: 'apex-gust-v1', baseSpeed: 0, gustSpeed: 0, referenceY: 400 }, mode: 'apex' },
+    { weather: { model: 'apex-gust-v2', baseSpeed: 20, gustSpeed: 100, referenceY: 400 }, mode: 'apex' },
+    { weather: { model: 'apex-gust-v3', baseSpeed: 20, gustSpeed: -40, referenceY: 400 }, mode: 'apex' },
+    { weather: { model: 'gust-v4', baseSpeed: 0, gustSpeed: -5, referenceY: 400 }, mode: 'gust' },
+    { weather: { model: 'gust-v4', baseSpeed: 0, gustSpeed: 300, referenceY: 400 }, mode: 'gust' },
+    { weather: { model: 'gust-v4', baseSpeed: 145, gustSpeed: 0, referenceY: 400 }, mode: 'calm' },
+    // Out of domain, the engine pushes nothing: a yellow trail would announce a gust that does not exist.
+    { weather: { model: 'gust-v4', baseSpeed: 0, gustSpeed: 3, referenceY: 400 }, mode: 'calm' },
+    { weather: { model: 'gust-v4', baseSpeed: 0, gustSpeed: -4, referenceY: 400 }, mode: 'calm' },
+    { weather: { model: 'gust-v4', baseSpeed: 0, gustSpeed: Number.NaN, referenceY: 400 }, mode: 'calm' },
+    { weather: { model: 'gust-v4', baseSpeed: 0, gustSpeed: Number.POSITIVE_INFINITY, referenceY: 400 }, mode: 'calm' },
+    { weather: { model: 'gust-v4', baseSpeed: 0, gustSpeed: Number.NEGATIVE_INFINITY, referenceY: 400 }, mode: 'calm' },
+  ] as const)('selects the $mode trail for $weather.model at $weather.gustSpeed px/s', ({ weather, mode }) => {
+    expect(projectileTrailMode(weather)).toBe(mode);
+  });
+
+  it('draws no trail without a weather model', () => {
+    const { ctx } = createRecordingCanvasContext();
+    const stroke = vi.spyOn(ctx, 'stroke');
+    engine.launchProjectile(400, 160, 90, 40, 'MISSILE');
+    engine.draw(ctx, 0);
+    Object.assign(engine.getProjectiles()[0], { x: 404, y: 150 });
+    engine.draw(ctx, 40);
+    expect(stroke).not.toHaveBeenCalled();
   });
 
   describe('active projectile queries', () => {

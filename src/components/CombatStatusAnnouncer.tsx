@@ -1,14 +1,21 @@
 import { memo, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import type { CurrentTurnInfo } from "../game/engine/TurnManager";
-import { formatWindDisplay } from "../game/wind";
+import { formatWindDisplay, type LocalWeatherModel } from "../game/wind";
 import { getWindDirectionKey } from "./windI18n";
+import { gustHudLabel, isGustActive, readGust } from "./gustReading";
 
 export interface CombatStatusAnnouncerProps {
   readonly round: number;
   readonly turnInfo: CurrentTurnInfo | null;
   readonly wind: number;
+  /** Signed local gust speed; omitted for numeric (online) wind. */
   readonly gustSpeed?: number;
+  /**
+   * Local weather model. gust-v4 announces only the speed band and states calm air;
+   * historical models (or an omitted model) keep the exact « Bourrasque max. » reading.
+   */
+  readonly weatherModel?: LocalWeatherModel;
 }
 
 interface TurnTracking {
@@ -24,7 +31,8 @@ function areAnnouncerPropsEqual(
   prev: CombatStatusAnnouncerProps,
   next: CombatStatusAnnouncerProps,
 ): boolean {
-  if (prev.round !== next.round || prev.wind !== next.wind || prev.gustSpeed !== next.gustSpeed) return false;
+  if (prev.round !== next.round || prev.wind !== next.wind || prev.gustSpeed !== next.gustSpeed ||
+    prev.weatherModel !== next.weatherModel) return false;
   const a = prev.turnInfo;
   const b = next.turnInfo;
   if (a === b) return true;
@@ -46,6 +54,7 @@ export const CombatStatusAnnouncer = memo(function CombatStatusAnnouncer({
   turnInfo,
   wind,
   gustSpeed,
+  weatherModel,
 }: CombatStatusAnnouncerProps) {
   const { t } = useTranslation();
   const regionRef = useRef<HTMLDivElement>(null);
@@ -90,8 +99,8 @@ export const CombatStatusAnnouncer = memo(function CombatStatusAnnouncer({
       let hadActiveGust = false;
 
       if (gustSpeed !== undefined) {
-        const gust = formatWindDisplay(gustSpeed);
-        const gustIsActive = gust.direction !== "CALM";
+        const gust = readGust(weatherModel, gustSpeed);
+        const gustIsActive = isGustActive(gust);
         const gustEnded =
           !gustIsActive &&
           currentTracking !== null &&
@@ -100,14 +109,14 @@ export const CombatStatusAnnouncer = memo(function CombatStatusAnnouncer({
           currentTracking.hadActiveGust;
         hadActiveGust = gustIsActive;
         const base = t("wind_base_label", { label: t(getWindDirectionKey(windInfo)), strength: windInfo.strength });
+        // gust-v4 also states calm air; historical models stay silent once the end was announced.
         const gustPart = gustIsActive
-          ? t("wind_gust_max", {
-              direction: t(getWindDirectionKey(gust)),
-              strength: gust.strength,
-            })
+          ? gustHudLabel(gust, t)
           : gustEnded
             ? t("combat_status_gust_ended")
-            : "";
+            : gust.kind === "calm"
+              ? gustHudLabel(gust, t)
+              : "";
         announcement = [
           t("combat_status_turn_player", { turn, player: playerName }),
           base,
@@ -168,6 +177,7 @@ export const CombatStatusAnnouncer = memo(function CombatStatusAnnouncer({
     isCatchUp,
     wind,
     gustSpeed,
+    weatherModel,
     t,
   ]);
 

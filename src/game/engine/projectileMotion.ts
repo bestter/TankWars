@@ -1,12 +1,17 @@
-import { airSpeedAtY, LEGACY_MAX_GUST_SPEED, QUADRATIC_DRAG, type BallisticWind } from "../wind";
+import { airSpeedAtY, GUST_V4_MAX_SPEED, GUST_V4_MIN_SPEED, LEGACY_MAX_GUST_SPEED, QUADRATIC_DRAG, type BallisticWind } from "../wind";
 
 /** Shared launch and fixed-step motion; no combat state or side effects. */
 export const BALLISTICS_BASE_SPEED = 6;
 export const BALLISTICS_DT = 1 / 120;
 export const BALLISTICS_DRAG = 0.28;
+/** Apex pulse length of the historical apex-gust models (v1–v3). */
 export const GUST_DURATION = 0.5;
 export const MIN_GUST_ASCENT = 30;
 export const REFERENCE_GUST_VELOCITY_CHANGE = 100;
+/** gust-v4 launch kick decay constant (s). */
+export const GUST_V4_KICK_DECAY = 0.23;
+/** gust-v4 sustained push rise constant (s). */
+export const GUST_V4_SUSTAIN_RISE = 0.7;
 
 export const BARREL_LENGTH = 20;
 export const BARREL_START_Y_OFFSET = 13;
@@ -16,7 +21,12 @@ export interface BallisticMotion {
   y: number;
   vx: number;
   vy: number;
+  /** apex-gust models: climb accumulated before the apex (px). */
   gustAscent?: number;
+  /**
+   * apex-gust models: pulse progress, capped at GUST_DURATION.
+   * gust-v4: uncapped flight time (s); stays undefined in calm air.
+   */
   gustElapsed?: number;
 }
 
@@ -156,15 +166,50 @@ function applyApexGust(p: BallisticMotion, dt: number, gustSpeed: number): void 
   p.gustElapsed = end;
 }
 
+/**
+ * Domain of the gust-v4 push, shared by the engine, the aiming simulator and the trail:
+ * a finite speed of at least GUST_V4_MIN_SPEED and a finite, non-negative flight time.
+ */
+export function gustV4Pushes(gustSpeed: number, flightTime = 0): boolean {
+  // NaN and Infinity defeat ordered comparisons, so they must be rejected explicitly.
+  return Number.isFinite(gustSpeed) && Math.abs(gustSpeed) >= GUST_V4_MIN_SPEED &&
+    Number.isFinite(flightTime) && flightTime >= 0;
+}
+
+/**
+ * Unsigned gust-v4 horizontal acceleration (px/s²) for a gust of `gustSpeed` px/s
+ * after `flightTime` seconds of flight: a launch kick that fades plus a push that builds.
+ * Returns 0 outside the gustV4Pushes domain.
+ */
+export function gustV4Acceleration(gustSpeed: number, flightTime: number): number {
+  if (!gustV4Pushes(gustSpeed, flightTime)) return 0;
+  const s = (Math.abs(gustSpeed) - GUST_V4_MIN_SPEED) / (GUST_V4_MAX_SPEED - GUST_V4_MIN_SPEED);
+  return (110 + 10 * s) * Math.exp(-flightTime / GUST_V4_KICK_DECAY) +
+    s * s * (40 + 150 * (1 - Math.exp(-flightTime / GUST_V4_SUSTAIN_RISE)));
+}
+
+/** gust-v4: pushes from the first step at any height; gustElapsed is the flight time at the start of the step. */
+function applyFlightGust(p: BallisticMotion, dt: number, gustSpeed: number): void {
+  const flightTime = p.gustElapsed ?? 0;
+  // Test the domain, not a zero acceleration: a weak push can underflow to 0 while its flight time still runs.
+  if (!gustV4Pushes(gustSpeed, flightTime)) return;
+  p.vx += Math.sign(gustSpeed) * gustV4Acceleration(gustSpeed, flightTime) * dt;
+  p.gustElapsed = flightTime + dt;
+}
+
 export function advanceProjectile(p: BallisticMotion, dt: number, gravity: number, wind: BallisticWind): void {
   if (typeof wind !== "number") {
-    const hasApexGust = wind.model !== "quadratic-v1";
-    const airSpeed = hasApexGust ? wind.baseSpeed : airSpeedAtY(wind, p.y);
+    // Only quadratic-v1 blends the gust into the airflow; later models drag against the base wind.
+    const dragsAgainstBaseWind = wind.model !== "quadratic-v1";
+    const airSpeed = dragsAgainstBaseWind ? wind.baseSpeed : airSpeedAtY(wind, p.y);
     const ux = p.vx - airSpeed;
     const drag = QUADRATIC_DRAG * Math.hypot(ux, p.vy);
     p.vx -= drag * ux * dt;
     p.vy += (gravity - drag * p.vy) * dt;
-    if (hasApexGust && wind.gustSpeed !== 0) applyApexGust(p, dt, wind.gustSpeed);
+    if (wind.gustSpeed !== 0) {
+      if (wind.model === "gust-v4") applyFlightGust(p, dt, wind.gustSpeed);
+      else if (dragsAgainstBaseWind) applyApexGust(p, dt, wind.gustSpeed);
+    }
     p.x += p.vx * dt;
     p.y += p.vy * dt;
     return;
@@ -181,6 +226,10 @@ export function advanceProjectile(p: BallisticMotion, dt: number, gravity: numbe
   p.y += p.vy * dt;
 }
 
+export function projectilePositionOutOfBounds(x: number, y: number, width: number, height: number): boolean {
+  return x < -60 || x > width + 60 || y > height + 150;
+}
+
 export function projectileOutOfBounds(p: BallisticMotion, width: number, height: number): boolean {
-  return p.x < -60 || p.x > width + 60 || p.y > height + 150;
+  return projectilePositionOutOfBounds(p.x, p.y, width, height);
 }

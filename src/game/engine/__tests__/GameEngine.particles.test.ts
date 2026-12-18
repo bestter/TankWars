@@ -4,7 +4,7 @@ import * as random from '../../../utils/random';
 import { makePlayer, makeTank } from '../../__tests__/helpers';
 import { TERRAIN_MATERIAL } from '../../../types/terrain';
 import { VGA_PALETTE, type GameState } from '../../../types/game';
-import { resolvePhysicalShot } from '../../entities/ai/physicalShotForecast';
+import { getForecastAfterState, resolvePhysicalShot } from '../../entities/ai/physicalShotForecast';
 import { calculateShotAdvice } from '../../entities/ai/shotAdvisor';
 
 function makeCanvasCtx(): CanvasRenderingContext2D {
@@ -255,14 +255,20 @@ describe('GameEngine terrain impact particles & #184 multi-Hz / forecast parity'
     expect(engine.getTerrainImpactParticles()).toHaveLength(0);
   });
 
-  it('maintains strict multi-Hz simulation invariance (0 render vs 60 Hz vs 120 Hz) and forecast/advisor parity', () => {
+  it.each([
+    { label: 'scalar wind', windForce: 15, weather: undefined },
+    { label: 'gust-v4', windForce: 0, weather: { model: 'gust-v4' as const, baseSpeed: 15, gustSpeed: -255, referenceY: 230 } },
+  ])('maintains strict multi-Hz simulation invariance and forecast/advisor parity with $label', ({ windForce, weather }) => {
+    const gravity = 260;
+    // Both trajectories must hit destructible terrain so the crater comparison is meaningful.
+    const command = { angle: 48, power: 37 };
     const initialHeights = Array.from({ length: 400 }, (_, x) => 220 + Math.round(10 * Math.sin(x / 25)));
     const initialMaterials = Array.from({ length: 400 }, (_, x) =>
       x < 140 ? TERRAIN_MATERIAL.DIRT : x < 280 ? TERRAIN_MATERIAL.SOFT : TERRAIN_MATERIAL.ROCK,
     );
 
     const runEngineAtCadence = (renderEverySteps: number) => {
-      const eng = new GameEngine(400, 300);
+      const eng = new GameEngine(400, 300, { gravity });
       eng.setLocalMatch(true);
       const p1 = makePlayer({ id: 'p1', isHuman: true, tank: makeTank('t1', 80, initialHeights[80]) });
       const p2 = makePlayer({ id: 'p2', isHuman: false, tank: makeTank('t2', 220, initialHeights[220]) });
@@ -272,10 +278,10 @@ describe('GameEngine terrain impact particles & #184 multi-Hz / forecast parity'
       const l2 = eng.getTankManager().getPlayerById('p2')!;
       l1.tank.position = { x: 80, y: initialHeights[80] };
       l2.tank.position = { x: 220, y: initialHeights[220] };
-      Reflect.set(eng, 'windForce', 15);
-      eng.getTurnManager().setEnvironment(15, 260);
+      // Replace the random weather from setPlayers for both physics and turn management.
+      eng.setWindForce(windForce, weather);
 
-      eng.fireProjectile(l1.tank.position, { angle: 48, power: 62, weaponId: 'MISSILE' }, l1.id, {
+      eng.fireProjectile(l1.tank.position, { ...command, weaponId: 'MISSILE' }, l1.id, {
         shotId: 1,
         isFirstShotOfRound: true,
       });
@@ -313,6 +319,7 @@ describe('GameEngine terrain impact particles & #184 multi-Hz / forecast parity'
     const run60Hz = runEngineAtCadence(2);
     const run120Hz = runEngineAtCadence(1);
 
+    expect(run0Hz.heights).not.toEqual(initialHeights);
     expect(run60Hz).toEqual(run0Hz);
     expect(run120Hz).toEqual(run0Hz);
 
@@ -327,8 +334,9 @@ describe('GameEngine terrain impact particles & #184 multi-Hz / forecast parity'
       currentPlayerIndex: 0,
       turn: 1,
       roundNumber: 1,
-      windForce: 15,
-      gravity: 260,
+      windForce,
+      weather,
+      gravity,
       localShotContext: { playerCountAtMatchStart: 2, isFirstShotOfRound: true },
     };
     const resolved = resolvePhysicalShot(
@@ -336,9 +344,11 @@ describe('GameEngine terrain impact particles & #184 multi-Hz / forecast parity'
       forecastTerrain,
       fp1,
       'MISSILE',
-      { angle: 48, power: 62 },
+      command,
+      { captureAfterState: true },
     );
     expect(resolved.complete).toBe(true);
+    expect(getForecastAfterState(resolved)?.terrain.getHeightmap()).toEqual(run0Hz.heights);
     expect(resolved.support.map((s) => s.after)).toEqual(run0Hz.supportAfter);
 
     const advice = calculateShotAdvice(

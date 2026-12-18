@@ -8,6 +8,7 @@ import type {
   ShopVisitCounters,
 } from "../game/shop/shopTransaction";
 import type { FireRejectedReason, RoundReadyStateMessage } from "../game/online/protocol";
+import type { LocalWeatherModel } from "../game/wind";
 
 export const ZEUS_ANNOUNCEMENT_DURATION_MS = 3_000;
 export const GUST_ANNOUNCEMENT_DURATION_MS = 3_500;
@@ -35,6 +36,8 @@ export interface ZeusAnnouncementState {
 
 export interface GustAnnouncementState {
   readonly announcementId: number;
+  /** Weather model of the announced cycle: gust-v4 shows only the speed band. */
+  readonly model: LocalWeatherModel;
   readonly gustSpeed: number;
   readonly displayedAt: number;
 }

@@ -3,9 +3,9 @@ import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { GameEngine } from "../../engine/GameEngine";
 import { GUST_DURATION, BALLISTICS_DT } from "../../engine/projectileMotion";
 import { makePlayer, makeTank, makeRoundMap } from "../../__tests__/helpers";
-import { ShotRecorder, byteSize, fingerprint, sealArchive, recordTerrainId } from "../archive";
+import { APEX_GUST_V1_RULES_ID, APEX_GUST_V2_RULES_ID, APEX_GUST_V3_RULES_ID, LINEAR_WIND_RULES_ID, QUADRATIC_WIND_RULES_ID, RULES_ID, ShotRecorder, byteSize, fingerprint, sealArchive, recordTerrainId } from "../archive";
 import { replayShot } from "../replay";
-import { validateArchive } from "../validate";
+import { validateArchive, validateEventWeatherRules } from "../validate";
 import { filterArchive, exportStoredArchive } from "../export";
 import { IndexedEnduranceStorage } from "../../endurance/storage";
 import { EnduranceJournal } from "../../endurance/journal";
@@ -69,6 +69,210 @@ describe("single-shot archives against the real local engine", () => {
     resign(archive);
     expect(() => validateArchive(archive)).toThrow("INVALID_LAUNCHED_PROJECTILE");
   });
+
+  it("accepts in-flight gust-v4 captures past 0.5 s and keeps the historical cap elsewhere", () => {
+    const weather = { model: "gust-v4" as const, baseSpeed: -40, gustSpeed: 225, referenceY: 300 };
+    const engine = new GameEngine(800, 480, { headless: true });
+    const recorder = new ShotRecorder("gust-v4-in-flight");
+    try {
+      engine.setPlayers([makePlayer({ id: "a", tank: makeTank("ta", 120, 300) }), makePlayer({ id: "b", tank: makeTank("tb", 620, 300) })],
+        { ...makeRoundMap(), weather });
+      engine.diagnosticSink = input => recorder.record(input);
+      const observer = { emit: (event: import("../../endurance/types").EnduranceEvent) => { recorder.record({ kind: "combat", event }); return true; } };
+      engine.combatObserver = observer; engine.getTurnManager().combatObserver = observer;
+      const actor = engine.getTankManager().getPlayers()[0]; actor.tank.angle = 70; actor.tank.power = 70;
+      expect(engine.getTurnManager().tryFire()).toBe(true);
+      const update = Reflect.get(engine, "update") as (dt: number) => void;
+      for (let step = 0; step < 90; step++) update.call(engine, BALLISTICS_DT);
+      const inFlight = engine.captureDiagnosticState();
+      expect(inFlight.projectiles).toHaveLength(1);
+      expect(inFlight.projectiles[0].gustElapsed).toBeGreaterThan(GUST_DURATION);
+      recorder.record({ kind: "current", snapshot: inFlight });
+      recorder.record({ kind: "interrupted", snapshot: engine.captureDiagnosticState() });
+      for (let step = 0; step < 10000 && !engine.getPendingShotResult(); step++) update.call(engine, BALLISTICS_DT);
+      expect(engine.getPendingShotResult()).not.toBeNull();
+    } finally { engine.stop(); }
+
+    const archive = recorder.export();
+    const captures = archive.records.filter(record => record.input.kind === "current" || record.input.kind === "interrupted");
+    expect(captures.map(record => record.input.kind)).toEqual(["current", "interrupted"]);
+    expect(() => validateArchive(archive)).not.toThrow();
+    const key = archive.records.find(record => record.input.kind === "pre-shot")!.shotKey!;
+    expect(replayShot(validateArchive(archive), key)).toMatchObject({ complete: true, physicalDivergence: null, economicDivergence: null });
+
+    // The same uncapped flight time cannot be stored under a historical apex model…
+    const historical = structuredClone(archive);
+    for (const record of historical.records) {
+      if (record.input.kind === "pre-shot" || record.input.kind === "settled" ||
+        record.input.kind === "current" || record.input.kind === "interrupted") {
+        record.input.snapshot.state.weather = { model: "apex-gust-v3", baseSpeed: -40, gustSpeed: 75, referenceY: 300 };
+      }
+    }
+    resign(historical);
+    expect(() => validateArchive(historical)).toThrow("INVALID_CAPTURE_PROJECTILES");
+
+    // …nor as a launch record, and a gust-v4 capture needs the gust-v4 rules.
+    const launched = structuredClone(archive);
+    const launch = launched.records.find(record => record.input.kind === "projectile-launched")?.input;
+    if (launch?.kind !== "projectile-launched") throw new Error("Expected a recorded projectile launch");
+    launch.projectile.gustElapsed = GUST_DURATION + BALLISTICS_DT;
+    resign(launched);
+    expect(() => validateArchive(launched)).toThrow("INVALID_LAUNCHED_PROJECTILE");
+    for (const rules of [APEX_GUST_V3_RULES_ID, APEX_GUST_V2_RULES_ID, APEX_GUST_V1_RULES_ID, QUADRATIC_WIND_RULES_ID, LINEAR_WIND_RULES_ID]) {
+      expect(() => validateArchive(sealArchive({ ...archive, rules }))).toThrow("INCOMPATIBLE_PHYSICS_RULES");
+    }
+    expect(validateArchive(sealArchive({ ...archive, rules: RULES_ID })).rules).toBe(RULES_ID);
+
+    // A calm gust-v4 snapshot must not carry an uncapped gustElapsed either.
+    const calm = structuredClone(archive);
+    for (const record of calm.records) {
+      if (record.input.kind === "current" || record.input.kind === "interrupted") {
+        record.input.snapshot.state.weather = { model: "gust-v4", baseSpeed: -40, gustSpeed: 0, referenceY: 300 };
+      }
+    }
+    resign(calm);
+    expect(() => validateArchive(calm)).toThrow("INVALID_CAPTURE_PROJECTILES");
+
+    // The engine never starts the gust clock in calm gust-v4, even within the historical 0.5 s cap.
+    const calmCaptures = calm.records.flatMap(record =>
+      record.input.kind === "current" || record.input.kind === "interrupted" ? [record.input.snapshot] : []);
+    for (const gustElapsed of [0, GUST_DURATION]) {
+      for (const snapshot of calmCaptures) for (const p of snapshot.projectiles) p.gustElapsed = gustElapsed;
+      resign(calm);
+      expect(() => validateArchive(calm)).toThrow("INVALID_CAPTURE_PROJECTILES");
+    }
+    for (const snapshot of calmCaptures) for (const p of snapshot.projectiles) delete p.gustElapsed;
+    resign(calm);
+    expect(() => validateArchive(calm)).not.toThrow();
+  });
+
+  it.each(["gust-v4", "apex-gust-v3", undefined] as const)(
+    "checks a range containing only advisor/calculating with weather %s", model => {
+      const engine = new GameEngine(800, 480, { headless: true });
+      const recorder = new ShotRecorder("advisor-before-first-shot");
+      try {
+        const weather = model && { model, baseSpeed: 145, gustSpeed: -75, referenceY: 300 };
+        engine.setPlayers([makePlayer({ id: "a", tank: makeTank("ta", 120, 300) }),
+          makePlayer({ id: "b", tank: makeTank("tb", 620, 300) })], { ...makeRoundMap(), weather });
+        const state = engine.getTurnManager().captureAdvisorState();
+        expect(state).not.toBeNull();
+        expect(state?.weather).toEqual(weather);
+        recorder.record({ kind: "current", snapshot: engine.captureDiagnosticState(), requestId: 1 });
+        recorder.record({ kind: "advisor", status: "calculating", requestId: 1,
+          detail: { state, width: 800, height: 480, objective: "SURVIE", playerId: "a" } });
+      } finally { engine.stop(); }
+      const full = recorder.export();
+      const archive = filterArchive(full, { from: full.lastSequence, to: full.lastSequence });
+      expect(archive.records.map(r => r.input.kind)).toEqual(["advisor"]);
+      expect(archive.terrains).toEqual([]);
+      expect(validateArchive(archive).rules).toBe(RULES_ID);
+      const historical = sealArchive({ ...archive, rules: APEX_GUST_V3_RULES_ID });
+      if (model === "gust-v4") expect(() => validateArchive(historical)).toThrow("INCOMPATIBLE_PHYSICS_RULES");
+      else expect(validateArchive(historical).rules).toBe(APEX_GUST_V3_RULES_ID);
+    });
+
+  it("keeps optional advisor details and distinguishes malformed weather from incompatible rules", () => {
+    const recorder = new ShotRecorder("advisor");
+    recorder.record({ kind: "advisor", status: "expired", requestId: 1, detail: null });
+    expect(() => validateArchive(recorder.export())).not.toThrow();
+    recorder.record({ kind: "advisor", status: "calculating", requestId: 2,
+      detail: { state: { weather: { model: "gust-v4", baseSpeed: 0, gustSpeed: 3, referenceY: 300 } } } });
+    expect(() => validateArchive(recorder.export())).toThrow("INVALID_RECORDED_WEATHER");
+  });
+
+  it.each([
+    { terrainHeight: undefined, label: "without any archived terrain" },
+    { terrainHeight: 600, label: "under a taller archived terrain" },
+  ])("bounds advisor weather by the height recorded beside it $label", ({ terrainHeight }) => {
+    const advisorArchive = (referenceY: number, height: unknown) => {
+      const recorder = new ShotRecorder("advisor-height");
+      const terrain: TerrainRecord | undefined = terrainHeight === undefined ? undefined : {
+        id: fingerprint({ width: 1, height: terrainHeight, heights: [0], materials: ["DIRT"] }),
+        width: 1, height: terrainHeight, heights: [0], materials: ["DIRT"],
+      };
+      recorder.record({ kind: "advisor", status: "calculating", requestId: 1, detail: {
+        state: { weather: { model: "gust-v4", baseSpeed: 0, gustSpeed: 75, referenceY } }, width: 800, height,
+      } }, terrain);
+      return recorder.export();
+    };
+    expect(validateArchive(advisorArchive(480, 480)).terrains).toHaveLength(terrainHeight === undefined ? 0 : 1);
+    expect(() => validateArchive(advisorArchive(481, 480))).toThrow("INVALID_RECORDED_WEATHER");
+    // A missing or malformed height can only fall back to the archive-wide bound, never loosen it.
+    const archiveBound = terrainHeight ?? 16384;
+    for (const height of [undefined, 0, -480, 480.5, "480", 20_000]) {
+      expect(() => validateArchive(advisorArchive(archiveBound, height))).not.toThrow();
+      expect(() => validateArchive(advisorArchive(archiveBound + 1, height))).toThrow("INVALID_RECORDED_WEATHER");
+    }
+  });
+
+  it("bounds an event snapshot's weather by its own height, never above the given bound", () => {
+    const snapshotEvent = (referenceY: number, height: unknown) => ({ kind: "current", snapshot: {
+      height, state: { weather: { model: "gust-v4", baseSpeed: 0, gustSpeed: 75, referenceY } },
+    } });
+    expect(() => validateEventWeatherRules(snapshotEvent(300, 300), RULES_ID)).not.toThrow();
+    expect(() => validateEventWeatherRules(snapshotEvent(301, 300), RULES_ID)).toThrow("INVALID_RECORDED_WEATHER");
+    // A taller or malformed snapshot keeps the caller's bound (480 px by default).
+    for (const height of [600, undefined, 0, "300"]) {
+      expect(() => validateEventWeatherRules(snapshotEvent(480, height), RULES_ID)).not.toThrow();
+      expect(() => validateEventWeatherRules(snapshotEvent(481, height), RULES_ID)).toThrow("INVALID_RECORDED_WEATHER");
+    }
+  });
+
+  it("validates ai-detail recorded weather against the archive terrain height", () => {
+    const recorder = new ShotRecorder("custom-height");
+    const terrain: TerrainRecord = {
+      id: fingerprint({ width: 800, height: 600, heights: Array<number>(800).fill(550), materials: Array<"DIRT">(800).fill("DIRT") }),
+      width: 800,
+      height: 600,
+      heights: Array<number>(800).fill(550),
+      materials: Array<"DIRT">(800).fill("DIRT"),
+    };
+    const [self] = [makePlayer({ id: "a", tank: makeTank("ta", 120, 550) })];
+    const makeObservation = (referenceY: number) => ({
+      kind: "combat" as const,
+      event: {
+        kind: "ai-detail" as const,
+        observation: {
+          playerId: self.id, tankId: self.tank.id, profile: null, shooter: self, target: null,
+          point: null, nominal: null, evaluated: null, final: { angle: 45, power: 50, weaponId: "MISSILE" as const },
+          environment: { windForce: 0, gravity: 260, weather: { model: "gust-v4" as const, baseSpeed: 0, gustSpeed: 75, referenceY } },
+          steps: [], reason: null, diagnostics: null,
+        },
+      },
+    });
+    recorder.record(makeObservation(550), terrain);
+    expect(() => validateArchive(recorder.export())).not.toThrow();
+
+    const invalidRecorder = new ShotRecorder("invalid-height");
+    invalidRecorder.record(makeObservation(650), terrain);
+    expect(() => validateArchive(invalidRecorder.export())).toThrow("INVALID_RECORDED_WEATHER");
+  });
+
+  // About 1.5 s alone, but the setup and both validations each fingerprint 150,000 terrains:
+  // a loaded parallel run can exceed Vitest's 5 s default, hence the explicit timeout.
+  it("bounds recorded weather by the tallest of more terrains than one call can take as arguments", () => {
+    // 150,000 distinct one-column terrains exceed the ~125,000 arguments a 1 MiB stack accepts in one spread call.
+    const terrains: TerrainRecord[] = Array.from({ length: 150_000 }, (_, index) => {
+      const width = 1, height = 10 + index % 16_000, heights = [Math.floor(index / 16_000)], materials: ["DIRT"] = ["DIRT"];
+      return { id: fingerprint({ width, height, heights, materials }), width, height, heights, materials };
+    });
+    const tallest = 10 + 15_999;
+    expect(terrains.at(-1)!.height).toBeLessThan(tallest);
+    const self = makePlayer({ id: "a", tank: makeTank("ta", 0, 5) });
+    const withReferenceY = (referenceY: number) => {
+      const recorder = new ShotRecorder("many-terrains");
+      recorder.record({ kind: "combat", event: { kind: "ai-detail", observation: {
+        playerId: self.id, tankId: self.tank.id, profile: null, shooter: self, target: null,
+        point: null, nominal: null, evaluated: null, final: { angle: 45, power: 50, weaponId: "MISSILE" },
+        environment: { windForce: 0, gravity: 260, weather: { model: "gust-v4", baseSpeed: 0, gustSpeed: 75, referenceY } },
+        steps: [], reason: null, diagnostics: null,
+      } } });
+      // The bound does not depend on the archive seal: leaving it out skips its integrity passes.
+      return { ...recorder.export(), terrains, integrity: undefined };
+    };
+    expect(validateArchive(withReferenceY(tallest)).terrains).toHaveLength(terrains.length);
+    expect(() => validateArchive(withReferenceY(tallest + 1))).toThrow("INVALID_RECORDED_WEATHER");
+  }, 15_000);
 
   it.each([null, undefined, 42, "broken", [], {}, { terrainId: 42 }])("ignores corrupt snapshot terrain references: %j", snapshot => {
     const record = { input: { kind: "pre-shot", snapshot } } as unknown as ArchiveRecord;

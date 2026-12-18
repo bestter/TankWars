@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GameEngine } from "../GameEngine";
 import * as preparation from "../../round/prepareRound";
-import { makePlayer, makeTank } from "../../__tests__/helpers";
+import { makePlayer, makeRoundMap, makeTank } from "../../__tests__/helpers";
 import { setRNG, createSeededRNG, resetRNG } from "../../../utils/random";
 import type { AIEngine } from "../../entities/ai/AIEngine";
 import * as wind from "../../wind";
@@ -24,14 +24,16 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetRNG(); });
 describe("transactional local preparation", () => {
 
   it.each([
-    { renewal: "repeated", repeatDraw: 0.499, gustSpeed: -75, cycleDraws: 2 },
-    { renewal: "fresh", repeatDraw: 0.5, gustSpeed: 40, cycleDraws: 9 },
+    { renewal: "repeated", draws: [0, 0.499], gustSpeed: -75 },
+    // Present, no repeat, band 150–224, 150 + floor(0.5 × 75), East.
+    { renewal: "fresh", draws: [0, 0.5, 0.5, 0.5, 0.5], gustSpeed: 187 },
+    { renewal: "calm", draws: [0.5], gustSpeed: 0 },
   ])("publishes $renewal weather to the HUD, advisor and AI throughout each full cycle", ({
-    repeatDraw, gustSpeed, cycleDraws,
+    draws, gustSpeed,
   }) => {
     const engine = prepareWeatherEngine();
     const rollFirst = vi.spyOn(wind, "rollLocalWeather").mockImplementation((referenceY) =>
-      ({ model: "apex-gust-v3", baseSpeed: 50, gustSpeed: -75, referenceY }));
+      ({ model: "gust-v4", baseSpeed: 50, gustSpeed: -75, referenceY }));
     const executeTurn = vi.fn<AIEngine["executeTurn"]>(() => new Promise(() => {}));
     engine.setAIEngine({ executeTurn });
     const turns = engine.getTurnManager();
@@ -42,7 +44,8 @@ describe("transactional local preparation", () => {
     engine.resetGame(players);
     const first = engine.getWeather()!;
     const second = { ...first, gustSpeed };
-    const next = vi.fn(() => 0.5).mockReturnValueOnce(0).mockReturnValueOnce(repeatDraw);
+    const next = vi.fn(() => 0.5);
+    for (const draw of draws) next.mockReturnValueOnce(draw);
     setRNG({ next });
 
     for (let index = 0; index < 8; index++) {
@@ -54,7 +57,7 @@ describe("transactional local preparation", () => {
       } else {
         expect(turns.captureAdvisorState()?.weather).toEqual(expected);
       }
-      expect(next).toHaveBeenCalledTimes(index < 4 ? 0 : cycleDraws);
+      expect(next).toHaveBeenCalledTimes(index < 4 ? 0 : draws.length);
       if (index < 7) turns.nextTurn();
     }
     expect(rollFirst).toHaveBeenCalledOnce();
@@ -71,16 +74,56 @@ describe("transactional local preparation", () => {
     const nextRoundDraw = vi.fn(() => 0.5)
       .mockReturnValueOnce(0) // Calm base wind
       .mockReturnValueOnce(0) // Gust present
-      .mockReturnValueOnce(0.499); // West for a fresh gust, or a repeat if the old gust leaks
+      .mockReturnValueOnce(0.499); // Band 150–224 for a fresh gust, or a repeat if the old gust leaks
     vi.spyOn(wind, "rollLocalWeather")
-      .mockImplementationOnce(referenceY => ({ model: "apex-gust-v3", baseSpeed: 0, gustSpeed: -25, referenceY }))
+      .mockImplementationOnce(referenceY => ({ model: "gust-v4", baseSpeed: 0, gustSpeed: -25, referenceY }))
       .mockImplementation(referenceY => rollLocalWeather(referenceY, nextRoundDraw));
 
     engine.setPlayers(fourPlayers());
     expect(engine.getWeather()?.gustSpeed).toBe(-25);
     expect(engine.startNextRound(undefined, undefined, 2)).toBe(true);
-    expect(engine.getWeather()?.gustSpeed).toBe(-15);
-    expect(nextRoundDraw).toHaveBeenCalledTimes(9);
+    expect(engine.getWeather()).toMatchObject({ model: "gust-v4", baseSpeed: 0, gustSpeed: 187 });
+    expect(nextRoundDraw).toHaveBeenCalledTimes(5);
+    engine.stop();
+  });
+
+  it("skips the repeat draw on the cycle after a calm one", () => {
+    const engine = prepareWeatherEngine();
+    vi.spyOn(wind, "rollLocalWeather").mockImplementation(referenceY =>
+      ({ model: "gust-v4", baseSpeed: -30, gustSpeed: 274, referenceY }));
+    const hud = vi.fn();
+    engine.onWindChange = hud;
+    engine.setPlayers(fourPlayers());
+    const first = engine.getWeather()!;
+    const next = vi.fn(() => 0.5)
+      .mockReturnValueOnce(0.5) // Cycle 2: no gust
+      .mockReturnValueOnce(0) // Cycle 3: gust present, then straight to the band draw
+      .mockReturnValueOnce(0.2125) // Band 75–149
+      .mockReturnValueOnce(0) // 75 px/s
+      .mockReturnValueOnce(0.499); // West
+    setRNG({ next });
+    const turns = engine.getTurnManager();
+    for (let passage = 0; passage < 4; passage++) turns.nextTurn();
+    expect(engine.getWeather()).toEqual({ ...first, gustSpeed: 0 });
+    expect(next).toHaveBeenCalledTimes(1);
+    for (let passage = 0; passage < 4; passage++) turns.nextTurn();
+    expect(engine.getWeather()).toEqual({ ...first, gustSpeed: -75 });
+    expect(next).toHaveBeenCalledTimes(5);
+    expect(hud.mock.calls.map(([, weather]) => weather.gustSpeed)).toEqual([274, 0, -75]);
+    engine.stop();
+  });
+
+  it("keeps an imposed historical weather for the whole round without drawing", () => {
+    const engine = prepareWeatherEngine();
+    const weather = { model: "apex-gust-v3" as const, baseSpeed: 10, gustSpeed: -22.375, referenceY: 300 };
+    const rollCycle = vi.spyOn(wind, "rollCycleWeather");
+    const next = vi.fn(() => 0.5);
+    engine.setPlayers(fourPlayers(), { ...makeRoundMap(1, 300), weather });
+    setRNG({ next });
+    for (let passage = 0; passage < 9; passage++) engine.getTurnManager().nextTurn();
+    expect(engine.getWeather()).toEqual(weather);
+    expect(rollCycle).not.toHaveBeenCalled();
+    expect(next).not.toHaveBeenCalled();
     engine.stop();
   });
 
@@ -126,7 +169,10 @@ describe("transactional local preparation", () => {
       engine.stop();
       return weather;
     };
-    expect(run()).toEqual(run());
+    const sequence = run();
+    expect(sequence).toHaveLength(4);
+    expect(sequence.every(weather => weather?.model === "gust-v4" && wind.isLocalWeather(weather, 480))).toBe(true);
+    expect(run()).toEqual(sequence);
   });
 
   it("keeps the weather after a Zeus re-anchor while a surviving tank still needs its passage", () => {

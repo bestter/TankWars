@@ -50,7 +50,11 @@ it.each([
   { model: "quadratic-v1", baseSpeed: 0, gustSpeed: 145, referenceY: 336 },
   { model: "apex-gust-v2", baseSpeed: 70, gustSpeed: -350, referenceY: 336 },
   { model: "apex-gust-v2", baseSpeed: 70, gustSpeed: 0, referenceY: 336 },
-] as const)("observes advisor proposals with gust $gustSpeed without changing advice or consuming live RNG", (weather) => {
+  { model: "gust-v4", baseSpeed: 0, gustSpeed: 75, referenceY: 336 },
+  { model: "gust-v4", baseSpeed: 0, gustSpeed: 149, referenceY: 336 },
+  { model: "gust-v4", baseSpeed: -145, gustSpeed: -300, referenceY: 336 },
+  { model: "gust-v4", baseSpeed: 70, gustSpeed: 0, referenceY: 336 },
+] as const)("observes advisor proposals with $model gust $gustSpeed without changing advice or consuming live RNG", (weather) => {
   vi.stubEnv("DEV", false);
   try {
     const f = advisorFixture();
@@ -68,6 +72,21 @@ it.each([
     expect(trace?.exploration?.proposals.length).toBeGreaterThan(0);
     expect(trace?.exploration?.proposals.some(p => p.rawCommand !== null && p.searchComplete !== null)).toBe(true);
   } finally { vi.unstubAllEnvs(); }
+});
+
+it("advises from the exact gust-v4 speed, not from its displayed band", () => {
+  vi.spyOn(random, "secureRandom").mockImplementation(() => { throw new Error("LIVE_RNG_USED"); });
+  const advise = (gustSpeed: number) => {
+    const f = advisorFixture();
+    f.state.weather = { model: "gust-v4", baseSpeed: 0, gustSpeed, referenceY: 336 };
+    return calculateShotAdvice(f.snapshot, "OPTIMISER_PROFIT");
+  };
+  const low = advise(75);
+  const high = advise(149);
+  expect(low).not.toBeNull();
+  expect(high).not.toBeNull();
+  expect(high).not.toEqual(low);
+  expect(advise(75)).toEqual(low);
 });
 
 describe("local advisor shared policies #273", () => {

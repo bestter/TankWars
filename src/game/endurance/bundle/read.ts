@@ -1,10 +1,13 @@
 import { emptyArchive, sealArchive, SUPPORTED_BUNDLE_RULES_IDS } from "../../diagnostics/archive";
-import { validateArchive, object } from "../../diagnostics/validate";
+import { object, validateArchive, validateEventWeatherRules, validateIncidentWeatherRules,
+  validateScenarioWeatherRules, validateSessionWeatherRules } from "../../diagnostics/validate";
 import type { ArchiveRecord, ShotArchive, TerrainRecord } from "../../diagnostics/types";
 import type { BundleManifest, CataloguePage, FileReference, Location } from "./format";
 import { exportOptions } from "./format";
 import { validateSessionRecord } from "../storage";
 import { identity, jsonBytes, lines, readBytes, readJson, safePath, sha256, type BundleDisk } from "./io";
+
+const UTF8_FATAL_DECODER = new TextDecoder("utf-8", { fatal: true });
 
 export async function readManifest(disk: BundleDisk): Promise<BundleManifest> {
   const value = await readJson(disk, "manifest.json");
@@ -28,7 +31,10 @@ export async function readManifest(disk: BundleDisk): Promise<BundleManifest> {
     typeof value.index !== "string" || !value.index.endsWith("index/root.json") || typeof value.generation !== "string" ||
     typeof value.journal.complete !== "boolean" || !(value.journal.error === null || typeof value.journal.error === "string") ||
     !Number.isSafeInteger(value.journal.emitted) || Number(value.journal.emitted) < Number(value.journal.persisted)) throw new Error("INVALID_BUNDLE_MANIFEST");
-  validateSessionRecord(value.session); safePath(value.index);
+  const session = validateSessionRecord(value.session);
+  validateScenarioWeatherRules(value.terrain, value.rules);
+  validateSessionWeatherRules(session, value.rules);
+  safePath(value.index);
   exportOptions(value.options);
   return value as unknown as BundleManifest;
 }
@@ -40,7 +46,7 @@ export async function* catalogueFiles(disk: BundleDisk, manifest: BundleManifest
     await disk.put(`read-catalogue-${manifest.generation}`, path, ++pages);
     const raw = await readBytes(disk, path);
     if (await sha256(raw) !== expectedHash) throw new Error("CATALOGUE_INTEGRITY_FAILED");
-    const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw));
+    const value: unknown = JSON.parse(UTF8_FATAL_DECODER.decode(raw));
     if (!object(value) || !Array.isArray(value.files) || value.files.length > 256 ||
       (value.next !== null && typeof value.next !== "string")) throw new Error("INVALID_CATALOGUE");
     const page = value as unknown as CataloguePage;
@@ -86,15 +92,31 @@ async function locationJson(disk: BundleDisk, location: Location): Promise<unkno
   await verifyFile(disk, location.path);
   const bytes = await readBytes(disk, location.path, location.offset, location.length);
   if (bytes.length !== location.length || bytes.at(-1) !== 10) throw new Error("INCOMPLETE_BYTE_RANGE");
-  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown;
+  return JSON.parse(UTF8_FATAL_DECODER.decode(bytes)) as unknown;
 }
-async function terrain(disk: BundleDisk, id: string): Promise<TerrainRecord> {
+/** A standalone archive can choose its dimensions. A bundle has one validated session geometry. */
+function requireSessionDimensions(value: unknown, runtime: BundleManifest["session"]["runtime"]): void {
+  if (!object(value) || value.width !== runtime.width || value.height !== runtime.height) {
+    throw new Error("BUNDLE_DIMENSION_MISMATCH");
+  }
+}
+
+/** Checks what the reader needs from a JSONL record before validateArchive can see it with its terrain. */
+function snapshotTerrainId({ input }: Record<string, unknown>): string | undefined {
+  if (!object(input)) throw new Error("INVALID_ARCHIVE_RECORD");
+  if (!("snapshot" in input)) return undefined;
+  if (!object(input.snapshot) || typeof input.snapshot.terrainId !== "string") throw new Error("MISSING_TERRAIN_REFERENCE");
+  return input.snapshot.terrainId;
+}
+
+async function terrain(disk: BundleDisk, id: string, manifest: BundleManifest): Promise<TerrainRecord> {
   const path = `index/terrains/${await identity(id)}.json`;
   await verifyFile(disk, path);
   const ref = await readJson(disk, path);
   if (!object(ref) || ref.id !== id || !object(ref.location)) throw new Error("MISSING_TERRAIN_REFERENCE");
   const value = await locationJson(disk, ref.location as unknown as Location);
   if (!object(value) || value.id !== id) throw new Error("MISSING_TERRAIN_REFERENCE");
+  requireSessionDimensions(value, manifest.session.runtime);
   return value as unknown as TerrainRecord;
 }
 function archiveHeader(manifest: BundleManifest): ShotArchive {
@@ -129,9 +151,10 @@ async function readIndexedShot(disk: BundleDisk, hash: string, key?: string): Pr
       // react-doctor-disable-next-line react-doctor/async-await-in-loop
       const value = await locationJson(disk, ref.location as unknown as Location);
       if (!object(value) || value.journalSequence !== ref.journalSequence || !object(value.record) || value.record.sequence !== ref.sequence || Number(value.record.sequence) <= previous) throw new Error("INVALID_CAPTURE_REFERENCE");
+      const terrainId = snapshotTerrainId(value.record);
       const record = value.record as unknown as ArchiveRecord; previous = record.sequence;
       records.push(record);
-      if ("snapshot" in record.input && !terrains.has(record.input.snapshot.terrainId)) terrains.set(record.input.snapshot.terrainId, await terrain(disk, record.input.snapshot.terrainId));
+      if (terrainId !== undefined && !terrains.has(terrainId)) terrains.set(terrainId, await terrain(disk, terrainId, manifest));
     }
     path = page.next !== null ? prefix + page.next : null;
   }
@@ -147,35 +170,82 @@ export async function extractShotByHash(disk: BundleDisk, hash: string): Promise
   if (hash.length !== 64 || /[^0-9a-f]/.test(hash)) throw new Error("INVALID_SHOT_HASH");
   return readIndexedShot(disk, hash);
 }
+
+async function* recoveryRows(disk: BundleDisk, prefix: string): AsyncIterable<Record<string, unknown>> {
+  for await (const row of disk.scan("read-files", prefix)) {
+    for await (const line of lines(disk, row.key)) {
+      const value: unknown = JSON.parse(UTF8_FATAL_DECODER.decode(line.bytes));
+      // The exporter writes only objects here: any other value could hide a record from the weather checks.
+      if (!object(value)) throw new Error("INVALID_RECOVERY_RECORD");
+      yield value;
+    }
+  }
+}
+
+/** Check retained copies without extending either confirmed sequence or requiring missing dependencies. */
+async function validateRecoveryRecords(disk: BundleDisk, { rules, session }: BundleManifest): Promise<void> {
+  for await (const { event, context } of recoveryRows(disk, "unconfirmed/journal/")) {
+    validateEventWeatherRules(event, rules, context, session.runtime.height);
+    // Pending archive writes have no corresponding record in captures/.
+    if (object(event) && event.kind === "archive" && object(event.write)) {
+      const { record, terrains } = event.write;
+      if (object(record) && object(record.input)) {
+        if ("snapshot" in record.input) requireSessionDimensions(record.input.snapshot, session.runtime);
+        validateEventWeatherRules(record.input, rules, undefined, session.runtime.height);
+      }
+      if (Array.isArray(terrains)) for (const t of terrains) requireSessionDimensions(t, session.runtime);
+    }
+  }
+  for await (const copy of recoveryRows(disk, "unconfirmed/terrains/")) requireSessionDimensions(copy, session.runtime);
+  for await (const { record } of recoveryRows(disk, "session/incidents/")) validateIncidentWeatherRules(record, rules, session.runtime.height);
+  for await (const { record } of recoveryRows(disk, "session/blocks/")) validateSessionWeatherRules(record, rules);
+  for await (const { session: storedSession } of recoveryRows(disk, "session/metadata/")) validateSessionWeatherRules(storedSession, rules);
+}
+
 export async function validateBundle(disk: BundleDisk): Promise<BundleManifest> {
   const manifest = await readManifest(disk); await loadCatalogue(disk, manifest);
   for await (const row of disk.scan("read-files")) await verifyFile(disk, row.key);
   // Sequence ordering is global even when catalog pages are linked backwards.
-  let journalSequence = 0, captureSequence = 0;
+  let journalSequence = 0, captureSequence = 0, journalArchives = 0;
   for await (const row of disk.scan("read-files", "terrains/")) {
     for await (const line of lines(disk, row.key)) {
-      const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(line.bytes));
+      const value: unknown = JSON.parse(UTF8_FATAL_DECODER.decode(line.bytes));
       if (!object(value) || typeof value.id !== "string" || await disk.get("validated-terrains", value.id)) throw new Error("DUPLICATE_TERRAIN_ID");
       validateArchive({ ...archiveHeader(manifest), records: [], terrains: [value as unknown as TerrainRecord] });
+      requireSessionDimensions(value, manifest.session.runtime);
       await disk.put("validated-terrains", value.id, { path: row.key, offset: line.offset, length: line.bytes.length });
     }
   }
   for await (const row of disk.scan("read-files", "journal/")) {
     for await (const line of lines(disk, row.key)) {
-      const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(line.bytes));
+      const value: unknown = JSON.parse(UTF8_FATAL_DECODER.decode(line.bytes));
       if (!object(value) || value.sessionId !== manifest.session.id || value.sequence !== ++journalSequence) throw new Error("JOURNAL_SEQUENCE_GAP");
-      if (object(value.event) && value.event.kind === "archive" && object(value.event.write)) await disk.put("journal-captures", String(journalSequence), await sha256(jsonBytes(value.event.write.record)));
+      validateEventWeatherRules(value.event, manifest.rules, value.context, manifest.session.runtime.height);
+      if (object(value.event) && value.event.kind === "archive") {
+        const { write } = value.event;
+        if (!object(write) || !object(write.record)) throw new Error("INVALID_ARCHIVE_RECORD");
+        // Storage keeps terrains apart and confirms an empty list. A copy left here still belongs to this session.
+        if (Array.isArray(write.terrains)) for (const t of write.terrains) requireSessionDimensions(t, manifest.session.runtime);
+        journalArchives++;
+        await disk.put("journal-captures", String(journalSequence), await sha256(jsonBytes(write.record)));
+      }
     }
   }
   if (journalSequence !== manifest.journal.persisted) throw new Error("JOURNAL_BOUNDARY_MISMATCH");
+  // The exporter writes exactly one capture per confirmed archive write. Each capture below must match its
+  // own journal write, so equal counts leave no confirmed write outside the full record validation.
+  if (journalArchives !== manifest.captureLast) throw new Error("CAPTURE_BOUNDARY_MISMATCH");
   for await (const row of disk.scan("read-files", "captures/")) {
     for await (const line of lines(disk, row.key)) {
-      const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(line.bytes));
+      const value: unknown = JSON.parse(UTF8_FATAL_DECODER.decode(line.bytes));
       if (!object(value) || !object(value.record) || value.record.sequence !== ++captureSequence) throw new Error("CAPTURE_SEQUENCE_GAP");
       const record = value.record as unknown as ArchiveRecord;
       if (await disk.get("journal-captures", String(value.journalSequence)) !== await sha256(jsonBytes(record))) throw new Error("CAPTURE_JOURNAL_MISMATCH");
-      const dependencies = "snapshot" in record.input ? [await terrain(disk, record.input.snapshot.terrainId)] : [];
+      const terrainId = snapshotTerrainId(value.record);
+      const dependencies = terrainId !== undefined ? [await terrain(disk, terrainId, manifest)] : [];
       validateArchive({ ...archiveHeader(manifest), records: [record], terrains: dependencies, firstSequence: record.sequence, lastSequence: record.sequence });
+      // validateArchive ties snapshots to their terrain. A standalone observation has no such dependency.
+      if (terrainId === undefined) validateEventWeatherRules(record.input, manifest.rules, undefined, manifest.session.runtime.height);
       if (record.input.kind === "pre-shot") {
         if (typeof record.shotKey !== "string" || await disk.get("validated-shots", record.shotKey)) throw new Error("DUPLICATE_SHOT_KEY");
         await disk.put("validated-shots", record.shotKey, true);
@@ -183,5 +253,6 @@ export async function validateBundle(disk: BundleDisk): Promise<BundleManifest> 
     }
   }
   if (captureSequence !== manifest.captureLast) throw new Error("CAPTURE_BOUNDARY_MISMATCH");
+  await validateRecoveryRecords(disk, manifest);
   return manifest;
 }

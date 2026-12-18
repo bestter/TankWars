@@ -7,19 +7,24 @@ import type { TerrainManager } from "../../engine/Terrain";
 import type { WeaponId } from "../../../types/weapon";
 import { GRENADE_MAX_BOUNCES, grenadeBounceParams } from "../../../types/terrain";
 
-import { LEGACY_MAX_GUST_SPEED, QUADRATIC_DRAG, type BallisticWind } from "../../wind";
+import { GUST_V4_MAX_SPEED, GUST_V4_MIN_SPEED, LEGACY_MAX_GUST_SPEED, QUADRATIC_DRAG, type BallisticWind, type LocalWeather } from "../../wind";
 import {
   BALLISTICS_DT,
   BALLISTICS_DRAG,
   GUST_DURATION,
+  GUST_V4_KICK_DECAY,
+  GUST_V4_SUSTAIN_RISE,
   MIN_GUST_ASCENT,
   REFERENCE_GUST_VELOCITY_CHANGE,
   createEmptyBallisticMotion,
   createEmptyBarrelLaunchGeometry,
   fillBarrelLaunchGeometry,
+  gustV4Acceleration,
+  gustV4Pushes,
   launchFromBarrel,
   advanceProjectile,
   projectileOutOfBounds,
+  projectilePositionOutOfBounds,
   resetMotionFromAngle,
   resetMotionFromBarrel,
   type BallisticMotion,
@@ -61,6 +66,17 @@ export interface DirectBulldozerTrajectory {
 }
 
 const NEUTRAL_BOUNCE_RNG = (): number => 0.5;
+
+const GUST_V4_KICK_EXP = new Float64Array(EXPERT_OWN_OPEN_FLIGHT_MAX_STEPS);
+const GUST_V4_SUSTAIN_FACTOR = new Float64Array(EXPERT_OWN_OPEN_FLIGHT_MAX_STEPS);
+{
+  let t = 0;
+  for (let i = 0; i < EXPERT_OWN_OPEN_FLIGHT_MAX_STEPS; i++) {
+    GUST_V4_KICK_EXP[i] = Math.exp(-t / GUST_V4_KICK_DECAY);
+    GUST_V4_SUSTAIN_FACTOR[i] = 1 - Math.exp(-t / GUST_V4_SUSTAIN_RISE);
+    t += BALLISTICS_DT;
+  }
+}
 
 function buildBulldozerTrajectory(
   motion: Readonly<BallisticMotion>,
@@ -433,15 +449,29 @@ function runQuadraticTrajectory(
   writeShotResult(out, landX, landY, hitEarly, complete, steps);
 }
 
-function runCalmApexTrajectory(
+/** Calm apex models and gust-v4 share drag against base wind, with no apex pulse. */
+function runBaseWindTrajectory(
   motion: BallisticMotion,
-  baseSpeed: number,
+  wind: LocalWeather,
   gravity: number,
   terrain: TerrainManager,
   maxSteps: number,
   isGrenade: boolean,
   out: ShotResult,
 ): void {
+  const { baseSpeed } = wind;
+  const useEngineBounds = wind.model === "gust-v4";
+  let flightTime = motion.gustElapsed ?? 0;
+  // An unvalidated speed or flight time outside the engine's domain pushes nothing for the whole flight.
+  const flightGustSpeed = useEngineBounds && gustV4Pushes(wind.gustSpeed, flightTime) ? wind.gustSpeed : 0;
+  const { width, height } = terrain;
+  const gustDirection = Math.sign(flightGustSpeed);
+  const useTable = motion.gustElapsed === undefined;
+  const s = flightGustSpeed !== 0
+    ? (Math.abs(flightGustSpeed) - GUST_V4_MIN_SPEED) / (GUST_V4_MAX_SPEED - GUST_V4_MIN_SPEED)
+    : 0;
+  const kickAmp = 110 + 10 * s;
+  const sSq = s * s;
   let x = motion.x;
   let y = motion.y;
   let vx = motion.vx;
@@ -452,8 +482,8 @@ function runCalmApexTrajectory(
   let complete = false;
   let bounceCount = 0;
   let steps = 0;
-  const maxX = terrain.width + TRAJECTORY_BOUNDS_X_MARGIN;
-  const maxY = terrain.height + TRAJECTORY_BOUNDS_Y_MARGIN;
+  const legacyMaxX = width + TRAJECTORY_BOUNDS_X_MARGIN;
+  const legacyMaxY = height + TRAJECTORY_BOUNDS_Y_MARGIN;
 
   for (let step = 0; step < maxSteps; step++) {
     steps = step + 1;
@@ -461,9 +491,22 @@ function runCalmApexTrajectory(
     const drag = QUADRATIC_DRAG * Math.hypot(ux, vy);
     vx -= drag * ux * BALLISTICS_DT;
     vy += (gravity - drag * vy) * BALLISTICS_DT;
+    if (flightGustSpeed !== 0) {
+      const accel = useTable && step < GUST_V4_KICK_EXP.length
+        ? kickAmp * GUST_V4_KICK_EXP[step] + sSq * (40 + 150 * GUST_V4_SUSTAIN_FACTOR[step])
+        : gustV4Acceleration(flightGustSpeed, flightTime);
+      vx += gustDirection * accel * BALLISTICS_DT;
+      // Keep the engine's accumulation order, including across grenade bounces.
+      flightTime += BALLISTICS_DT;
+    }
     x += vx * BALLISTICS_DT;
     y += vy * BALLISTICS_DT;
 
+    // A gust can reverse the shot after the engine has already removed it.
+    if (useEngineBounds && projectilePositionOutOfBounds(x, y, width, height)) {
+      complete = true;
+      break;
+    }
     if (terrain.checkCollision(x, y)) {
       if (isGrenade) {
         bounceCount++;
@@ -489,7 +532,7 @@ function runCalmApexTrajectory(
         break;
       }
     }
-    if (x < -TRAJECTORY_BOUNDS_X_MARGIN || x > maxX || y > maxY) {
+    if (!useEngineBounds && (x < -TRAJECTORY_BOUNDS_X_MARGIN || x > legacyMaxX || y > legacyMaxY)) {
       complete = true;
       break;
     }
@@ -626,11 +669,14 @@ function runBallisticTrajectory(
         out,
       );
       return;
+    case "gust-v4":
+      runBaseWindTrajectory(motion, wind, gravity, terrain, maxSteps, isGrenade, out);
+      return;
     case "apex-gust-v1":
     case "apex-gust-v2":
     case "apex-gust-v3":
       if (wind.gustSpeed === 0) {
-        runCalmApexTrajectory(motion, wind.baseSpeed, gravity, terrain, maxSteps, isGrenade, out);
+        runBaseWindTrajectory(motion, wind, gravity, terrain, maxSteps, isGrenade, out);
       } else {
         runGustApexTrajectory(
           motion,

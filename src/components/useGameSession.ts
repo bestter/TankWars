@@ -460,6 +460,7 @@ export function useGameSession({
         type: "SHOW_GUST_ANNOUNCEMENT",
         announcement: {
           announcementId,
+          model: weather.model,
           gustSpeed: weather.gustSpeed,
           displayedAt: Date.now(),
         },
