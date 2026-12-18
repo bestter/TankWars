@@ -39,6 +39,13 @@ function validateRecordedWeather(source: unknown, rules: string, maxHeight = ROU
   requireWeatherRules(source.weather, rules);
 }
 
+/** Session and block checkpoints can retain their own copy of an imposed scenario. */
+export function validateSessionWeatherRules(source: unknown, rules: string): void {
+  if (!object(source)) return;
+  validateScenarioWeatherRules(source.terrain, rules);
+  if (object(source.config)) validateScenarioWeatherRules(source.config.scenario, rules);
+}
+
 function validateCombatObservationWeather(combatEvent: unknown, rules: string, maxHeight: number): void {
   if (!object(combatEvent) || combatEvent.kind !== "ai-detail") return;
   const observation = combatEvent.observation;
@@ -47,7 +54,18 @@ function validateCombatObservationWeather(combatEvent: unknown, rules: string, m
   if (object(observation.initial)) validateRecordedWeather(observation.initial.state, rules, maxHeight);
 }
 
-/** Session metadata, incidents and AI observations are copied into both the journal and the archive. */
+export function validateIncidentWeatherRules(incident: unknown, rules: string, maxHeight = ROUND_HEIGHT): void {
+  if (!object(incident)) return;
+  if (object(incident.context)) validateRecordedWeather(incident.context.game, rules, maxHeight);
+  if (object(incident.lastProgress)) validateCombatObservationWeather(incident.lastProgress.event, rules, maxHeight);
+  if (Array.isArray(incident.recent)) {
+    for (const row of incident.recent) {
+      if (object(row)) validateCombatObservationWeather(row.event, rules, maxHeight);
+    }
+  }
+}
+
+/** Journal events and their diagnostic copies may survive independently. */
 export function validateEventWeatherRules(
   event: unknown,
   rules: string,
@@ -56,18 +74,15 @@ export function validateEventWeatherRules(
 ): void {
   validateRecordedWeather(context, rules, maxHeight);
   if (!object(event)) return;
-  if (event.kind === "session-start" && object(event.metadata) && object(event.metadata.config)) {
-    validateScenarioWeatherRules(event.metadata.config.scenario, rules);
+  if (event.kind === "boundary") {
+    if (event.status === "initial-scenario") validateScenarioWeatherRules(event.detail, rules);
+    if (event.status === "session-start" && object(event.detail)) validateSessionWeatherRules(event.detail.metadata, rules);
   }
-  if (event.kind === "incident" && object(event.incident)) {
-    if (object(event.incident.context)) validateRecordedWeather(event.incident.context.game, rules, maxHeight);
-    if (Array.isArray(event.incident.recent)) {
-      for (const row of event.incident.recent) {
-        if (object(row)) validateCombatObservationWeather(row.event, rules, maxHeight);
-      }
-    }
-  }
+  if (event.kind === "session-start") validateSessionWeatherRules(event.metadata, rules);
+  if (event.kind === "incident") validateIncidentWeatherRules(event.incident, rules, maxHeight);
   if (event.kind === "combat") validateCombatObservationWeather(event.event, rules, maxHeight);
+  if (event.kind === "advisor" && object(event.detail)) validateRecordedWeather(event.detail.state, rules, maxHeight);
+  if (object(event.snapshot)) validateRecordedWeather(event.snapshot.state, rules, maxHeight);
 }
 
 function finite(v: unknown): v is number { return typeof v === "number" && Number.isFinite(v); }
@@ -176,11 +191,8 @@ export function validateArchive(value: unknown): ShotArchive {
       const p = input.projectile;
       requireValue(projectile(p) && object(p) && p.munitionId === 0 && typeof p.ownerId === "string" && integer(input.step), "INVALID_LAUNCHED_PROJECTILE");
     }
-    if (input.kind === "boundary") {
-      requireValue(typeof input.status === "string", "INVALID_BOUNDARY_EVENT");
-      if (input.status === "initial-scenario") validateScenarioWeatherRules(input.detail, value.rules);
-      if (input.status === "session-start") validateEventWeatherRules(input.detail, value.rules);
-    }
+    if (input.kind === "boundary") requireValue(typeof input.status === "string", "INVALID_BOUNDARY_EVENT");
+    if (input.kind === "advisor") requireValue(integer(input.requestId) && typeof input.status === "string", "INVALID_ADVISOR_EVENT");
     if (["pre-shot", "settled", "current", "interrupted"].includes(String(input.kind))) {
       requireValue(input.requestId === undefined || integer(input.requestId), "INVALID_CAPTURE_REQUEST_ID");
       state(input.snapshot);
@@ -194,13 +206,13 @@ export function validateArchive(value: unknown): ShotArchive {
           typeof shot.isFirstShotOfRound === "boolean" && typeof record.shotKey === "string" && !starts.has(record.shotKey), "INVALID_SHOT_IDENTITY");
         starts.add(record.shotKey);
       }
+    } else {
+      validateEventWeatherRules(input, value.rules, undefined, archiveMaxHeight);
     }
     if (input.kind === "impact") requireValue(object(input.hit) && integer(input.hit.shotId) && integer(input.hit.munitionId) &&
       point(input.hit) && ALL_WEAPON_IDS.includes(input.hit.weaponId as typeof ALL_WEAPON_IDS[number]) && integer(input.step) && ["DIRT", "SOFT", "ROCK"].includes(String(input.material)), "INVALID_IMPACT");
-    if (input.kind === "advisor") requireValue(integer(input.requestId) && typeof input.status === "string", "INVALID_ADVISOR_EVENT");
     if (input.kind === "combat") {
       requireValue(object(input.event) && typeof input.event.kind === "string", "INVALID_COMBAT_EVENT");
-      validateEventWeatherRules(input, value.rules, undefined, archiveMaxHeight);
       if (input.event.kind === "physical") {
         const o = input.event.observation;
         requireValue(object(o) && ["cluster", "grenade"].includes(String(o.kind)) && integer(o.shotId) && integer(o.munitionId) &&

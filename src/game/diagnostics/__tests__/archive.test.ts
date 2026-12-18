@@ -146,6 +146,40 @@ describe("single-shot archives against the real local engine", () => {
     expect(() => validateArchive(calm)).not.toThrow();
   });
 
+  it.each(["gust-v4", "apex-gust-v3", undefined] as const)(
+    "checks a range containing only advisor/calculating with weather %s", model => {
+      const engine = new GameEngine(800, 480, { headless: true });
+      const recorder = new ShotRecorder("advisor-before-first-shot");
+      try {
+        const weather = model && { model, baseSpeed: 145, gustSpeed: -75, referenceY: 300 };
+        engine.setPlayers([makePlayer({ id: "a", tank: makeTank("ta", 120, 300) }),
+          makePlayer({ id: "b", tank: makeTank("tb", 620, 300) })], { ...makeRoundMap(), weather });
+        const state = engine.getTurnManager().captureAdvisorState();
+        expect(state).not.toBeNull();
+        expect(state?.weather).toEqual(weather);
+        recorder.record({ kind: "current", snapshot: engine.captureDiagnosticState(), requestId: 1 });
+        recorder.record({ kind: "advisor", status: "calculating", requestId: 1,
+          detail: { state, width: 800, height: 480, objective: "SURVIE", playerId: "a" } });
+      } finally { engine.stop(); }
+      const full = recorder.export();
+      const archive = filterArchive(full, { from: full.lastSequence, to: full.lastSequence });
+      expect(archive.records.map(r => r.input.kind)).toEqual(["advisor"]);
+      expect(archive.terrains).toEqual([]);
+      expect(validateArchive(archive).rules).toBe(RULES_ID);
+      const historical = sealArchive({ ...archive, rules: APEX_GUST_V3_RULES_ID });
+      if (model === "gust-v4") expect(() => validateArchive(historical)).toThrow("INCOMPATIBLE_PHYSICS_RULES");
+      else expect(validateArchive(historical).rules).toBe(APEX_GUST_V3_RULES_ID);
+    });
+
+  it("keeps optional advisor details and distinguishes malformed weather from incompatible rules", () => {
+    const recorder = new ShotRecorder("advisor");
+    recorder.record({ kind: "advisor", status: "expired", requestId: 1, detail: null });
+    expect(() => validateArchive(recorder.export())).not.toThrow();
+    recorder.record({ kind: "advisor", status: "calculating", requestId: 2,
+      detail: { state: { weather: { model: "gust-v4", baseSpeed: 0, gustSpeed: 3, referenceY: 300 } } } });
+    expect(() => validateArchive(recorder.export())).toThrow("INVALID_RECORDED_WEATHER");
+  });
+
   it("validates ai-detail recorded weather against the archive terrain height", () => {
     const recorder = new ShotRecorder("custom-height");
     const terrain: TerrainRecord = {

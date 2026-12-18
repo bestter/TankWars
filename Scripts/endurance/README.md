@@ -125,6 +125,10 @@ Même si la première écriture du journal échoue, le bundle partiel conserve l
 
 Even if the first journal write fails, the partial bundle preserves the pending journal and custom initial terrain under `unconfirmed/` while the session remains in memory. After reopening, only records saved in IndexedDB can be recovered.
 
+La validation intégrale vérifie aussi la météo présente dans le journal non confirmé, ses captures et les copies conservées des incidents, des blocs et de la session. Un modèle incompatible avec les règles du manifeste entraîne `INCOMPATIBLE_PHYSICS_RULES`. Une récupération partielle peut manquer d’événements. La vérification ne modifie ni les données sources ni la borne confirmée du journal.
+
+Full validation also checks weather in the unconfirmed journal, its captures and retained incident, block and session records. A model incompatible with the manifest rules triggers `INCOMPATIBLE_PHYSICS_RULES`. A partial recovery can lack events. Validation leaves the source bytes and confirmed journal boundary unchanged.
+
 Si le point de contrôle du dernier incident dépasse la borne confirmée du journal, le ZIP actif et le ZIP récupéré conservent cet incident une seule fois dans `session/incidents/` avec `capturedAtSequence: null`. La borne `exportedAtSequence` reste inchangée. Un incident déjà confirmé garde sa séquence d’origine. Si un export suivant du même bundle confirme cet incident, une nouvelle révision portant sa séquence de capture s’ajoute sans réécrire la partie close. Si l’écriture de l’incident lui-même échoue, seule la séance en mémoire peut encore le fournir.
 
 If the last incident checkpoint exceeds the confirmed journal boundary, both live and recovered ZIPs include that incident once in `session/incidents/` with `capturedAtSequence: null`. The `exportedAtSequence` boundary stays unchanged. An already confirmed incident retains its original sequence. If a later export of the same bundle confirms that incident, a new revision carrying its capture sequence is appended without rewriting the closed part. If the incident write itself fails, only the in-memory session can still supply it.

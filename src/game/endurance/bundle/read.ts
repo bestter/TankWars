@@ -1,5 +1,6 @@
 import { emptyArchive, sealArchive, SUPPORTED_BUNDLE_RULES_IDS } from "../../diagnostics/archive";
-import { object, validateArchive, validateEventWeatherRules, validateScenarioWeatherRules } from "../../diagnostics/validate";
+import { object, validateArchive, validateEventWeatherRules, validateIncidentWeatherRules,
+  validateScenarioWeatherRules, validateSessionWeatherRules } from "../../diagnostics/validate";
 import type { ArchiveRecord, ShotArchive, TerrainRecord } from "../../diagnostics/types";
 import type { BundleManifest, CataloguePage, FileReference, Location } from "./format";
 import { exportOptions } from "./format";
@@ -30,8 +31,7 @@ export async function readManifest(disk: BundleDisk): Promise<BundleManifest> {
     !Number.isSafeInteger(value.journal.emitted) || Number(value.journal.emitted) < Number(value.journal.persisted)) throw new Error("INVALID_BUNDLE_MANIFEST");
   const session = validateSessionRecord(value.session);
   validateScenarioWeatherRules(value.terrain, value.rules);
-  validateScenarioWeatherRules(session.terrain, value.rules);
-  validateScenarioWeatherRules(session.config.scenario, value.rules);
+  validateSessionWeatherRules(session, value.rules);
   safePath(value.index);
   exportOptions(value.options);
   return value as unknown as BundleManifest;
@@ -151,6 +151,31 @@ export async function extractShotByHash(disk: BundleDisk, hash: string): Promise
   if (hash.length !== 64 || /[^0-9a-f]/.test(hash)) throw new Error("INVALID_SHOT_HASH");
   return readIndexedShot(disk, hash);
 }
+
+async function* recoveryRows(disk: BundleDisk, prefix: string): AsyncIterable<Record<string, unknown>> {
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  for await (const row of disk.scan("read-files", prefix)) {
+    for await (const line of lines(disk, row.key)) {
+      const value: unknown = JSON.parse(decoder.decode(line.bytes));
+      if (object(value)) yield value;
+    }
+  }
+}
+
+/** Check weather in retained copies without extending either confirmed sequence. */
+async function validateRecoveryWeather(disk: BundleDisk, rules: string): Promise<void> {
+  for await (const { event, context } of recoveryRows(disk, "unconfirmed/journal/")) {
+    validateEventWeatherRules(event, rules, context);
+    // Pending archive writes have no corresponding record in captures/.
+    if (object(event) && event.kind === "archive" && object(event.write) && object(event.write.record)) {
+      validateEventWeatherRules(event.write.record.input, rules);
+    }
+  }
+  for await (const { record } of recoveryRows(disk, "session/incidents/")) validateIncidentWeatherRules(record, rules);
+  for await (const { record } of recoveryRows(disk, "session/blocks/")) validateSessionWeatherRules(record, rules);
+  for await (const { session } of recoveryRows(disk, "session/metadata/")) validateSessionWeatherRules(session, rules);
+}
+
 export async function validateBundle(disk: BundleDisk): Promise<BundleManifest> {
   const manifest = await readManifest(disk); await loadCatalogue(disk, manifest);
   for await (const row of disk.scan("read-files")) await verifyFile(disk, row.key);
@@ -188,5 +213,6 @@ export async function validateBundle(disk: BundleDisk): Promise<BundleManifest> 
     }
   }
   if (captureSequence !== manifest.captureLast) throw new Error("CAPTURE_BOUNDARY_MISMATCH");
+  await validateRecoveryWeather(disk, manifest.rules);
   return manifest;
 }

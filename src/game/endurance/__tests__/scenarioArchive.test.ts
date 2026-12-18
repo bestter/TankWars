@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import reference from "../../../../Scripts/endurance/scenarios/issue-361-rock-cliff.json";
-import { validateScenario, prepareScenarioRound } from "../scenario";
+import { validateScenario, prepareScenarioRound, scenarioProvenance } from "../scenario";
 import { IndexedEnduranceStorage, validateSessionRecord } from "../storage";
 import { EnduranceSession } from "../session";
 import type { EnduranceEvent } from "../types";
@@ -10,13 +10,13 @@ import { GameEngine } from "../../engine/GameEngine";
 import { APEX_GUST_V1_RULES_ID, APEX_GUST_V2_RULES_ID, APEX_GUST_V3_RULES_ID, fingerprint, LEGACY_SHIELD_RULES_ID, LINEAR_WIND_RULES_ID, QUADRATIC_WIND_RULES_ID, RULES_ID, sealArchive, ShotRecorder } from "../../diagnostics/archive";
 import { validateArchive } from "../../diagnostics/validate";
 import { replayShot } from "../../diagnostics/replay";
-import { buildBundle } from "../bundle/build";
+import { buildBundle, storedBundleSource } from "../bundle/build";
 import { validateBundle, extractShot, readManifest } from "../bundle/read";
 import { MemoryDisk } from "./bundleMemory";
 import { jsonBytes, sha256 } from "../bundle/io";
 import type { BundleManifest, CataloguePage } from "../bundle/format";
 import { createSeededRNG, resetRNG, setRNG } from "../../../utils/random";
-import { makeGameState, makePlayer, makeTank } from "../../__tests__/helpers";
+import { makeGameState, makePlayer, makeRoundMap, makeTank } from "../../__tests__/helpers";
 import * as wind from "../../wind";
 
 beforeEach(() => {
@@ -161,9 +161,100 @@ function bundleCopy(files: ReadonlyMap<string, Uint8Array>, manifest: BundleMani
   return disk;
 }
 
+it.each([
+  ["pending", "gust-v4"], ["checkpoint", "gust-v4"],
+  ["pending", "apex-gust-v3"], ["checkpoint", "apex-gust-v3"],
+] as const)("checks %s weather (%s) after the generated round's first write fails", async (location, model) => {
+  const { config, host, clock } = fixture(), storage = new IndexedEnduranceStorage();
+  const run = new EnduranceSession(config, storage, clock), reopened = new IndexedEnduranceStorage();
+  const weather = { model, baseSpeed: 145, gustSpeed: -75, referenceY: 300 };
+  try {
+    await run.start();
+    const before = await run.bundleSource(), upper = before.status.persisted;
+    vi.spyOn(storage, "appendJournal").mockRejectedValue(new Error("journal quota"));
+    run.attach({ ...host, context: () => ({ ...host.context(), windForce: 0, weather }) });
+    if (location === "checkpoint") run.incident("warning", "BEFORE_FIRST_SHOT");
+    else await run.readJournalText();
+    await vi.waitFor(() => expect(run.running || run.busy).toBe(false));
+    let source = await run.bundleSource();
+    expect(source.pending?.find(row => row.event.kind === "round-start")?.context?.weather).toEqual(weather);
+    if (location === "checkpoint") {
+      storage.close();
+      const session = await reopened.latest(), status = await reopened.journalStatus(run.session.id);
+      if (!session || !status) throw new Error("MISSING_RECOVERY_DATA");
+      source = storedBundleSource(reopened, session, status);
+    }
+    const disk = new MemoryDisk(), manifest = await buildBundle(source, disk);
+    expect(manifest).toMatchObject({ complete: false, unconfirmed: location === "pending", terrain: { mode: "generated" },
+      summaryAtSequence: upper, journal: { complete: false, persisted: upper } });
+    const path = location === "pending" ? "unconfirmed/journal/part-000001.jsonl" : "session/incidents/part-000001.jsonl";
+    const expected = location === "pending"
+      ? new TextEncoder().encode(source.pending?.map(row => JSON.stringify(row) + "\n").join(""))
+      : jsonBytes({ capturedAtSequence: null, exportedAtSequence: upper, record: run.latestIncident });
+    expect([...disk.files].filter(([key, bytes]) => !key.startsWith("derived/") &&
+      new TextDecoder().decode(bytes).includes('"weather"')).map(([key]) => key)).toEqual([path]);
+    expect(await validateBundle(bundleCopy(disk.files, manifest))).toEqual(manifest);
+    const historical = { ...manifest, rules: APEX_GUST_V3_RULES_ID };
+    const result = validateBundle(bundleCopy(disk.files, historical));
+    if (model === "gust-v4") await expect(result).rejects.toThrow("INCOMPATIBLE_PHYSICS_RULES");
+    else expect(await result).toEqual(historical);
+    expect(disk.files.get(path)).toEqual(expected);
+    expect(manifest.journal).toEqual(source.status);
+  } finally { await run.stop(); storage.close(); reopened.close(); }
+});
+
+it("checks a snapshot in a partial journal suffix without requiring a confirmed terrain or a full queue", async () => {
+  const { config } = fixture(), storage = new IndexedEnduranceStorage();
+  const run = new EnduranceSession(config, storage), engine = new GameEngine(800, 480, { headless: true });
+  try {
+    await run.start();
+    vi.spyOn(storage, "appendJournal").mockRejectedValue(new Error("journal quota"));
+    engine.setPlayers([makePlayer({ id: "a", tank: makeTank("ta", 120, 300) }),
+      makePlayer({ id: "b", tank: makeTank("tb", 620, 300) })], { ...makeRoundMap(),
+      weather: { model: "gust-v4", baseSpeed: 0, gustSpeed: 225, referenceY: 300 } });
+    run.diagnostic({ kind: "current", snapshot: engine.captureDiagnosticState() });
+    await run.readJournalText();
+    await vi.waitFor(() => expect(run.running || run.busy).toBe(false));
+    const source = await run.bundleSource(), disk = new MemoryDisk();
+    const manifest = await buildBundle(source, disk);
+    expect(source.pending?.length).toBeLessThan(source.status.emitted - source.status.persisted);
+    expect(manifest.complete).toBe(false);
+    expect(await validateBundle(bundleCopy(disk.files, manifest))).toEqual(manifest);
+    const historical = { ...manifest, rules: APEX_GUST_V3_RULES_ID };
+    await expect(validateBundle(bundleCopy(disk.files, historical))).rejects.toThrow("INCOMPATIBLE_PHYSICS_RULES");
+    const truncated = bundleCopy(disk.files, historical);
+    const path = "unconfirmed/journal/part-000001.jsonl";
+    truncated.files.set(path, truncated.files.get(path)!.slice(0, -1));
+    await expect(validateBundle(truncated)).rejects.toThrow("BUNDLE_FILE_INTEGRITY_FAILED");
+  } finally { engine.stop(); await run.stop(); storage.close(); }
+});
+
+it.each(["blocks", "metadata"])("checks imposed weather preserved only in session/%s", async collection => {
+  const { config } = fixture(), storage = new IndexedEnduranceStorage();
+  const run = new EnduranceSession(config, storage);
+  try {
+    await run.start();
+    const source = await run.bundleSource(), disk = new MemoryDisk();
+    const { wind: legacyWind, ...fields } = reference;
+    expect(legacyWind).toBeTypeOf("number");
+    const scenario = validateScenario({ ...fields, schemaVersion: 2,
+      weather: { model: "gust-v4", baseSpeed: 0, gustSpeed: -300, referenceY: Math.max(...fields.heights) } });
+    if (collection === "blocks") {
+      const block = { ...run.block, config: { ...config, scenario } };
+      source.collection = async (name, after) => name === "blocks" && after === undefined ? [{ key: "block", value: block }] : [];
+    } else source.session.terrain = scenarioProvenance(scenario);
+    const manifest = await buildBundle(source, disk);
+    const compatible = { ...manifest, session: run.session };
+    expect(await validateBundle(bundleCopy(disk.files, compatible))).toEqual(compatible);
+    await expect(validateBundle(bundleCopy(disk.files, { ...compatible, rules: APEX_GUST_V3_RULES_ID })))
+      .rejects.toThrow("INCOMPATIBLE_PHYSICS_RULES");
+  } finally { await run.stop(); storage.close(); }
+});
+
 interface RecordedWeatherHolder { weather?: unknown }
 interface JournalIncident {
   context: { game: RecordedWeatherHolder };
+  lastProgress: JournalIncident["recent"][number];
   recent: { event: { kind: string; observation?: { environment: RecordedWeatherHolder | null } } }[];
 }
 
@@ -193,7 +284,7 @@ async function editJournalIncident(disk: MemoryDisk, manifest: BundleManifest, e
   return { files, manifest: { ...manifest, catalogueSha256: await sha256(catalogueBytes) } };
 }
 
-it.each(["context", "recent"] as const)("checks weather recorded only inside journal incident.%s", async source => {
+it.each(["context", "recent", "lastProgress"] as const)("checks weather recorded only inside journal incident.%s", async source => {
   const { config, host, players: [self, target] } = fixture(), storage = new IndexedEnduranceStorage();
   const run = new EnduranceSession(config, storage);
   const weather = { model: "gust-v4" as const, baseSpeed: 0, gustSpeed: -75, referenceY: 300 };
@@ -217,7 +308,8 @@ it.each(["context", "recent"] as const)("checks weather recorded only inside jou
     const recordIn = (recorded: unknown) => (incident: JournalIncident) => {
       const holder = source === "context"
         ? incident.context.game
-        : incident.recent.find(row => row.event.kind === "ai-detail")?.event.observation?.environment;
+        : (source === "lastProgress" ? incident.lastProgress : incident.recent.find(row => row.event.kind === "ai-detail"))
+          ?.event.observation?.environment;
       if (!holder) throw new Error(`no incident.${source} weather holder`);
       holder.weather = recorded;
     };
