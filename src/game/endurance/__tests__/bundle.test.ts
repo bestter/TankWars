@@ -11,7 +11,7 @@ import type { JournalEntry } from "../journal";
 import type { Incident } from "../types";
 import { indexEntry, renderReport } from "../bundle/report";
 import { GameEngine } from "../../engine/GameEngine";
-import { makePlayer, makeTank, makeRoundMap } from "../../__tests__/helpers";
+import { makeGameState, makePlayer, makeTank, makeRoundMap } from "../../__tests__/helpers";
 import { APEX_GUST_V2_RULES_ID, APEX_GUST_V3_RULES_ID, emptyArchive, fingerprint, LEGACY_SHIELD_RULES_ID, LINEAR_WIND_RULES_ID, RULES_ID, ShotRecorder } from "../../diagnostics/archive";
 import { replayShot } from "../../diagnostics/replay";
 import { validateArchive } from "../../diagnostics/validate";
@@ -798,6 +798,85 @@ describe("progressive endurance bundle", () => {
         .toEqual([{ windForce: 0, gravity: 260, weather: { ...weather, referenceY } }]);
       expect(await validateBundle(reader())).toMatchObject({ rules, captureLast: records.length });
     }
+  });
+  describe.each([
+    { model: "apex-gust-v3", rules: APEX_GUST_V3_RULES_ID },
+    { model: "gust-v4", rules: RULES_ID },
+  ] as const)("$model session dimensions", ({ model, rules }) => {
+    function capture(height: number, referenceY: number, observationY?: number) {
+      const rows: JournalEntry[] = [];
+      const recorder = new ShotRecorder("id-1", write => rows.push(entry(rows.length + 1, { kind: "archive", write })));
+      const shooter = makePlayer({ id: "a", tank: makeTank("ta", 120, referenceY) });
+      const target = makePlayer({ id: "b", tank: makeTank("tb", 420, referenceY) });
+      const weather = { model, baseSpeed: 145, gustSpeed: 75, referenceY };
+      const command = { weaponId: "MISSILE" as const, angle: 45, power: 55 };
+      // The index groups the observation and pre-shot by block, round and turn.
+      recorder.context("b", 1, 1);
+      if (observationY !== undefined) recorder.record({ kind: "combat", event: { kind: "ai-detail", observation: {
+        playerId: shooter.id, tankId: shooter.tank.id, profile: null, shooter, target: null, point: null, nominal: null, evaluated: null,
+        final: command, environment: { windForce: 0, gravity: 260, weather: { ...weather, referenceY: observationY } },
+        steps: [], reason: null, diagnostics: null,
+      } } });
+      const { width, heights, materials } = makeRoundMap(1, referenceY);
+      recorder.record({ kind: "pre-shot", shot: { shotId: 1, playerId: shooter.id, command, origin: shooter.tank.position, isFirstShotOfRound: true },
+        snapshot: { width, height, heights, materials, state: { ...makeGameState(shooter, target), weather },
+          motion: { velocities: [], fallenDistances: [], isVoidFall: [], fallAttributions: [] },
+          localMatch: true, freeWeapons: false, initialPlayerCount: 2, projectiles: [], step: 0, inProgress: false } });
+      const archive = recorder.export();
+      async function bundle(pending = false) {
+        const input = source(pending ? rows.slice(0, -1) : rows);
+        if (pending) {
+          input.pending = rows.slice(-1);
+          input.status = { ...input.status, emitted: rows.length, complete: false, error: "storage" };
+        }
+        const disk = new MemoryDisk(), manifest = await buildBundle(input, disk);
+        disk.files.set("manifest.json", jsonBytes({ ...manifest, rules }));
+        // Reopen the same bytes with independent verification caches.
+        return () => {
+          const reader = new MemoryDisk();
+          reader.files = new Map(disk.files);
+          return reader;
+        };
+      }
+      return { archive, key: archive.records.at(-1)!.shotKey!, bundle };
+    }
+
+    it("rejects a 300 px terrain before accepting a turn's ai-detail at 450 px", async () => {
+      const { archive, key, bundle } = capture(300, 250, 450);
+      expect(() => validateArchive(archive)).toThrow("INVALID_RECORDED_WEATHER");
+      const confirmed = await bundle();
+      await expect(validateBundle(confirmed())).rejects.toThrow("BUNDLE_DIMENSION_MISMATCH");
+      await expect(extractShot(confirmed(), key)).rejects.toThrow("BUNDLE_DIMENSION_MISMATCH");
+    });
+
+    it("rejects the same 600 px snapshot at 550 px whether confirmed or pending", async () => {
+      const { archive, key, bundle } = capture(600, 550);
+      expect(validateArchive(archive)).toEqual(archive);
+      const confirmed = await bundle(), pending = await bundle(true);
+      await expect(validateBundle(confirmed())).rejects.toThrow("BUNDLE_DIMENSION_MISMATCH");
+      await expect(extractShot(confirmed(), key)).rejects.toThrow("BUNDLE_DIMENSION_MISMATCH");
+      await expect(validateBundle(pending())).rejects.toThrow("BUNDLE_DIMENSION_MISMATCH");
+    });
+
+    it("accepts 450 px on a 480 px terrain without promoting a pending shot", async () => {
+      const { key, bundle } = capture(480, 450, 450);
+      const confirmed = await bundle(), pending = await bundle(true);
+      expect(await validateBundle(confirmed())).toMatchObject({ rules, complete: true, captureLast: 3 });
+      expect((await extractShot(confirmed(), key)).records.map(r => r.input.kind)).toContain("combat");
+      expect(await validateBundle(pending())).toMatchObject({ complete: false, unconfirmed: true,
+        captureLast: 2, journal: { persisted: 2, emitted: 3, complete: false } });
+    });
+  });
+  it("checks the width of a pending terrain even before the first snapshot", async () => {
+    const terrain = { width: 1, height: 480, heights: [300], materials: ["DIRT" as const] };
+    const pending: JournalEntry[] = [];
+    const recorder = new ShotRecorder("id-1", write => pending.push(entry(pending.length + 1, { kind: "archive", write })));
+    recorder.record({ kind: "boundary", status: "initial-scenario", detail: {} }, { ...terrain, id: fingerprint(terrain) });
+    const input = source([]), disk = new MemoryDisk();
+    input.pending = pending;
+    input.status = { ...input.status, emitted: pending.length, complete: false, error: "storage" };
+    await buildBundle(input, disk);
+    await expect(validateBundle(disk)).rejects.toThrow("BUNDLE_DIMENSION_MISMATCH");
   });
   it("extracts shots across consecutive bundle generations on the same disk", async () => {
     const engine = new GameEngine(800, 480, { headless: true }), recorder = new ShotRecorder("test-session");

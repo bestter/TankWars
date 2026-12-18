@@ -92,13 +92,21 @@ async function locationJson(disk: BundleDisk, location: Location): Promise<unkno
   if (bytes.length !== location.length || bytes.at(-1) !== 10) throw new Error("INCOMPLETE_BYTE_RANGE");
   return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown;
 }
-async function terrain(disk: BundleDisk, id: string): Promise<TerrainRecord> {
+/** A standalone archive can choose its dimensions. A bundle has one validated session geometry. */
+function requireSessionDimensions(value: unknown, runtime: BundleManifest["session"]["runtime"]): void {
+  if (!object(value) || value.width !== runtime.width || value.height !== runtime.height) {
+    throw new Error("BUNDLE_DIMENSION_MISMATCH");
+  }
+}
+
+async function terrain(disk: BundleDisk, id: string, manifest: BundleManifest): Promise<TerrainRecord> {
   const path = `index/terrains/${await identity(id)}.json`;
   await verifyFile(disk, path);
   const ref = await readJson(disk, path);
   if (!object(ref) || ref.id !== id || !object(ref.location)) throw new Error("MISSING_TERRAIN_REFERENCE");
   const value = await locationJson(disk, ref.location as unknown as Location);
   if (!object(value) || value.id !== id) throw new Error("MISSING_TERRAIN_REFERENCE");
+  requireSessionDimensions(value, manifest.session.runtime);
   return value as unknown as TerrainRecord;
 }
 function archiveHeader(manifest: BundleManifest): ShotArchive {
@@ -135,7 +143,10 @@ async function readIndexedShot(disk: BundleDisk, hash: string, key?: string): Pr
       if (!object(value) || value.journalSequence !== ref.journalSequence || !object(value.record) || value.record.sequence !== ref.sequence || Number(value.record.sequence) <= previous) throw new Error("INVALID_CAPTURE_REFERENCE");
       const record = value.record as unknown as ArchiveRecord; previous = record.sequence;
       records.push(record);
-      if ("snapshot" in record.input && !terrains.has(record.input.snapshot.terrainId)) terrains.set(record.input.snapshot.terrainId, await terrain(disk, record.input.snapshot.terrainId));
+      if ("snapshot" in record.input && !terrains.has(record.input.snapshot.terrainId)) {
+        const id = record.input.snapshot.terrainId;
+        terrains.set(id, await terrain(disk, id, manifest));
+      }
     }
     path = page.next !== null ? prefix + page.next : null;
   }
@@ -164,13 +175,18 @@ async function* recoveryRows(disk: BundleDisk, prefix: string): AsyncIterable<Re
   }
 }
 
-/** Check weather in retained copies without extending either confirmed sequence. */
-async function validateRecoveryWeather(disk: BundleDisk, rules: string): Promise<void> {
+/** Check retained copies without extending either confirmed sequence or requiring missing dependencies. */
+async function validateRecoveryRecords(disk: BundleDisk, { rules, session }: BundleManifest): Promise<void> {
   for await (const { event, context } of recoveryRows(disk, "unconfirmed/journal/")) {
     validateEventWeatherRules(event, rules, context);
     // Pending archive writes have no corresponding record in captures/.
-    if (object(event) && event.kind === "archive" && object(event.write) && object(event.write.record)) {
-      validateEventWeatherRules(event.write.record.input, rules);
+    if (object(event) && event.kind === "archive" && object(event.write)) {
+      const { record, terrains } = event.write;
+      if (object(record) && object(record.input)) {
+        if ("snapshot" in record.input) requireSessionDimensions(record.input.snapshot, session.runtime);
+        validateEventWeatherRules(record.input, rules);
+      }
+      if (Array.isArray(terrains)) for (const t of terrains) requireSessionDimensions(t, session.runtime);
     }
   }
   for await (const { record } of recoveryRows(disk, "session/incidents/")) validateIncidentWeatherRules(record, rules);
@@ -188,6 +204,7 @@ export async function validateBundle(disk: BundleDisk): Promise<BundleManifest> 
       const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(line.bytes));
       if (!object(value) || typeof value.id !== "string" || await disk.get("validated-terrains", value.id)) throw new Error("DUPLICATE_TERRAIN_ID");
       validateArchive({ ...archiveHeader(manifest), records: [], terrains: [value as unknown as TerrainRecord] });
+      requireSessionDimensions(value, manifest.session.runtime);
       await disk.put("validated-terrains", value.id, { path: row.key, offset: line.offset, length: line.bytes.length });
     }
   }
@@ -212,12 +229,10 @@ export async function validateBundle(disk: BundleDisk): Promise<BundleManifest> 
       if (!object(value) || !object(value.record) || value.record.sequence !== ++captureSequence) throw new Error("CAPTURE_SEQUENCE_GAP");
       const record = value.record as unknown as ArchiveRecord;
       if (await disk.get("journal-captures", String(value.journalSequence)) !== await sha256(jsonBytes(record))) throw new Error("CAPTURE_JOURNAL_MISMATCH");
-      const dependencies = "snapshot" in record.input ? [await terrain(disk, record.input.snapshot.terrainId)] : [];
+      const dependencies = "snapshot" in record.input ? [await terrain(disk, record.input.snapshot.terrainId, manifest)] : [];
       validateArchive({ ...archiveHeader(manifest), records: [record], terrains: dependencies, firstSequence: record.sequence, lastSequence: record.sequence });
-      // Checked alone, a record without a snapshot has no terrain to bound its weather; extraction later bounds it by its
-      // turn's terrain. Endurance terrains are ROUND_HEIGHT tall, the bound also applied to pending writes and direct copies.
-      // A snapshot keeps the bound of its own terrain above, exactly as extraction applies it.
-      if (!("snapshot" in record.input)) validateEventWeatherRules(record.input, manifest.rules);
+      // validateArchive ties snapshots to their terrain. A standalone observation has no such dependency.
+      if (!("snapshot" in record.input)) validateEventWeatherRules(record.input, manifest.rules, undefined, manifest.session.runtime.height);
       if (record.input.kind === "pre-shot") {
         if (typeof record.shotKey !== "string" || await disk.get("validated-shots", record.shotKey)) throw new Error("DUPLICATE_SHOT_KEY");
         await disk.put("validated-shots", record.shotKey, true);
@@ -225,6 +240,6 @@ export async function validateBundle(disk: BundleDisk): Promise<BundleManifest> 
     }
   }
   if (captureSequence !== manifest.captureLast) throw new Error("CAPTURE_BOUNDARY_MISMATCH");
-  await validateRecoveryWeather(disk, manifest.rules);
+  await validateRecoveryRecords(disk, manifest);
   return manifest;
 }
