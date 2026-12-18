@@ -189,6 +189,7 @@ async function validateRecoveryRecords(disk: BundleDisk, { rules, session }: Bun
       if (Array.isArray(terrains)) for (const t of terrains) requireSessionDimensions(t, session.runtime);
     }
   }
+  for await (const copy of recoveryRows(disk, "unconfirmed/terrains/")) requireSessionDimensions(copy, session.runtime);
   for await (const { record } of recoveryRows(disk, "session/incidents/")) validateIncidentWeatherRules(record, rules);
   for await (const { record } of recoveryRows(disk, "session/blocks/")) validateSessionWeatherRules(record, rules);
   for await (const { session } of recoveryRows(disk, "session/metadata/")) validateSessionWeatherRules(session, rules);

@@ -268,20 +268,38 @@ it("rejects a confirmed journal archive write that has no capture, whatever its 
   } finally { engine.stop(); await run.stop(); storage.close(); }
 });
 
-/** Appends one raw JSON line to a part listed on a one-page catalogue and re-seals its reference. */
-async function appendLine(files: ReadonlyMap<string, Uint8Array>, manifest: BundleManifest, path: string, line: string) {
+/** Replace one JSONL part in a single-page catalogue and re-seal its reference. */
+async function replacePart(files: ReadonlyMap<string, Uint8Array>, manifest: BundleManifest, path: string, bytes: Uint8Array) {
   const edited = new Map(files);
-  const bytes = new Uint8Array([...files.get(path)!, ...new TextEncoder().encode(line + "\n")]);
   edited.set(path, bytes);
   const cataloguePath = manifest.catalogue!;
   const catalogue = JSON.parse(new TextDecoder().decode(files.get(cataloguePath))) as CataloguePage;
   const reference = catalogue.files.find(file => file.path === path);
   if (!reference) throw new Error(`${path} outside the root catalogue page`);
-  Object.assign(reference, { bytes: bytes.length, sha256: await sha256(bytes), count: reference.count + 1 });
+  const count = bytes.reduce((total, byte) => total + Number(byte === 10), 0);
+  Object.assign(reference, { bytes: bytes.length, sha256: await sha256(bytes), count });
   const catalogueBytes = jsonBytes(catalogue);
   edited.set(cataloguePath, catalogueBytes);
   return { files: edited, manifest: { ...manifest, catalogueSha256: await sha256(catalogueBytes) } };
 }
+
+it("rejects a dimension mismatch confined to the separate unconfirmed terrain copy", async () => {
+  const { config } = fixture(), scenario = validateScenario(reference), storage = new IndexedEnduranceStorage();
+  vi.spyOn(storage, "appendJournal").mockRejectedValue(new Error("quota"));
+  const run = new EnduranceSession({ ...config, scenario }, storage);
+  try {
+    await run.start();
+    const disk = new MemoryDisk(), manifest = await buildBundle(await run.bundleSource(), disk);
+    expect(await validateBundle(bundleCopy(disk.files, manifest))).toMatchObject({
+      complete: false, unconfirmed: true, captureLast: 0, journal: { persisted: 0 },
+    });
+    // Leave the 800 × 480 journal write intact. The separate copy has a valid terrain ID and file digest.
+    const terrain = { width: scenario.width, height: 600, heights: scenario.heights, materials: scenario.materials };
+    const edited = await replacePart(disk.files, manifest, "unconfirmed/terrains/part-000001.jsonl",
+      jsonBytes({ id: fingerprint(terrain), ...terrain }));
+    await expect(validateBundle(bundleCopy(edited.files, edited.manifest))).rejects.toThrow("BUNDLE_DIMENSION_MISMATCH");
+  } finally { await run.stop(); storage.close(); }
+});
 
 it.each(["42", "\"session\"", "null", "array"])("rejects a %s line among the retained session records", async line => {
   const { config } = fixture(), storage = new IndexedEnduranceStorage();
@@ -298,7 +316,9 @@ it.each(["42", "\"session\"", "null", "array"])("rejects a %s line among the ret
       weather: { model: "gust-v4", baseSpeed: 0, gustSpeed: -300, referenceY: Math.max(...fields.heights) } });
     // An array would wrap the gust-v4 session out of reach of the historical rules check.
     const raw = line === "array" ? JSON.stringify([{ session: { ...run.session, terrain: scenarioProvenance(scenario) } }]) : line;
-    const edited = await appendLine(disk.files, historical, "session/metadata/part-000001.jsonl", raw);
+    const path = "session/metadata/part-000001.jsonl";
+    const edited = await replacePart(disk.files, historical, path,
+      new Uint8Array([...disk.files.get(path)!, ...new TextEncoder().encode(raw + "\n")]));
     await expect(validateBundle(bundleCopy(edited.files, edited.manifest))).rejects.toThrow("INVALID_RECOVERY_RECORD");
   } finally { await run.stop(); storage.close(); }
 });
