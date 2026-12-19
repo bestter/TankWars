@@ -30,14 +30,14 @@ const robotsConflicts = {
 // Consume only complete values. A missing value may be followed by another rule or agent.
 // Capture a colon after the value: in "max-snippet: 008: noindex", "008:" may be a prefix.
 const valueRobotsParameter = /(?<=^|[\s:])(?:(?:max-snippet|max-video-preview)\s*:\s*-?\d+|max-image-preview\s*:\s*(?:none|standard|large))(?:(\s*:)|(?=$|\s))/g;
-// Both expressions must find every prefix, even a malformed one. Missing it would leave
-// its rules to the previous crawler or make later rules look global.
+// Missing a prefix, even a malformed one, can make later rules look global.
 const robotsAgentPrefix = /^([^\s,:]+)\s*:/;
-// In a time or an offset such as 12:00:00 or gmt-04:00, every colon separates one- or
-// two-digit numbers. Any other colon in the token reveals a prefix, as in "008:360spider:all".
-// A spaced colon belongs to a label only if the label has no colon of its own.
-// Otherwise stop at the isolated colon itself, leaving the preceding time intact.
-const nextRobotsRule = /(?<!\S)(?:[^\s,:]+\s+:|[^\s,]*:(?<!(?<!\d)\d{1,2}:(?=\d{1,2}(?!\d)))|(?:all|none|index|noindex|follow|nofollow|nosnippet|noimageindex|indexifembedded|notranslate|noarchive|nocache|nopagereadaloud)(?!\S))/;
+const standaloneRobotsRules = new Set([
+  'all', 'none', 'index', 'noindex', 'follow', 'nofollow', 'nosnippet', 'noimageindex',
+  'indexifembedded', 'notranslate', 'noarchive', 'nocache', 'nopagereadaloud',
+]);
+const timeToken = /^(?:\d{4}-\d{2}-\d{2}t)?\d{1,2}:\d{1,2}(?::\d{1,2}(?:\.\d+)?)?(?:z|[+-]\d{1,2}(?::?\d{1,2})?)?$/;
+const offsetToken = /^(?:gmt|utc?|[ecmp][ds]t)?[+-]\d{1,2}:\d{1,2}$/;
 
 function requireCheck(condition, message) {
   if (!condition) throw new Error(message);
@@ -240,13 +240,25 @@ function robotsAgent(label) {
   return /^[\w!#$%&'*+.^`|~-]+$/.test(label) ? label : '*';
 }
 
+function nextRobotsRule(text) {
+  for (const match of text.matchAll(/[^\s,]+/g)) {
+    const token = match[0];
+    if (standaloneRobotsRules.has(token)) return match.index;
+    // Only a complete time or offset belongs to the date. The "1:2" in
+    // "bot1:2Spider" joins two prefixes. A colon after "23:30:00 " stands alone.
+    if (timeToken.test(token) || offsetToken.test(token)) continue;
+    if (token.startsWith(':') || robotsAgentPrefix.test(text.slice(match.index))) return match.index;
+  }
+  return -1;
+}
+
 function addRobotsRules(result, value, { agent, ambiguous = false, inlineAgents = false } = {}) {
   // Keep multiword dates together, but stop at a new parameter or standalone rule.
   const parts = value.split(/(?<=^|[\s:])unavailable_after\s*:\s*/);
   for (const [index, part] of parts.entries()) {
     let rules = part;
     if (index > 0) {
-      const next = part.search(nextRobotsRule);
+      const next = nextRobotsRule(part);
       const date = next < 0 ? part : part.slice(0, next);
       const timestamp = expiryTime(date.trimEnd());
       if (!agent || agent === 'googlebot') {

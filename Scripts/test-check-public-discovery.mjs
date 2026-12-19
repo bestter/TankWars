@@ -936,6 +936,22 @@ function withRobotsMeta(url, agent, rule, location = 'head') {
   };
 }
 
+for (const [url, header, failure] of [
+  [site + '/guide/', `Googlebot: ${past} bot1:2Spider : nosnippet`,
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag$/],
+  [worker + '/api/health', `${past} bot1:2 noindex nofollow`,
+    /X-Robots-Tag attendu noindex, nofollow; observé absent$/],
+  [notFound, `Googlebot: ${past} bot1:2Spider : all`,
+    /X-Robots-Tag pour 2spider — all contredit noindex, follow$/],
+]) {
+  test(`distinguishes crawler prefixes from a time in ${header} on ${url}`, async () => {
+    const { code, report } = await observe({ [url]: withRobotsHeader(url, header) }, { now });
+    assert.equal(code, 1, report);
+    assert.match(report, /1 erreur\(s\), 0 avertissement\(s\)/);
+    assert.match(reportLine(report, 'ERREUR', url), failure);
+  });
+}
+
 for (const [location, agent, rule] of [
   ['head', 'yandex', 'all'],
   ['body', 'googlebot', 'follow'],
