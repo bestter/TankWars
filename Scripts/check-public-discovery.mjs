@@ -173,10 +173,11 @@ function redirectDestination(response, from) {
 function calendarDate(text) {
   const weekday = text.match(/^(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?),[ \t]*/)?.[0] ?? '';
   const value = text.slice(weekday.length);
+  // An RFC 822 comment can follow the year directly, as in "21 Sep 20(UTC)".
   // A colon after the year can mark a crawler prefix, as in "Mon,21-Sep-20:all".
   const date = value.match(/^\d{4}-\d{2}-(\d{2})(?=$|[t \t,])/)
-    ?? value.match(/^(\d{1,2})(?:[ \t]+|-)[a-z]+(?:[ \t]+|-)\d{2,4}(?=$|[\s,])(?!\s*:)/)
-    ?? value.match(/^[a-z]+[ \t]+(\d{1,2}),?[ \t]+\d{2,4}(?=$|[\s,])(?!\s*:)/);
+    ?? value.match(/^(\d{1,2})(?:[ \t]+|-)[a-z]+(?:[ \t]+|-)\d{2,4}(?=$|[\s,(])(?!\s*:)/)
+    ?? value.match(/^[a-z]+[ \t]+(\d{1,2}),?[ \t]+\d{2,4}(?=$|[\s,(])(?!\s*:)/);
   if (date) return { calendar: date[0], day: Number(date[1]), length: weekday.length + date[0].length };
 }
 
