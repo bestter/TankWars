@@ -181,18 +181,61 @@ function calendarDate(text) {
   if (date) return { calendar: date[0], day: Number(date[1]), length: weekday.length + date[0].length };
 }
 
-const timeComma = /^[ \t]*,(?=[ \t]*\d{1,2}:\d{2})/;
+const timeComma = /^,[ \t]*\d{1,2}:\d{2}/;
+const dateZoneOrMeridiem = /^(?:[ap]\.?m\.?|z|(?:gmt|utc?|[ecmp][ds]t)(?:[+-]\d{1,4})?|[+-]\d{1,4})$/;
+
+// RFC 822 comments can nest. An unclosed comment must not hide later rules.
+function dateCommentEnd(text, start) {
+  let depth = 1;
+  let escaped = false;
+  for (let i = start + 1; i < text.length; i++) {
+    const char = text[i];
+    if (char === '\r' || char === '\n') break;
+    if (escaped) escaped = false;
+    else if (char === '\\') escaped = true;
+    else if (char === '(') depth++;
+    else if (char === ')' && --depth === 0) return i + 1;
+  }
+  return -1;
+}
+
+// Treat comments and the optional comma before the time as spaces. Stop at
+// the first non-date token so subsequent crawler names and rules stay intact.
+function* dateSeparators(text, position) {
+  let beforeTime = true;
+  while (position < text.length) {
+    while (text[position] === ' ' || text[position] === '\t') position++;
+    if (text[position] === '(') {
+      const end = dateCommentEnd(text, position);
+      if (end < 0) return;
+      yield [position, end];
+      position = end;
+      continue;
+    }
+    if (beforeTime && timeComma.test(text.slice(position))) {
+      yield [position, position + 1];
+      position++;
+    } else {
+      const token = text.slice(position).match(/^[^\s,(]+/)?.[0];
+      if (!token || !(timeToken.test(token) || offsetToken.test(token) || dateZoneOrMeridiem.test(token))) return;
+      position += token.length;
+    }
+    beforeTime = false;
+  }
+}
 
 function* robotsParts(value) {
   const text = value.toLowerCase();
   let start = 0;
   let dateEnd = 0;
+  let prefix = '';
   // Protect commas only inside an unavailable_after date and before its time.
   // In "Bingbot: all, 2020" the comma still separates two fields.
   for (const match of text.matchAll(/,|(?<=^|[\s,:])unavailable_after\s*:\s*/g)) {
+    if (match.index < dateEnd) continue;
     if (match[0] === ',') {
-      if (match.index < dateEnd) continue;
-      yield text.slice(start, match.index);
+      yield prefix + text.slice(start, match.index);
+      prefix = '';
       start = match.index + 1;
       continue;
     }
@@ -200,9 +243,13 @@ function* robotsParts(value) {
     const date = calendarDate(text.slice(offset));
     if (!date) continue;
     dateEnd = offset + date.length;
-    dateEnd += text.slice(dateEnd).match(timeComma)?.[0].length ?? 0;
+    for (const [separator, end] of dateSeparators(text, dateEnd)) {
+      prefix += text.slice(start, separator) + ' ';
+      start = end;
+      dateEnd = end;
+    }
   }
-  yield text.slice(start);
+  yield prefix + text.slice(start);
 }
 
 // Group uncertain rules by their original cause. A later merged field can make
@@ -222,7 +269,7 @@ function expiryTime(text) {
   if (!date || new Date(date.calendar + ' GMT').getUTCDate() !== date.day) return NaN;
   // Only look for a zone after the calendar date so the year in "21-Sep-20" or
   // "21-Sep-2020" stays intact. Date.parse needs offset minutes with an ISO "T".
-  const suffix = text.slice(date.length).replace(timeComma, ' ')
+  const suffix = text.slice(date.length)
     .replace(/(?<![a-z])([ap])\.m\.(?![a-z])/, '$1m')
     .replace(/([+-])(\d{1,2})$/, (_, sign, hours) => sign + hours.padStart(2, '0') + ':00');
   const value = date.calendar + suffix;

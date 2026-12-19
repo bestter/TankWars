@@ -798,6 +798,39 @@ for (const [name, meta, header, failure, checkedAt = now] of [
   });
 }
 
+for (const [date, instant] of [
+  ['Mon, 21 Sep 20(UTC)23:30 GMT', '2020-09-21T23:30:00Z'],
+  ['Mon, 21 Sep 20 (UTC+04:00) 01:00 +0400', '2020-09-20T21:00:00Z'],
+  ['Mon, 21 Sep 20 23:30 +0000 (UTC+00:00)', '2020-09-21T23:30:00Z'],
+  ['Mon, 21 Sep 20 (UTC), 23:30 +0400 (UTC+04:00)', '2020-09-21T19:30:00Z'],
+]) {
+  test(`preserves the deadline and global exclusions around the date comment in ${date}`, async () => {
+    const guide = site + '/guide/';
+    const healthUrl = worker + '/api/health';
+    const header = `unavailable_after: ${date}`;
+    const overrides = {
+      [guide]: withRobotsHeader(guide, header),
+      [contactUrl]: withRobotsHeader(contactUrl, `${header}, ${exclusions}`),
+      [healthUrl]: withRobotsHeader(healthUrl, `${header}, ${exclusions}`),
+    };
+    const deadline = Date.parse(instant);
+    const [before, at] = await Promise.all([
+      observe(overrides, { now: deadline - 1 }),
+      observe(overrides, { now: deadline }),
+    ]);
+    assert.equal(before.code, 0, before.report);
+    assert.match(before.report, /0 erreur\(s\), 0 avertissement\(s\)/);
+    assert.ok(reportLine(before.report, 'OK', guide), before.report);
+    assert.equal(at.code, 1, at.report);
+    assert.match(at.report, /1 erreur\(s\), 0 avertissement\(s\)/);
+    assert.match(reportLine(at.report, 'ERREUR', guide), /unavailable_after échu pour Googlebot dans X-Robots-Tag$/);
+    for (const url of [...contactUrls, healthUrl]) {
+      assert.ok(reportLine(before.report, 'OK', url), before.report);
+      assert.ok(reportLine(at.report, 'OK', url), at.report);
+    }
+  });
+}
+
 test('a hyphenated date with a four-digit year expires at midnight UTC in Toronto and Tokyo', async (t) => {
   const originalTZ = process.env.TZ;
   const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -1102,6 +1135,8 @@ for (const [url, agent] of [[notFound, 'yandex'], [mirrorGuide, 'googlebot'], [m
 for (const [header, agent, rule] of [
   ['noindex, Bingbot: all, 2020', 'bingbot', 'all'],
   ['unavailable_after: Sep 21, 2020, 12:00 GMT Bingbot: all, 2020', 'bingbot', 'all'],
+  ['unavailable_after: Mon, 21 Sep 20 23:30 GMT (UTC+00:00, (note: all)) 360Spider:all', '360spider', 'all'],
+  ['unavailable_after: Mon, 21 Sep 20 23:30 GMT (unclosed, Bingbot: all', 'bingbot', 'all'],
   ['unavailable_after: Sep 21,2020-Bot:all', '2020-bot', 'all'],
   ['unavailable_after: Mon,21-Sep-20:all', '21-sep-20', 'all'],
   [`${future} archive.org_bot:all`, 'archive.org_bot', 'all'],
