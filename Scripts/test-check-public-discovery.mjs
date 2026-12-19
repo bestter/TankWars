@@ -681,6 +681,9 @@ for (const [name, meta, header, failure, checkedAt = now] of [
     Date.parse('2020-09-21T21:59:59Z')],
   ['expired date at midnight in Canadian English', {}, 'unavailable_after: 2020-09-21, 12:00:00 a.m.',
     /unavailable_after échu pour Googlebot dans X-Robots-Tag/, Date.parse('2020-09-21T00:00:00Z')],
+  ['Googlebot HTML deadline with AM+04:30',
+    { robotsName: 'Googlebot', robotsTag: 'unavailable_after: Mon, 21 Sep 2020 02:30 AM+04:30' }, '',
+    /unavailable_after échu pour Googlebot dans le HTML$/, Date.parse('2020-09-20T22:00:00Z')],
   ['expired HTML date with a two-digit 12-hour time', { robotsTag: 'unavailable_after: 2020-09-21 10:00:00 pm' }, '',
     /unavailable_after échu pour Googlebot dans le HTML/],
   ['expired date with a two-digit 12-hour time without seconds', {}, 'unavailable_after: 2020-09-21 10:00 pm',
@@ -802,6 +805,14 @@ for (const [name, meta, header, failure, checkedAt = now] of [
 }
 
 for (const [date, instant] of [
+  ['Mon, 21 Sep 2020 02:30 AM+04:30', '2020-09-20T22:00:00Z'],
+  ['Mon, 21 Sep 2020 02:30 AM +04:30', '2020-09-20T22:00:00Z'],
+  ['Mon, 21 Sep 2020 02:30 AM+0430', '2020-09-20T22:00:00Z'],
+  ['Mon, 21 Sep 2020 12:00 a.m.+4:30', '2020-09-20T19:30:00Z'],
+  ['Mon, 21 Sep 2020 12:00 PM-04:30', '2020-09-21T16:30:00Z'],
+  ['Sep 21, 2020, 10:15 pm-04:30', '2020-09-22T02:45:00Z'],
+  ['2020-09-21 10:15:00.125 P.M.-4:05 (UTC-04:05)', '2020-09-22T02:20:00.125Z'],
+  ['Mon, 21 Sep 20 2:30(note)AM+04:30(UTC+04:30)', '2020-09-20T22:00:00Z'],
   ['2020-09-21T23:00:00Z (UTC)', '2020-09-21T23:00:00Z'],
   ['2020-09-21T23:00:00(UTC)', '2020-09-21T23:00:00Z'],
   ['2020-09-21(UTC)23:30 GMT', '2020-09-21T23:30:00Z'],
@@ -814,7 +825,7 @@ for (const [date, instant] of [
   ['Mon, 21 Sep 20 23:30 +0000 (UTC+00:00)', '2020-09-21T23:30:00Z'],
   ['Mon, 21 Sep 20 (UTC), 23:30 +0400 (UTC+04:00)', '2020-09-21T19:30:00Z'],
 ]) {
-  test(`preserves the deadline and global exclusions around the date comment in ${date}`, async () => {
+  test(`preserves the deadline and global exclusions for ${date}`, async () => {
     const guide = site + '/guide/';
     const healthUrl = worker + '/api/health';
     const header = `unavailable_after: ${date}`;
@@ -989,12 +1000,19 @@ for (const [url, header, failure] of [
     /unavailable_after échu pour Googlebot dans X-Robots-Tag$/],
   [worker + '/api/health', `${past} bot1:2 noindex nofollow`,
     /X-Robots-Tag attendu noindex, nofollow; observé absent$/],
-  ...['1:2', '1:02:3', '-4:5', '1:02-4:5'].map((token) => [
+  ...[
+    '1:2', '1:02:3', '-4:5', '1:02-4:5',
+    'AM+04:30', '02:30 AM+04:3', '02:30 GMT AM+04:30', '13:30 PM-04:30', '02:30 AM+04:60',
+  ].map((token) => [
     worker + '/api/health', `${future} ${token} noindex nofollow`,
     /X-Robots-Tag attendu noindex, nofollow; observé absent$/,
   ]),
   [notFound, `Googlebot: ${past} bot1:2Spider : all`,
     /X-Robots-Tag pour 2spider — all contredit noindex, follow$/],
+  [notFound, `${past} 02:30 PM-04:30Spider:all`,
+    /X-Robots-Tag pour 30spider — all contredit noindex, follow$/],
+  [notFound, `${past} 02:30 AM+04:30 360Spider:all`,
+    /X-Robots-Tag pour 360spider — all contredit noindex, follow$/],
 ]) {
   test(`distinguishes crawler prefixes from a time in ${header} on ${url}`, async () => {
     const { code, report } = await observe({ [url]: withRobotsHeader(url, header) }, { now });

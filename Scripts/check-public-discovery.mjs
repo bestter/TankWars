@@ -185,6 +185,8 @@ function calendarDate(text) {
 
 const timeComma = /^,[ \t]*\d{1,2}:\d{2}/;
 const dateZoneOrMeridiem = /^(?:[ap]\.?m\.?|z|(?:gmt|utc?|[ecmp][ds]t)(?:[+-]\d{1,4})?|[+-]\d{1,4})$/;
+const twelveHourClock = /^(?:0?[1-9]|1[0-2]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?$/;
+const meridiemWithOffset = /^([ap]m|[ap]\.m\.)[+-](?:[01]?\d|2[0-3])(?::?[0-5]\d)?$/;
 
 // RFC 822 comments can nest. An unclosed comment must not hide later rules.
 function dateCommentEnd(text, start) {
@@ -205,6 +207,7 @@ function dateCommentEnd(text, start) {
 // the first non-date token so subsequent crawler names and rules stay intact.
 function* dateSeparators(text, position) {
   let beforeTime = true;
+  let previous = '';
   while (position < text.length) {
     while (text[position] === ' ' || text[position] === '\t') position++;
     if (text[position] === '(') {
@@ -219,7 +222,15 @@ function* dateSeparators(text, position) {
       position++;
     } else {
       const token = text.slice(position).match(/^[^\s,(]+/)?.[0];
-      if (!token || !(timeToken.test(token) || offsetToken.test(token) || dateZoneOrMeridiem.test(token))) return;
+      if (!token) return;
+      const meridiem = token.match(meridiemWithOffset);
+      if (meridiem && twelveHourClock.test(previous)) {
+        // Insert a space so nextRobotsRule reads "02:30 AM+04:30" like "02:30 AM +04:30".
+        // Without a preceding clock time, "AM+04:" can be a crawler prefix.
+        const split = position + meridiem[1].length;
+        yield [split, split];
+      } else if (!(timeToken.test(token) || offsetToken.test(token) || dateZoneOrMeridiem.test(token))) return;
+      previous = token;
       position += token.length;
     }
     beforeTime = false;
