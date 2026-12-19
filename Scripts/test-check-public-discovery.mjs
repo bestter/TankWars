@@ -702,6 +702,9 @@ for (const [name, meta, header, failure, checkedAt = now] of [
     ['2020-09-21 23:30:00-04', '2020-09-22T03:30:00Z'],
     ['2020-09-22 02:30:00+04', '2020-09-21T22:30:00Z'],
     ['2020-09-22T02:30+4', '2020-09-21T22:30:00Z'],
+    ['2020-09-22T02:00:00+4:00', '2020-09-21T22:00:00Z'],
+    ['2020-09-21T23:30:00-4:00', '2020-09-22T03:30:00Z'],
+    ['2020-09-22T02:00:00+4:30', '2020-09-21T21:30:00Z'],
     ['2020-09-21T23:30:00.125-04', '2020-09-22T03:30:00.125Z'],
     ['Monday, 21-Sep-2020 23:30:00-04', '2020-09-22T03:30:00Z'],
   ].flatMap(([value, instant]) => [
@@ -799,6 +802,13 @@ for (const [name, meta, header, failure, checkedAt = now] of [
 }
 
 for (const [date, instant] of [
+  ['2020-09-21T23:00:00Z (UTC)', '2020-09-21T23:00:00Z'],
+  ['2020-09-21T23:00:00(UTC)', '2020-09-21T23:00:00Z'],
+  ['2020-09-21(UTC)23:30 GMT', '2020-09-21T23:30:00Z'],
+  ['2020-09-23T12:00:00Z (UTC+04:00)', '2020-09-23T12:00:00Z'],
+  ['2020-09-23(UTC+04:00)', '2020-09-23T00:00:00Z'],
+  ['2020-09-22T01:02:03.123-4:05(UTC-04:05)', '2020-09-22T05:07:03.123Z'],
+  ['2020-09-21 1:02:03 -4:05 (UTC-04:05)', '2020-09-21T05:07:03Z'],
   ['Mon, 21 Sep 20(UTC)23:30 GMT', '2020-09-21T23:30:00Z'],
   ['Mon, 21 Sep 20 (UTC+04:00) 01:00 +0400', '2020-09-20T21:00:00Z'],
   ['Mon, 21 Sep 20 23:30 +0000 (UTC+00:00)', '2020-09-21T23:30:00Z'],
@@ -979,6 +989,10 @@ for (const [url, header, failure] of [
     /unavailable_after échu pour Googlebot dans X-Robots-Tag$/],
   [worker + '/api/health', `${past} bot1:2 noindex nofollow`,
     /X-Robots-Tag attendu noindex, nofollow; observé absent$/],
+  ...['1:2', '1:02:3', '-4:5', '1:02-4:5'].map((token) => [
+    worker + '/api/health', `${future} ${token} noindex nofollow`,
+    /X-Robots-Tag attendu noindex, nofollow; observé absent$/,
+  ]),
   [notFound, `Googlebot: ${past} bot1:2Spider : all`,
     /X-Robots-Tag pour 2spider — all contredit noindex, follow$/],
 ]) {
@@ -1139,6 +1153,8 @@ for (const [header, agent, rule] of [
   ['unavailable_after: Mon, 21 Sep 20 23:30 GMT (unclosed, Bingbot: all', 'bingbot', 'all'],
   ['unavailable_after: Sep 21,2020-Bot:all', '2020-bot', 'all'],
   ['unavailable_after: Mon,21-Sep-20:all', '21-sep-20', 'all'],
+  ['unavailable_after: 2020-09-21:all', '2020-09-21', 'all'],
+  ['unavailable_after: 2020-09-21 : all', '2020-09-21', 'all'],
   [`${future} archive.org_bot:all`, 'archive.org_bot', 'all'],
   [`${future} Mail.RU_Bot:index`, 'mail.ru_bot', 'index'],
   ['noindex, Googlebot: max-image-preview: none archive.org_bot: all', 'archive.org_bot', 'all'],

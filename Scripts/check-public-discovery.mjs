@@ -36,8 +36,10 @@ const standaloneRobotsRules = new Set([
   'all', 'none', 'index', 'noindex', 'follow', 'nofollow', 'nosnippet', 'noimageindex',
   'indexifembedded', 'notranslate', 'noarchive', 'nocache', 'nopagereadaloud',
 ]);
-const timeToken = /^(?:\d{4}-\d{2}-\d{2}t)?\d{1,2}:\d{1,2}(?::\d{1,2}(?:\.\d+)?)?(?:z|[+-]\d{1,2}(?::?\d{1,2})?)?$/;
-const offsetToken = /^(?:gmt|utc?|[ecmp][ds]t)?[+-]\d{1,2}:\d{1,2}$/;
+// Require two digits for minutes and seconds so a numeric prefix like "1:2"
+// cannot make a crawler's exclusions look global.
+const timeToken = /^(?:\d{4}-\d{2}-\d{2}t)?\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:z|[+-]\d{1,2}(?::?\d{2})?)?$/;
+const offsetToken = /^(?:gmt|utc?|[ecmp][ds]t)?[+-]\d{1,2}:\d{2}$/;
 
 function requireCheck(condition, message) {
   if (!condition) throw new Error(message);
@@ -173,9 +175,9 @@ function redirectDestination(response, from) {
 function calendarDate(text) {
   const weekday = text.match(/^(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?),[ \t]*/)?.[0] ?? '';
   const value = text.slice(weekday.length);
-  // An RFC 822 comment can follow the year directly, as in "21 Sep 20(UTC)".
+  // An RFC 822 comment can follow the calendar date directly, even in ISO format.
   // A colon after the year can mark a crawler prefix, as in "Mon,21-Sep-20:all".
-  const date = value.match(/^\d{4}-\d{2}-(\d{2})(?=$|[t \t,])/)
+  const date = value.match(/^\d{4}-\d{2}-(\d{2})(?=$|[t \t,(])/)
     ?? value.match(/^(\d{1,2})(?:[ \t]+|-)[a-z]+(?:[ \t]+|-)\d{2,4}(?=$|[\s,(])(?!\s*:)/)
     ?? value.match(/^[a-z]+[ \t]+(\d{1,2}),?[ \t]+\d{2,4}(?=$|[\s,(])(?!\s*:)/);
   if (date) return { calendar: date[0], day: Number(date[1]), length: weekday.length + date[0].length };
@@ -243,7 +245,9 @@ function* robotsParts(value) {
     const date = calendarDate(text.slice(offset));
     if (!date) continue;
     dateEnd = offset + date.length;
-    for (const [separator, end] of dateSeparators(text, dateEnd)) {
+    // Match the entire ISO timestamp with timeToken, just as nextRobotsRule does.
+    const timeStart = text[dateEnd] === 't' ? dateEnd - date.calendar.length : dateEnd;
+    for (const [separator, end] of dateSeparators(text, timeStart)) {
       prefix += text.slice(start, separator) + ' ';
       start = end;
       dateEnd = end;
@@ -268,12 +272,13 @@ function expiryTime(text) {
   const date = calendarDate(text);
   if (!date || new Date(date.calendar + ' GMT').getUTCDate() !== date.day) return NaN;
   // Only look for a zone after the calendar date so the year in "21-Sep-20" or
-  // "21-Sep-2020" stays intact. Date.parse needs offset minutes with an ISO "T".
+  // "21-Sep-2020" stays intact. With an ISO "T", Date.parse needs a full ±HH:MM or ±HHMM.
   const suffix = text.slice(date.length)
     .replace(/(?<![a-z])([ap])\.m\.(?![a-z])/, '$1m')
-    .replace(/([+-])(\d{1,2})$/, (_, sign, hours) => sign + hours.padStart(2, '0') + ':00');
+    .replace(/([+-])(\d{1,2})(?::(\d{2}))?$/, (_, sign, hours, minutes = '00') =>
+      sign + hours.padStart(2, '0') + ':' + minutes);
   const value = date.calendar + suffix;
-  const hasZone = /(?:z|[+-](?:\d{2}:?|\d:)\d{2}|\b(?:gmt|ut|utc|[a-z]{2,4}t))$/i.test(suffix);
+  const hasZone = /(?:z|[+-]\d{2}:?\d{2}|\b(?:gmt|ut|utc|[a-z]{2,4}t))$/i.test(suffix);
   if (hasZone || /^\d{4}-\d{2}-\d{2}$/.test(value)) return Date.parse(value);
   // A suffix such as "pm" is not ISO 8601. Leave it to the fallback below.
   const isoTimeSeparator = /^(\d{4}-\d{2}-\d{2})(?:t|[ \t]+)(?=\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$)/;
