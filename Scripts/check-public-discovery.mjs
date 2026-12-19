@@ -29,7 +29,7 @@ const robotsConflicts = {
 };
 // Consume only complete values. A missing value may be followed by another rule or agent.
 // Capture a colon after the value: in "max-snippet: 008: noindex", "008:" may be a prefix.
-const valueRobotsParameter = /(?<=^|[\s:])(?:(?:max-snippet|max-video-preview)\s*:\s*-?\d+|max-image-preview\s*:\s*(?:none|standard|large))(?:(\s*:)|(?=$|\s))/g;
+const valueRobotsParameter = /(?<=^|[\s:])(?:(?:max-snippet|max-video-preview)\s*:\s*[+-]?\d+|max-image-preview\s*:\s*(?:none|standard|large))(?:(\s*:)|(?=$|\s))/g;
 // Missing a prefix, even a malformed one, can make later rules look global.
 const robotsAgentPrefix = /^([^\s,:]+)\s*:/;
 const standaloneRobotsRules = new Set([
@@ -248,29 +248,32 @@ function dateCommentEnds(text) {
 // Treat comments and the optional comma before the time as spaces. Stop at
 // the first non-date token so subsequent crawler names and rules stay intact.
 function* dateSeparators(text, position, commentEnd) {
-  let beforeTime = true;
+  let pendingComma;
   let previous = '';
   while (position < text.length) {
     while (text[position] === ' ' || text[position] === '\t') position++;
+    // Keep the comma and any following comments intact until a complete
+    // clock confirms they belong to the date rather than the next field.
+    if (!previous && pendingComma === undefined && text[position] === ',') {
+      pendingComma = position++;
+      continue;
+    }
     if (text[position] === '(') {
       const end = commentEnd(position);
       if (end === undefined) return;
-      yield [position, end];
+      if (pendingComma === undefined) yield [position, end];
       position = end;
       continue;
     }
-    if (beforeTime && text[position] === ',') {
-      const clock = text.slice(position).match(/^,[ \t]*(\d{1,2}:[^\s,(]+)/)?.[1];
-      if (!clock || !isDateToken(clock, previous)) return;
-      yield [position, position + 1];
-      position++;
-    } else {
-      const token = text.slice(position).match(/^[^\s,(]+/)?.[0];
-      if (!token || !isDateToken(token, previous)) return;
-      previous = token;
-      position += token.length;
+    const token = text.slice(position).match(/^[^\s,(]+/)?.[0];
+    if (!token || !isDateToken(token, previous)) return;
+    if (pendingComma !== undefined) {
+      if (!/^\d{1,2}:/.test(token)) return;
+      yield [pendingComma, position];
+      pendingComma = undefined;
     }
-    beforeTime = false;
+    previous = token;
+    position += token.length;
   }
 }
 
