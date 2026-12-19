@@ -136,11 +136,14 @@ test('keeps HTML and XML parsing local to each concurrent run', async (t) => {
   const { JSDOM } = await import('jsdom');
   const windows = t.mock.getter(JSDOM.prototype, 'window');
   let firstParser;
+  let firstClose;
   let second;
   // Hold every response until another run has created and used its own parser.
   const fetcher = async (url) => {
     if (!second) {
-      const { DOMParser } = windows.mock.calls[0].result;
+      const window = windows.mock.calls[0].result;
+      firstClose = t.mock.method(window, 'close');
+      const { DOMParser } = window;
       firstParser = t.mock.method(DOMParser.prototype, 'parseFromString');
       second = observe();
     }
@@ -154,6 +157,19 @@ test('keeps HTML and XML parsing local to each concurrent run', async (t) => {
   const types = firstParser.mock.calls.map((call) => call.arguments[1]);
   assert.equal(types.filter((type) => type === 'application/xml').length, 1);
   assert.ok(types.includes('text/html'));
+  assert.equal(firstClose.mock.callCount(), 1);
+});
+
+test('closes the parser window even when reporting throws', async (t) => {
+  const { JSDOM } = await import('jsdom');
+  const windows = t.mock.getter(JSDOM.prototype, 'window');
+  let close;
+  const log = () => {
+    close ??= t.mock.method(windows.mock.calls[0].result, 'close');
+    throw new Error('report interrupted');
+  };
+  await assert.rejects(runPublicChecks({ worker, fetcher: fixture, log }), /report interrupted/);
+  assert.equal(close.mock.callCount(), 1);
 });
 
 test('accepts harmless comments and Content-Signal field order in robots.txt', async () => {
@@ -388,7 +404,8 @@ const now = Date.parse('2020-09-22T00:00:00Z');
 const past = 'unavailable_after: 2020-09-21';
 const future = 'unavailable_after: 2020-09-23';
 const uncertain = /indexabilité invérifiable.*unavailable_after.*X-Robots-Tag/;
-const uncertainExclusion = /indexabilité invérifiable \(noindex ou none présent dans X-Robots-Tag avec une portée incertaine\)$/;
+const uncertainExclusion = /· indexabilité invérifiable \(noindex ou none présent dans X-Robots-Tag avec une portée incertaine\)$/;
+const uncertainHtmlExclusion = /· indexabilité invérifiable \(noindex ou none présent dans le HTML avec une portée incertaine\)$/;
 const httpExclusion = /· noindex ou none présent dans X-Robots-Tag$/;
 const htmlExclusion = /· noindex ou none présent dans le HTML$/;
 for (const [first, second, failure] of [
@@ -619,8 +636,8 @@ for (const [name, meta, header, failure, checkedAt = now] of [
     /· noindex ou none présent dans X-Robots-Tag$/],
   ['Google-Extended noindex after a snippet length', {}, 'Google-Extended: max-snippet: 8 noindex', httpExclusion],
   ['global noindex after a snippet length', {}, 'max-snippet: 8 noindex', /· noindex ou none présent dans X-Robots-Tag$/],
-  ['noindex instead of a snippet length', { robotsTag: 'max-snippet: noindex' }, '', /noindex ou none présent dans le HTML/],
-  ['noindex instead of a video duration', {}, 'max-video-preview:noindex', /noindex ou none présent dans X-Robots-Tag/],
+  ['noindex instead of a snippet length', { robotsTag: 'max-snippet: noindex' }, '', uncertainHtmlExclusion],
+  ['noindex instead of a video duration', {}, 'max-video-preview:noindex', uncertainExclusion],
   ['indexifembedded without noindex', { robotsTag: 'indexifembedded' }, 'Googlebot: indexifembedded'],
   ['expired RFC date before a numeric crawler', {}, 'unavailable_after: Mon, 21 Sep 2020 12:00:00 GMT, 360Spider: nosnippet',
     /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
@@ -737,6 +754,11 @@ for (const [name, meta, header, failure, checkedAt = now] of [
   ['expired ISO datetime without timezone (UTC)', {}, 'unavailable_after: 2020-09-21 15:00:00', /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
   ['expired ISO datetime with horizontal spacing', {}, 'unavailable_after: 2020-09-21 \t 15:00:00', /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
   ['invalid ISO datetime with a line break', { robotsTag: 'unavailable_after: 2020-09-21\n15:00:00Z' }],
+  ['invalid line break before an ISO offset', { robotsTag: past + 'T02:30:00&#10;+04:00' }],
+  ['expired ISO datetime with a comment before its offset', { robotsTag: past + 'T02:30:00(note)+430' }, '',
+    /unavailable_after échu pour Googlebot dans le HTML$/, Date.parse('2020-09-20T22:00:00Z')],
+  ['out-of-range compact offset minutes', {}, past + ' 02:30 +0460'],
+  ['out-of-range compact offset hours', {}, past + ' 02:30 GMT+2400'],
   ['future ISO datetime without timezone (UTC)', {}, 'unavailable_after: 2020-09-22 00:00:01'],
   ['HTTP standalone none', {}, 'max-image-preview: none, none', /noindex ou none présent dans X-Robots-Tag/],
   ['HTTP standalone noindex', {}, 'max-image-preview: none, noindex', /noindex ou none présent dans X-Robots-Tag/],
@@ -773,6 +795,14 @@ for (const [name, meta, header, failure, checkedAt = now] of [
   ['expired RFC date with tabs in HTML', { robotsTag: 'unavailable_after: Mon, 21\tSep\t2020 12:00:00 GMT' }, '', /unavailable_after échu pour Googlebot dans le HTML/],
   ['leap day with mixed spacing', {}, 'Googlebot: unavailable_after: Sat, 29 Feb \t 2020 12:00:00 GMT, nosnippet', /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
   ['future RFC date with extra spaces', {}, 'unavailable_after: Tue, 22  Sep  2020 00:00:01 GMT'],
+  ['Googlebot deadline with attached GMT after milliseconds', {},
+    'Googlebot: unavailable_after: Mon, 21 Sep 2020 00:30:00.125GMT+04:00',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag$/, Date.parse('2020-09-20T20:30:00.125Z')],
+  ['HTML calendar comments and attached UTC', {
+    robotsName: 'Googlebot', robotsTag: 'unavailable_after: Mon, 21(note)Sep (note) 2020 00:30:00.125UTC+04:00',
+  }, '', /unavailable_after échu pour Googlebot dans le HTML$/, Date.parse('2020-09-20T20:30:00.125Z')],
+  ['line break inside a calendar comment', { robotsTag: 'unavailable_after: 21 Sep (open&#10;closed) 2020 23:30 GMT' }],
+  ['impossible day with a calendar comment', {}, 'unavailable_after: 31 (note) Sep 2020 23:30 GMT'],
   ['invalid leap day with tabs', {}, 'unavailable_after: Fri, 29\tFeb\t2019 12:00:00 GMT'],
   ['invalid RFC separators', { robotsTag: 'unavailable_after: Mon, 21\nSep 2020 12:00:00 GMT' }, 'unavailable_after: 21/Sep/2020'],
   ['Bingbot date with extra spaces', {}, 'Bingbot: unavailable_after: Mon, 21  Sep 2020 12:00:00 GMT'],
@@ -804,7 +834,60 @@ for (const [name, meta, header, failure, checkedAt = now] of [
   });
 }
 
+test('keeps the last rule visible within the probe budget after many unclosed date comments', async () => {
+  const guide = site + '/guide/';
+  const tag = (future + ' ( ').repeat(24_000) + 'noindex';
+  const start = performance.now();
+  const { code, report } = await observe({ [guide]: withRobotsMeta(guide, 'robots', tag) }, { now });
+  const elapsed = performance.now() - start;
+  assert.equal(code, 1, report);
+  assert.match(reportLine(report, 'ERREUR', guide), htmlExclusion);
+  // A timer alone cannot interrupt a synchronous scan of each remaining suffix.
+  assert.ok(elapsed < 6_000, 'Parsing many unclosed comments took ' + elapsed + ' ms');
+});
+
+for (const comment of ['(outer (inner) noindex)', '(escaped \\) noindex)', '(escaped \\( noindex)', '(escaped \\\\)']) {
+  test('skips a complete date comment ' + comment, async () => {
+    const guide = site + '/guide/';
+    const header = past + ' ' + comment + ' 23:30 GMT';
+    const { code, report } = await observe({ [guide]: withRobotsHeader(guide, header) }, { now });
+    assert.equal(code, 1, report);
+    assert.match(reportLine(report, 'ERREUR', guide), /unavailable_after échu pour Googlebot dans X-Robots-Tag$/);
+  });
+}
+
+for (const separator of ['&#13;', '&#10;', '\\&#10;']) {
+  test('does not close a date comment across ' + separator, async () => {
+    const guide = site + '/guide/';
+    const tag = future + ' (open' + separator + ' noindex )';
+    const { code, report } = await observe({ [guide]: withRobotsMeta(guide, 'robots', tag) }, { now });
+    assert.equal(code, 1, report);
+    assert.match(reportLine(report, 'ERREUR', guide), htmlExclusion);
+  });
+}
+
 for (const [date, instant] of [
+  ['Mon, 21 Sep 2020 00:30:00.125GMT+04:00', '2020-09-20T20:30:00.125Z'],
+  ['Mon, 21 Sep 2020 00:30:00.125 GMT+04:00', '2020-09-20T20:30:00.125Z'],
+  ['Mon, 21 Sep 2020 23:30:00.125UTC-04:30', '2020-09-22T04:00:00.125Z'],
+  ['Mon, 21 Sep 2020 00:30:00.125GMT', '2020-09-21T00:30:00.125Z'],
+  ['Mon, 21 Sep 2020 23:30:00.125PST', '2020-09-22T07:30:00.125Z'],
+  ['Mon, 21 Sep (note) 2020 23:30 GMT', '2020-09-21T23:30:00Z'],
+  ['Mon, 21 (note) Sep 2020 23:30 GMT', '2020-09-21T23:30:00Z'],
+  ['Mon, 21(note, (noindex))Sep(UTC)2020 23:30 -0400', '2020-09-22T03:30:00Z'],
+  ['Sep (note) 21, (UTC+04:00) 2020, 00:30:00.125GMT+04:00', '2020-09-20T20:30:00.125Z'],
+  ['2020-09-21 02:30 AM+430', '2020-09-20T22:00:00Z'],
+  ['2020-09-21T02:30:00+430', '2020-09-20T22:00:00Z'],
+  ['2020-09-21 02:30:00 +430', '2020-09-20T22:00:00Z'],
+  ['2020-09-21 02:30:00 GMT+430', '2020-09-20T22:00:00Z'],
+  ['2020-09-21T02:30:00(note)+04:00', '2020-09-20T22:30:00Z'],
+  ['2020-09-21T02:30:00 +04:00', '2020-09-20T22:30:00Z'],
+  ['2020-09-21T02:30:00(note)Z', '2020-09-21T02:30:00Z'],
+  ['2020-09-21T23:30:00(note)-04', '2020-09-22T03:30:00Z'],
+  ['2020-09-21T23:30:00.125\t-430', '2020-09-22T04:00:00.125Z'],
+  ['2020-09-21T24:00', '2020-09-22T00:00:00Z'],
+  ['2020-09-21 24:00:00.000+04:00', '2020-09-21T20:00:00Z'],
+  ['2020-09-21 23:59:59 +23:59', '2020-09-21T00:00:59Z'],
   ['Mon, 21 Sep 2020 02:30 AM+04:30', '2020-09-20T22:00:00Z'],
   ['Mon, 21 Sep 2020 02:30 AM +04:30', '2020-09-20T22:00:00Z'],
   ['Mon, 21 Sep 2020 02:30 AM+0430', '2020-09-20T22:00:00Z'],
@@ -995,6 +1078,56 @@ function withRobotsMeta(url, agent, rule, location = 'head') {
   };
 }
 
+for (const [date, instant] of [
+  ['2020-09-22 01:00:00 +0400', '2020-09-21T21:00:00Z'],
+  ['2020-09-22 01:00:00 GMT+04', '2020-09-21T21:00:00Z'],
+  ['2020-09-21 12:00:00 AM', '2020-09-21T00:00:00Z'],
+  ['2020-09-21 01:00 (note) p.m.', '2020-09-21T13:00:00Z'],
+  ['2020-09-21 23:30:00 GMT', '2020-09-21T23:30:00Z'],
+  ['2020-09-21 23:30:00 PST', '2020-09-22T07:30:00Z'],
+]) {
+  test('keeps the entire deadline before an isolated colon after ' + date, async () => {
+    const guide = site + '/guide/';
+    const header = 'unavailable_after: ' + date + ' : ';
+    const serve = withRobotsHeader(guide, header + 'noarchive');
+    const deadline = Date.parse(instant);
+    const before = await observe({ [guide]: serve }, { now: deadline - 1 });
+    assert.equal(before.code, 0, before.report);
+    const healthUrl = worker + '/api/health';
+    const { code, report } = await observe({
+      [guide]: serve,
+      [notFound]: withRobotsHeader(notFound, header + 'all'),
+      [contactUrl]: withRobotsHeader(contactUrl, exclusions + ', ' + header + 'all'),
+      [healthUrl]: withRobotsHeader(healthUrl, exclusions + ', ' + header + 'all'),
+    }, { now: deadline });
+    assert.equal(code, 1, report);
+    assert.match(reportLine(report, 'ERREUR', guide), /unavailable_after échu pour Googlebot dans X-Robots-Tag$/);
+    for (const url of [notFound, ...contactUrls, healthUrl]) {
+      assert.match(reportLine(report, 'ERREUR', url),
+        /X-Robots-Tag invérifiable : portée globale possible de all \(après un paramètre ou un préfixe invalide\)/);
+    }
+  });
+}
+
+for (const token of [
+  '25:60', '23:60', '25:00', '00:00:60', '24:01', '24:00:01', '24:00:00.001',
+  '02:30 +04:60', '02:30+04:60', '02:30 GMT-24:00', '02:30-2400', '02:30+460',
+  '02:30:00.125GMT-24:00', '02:30:00.125UTC+04:60',
+]) {
+  test('does not certify global exclusions after an out-of-range time or offset ' + token, async () => {
+    const header = future + ' ' + token + ' noindex nofollow';
+    const healthUrl = worker + '/api/health';
+    const { code, report } = await observe({
+      [contactUrl]: withRobotsHeader(contactUrl, header),
+      [healthUrl]: withRobotsHeader(healthUrl, header),
+    }, { now });
+    assert.equal(code, 1, report);
+    for (const url of [...contactUrls, healthUrl]) {
+      assert.match(reportLine(report, 'ERREUR', url), /X-Robots-Tag attendu noindex, nofollow; observé absent$/);
+    }
+  });
+}
+
 for (const [url, header, failure] of [
   [site + '/guide/', `Googlebot: ${past} bot1:2Spider : nosnippet`,
     /unavailable_after échu pour Googlebot dans X-Robots-Tag$/],
@@ -1165,6 +1298,14 @@ for (const [url, agent] of [[notFound, 'yandex'], [mirrorGuide, 'googlebot'], [m
 }
 
 for (const [header, agent, rule] of [
+  ['unavailable_after: Mon, 21(note) Sep (open, Bingbot: all', 'bingbot', 'all'],
+  ['unavailable_after: Mon, 21 Sep (note) 2020 00:30:00.125GMT+04:00 360Spider:all', '360spider', 'all'],
+  ['unavailable_after: 21 Sep (note) 2020:all', '2020', 'all'],
+  ['unavailable_after: Mon, 21 Sep (note) 2020 : all', '2020', 'all'],
+  [future + ' 23:30 GMT:all', 'gmt', 'all'],
+  [future + ' AM : all', 'am', 'all'],
+  [future + ' 13:30 PM : all', 'pm', 'all'],
+  [future + ' 12:30 AM:all', 'am', 'all'],
   ['noindex, Bingbot: all, 2020', 'bingbot', 'all'],
   ['unavailable_after: Sep 21, 2020, 12:00 GMT Bingbot: all, 2020', 'bingbot', 'all'],
   ['unavailable_after: Mon, 21 Sep 20 23:30 GMT (UTC+00:00, (note: all)) 360Spider:all', '360spider', 'all'],

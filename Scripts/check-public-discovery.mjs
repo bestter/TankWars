@@ -36,10 +36,6 @@ const standaloneRobotsRules = new Set([
   'all', 'none', 'index', 'noindex', 'follow', 'nofollow', 'nosnippet', 'noimageindex',
   'indexifembedded', 'notranslate', 'noarchive', 'nocache', 'nopagereadaloud',
 ]);
-// Require two digits for minutes and seconds so a numeric prefix like "1:2"
-// cannot make a crawler's exclusions look global.
-const timeToken = /^(?:\d{4}-\d{2}-\d{2}t)?\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:z|[+-]\d{1,2}(?::?\d{2})?)?$/;
-const offsetToken = /^(?:gmt|utc?|[ecmp][ds]t)?[+-]\d{1,2}:\d{2}$/;
 
 function requireCheck(condition, message) {
   if (!condition) throw new Error(message);
@@ -183,53 +179,94 @@ function calendarDate(text) {
   if (date) return { calendar: date[0], day: Number(date[1]), length: weekday.length + date[0].length };
 }
 
-const timeComma = /^,[ \t]*\d{1,2}:\d{2}/;
-const dateZoneOrMeridiem = /^(?:[ap]\.?m\.?|z|(?:gmt|utc?|[ecmp][ds]t)(?:[+-]\d{1,4})?|[+-]\d{1,4})$/;
-const twelveHourClock = /^(?:0?[1-9]|1[0-2]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?$/;
-const meridiemWithOffset = /^([ap]m|[ap]\.m\.)[+-](?:[01]?\d|2[0-3])(?::?[0-5]\d)?$/;
-
-// RFC 822 comments can nest. An unclosed comment must not hide later rules.
-function dateCommentEnd(text, start) {
-  let depth = 1;
-  let escaped = false;
-  for (let i = start + 1; i < text.length; i++) {
-    const char = text[i];
-    if (char === '\r' || char === '\n') break;
-    if (escaped) escaped = false;
-    else if (char === '\\') escaped = true;
-    else if (char === '(') depth++;
-    else if (char === ')' && --depth === 0) return i + 1;
+// A comment can separate RFC calendar fields, even without spaces. Only
+// discard it once the whole date matches, so a comma can still start a rule.
+function commentedCalendar(text, offset, commentEnd) {
+  let position = offset;
+  let prefix = '';
+  // At most the weekday, day and month precede the year.
+  for (let i = 0; i < 3; i++) {
+    const field = text.slice(position).match(/^(?:[a-z]+|\d{1,2}),?[ \t]*/)?.[0];
+    if (!field) return;
+    prefix += field;
+    position += field.length;
+    if (text[position] === '(') prefix += ' ';
+    while (text[position] === '(') {
+      const end = commentEnd(position);
+      if (end === undefined) return;
+      position = end;
+      while (text[position] === ' ' || text[position] === '\t') position++;
+    }
+    const year = text.slice(position).match(/^\d{2,4}(?=$|[\s,(])(?!\s*:)/)?.[0];
+    if (!year) continue;
+    const normalized = prefix + year;
+    const date = calendarDate(normalized);
+    if (date?.length === normalized.length) return { ...date, normalized, length: position + year.length - offset };
   }
-  return -1;
+}
+
+// Only a complete clock time can hide a colon from the crawler prefix parser.
+// 24:00 denotes the end of the day, but 24 is never a valid offset hour.
+const timeToken = /^(?:\d{4}-\d{2}-\d{2}t)?(?:(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?|24:00(?::00(?:\.0+)?)?)$/;
+const twelveHourClock = /^(?:0?[1-9]|1[0-2]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?$/;
+const offsetSuffix = /([+-])([01]?\d|2[0-3])(?::?([0-5]\d))?$/;
+const namedZone = /(?<![a-z])(?:gmt|utc?|[ecmp][ds]t)$/;
+
+function isDateToken(token, previous) {
+  if (token.endsWith('z')) return token === 'z' || timeToken.test(token.slice(0, -1));
+  // The same offset can stand alone or follow a clock, a named zone or AM/PM.
+  const base = token.replace(offsetSuffix, '');
+  // Date.parse also accepts a zone attached to fractional seconds in RFC dates.
+  const zone = base.match(namedZone);
+  if (zone) {
+    const clock = base.slice(0, zone.index);
+    return !clock || (clock.includes('.') && !clock.includes('t') && timeToken.test(clock));
+  }
+  return !base || timeToken.test(base)
+    || (/^(?:[ap]m|[ap]\.m\.)$/.test(base) && twelveHourClock.test(previous));
+}
+
+// Match nested RFC 822 comments once per value. Rescanning the rest of the
+// line for every unmatched opening parenthesis would take quadratic time.
+function dateCommentEnds(text) {
+  const ends = new Map();
+  const starts = [];
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (char === '\r' || char === '\n') {
+      starts.length = 0;
+      escaped = false;
+    } else if (escaped) escaped = false;
+    else if (char === '\\') escaped = true;
+    else if (char === '(') starts.push(i);
+    else if (char === ')' && starts.length) ends.set(starts.pop(), i + 1);
+  }
+  return ends;
 }
 
 // Treat comments and the optional comma before the time as spaces. Stop at
 // the first non-date token so subsequent crawler names and rules stay intact.
-function* dateSeparators(text, position) {
+function* dateSeparators(text, position, commentEnd) {
   let beforeTime = true;
   let previous = '';
   while (position < text.length) {
     while (text[position] === ' ' || text[position] === '\t') position++;
     if (text[position] === '(') {
-      const end = dateCommentEnd(text, position);
-      if (end < 0) return;
+      const end = commentEnd(position);
+      if (end === undefined) return;
       yield [position, end];
       position = end;
       continue;
     }
-    if (beforeTime && timeComma.test(text.slice(position))) {
+    if (beforeTime && text[position] === ',') {
+      const clock = text.slice(position).match(/^,[ \t]*(\d{1,2}:[^\s,(]+)/)?.[1];
+      if (!clock || !isDateToken(clock, previous)) return;
       yield [position, position + 1];
       position++;
     } else {
       const token = text.slice(position).match(/^[^\s,(]+/)?.[0];
-      if (!token) return;
-      const meridiem = token.match(meridiemWithOffset);
-      if (meridiem && twelveHourClock.test(previous)) {
-        // Insert a space so nextRobotsRule reads "02:30 AM+04:30" like "02:30 AM +04:30".
-        // Without a preceding clock time, "AM+04:" can be a crawler prefix.
-        const split = position + meridiem[1].length;
-        yield [split, split];
-      } else if (!(timeToken.test(token) || offsetToken.test(token) || dateZoneOrMeridiem.test(token))) return;
+      if (!token || !isDateToken(token, previous)) return;
       previous = token;
       position += token.length;
     }
@@ -239,6 +276,8 @@ function* dateSeparators(text, position) {
 
 function* robotsParts(value) {
   const text = value.toLowerCase();
+  let commentEnds;
+  const commentEnd = (position) => (commentEnds ??= dateCommentEnds(text)).get(position);
   let start = 0;
   let dateEnd = 0;
   let prefix = '';
@@ -253,12 +292,16 @@ function* robotsParts(value) {
       continue;
     }
     const offset = match.index + match[0].length;
-    const date = calendarDate(text.slice(offset));
+    const date = calendarDate(text.slice(offset)) ?? commentedCalendar(text, offset, commentEnd);
     if (!date) continue;
     dateEnd = offset + date.length;
-    // Match the entire ISO timestamp with timeToken, just as nextRobotsRule does.
+    if (date.normalized) {
+      prefix += text.slice(start, offset) + date.normalized;
+      start = dateEnd;
+    }
+    // Match the entire ISO timestamp, just as nextRobotsRule does.
     const timeStart = text[dateEnd] === 't' ? dateEnd - date.calendar.length : dateEnd;
-    for (const [separator, end] of dateSeparators(text, timeStart)) {
+    for (const [separator, end] of dateSeparators(text, timeStart, commentEnd)) {
       prefix += text.slice(start, separator) + ' ';
       start = end;
       dateEnd = end;
@@ -284,12 +327,14 @@ function expiryTime(text) {
   if (!date || new Date(date.calendar + ' GMT').getUTCDate() !== date.day) return NaN;
   // Only look for a zone after the calendar date so the year in "21-Sep-20" or
   // "21-Sep-2020" stays intact. With an ISO "T", Date.parse needs a full ±HH:MM or ±HHMM.
-  const suffix = text.slice(date.length)
-    .replace(/(?<![a-z])([ap])\.m\.(?![a-z])/, '$1m')
-    .replace(/([+-])(\d{1,2})(?::(\d{2}))?$/, (_, sign, hours, minutes = '00') =>
-      sign + hours.padStart(2, '0') + ':' + minutes);
+  const raw = text.slice(date.length);
+  if (/[+-]\d+(?::\d+)?$/.test(raw) && !offsetSuffix.test(raw)) return NaN;
+  const suffix = raw.replace(/(?<![a-z])([ap])\.m\.(?![a-z])/, '$1m')
+    .replace(offsetSuffix, (_, sign, hours, minutes = '00') => sign + hours.padStart(2, '0') + ':' + minutes)
+    // A space or a removed comment can separate an ISO clock from its zone.
+    .replace(/^(t[\d:.]+)[ \t]+(?=[+-]\d{2}:\d{2}$|z$)/, '$1');
   const value = date.calendar + suffix;
-  const hasZone = /(?:z|[+-]\d{2}:?\d{2}|\b(?:gmt|ut|utc|[a-z]{2,4}t))$/i.test(suffix);
+  const hasZone = namedZone.test(suffix) || /(?:z|[+-]\d{2}:?\d{2}|\b[a-z]{2,4}t)$/i.test(suffix);
   if (hasZone || /^\d{4}-\d{2}-\d{2}$/.test(value)) return Date.parse(value);
   // A suffix such as "pm" is not ISO 8601. Leave it to the fallback below.
   const isoTimeSeparator = /^(\d{4}-\d{2}-\d{2})(?:t|[ \t]+)(?=\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$)/;
@@ -305,13 +350,15 @@ function robotsAgent(label) {
 }
 
 function nextRobotsRule(text) {
+  let previous = '';
   for (const match of text.matchAll(/[^\s,]+/g)) {
     const token = match[0];
     if (standaloneRobotsRules.has(token)) return match.index;
-    // Only a complete time or offset belongs to the date. The "1:2" in
-    // "bot1:2Spider" joins two prefixes. A colon after "23:30:00 " stands alone.
-    if (timeToken.test(token) || offsetToken.test(token)) continue;
-    if (token.startsWith(':') || robotsAgentPrefix.test(text.slice(match.index))) return match.index;
+    // In "23:30 GMT : all" the colon stands alone. "GMT:all" is a prefix.
+    if (!isDateToken(token, previous) && (token.startsWith(':') || robotsAgentPrefix.test(text.slice(match.index)))) {
+      return match.index;
+    }
+    previous = token;
   }
   return -1;
 }
@@ -740,29 +787,33 @@ async function check(spec, fetcher, deadline) {
   }
 }
 
-async function createDocumentParser() {
-  const { JSDOM } = await import('jsdom');
-  // DOMParser builds inert documents without requesting page assets.
-  const { DOMParser } = new JSDOM().window;
-  return new DOMParser();
-}
-
 export async function runPublicChecks({ worker, fetcher = fetch, deadline = timeoutMs, log = console.log, now = Date.now() } = {}) {
-  let specs;
   let timestamp;
+  let origin;
+  let versions;
+  let window;
   try {
     requireCheck(Number.isFinite(now), 'Horodatage invalide.');
     timestamp = new Date(now).toISOString();
-    const origin = workerOrigin(worker);
-    const versions = protocolVersions();
-    // Every queried document leaves listeners on the parser's window. Sharing it
-    // between runs would make each one slower than the last.
-    const documents = await createDocumentParser();
-    specs = checks(origin, versions, now, documents);
+    origin = workerOrigin(worker);
+    versions = protocolVersions();
+    const { JSDOM } = await import('jsdom');
+    window = new JSDOM().window;
   } catch (error) {
     log(`ERREUR – ${errorMessage(error)}`);
     return 1;
   }
+  try {
+    // DOMParser builds inert documents without requesting page assets. Each
+    // run owns the window that holds the queried documents' listeners.
+    const specs = checks(origin, versions, now, new window.DOMParser());
+    return await runChecks(specs, fetcher, deadline, log, timestamp);
+  } finally {
+    window.close();
+  }
+}
+
+async function runChecks(specs, fetcher, deadline, log, timestamp) {
   log(`Vérification publique TankWars – ${timestamp}`);
   const results = new Array(specs.length);
   let next = 0;
