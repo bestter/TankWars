@@ -4,9 +4,10 @@ import { once } from 'node:events';
 import fs, { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
-import timers, { setTimeout as wait } from 'node:timers/promises';
+import timers, { setImmediate as nextTask, setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { runPublicChecks } from './check-public-discovery.mjs';
+import { deniedAgents } from './robots-policy.ts';
 
 const site = 'https://tankwars-game.com';
 const worker = 'https://tankwars-api.example-account.workers.dev';
@@ -109,6 +110,9 @@ async function observe(overrides = {}, options = {}) {
     return overrides[url] ? overrides[url](request) : fixture(url);
   };
   const code = await runPublicChecks({ worker, fetcher, log: (line) => lines.push(line), ...options });
+  // Simulated runs may only use microtasks. End the current task so V8 can free the jsdom
+  // windows that weak references keep alive until then.
+  await nextTask();
   for (const call of calls) {
     assert.equal(call.method, 'GET');
     assert.equal(call.redirect, 'manual');
@@ -126,6 +130,30 @@ test('checks all published URLs over GET, accepts the HTML fallback and treats t
   assert.match(report, /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/);
   assert.match(report, /404 à la racine REP du miroir \| observé 404/);
   assert.match(report, /0 erreur\(s\), 0 avertissement\(s\)/);
+});
+
+test('keeps HTML and XML parsing local to each concurrent run', async (t) => {
+  const { JSDOM } = await import('jsdom');
+  const windows = t.mock.getter(JSDOM.prototype, 'window');
+  let firstParser;
+  let second;
+  // Hold every response until another run has created and used its own parser.
+  const fetcher = async (url) => {
+    if (!second) {
+      const { DOMParser } = windows.mock.calls[0].result;
+      firstParser = t.mock.method(DOMParser.prototype, 'parseFromString');
+      second = observe();
+    }
+    await second;
+    return fixture(url);
+  };
+  const first = await observe({}, { fetcher });
+  assert.equal(first.code, 0, first.report);
+  const other = await second;
+  assert.equal(other.code, 0, other.report);
+  const types = firstParser.mock.calls.map((call) => call.arguments[1]);
+  assert.equal(types.filter((type) => type === 'application/xml').length, 1);
+  assert.ok(types.includes('text/html'));
 });
 
 test('accepts harmless comments and Content-Signal field order in robots.txt', async () => {
@@ -360,6 +388,9 @@ const now = Date.parse('2020-09-22T00:00:00Z');
 const past = 'unavailable_after: 2020-09-21';
 const future = 'unavailable_after: 2020-09-23';
 const uncertain = /indexabilité invérifiable.*unavailable_after.*X-Robots-Tag/;
+const uncertainExclusion = /indexabilité invérifiable \(noindex ou none présent dans X-Robots-Tag avec une portée incertaine\)$/;
+const httpExclusion = /· noindex ou none présent dans X-Robots-Tag$/;
+const htmlExclusion = /· noindex ou none présent dans le HTML$/;
 for (const [first, second, failure] of [
   ['Bingbot: nosnippet', past, uncertain],
   [past, 'Bingbot: nosnippet', /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
@@ -380,20 +411,36 @@ const contactUrls = [site + '/contact', contactUrl];
 const scopeUnverifiable = (rules, follow = 'nofollow') => new RegExp(`X-Robots-Tag invérifiable : portée globale possible de ${rules} \\(après un robot nommé ou \\*:\\), en contradiction avec noindex, ${follow}$`);
 for (const [name, fields, failure] of [
   ['exclusions alone', ['noindex, nofollow']],
-  ['a later global all', ['noindex, nofollow', 'all'], /X-Robots-Tag attendu noindex, nofollow; observé noindex, nofollow, all$/],
+  ['a later global all', ['noindex, nofollow', 'all'],
+    /Conflit global \(all\) — X-Robots-Tag attendu noindex, nofollow; observé noindex, nofollow, all$/],
+  ['a targeted index', [exclusions, 'Bingbot: index'], /X-Robots-Tag pour bingbot — index contredit noindex, nofollow$/],
+  ['a targeted all', [exclusions, 'Googlebot: all'], /X-Robots-Tag pour googlebot — all contredit noindex, nofollow$/],
+  ['a targeted follow', [exclusions, 'Bingbot: follow'], /X-Robots-Tag pour bingbot — follow contredit noindex, nofollow$/],
+  ['a mixed-case prefix', [exclusions, 'BiNgBoT : InDeX'], /X-Robots-Tag pour bingbot — index contredit noindex, nofollow$/],
+  ['a new prefix after a harmless continuation', [exclusions, 'Bingbot: nosnippet', 'noarchive', 'Googlebot: all'],
+    /X-Robots-Tag pour googlebot — all contredit noindex, nofollow$/],
+  ['an inline prefix after a harmless continuation', [exclusions, 'Bingbot: nosnippet', 'noarchive Googlebot: follow'],
+    /X-Robots-Tag pour googlebot — follow contredit noindex, nofollow$/],
+  ['a targeted rule after a date and parameter', [exclusions, `Bingbot: ${future} Googlebot: max-image-preview: none index`],
+    /X-Robots-Tag pour googlebot — index contredit noindex, nofollow$/],
+  ['a permission after a time and an isolated colon', [exclusions, 'unavailable_after: 2020-09-21 23:30:00 : all'],
+    /X-Robots-Tag invérifiable : portée globale possible de all \(après un paramètre ou un préfixe invalide\)/],
   ['all after a named robot', ['noindex, nofollow', 'Bingbot: nosnippet', 'all'], scopeUnverifiable('all')],
   ['index after a named robot', ['noindex, nofollow', 'Bingbot: nosnippet', 'index'], scopeUnverifiable('index')],
   ['follow after a named robot', ['noindex, nofollow', 'Bingbot: nosnippet', 'follow'], scopeUnverifiable('follow')],
   ['all after the unsupported wildcard prefix', ['noindex, nofollow', '*: all'], scopeUnverifiable('all')],
   ['several conflicts after a date with a comma', ['noindex, nofollow', 'Bingbot: unavailable_after: Tue, 25 Jun 2025 15:00:00 PST', 'index, follow, index'], scopeUnverifiable('index, follow')],
   ['case and spacing variations', [' NoIndex ,NOFOLLOW', 'BINGBOT : NoSnippet', '  Follow '], scopeUnverifiable('follow')],
-  ['a global all before the exclusions', ['all', 'Bingbot: nosnippet', 'noindex, nofollow'], /X-Robots-Tag attendu noindex, nofollow; observé all \(portée globale invérifiable après un préfixe\)$/],
+  ['a global all before the exclusions', ['all', 'Bingbot: nosnippet', 'noindex, nofollow'],
+    /Conflit global \(all\) — X-Robots-Tag attendu noindex, nofollow; observé all \(portée globale invérifiable après un préfixe\)$/],
   ['exclusions only after a named robot', ['Bingbot: nosnippet', 'noindex, nofollow'], /X-Robots-Tag attendu noindex, nofollow; observé absent \(portée globale invérifiable après un préfixe\)$/],
   ['missing exclusions', ['nosnippet'], /X-Robots-Tag attendu noindex, nofollow; observé nosnippet$/],
   ['harmless noarchive after a named robot', ['noindex, nofollow', 'Bingbot: nosnippet', 'noarchive']],
   ['repeated exclusions after a named robot', ['noindex, nofollow', 'Bingbot: nosnippet', 'NOINDEX, nofollow']],
   ['none after a named robot', ['noindex, nofollow', 'Bingbot: nosnippet', 'none']],
   ['a redundant global none', ['noindex, nofollow', 'none']],
+  ['a redundant targeted none', [exclusions, 'Yandex: none']],
+  ['only targeted exclusions', ['Yandex: none', 'Googlebot: noindex nofollow'], /X-Robots-Tag attendu noindex, nofollow; observé absent$/],
   ['several named robots', ['noindex, nofollow', 'Googlebot: nosnippet', 'Bingbot: noarchive, notranslate']],
   ['parameters with colons after a named robot', ['noindex, nofollow', 'Bingbot: nosnippet', 'max-image-preview: none, max-snippet: 0, max-video-preview: -1']],
   ['a date with a comma before a harmless rule', ['noindex, nofollow', 'Bingbot: unavailable_after: Tue, 25 Jun 2025 15:00:00 PST', 'noarchive']],
@@ -411,7 +458,76 @@ for (const [name, fields, failure] of [
   });
 }
 
+const afterImagePreview = 'noarchive Googlebot: max-image-preview: none';
 for (const [name, fields, failure] of [
+  ['a permission after an empty prefix', [exclusions, 'Google-Extended:: all'],
+    /X-Robots-Tag invérifiable : portée globale possible de all \(après un paramètre ou un préfixe invalide\), en contradiction avec noindex, nofollow$/],
+  ['an exception for embedded content', [exclusions, 'Googlebot: indexifembedded'],
+    /X-Robots-Tag pour googlebot — indexifembedded contredit noindex, nofollow$/],
+  ['an ambiguous exception for embedded content', [exclusions, 'Bingbot: nosnippet', 'indexifembedded'],
+    scopeUnverifiable('indexifembedded')],
+  ['a numeric crawler after the required exclusions', [exclusions, '360Spider: nosnippet']],
+  ['a numeric crawler after an inline date', [exclusions, 'Googlebot: unavailable_after: Monday, 21-Sep-20 12:00:00 GMT 360Spider:all'],
+    /X-Robots-Tag pour 360spider — all contredit noindex, nofollow$/],
+  ['a permission instead of a global preview value', [exclusions, 'max-image-preview: all'],
+    /X-Robots-Tag invérifiable : portée globale possible de all \(après un paramètre ou un préfixe invalide\), en contradiction avec noindex, nofollow$/],
+  ['an invalid preview before a harmless continuation', [exclusions, 'max-image-preview: all', 'Bingbot: nosnippet', 'noarchive'],
+    /X-Robots-Tag invérifiable : portée globale possible de all \(après un paramètre ou un préfixe invalide\), en contradiction avec noindex, nofollow$/],
+  ['two causes of uncertainty with repeated conflicts', [exclusions, 'max-snippet: all all', 'Bingbot: nosnippet', 'follow, all, follow'],
+    /X-Robots-Tag invérifiable : portée globale possible de all \(après un paramètre ou un préfixe invalide\) et de follow, all \(après un robot nommé ou \*:\), en contradiction avec noindex, nofollow$/],
+  ['an exclusion instead of a snippet value', ['max-snippet: noindex, nofollow'],
+    /X-Robots-Tag attendu noindex, nofollow; observé nofollow$/],
+  ['a missing preview value before a permission', [exclusions, 'Googlebot: max-image-preview: all'],
+    /X-Robots-Tag pour googlebot — all contredit noindex, nofollow$/],
+  ['a missing snippet value before a new prefix', [exclusions, 'Googlebot: max-snippet: Yandex: all'],
+    /X-Robots-Tag pour yandex — all contredit noindex, nofollow$/],
+  ['a prefix attached to a preview value', [exclusions, 'Googlebot:max-image-preview:none:Yandex:all'],
+    /X-Robots-Tag pour yandex — all contredit noindex, nofollow$/],
+  ['a numeric prefix instead of a video duration', [exclusions, 'Googlebot: max-video-preview: 360Spider: follow'],
+    /X-Robots-Tag pour 360spider — follow contredit noindex, nofollow$/],
+  ['spaced parameters before global exclusions', ['max-snippet : 0 max-video-preview : -1 max-image-preview : LARGE noindex nofollow']],
+  ['a dotted crawler after a date', [exclusions, `${future} archive.org_bot:all`],
+    /X-Robots-Tag pour archive\.org_bot — all contredit noindex, nofollow$/],
+  ['a dotted prefix attached to a preview value', [exclusions, 'Googlebot:max-image-preview:none:archive.org_bot:all'],
+    /X-Robots-Tag pour archive\.org_bot — all contredit noindex, nofollow$/],
+  ['a dotted crawler after a harmless continuation', [exclusions, 'Bingbot: nosnippet', 'noarchive archive.org_bot: follow'],
+    /X-Robots-Tag pour archive\.org_bot — follow contredit noindex, nofollow$/],
+  ['a dotted crawler after an RFC date and a numeric crawler',
+    [exclusions, 'Googlebot: unavailable_after: Monday, 21-Sep-20 12:00:00 GMT 360Spider: nosnippet Mail.RU_Bot : index'],
+    /X-Robots-Tag pour mail\.ru_bot — index contredit noindex, nofollow$/],
+  ['exclusions only after a dotted crawler', ['archive.org_bot: nosnippet', exclusions],
+    /X-Robots-Tag attendu noindex, nofollow; observé absent \(portée globale invérifiable après un préfixe\)$/],
+  ['a permission of uncertain scope after a dotted crawler', [exclusions, 'archive.org_bot: nosnippet', 'all'], scopeUnverifiable('all')],
+  ['a compatible dotted crawler', [exclusions, 'archive.org_bot: nosnippet']],
+  ['a redundant none for a dotted crawler', [exclusions, 'Mail.RU_Bot: none']],
+  ['global exclusions after a date with a comma before its time', ['unavailable_after: Sep 21, 2020, 12:00:00 GMT', exclusions]],
+  ['global exclusions after a comment attached to the year', ['unavailable_after: Mon, 21 Sep 20(UTC) 23:30 GMT', exclusions]],
+  ['a punctuated crawler after a date', [exclusions, `${future} Y!J-BRW:all`],
+    /X-Robots-Tag pour y!j-brw — all contredit noindex, nofollow$/],
+  ['a numeric-only crawler after a date', [exclusions, `${future} 008: all`],
+    /X-Robots-Tag pour 008 — all contredit noindex, nofollow$/],
+  ['consecutive numeric prefixes after a date', [exclusions, `${future} 008:360Spider:all`],
+    /X-Robots-Tag pour 360spider — all contredit noindex, nofollow$/],
+  ['consecutive prefixes with a digit on both sides of the colon', [exclusions, `${future} bot1:360Spider : follow`],
+    /X-Robots-Tag pour 360spider — follow contredit noindex, nofollow$/],
+  ['exclusions only for a crawler after consecutive prefixes', [`${future} 008:360Spider: noindex nofollow`],
+    /X-Robots-Tag attendu noindex, nofollow; observé absent$/],
+  ['exclusions only after a punctuated crawler', ['Y!J-BRW: nosnippet', exclusions],
+    /X-Robots-Tag attendu noindex, nofollow; observé absent \(portée globale invérifiable après un préfixe\)$/],
+  ['exclusions only after a malformed crawler name', ['Googlebot/2.1: nosnippet', exclusions],
+    /X-Robots-Tag attendu noindex, nofollow; observé absent \(portée globale invérifiable après un préfixe\)$/],
+  ['a permission for a malformed crawler name', [exclusions, `${future} Googlebot/2.1: all`], scopeUnverifiable('all')],
+  ['a harmless rule for a malformed crawler name', [exclusions, 'Googlebot/2.1: nosnippet']],
+  ['a new crawler after an image preview parameter', [exclusions, 'Bingbot: nosnippet', `${afterImagePreview} Yandex: all`],
+    /X-Robots-Tag pour yandex — all contredit noindex, nofollow$/],
+  ['two rules for the new crawler', [exclusions, 'Bingbot: nosnippet', `${afterImagePreview} Yandex: index follow`],
+    /X-Robots-Tag pour yandex — index contredit noindex, nofollow$/],
+  ['a later conflict under the new prefix', [exclusions, 'Bingbot: nosnippet', 'noarchive Googlebot:max-snippet:0 Yandex:noindex follow'],
+    /X-Robots-Tag pour yandex — follow contredit noindex, nofollow$/],
+  ['a compatible rule after a parameter', [exclusions, 'Bingbot: nosnippet', `${afterImagePreview} Yandex: noindex`]],
+  ['a permission after a snippet length that may be a prefix', [exclusions, 'Googlebot: max-snippet: 008: all'], scopeUnverifiable('all')],
+  ['exclusions after a preview value that may be a prefix', ['max-image-preview: none: noindex nofollow'],
+    /X-Robots-Tag attendu noindex, nofollow; observé absent \(portée globale invérifiable après un préfixe\)$/],
   ['a contradiction of uncertain scope', ['noindex, nofollow', 'Bingbot: nosnippet', 'follow'], scopeUnverifiable('follow')],
   ['a harmless rule of uncertain scope', ['noindex, nofollow', 'Bingbot: nosnippet', 'noarchive']],
 ]) {
@@ -442,10 +558,10 @@ test('accepts a redundant none in the Contact HTML exclusions but not on the 404
   });
   assert.equal(code, 1, report);
   assert.match(report, /1 erreur\(s\), 0 avertissement\(s\)/);
-  assert.match(reportLine(report, 'ERREUR', notFound), /robots HTML attendu noindex, follow; observé noindex, follow, none$/);
+  assert.match(reportLine(report, 'ERREUR', notFound), /Conflit global \(none\) — robots HTML attendu noindex, follow; observé noindex, follow, none$/);
 });
 
-for (const [name, meta, header, failure] of [
+for (const [name, meta, header, failure, checkedAt = now] of [
   ['image preview disabled', { robotsTag: 'max-image-preview: none' }],
   ['HTTP image preview disabled', {}, 'Bingbot: nosnippet, max-image-preview: none'],
   ['HTML image preview disabled with spaces', { robotsTag: 'max-image-preview : none' }],
@@ -453,9 +569,167 @@ for (const [name, meta, header, failure] of [
   ['scoped image preview disabled', {}, 'googlebot:max-image-preview: none'],
   ['noindex after scoped image preview', {}, 'googlebot:max-image-preview: none noindex', /noindex ou none présent dans X-Robots-Tag/],
   ['noindex after inline agent prefix following date', {}, 'unavailable_after: 2020-09-23 googlebot: noindex', /noindex ou none présent dans X-Robots-Tag/],
+  ['HTTP noindex after consecutive prefixes following a date', {}, `${future} 008:360Spider:noindex`, /noindex ou none présent dans X-Robots-Tag/],
+  ['HTML noindex after consecutive prefixes following a date', { robotsTag: `${future} bot1:360Spider:noindex` }, '', /noindex ou none présent dans le HTML/],
   ['GoogleOther HTML noindex', { robotsName: 'GoogleOther', robotsTag: 'noindex' }, '', /noindex ou none présent dans le HTML/],
+  ['GoogleOther-Video HTML noindex', { robotsName: 'GoogleOther-Video', robotsTag: 'noindex' }, '', /noindex ou none présent dans le HTML/],
+  ['archive.org_bot HTML noindex', { robotsName: 'archive.org_bot', robotsTag: 'noindex' }, '', /noindex ou none présent dans le HTML/],
+  ...deniedAgents.flatMap((agent) => ['noindex', 'none'].flatMap((rule) => [
+    [`${agent} HTML ${rule}`, { robotsName: agent, robotsTag: rule }, '', htmlExclusion],
+    [`${agent} HTTP ${rule}`, {}, `${agent}: ${rule}`, httpExclusion],
+  ])),
+  ['Google-Extended noindex after an inline Googlebot rule', {}, 'Googlebot: nosnippet Google-Extended: noindex', httpExclusion],
+  ['Googlebot HTML noindex', { robotsName: 'Googlebot', robotsTag: 'noindex' }, '', /noindex ou none présent dans le HTML/],
+  ['Googlebot HTML none', { robotsName: 'Googlebot', robotsTag: 'none' }, '', /noindex ou none présent dans le HTML/],
+  ['global HTML noindex alongside Google-Extended', { robotsName: 'Google-Extended', robotsTag: 'nosnippet', bodyRobots: 'noindex' }, '',
+    /noindex ou none présent dans le HTML/],
+  ['global HTTP none before Google-Extended', {}, 'none, Google-Extended: nosnippet', httpExclusion],
+  ['Googlebot HTTP none after MistralAI-Training', {}, 'MistralAI-Training: nosnippet, Googlebot: none', httpExclusion],
+  ['possibly global noindex after Google-Extended', {}, 'Google-Extended: nosnippet, noindex', uncertainExclusion],
+  ['noindex for a malformed Google-Extended name', {}, 'Google-Extended/1.0: noindex', uncertainExclusion],
+  ['numeric fragment after a named crawler', {}, 'Google-Extended: nosnippet, 123 noindex', uncertainExclusion],
+  ['numeric fragment after HTML noindex', { robotsTag: 'noindex, 21 Sep 2020' }, '', htmlExclusion],
+  ['numeric fragment after a rule following a date', {}, future + ' noindex, 2020', httpExclusion],
+  ['numeric fragment after a complete date', {}, past + ', 2020', /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['noindex instead of a weekday', {}, 'unavailable_after: noindex, 21 Sep 2020', httpExclusion],
+  ['month-first date with a weekday and a time', {}, 'Googlebot:unavailable_after: Mon, Sep 21, 2020, 12:00 GMT',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['expired RFC 822 date with a comment attached to the year', {}, 'Googlebot: unavailable_after: Mon, 21 Sep 20(UTC) 23:30 GMT',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag$/],
+  ['expired month-first date with a comment attached to the year', {}, 'Googlebot: unavailable_after: Sep 21, 2020(UTC) 23:30 GMT',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag$/],
+  ['noindex after an empty prefix', {}, 'Google-Extended:: noindex', uncertainExclusion],
+  ['none after an empty prefix with spaces', {}, 'Google-Extended: : none', uncertainExclusion],
+  ['noindex after a time and an empty prefix', {}, 'Google-Extended: unavailable_after: 2020-09-23 12:30:00 : noindex',
+    uncertainExclusion],
+  ['expired date after an empty prefix', {}, 'Google-Extended:: ' + past, uncertain],
+  ['denied crawler after an empty prefix', {}, 'Google-Extended:: GPTBot: noindex', httpExclusion],
+  ['allowed crawler after an empty prefix', {}, 'Google-Extended:: Googlebot: noindex',
+    /· noindex ou none présent dans X-Robots-Tag$/],
+  ['noindex after a snippet length that may be a prefix', {}, 'Google-Extended: max-snippet: 008: noindex', uncertainExclusion],
+  ['noindex after a snippet length and a spaced colon', {}, 'Google-Extended: max-snippet: 008 : noindex', uncertainExclusion],
+  ['none after a video duration that may be a prefix', {}, 'Google-Extended:max-video-preview:-1:none', uncertainExclusion],
+  ['noindex after an image preview value that may be a prefix', {}, 'Google-Extended: max-image-preview: none: noindex', uncertainExclusion],
+  ['expired Googlebot date after a snippet length that may be a prefix', {}, `Googlebot: max-snippet: 8: ${past}`, uncertain],
+  ['global noindex before a snippet length that may be a prefix', {}, 'noindex max-snippet: 8: nosnippet',
+    /· noindex ou none présent dans X-Robots-Tag$/],
+  ['noindex for a denied crawler after a snippet length that may be a prefix', {},
+    'Google-Extended: max-snippet: 008: Bytespider: noindex', httpExclusion],
+  ['noindex for a numeric crawler after a snippet length', {}, 'Google-Extended: max-snippet: 8 008: noindex',
+    /· noindex ou none présent dans X-Robots-Tag$/],
+  ['Google-Extended noindex after a snippet length', {}, 'Google-Extended: max-snippet: 8 noindex', httpExclusion],
+  ['global noindex after a snippet length', {}, 'max-snippet: 8 noindex', /· noindex ou none présent dans X-Robots-Tag$/],
+  ['noindex instead of a snippet length', { robotsTag: 'max-snippet: noindex' }, '', /noindex ou none présent dans le HTML/],
+  ['noindex instead of a video duration', {}, 'max-video-preview:noindex', /noindex ou none présent dans X-Robots-Tag/],
+  ['indexifembedded without noindex', { robotsTag: 'indexifembedded' }, 'Googlebot: indexifembedded'],
+  ['expired RFC date before a numeric crawler', {}, 'unavailable_after: Mon, 21 Sep 2020 12:00:00 GMT, 360Spider: nosnippet',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
   ['expired month-first date', {}, 'unavailable_after: Sep 21, 2020', /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
   ['invalid month-first date with a line break', { robotsTag: 'unavailable_after: Sep\n21, 2020' }],
+  ['invalid month-first date with a line break after the comma', { robotsTag: 'unavailable_after: Sep 21,\n2020' }],
+  ['invalid line break between a month-first date and its time', { robotsTag: 'unavailable_after: Sep 21, 2020\n12:00:00 GMT' }],
+  ['expired month-first date before a line break', { robotsTag: 'unavailable_after: Sep 21, 2020\n' }, '',
+    /unavailable_after échu pour Googlebot dans le HTML/],
+  ['expired month-first date before an encoded line break and a rule', { robotsTag: 'unavailable_after: Sep 21, 2020&#10;, nosnippet' }, '',
+    /unavailable_after échu pour Googlebot dans le HTML/],
+  ['expired month-first date before several blanks and a numeric crawler',
+    { robotsTag: 'unavailable_after: Sep 21, 2020&#13;&#10;&#9;&nbsp;, 360Spider: nosnippet' }, '',
+    /unavailable_after échu pour Googlebot dans le HTML/],
+  ['expired month-first date separated from a rule by a line break', { robotsTag: 'unavailable_after: Sep 21, 2020\nnosnippet' }, '',
+    /unavailable_after échu pour Googlebot dans le HTML/],
+  ['expired RFC 850 date before a line break', { robotsTag: 'unavailable_after: Monday, 21-Sep-20\n' }, '',
+    /unavailable_after échu pour Googlebot dans le HTML/],
+  ['expired RFC 822 date before a line break', { robotsTag: 'unavailable_after: Mon, 21 Sep 2020\n' }, '',
+    /unavailable_after échu pour Googlebot dans le HTML/],
+  ['expired RFC 822 date with a one-digit day before a line break', { robotsTag: 'unavailable_after: Mon, 7 Sep 2020\n' }, '',
+    /unavailable_after échu pour Googlebot dans le HTML/],
+  ['expired Googlebot date before a line break', { robotsName: 'Googlebot', robotsTag: 'unavailable_after: Sep 21, 2020\n' }, '',
+    /unavailable_after échu pour Googlebot dans le HTML/],
+  ['expired Bingbot date before a line break', { robotsName: 'Bingbot', robotsTag: 'unavailable_after: Sep 21, 2020\n' }],
+  ['future month-first date before a line break', { robotsTag: 'unavailable_after: Sep 23, 2020\n' }],
+  ['impossible month-first date before a line break', { robotsTag: 'unavailable_after: Sep 31, 2020\n' }],
+  ['expired date only for a dotted crawler', {}, `archive.org_bot: ${past}`],
+  ['ambiguous expired date after a dotted crawler', {}, `archive.org_bot: nosnippet, ${past}`, uncertain],
+  ['expired Googlebot date before a dotted crawler', {}, `Googlebot: ${past} archive.org_bot: nosnippet`,
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['expired RFC 850 date before a spaced dotted prefix', {}, 'unavailable_after: Monday, 21-Sep-20 12:00:00 GMT Mail.RU_Bot : nosnippet',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['expired ISO date with milliseconds before a dotted crawler', {}, 'unavailable_after: 2020-09-21T23:00:00.000Z Mail.RU_Bot: nosnippet',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['future ISO date with milliseconds and a spaced offset', {}, 'unavailable_after: 2020-09-21 23:30:00.000 -04:00'],
+  ['expired date for a new dotted crawler scope', {}, `Googlebot: ${future} archive.org_bot: ${past}`],
+  ['future month-first date with a comma before the time', {}, 'unavailable_after: Sep 22, 2020, 12:00:00 GMT'],
+  ['future RFC 822 date with a comma before the time', {}, 'unavailable_after: Tue, 22 Sep 2020, 12:00:00 GMT'],
+  ['future RFC 850 date with a comma before the time', { robotsTag: 'unavailable_after: Tuesday, 22-Sep-20, 3:00:00 PM' }],
+  ['future ISO date with a comma before the time', {}, 'unavailable_after: 2020-09-22, 12:00:00'],
+  ['future date with a Canadian English time', {}, 'unavailable_after: 2020-09-22, 3:00:00 p.m.'],
+  ['expired month-first date with a comma before the time and a numeric crawler', {},
+    'unavailable_after: Sep 21, 2020, 12:00:00 GMT, 360Spider: nosnippet', /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['future date with a space before the time comma', {}, 'unavailable_after: Sep 21, 2020 , 23:30:00 GMT-04:00'],
+  ['future date with a tab before the time comma', {}, 'unavailable_after: Sep 21, 2020\t, 23:30:00 GMT-04:00'],
+  ['expired date with a space before the time comma', {}, 'unavailable_after: Sep 22, 2020 , 01:00:00 GMT+04:00',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/, Date.parse('2020-09-21T22:00:00Z')],
+  ['expired date with a tab before the time comma', {}, 'unavailable_after: Sep 22, 2020\t, 01:00:00 GMT+04:00',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/, Date.parse('2020-09-21T22:00:00Z')],
+  ['expired ISO date with a comma before the time', {}, 'unavailable_after: 2020-09-21, 23:00:00',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['expired date with a Canadian English time', {}, 'unavailable_after: 2020-09-21, 3:00:00 p.m.',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['expired date with a two-digit Canadian English time', {}, 'unavailable_after: 2020-09-21, 10:00:00 p.m.',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['future date with a two-digit Canadian English time', {}, 'unavailable_after: 2020-09-21, 10:00:00 p.m.', undefined,
+    Date.parse('2020-09-21T21:59:59Z')],
+  ['expired date at midnight in Canadian English', {}, 'unavailable_after: 2020-09-21, 12:00:00 a.m.',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/, Date.parse('2020-09-21T00:00:00Z')],
+  ['expired HTML date with a two-digit 12-hour time', { robotsTag: 'unavailable_after: 2020-09-21 10:00:00 pm' }, '',
+    /unavailable_after échu pour Googlebot dans le HTML/],
+  ['expired date with a two-digit 12-hour time without seconds', {}, 'unavailable_after: 2020-09-21 10:00 pm',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['future instant with a GMT offset', {}, 'unavailable_after: 2020-09-21 23:30:00 GMT-04:00'],
+  ['future instant with a one-digit GMT offset', {}, 'unavailable_after: 2020-09-21 23:30:00 GMT-4:00'],
+  ['future instant with a negative whole-hour offset', {}, 'unavailable_after: 2020-09-21 23:30:00 GMT-4'],
+  ['deadline at the exact instant with GMT-4', {}, 'unavailable_after: 2020-09-21 23:30:00 GMT-4',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/, Date.parse('2020-09-22T03:30:00Z')],
+  ['one second before a deadline with GMT+4', {}, 'unavailable_after: 2020-09-22 02:00:00 GMT+4', undefined,
+    Date.parse('2020-09-21T21:59:59Z')],
+  ...['GMT+4', 'GMT+04', 'UT+4', 'UTC+04', '+04'].map((zone) => [
+    'expired instant with whole-hour offset ' + zone, {}, 'unavailable_after: 2020-09-22 02:00:00 ' + zone,
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/,
+  ]),
+  ['RFC 850 date without a zone at midnight GMT', {}, 'unavailable_after: Monday, 21-Sep-20',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/, Date.parse('2020-09-21T00:00:00Z')],
+  ...[
+    ['2020-09-21 23:30:00-04', '2020-09-22T03:30:00Z'],
+    ['2020-09-22 02:30:00+04', '2020-09-21T22:30:00Z'],
+    ['2020-09-22T02:30+4', '2020-09-21T22:30:00Z'],
+    ['2020-09-22T02:00:00+4:00', '2020-09-21T22:00:00Z'],
+    ['2020-09-21T23:30:00-4:00', '2020-09-22T03:30:00Z'],
+    ['2020-09-22T02:00:00+4:30', '2020-09-21T21:30:00Z'],
+    ['2020-09-21T23:30:00.125-04', '2020-09-22T03:30:00.125Z'],
+    ['Monday, 21-Sep-2020 23:30:00-04', '2020-09-22T03:30:00Z'],
+  ].flatMap(([value, instant]) => [
+    ['just before attached offset deadline ' + value, {}, 'unavailable_after: ' + value, undefined, Date.parse(instant) - 1],
+    ['at attached offset deadline ' + value, {}, 'unavailable_after: ' + value,
+      /unavailable_after échu pour Googlebot dans X-Robots-Tag/, Date.parse(instant)],
+  ]),
+  ['future time before an isolated colon', {}, 'unavailable_after: 2020-09-21 23:30:00 : noarchive', undefined,
+    Date.parse('2020-09-21T20:00:00Z')],
+  ['expired time before an isolated colon', {}, 'unavailable_after: 2020-09-21 23:30:00 : noarchive',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['expired date before nopagereadaloud', {}, past + ' nopagereadaloud',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['invalid word starting with p.m.', { robotsTag: 'unavailable_after: 2020-09-21 10:00:00 p.m.extra' }],
+  ['expired instant with a positive GMT offset', {}, 'unavailable_after: 2020-09-22 02:00:00 GMT+04:00',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['expired instant with a spaced positive offset', {}, 'unavailable_after: 2020-09-22 02:00:00 +04:00',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['expired date before a parameter with a numeric value', {}, `${past} max-snippet:0`,
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['expired date only for a punctuated crawler', {}, `Y!J-BRW: ${past}`],
+  ['ambiguous expired date after a punctuated crawler', {}, `Y!J-BRW: nosnippet, ${past}`, uncertain],
+  ['expired Googlebot date before a punctuated crawler', {}, `Googlebot: ${past} Y!J-BRW: nosnippet`,
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['expired date for a malformed crawler name', {}, `Googlebot/2.1: ${past}`, uncertain],
   ['impossible month-first date', {}, 'unavailable_after: Sep 31, 2020'],
   ['expired ISO datetime without timezone (UTC)', {}, 'unavailable_after: 2020-09-21 15:00:00', /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
   ['expired ISO datetime with horizontal spacing', {}, 'unavailable_after: 2020-09-21 \t 15:00:00', /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
@@ -479,6 +753,8 @@ for (const [name, meta, header, failure] of [
   ['future date before a preview parameter', {}, future + ' max-image-preview: none follow'],
   ['multiple dates without commas', {}, 'Googlebot: index ' + future + ' ' + past, /unavailable_after.*X-Robots-Tag/],
   ['expired date for a new inline Googlebot scope', {}, `Bingbot: ${future} googlebot:${past}`, /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['expired Googlebot date after a scoped parameter', {}, `nosnippet Bingbot: max-video-preview: -1 Googlebot: ${past}`,
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
   ['expired date for a new inline wildcard scope', {}, `Bingbot: ${future} *: ${past}`, uncertain],
   ['expired date only for a new inline Bingbot scope', {}, `Googlebot: ${future} Bingbot: nosnippet ${past}`],
   ['expired date continuing a new inline Googlebot scope', {}, `Bingbot: ${future} googlebot: nosnippet, ${past}`, /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
@@ -517,13 +793,74 @@ for (const [name, meta, header, failure] of [
     if (header) headers['X-Robots-Tag'] = header;
     const { code, report } = await observe({
       [site + path]: () => reply(html({ path, ...meta }), 'text/html', { headers }),
-    }, { now });
+    }, { now: checkedAt });
     assert.equal(code, failure ? 1 : 0, report);
     assert.match(report, failure ? /1 erreur\(s\), 0 avertissement\(s\)/ : /0 erreur\(s\), 0 avertissement\(s\)/);
     if (failure) assert.match(reportLine(report, 'ERREUR', site + path), failure);
     else assert.ok(reportLine(report, 'OK', site + path), report);
   });
 }
+
+for (const [date, instant] of [
+  ['2020-09-21T23:00:00Z (UTC)', '2020-09-21T23:00:00Z'],
+  ['2020-09-21T23:00:00(UTC)', '2020-09-21T23:00:00Z'],
+  ['2020-09-21(UTC)23:30 GMT', '2020-09-21T23:30:00Z'],
+  ['2020-09-23T12:00:00Z (UTC+04:00)', '2020-09-23T12:00:00Z'],
+  ['2020-09-23(UTC+04:00)', '2020-09-23T00:00:00Z'],
+  ['2020-09-22T01:02:03.123-4:05(UTC-04:05)', '2020-09-22T05:07:03.123Z'],
+  ['2020-09-21 1:02:03 -4:05 (UTC-04:05)', '2020-09-21T05:07:03Z'],
+  ['Mon, 21 Sep 20(UTC)23:30 GMT', '2020-09-21T23:30:00Z'],
+  ['Mon, 21 Sep 20 (UTC+04:00) 01:00 +0400', '2020-09-20T21:00:00Z'],
+  ['Mon, 21 Sep 20 23:30 +0000 (UTC+00:00)', '2020-09-21T23:30:00Z'],
+  ['Mon, 21 Sep 20 (UTC), 23:30 +0400 (UTC+04:00)', '2020-09-21T19:30:00Z'],
+]) {
+  test(`preserves the deadline and global exclusions around the date comment in ${date}`, async () => {
+    const guide = site + '/guide/';
+    const healthUrl = worker + '/api/health';
+    const header = `unavailable_after: ${date}`;
+    const overrides = {
+      [guide]: withRobotsHeader(guide, header),
+      [contactUrl]: withRobotsHeader(contactUrl, `${header}, ${exclusions}`),
+      [healthUrl]: withRobotsHeader(healthUrl, `${header}, ${exclusions}`),
+    };
+    const deadline = Date.parse(instant);
+    const [before, at] = await Promise.all([
+      observe(overrides, { now: deadline - 1 }),
+      observe(overrides, { now: deadline }),
+    ]);
+    assert.equal(before.code, 0, before.report);
+    assert.match(before.report, /0 erreur\(s\), 0 avertissement\(s\)/);
+    assert.ok(reportLine(before.report, 'OK', guide), before.report);
+    assert.equal(at.code, 1, at.report);
+    assert.match(at.report, /1 erreur\(s\), 0 avertissement\(s\)/);
+    assert.match(reportLine(at.report, 'ERREUR', guide), /unavailable_after échu pour Googlebot dans X-Robots-Tag$/);
+    for (const url of [...contactUrls, healthUrl]) {
+      assert.ok(reportLine(before.report, 'OK', url), before.report);
+      assert.ok(reportLine(at.report, 'OK', url), at.report);
+    }
+  });
+}
+
+test('a hyphenated date with a four-digit year expires at midnight UTC in Toronto and Tokyo', async (t) => {
+  const originalTZ = process.env.TZ;
+  const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  t.after(() => {
+    // On Windows deleting TZ alone does not reset the process time zone.
+    process.env.TZ = originalTZ ?? localZone;
+    if (originalTZ === undefined) delete process.env.TZ;
+  });
+  const url = site + '/guide/';
+  const guide = withRobotsHeader(url, 'unavailable_after: Monday, 21-Sep-2020');
+  const midnight = Date.parse('2020-09-21T00:00:00Z');
+  for (const zone of ['America/Toronto', 'Asia/Tokyo']) {
+    process.env.TZ = zone;
+    const before = await observe({ [url]: guide }, { now: midnight - 1 });
+    assert.equal(before.code, 0, before.report);
+    const at = await observe({ [url]: guide }, { now: midnight });
+    assert.equal(at.code, 1, at.report);
+    assert.match(reportLine(at.report, 'ERREUR', url), /unavailable_after échu pour Googlebot dans X-Robots-Tag/);
+  }
+});
 
 test('ignores parameter values, preserves the global directives before a scoped list and handles RFC dates', async () => {
   const { code, report } = await observe({
@@ -571,6 +908,17 @@ test('requires complete exclusions in the head on Contact, the 404 and the mirro
   assert.equal(code, 1, report);
   assert.match(report, /2 erreur\(s\), 1 avertissement\(s\)/);
   assert.equal(report.match(/<head>/g)?.length, 3, report);
+});
+
+test('reports a body conflict before an incomplete head or a conflicting HTTP header', async () => {
+  const { code, report } = await observe({
+    [notFound]: () => reply(html({ robotsTag: 'follow', bodyRobots: 'noindex, indexifembedded' }), 'text/html', {
+      status: 404, headers: { 'X-Robots-Tag': 'all' },
+    }),
+  });
+  assert.equal(code, 1, report);
+  assert.match(reportLine(report, 'ERREUR', notFound),
+    /Conflit global \(indexifembedded\) — robots HTML attendu noindex, follow; observé follow, noindex, indexifembedded$/);
 });
 
 for (const attribute of ['hreflang="fr"', 'lang="fr"', 'media="print"', 'type="text/html"']) {
@@ -627,9 +975,210 @@ function withRobotsHeader(url, value) {
   };
 }
 
+function withRobotsMeta(url, agent, rule, location = 'head') {
+  return async () => {
+    const response = fixture(url);
+    const close = `</${location}>`;
+    const meta = `<meta name="${agent}" content="${rule}">`;
+    return new Response((await response.text()).replace(close, meta + close), response);
+  };
+}
+
+for (const [url, header, failure] of [
+  [site + '/guide/', `Googlebot: ${past} bot1:2Spider : nosnippet`,
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag$/],
+  [worker + '/api/health', `${past} bot1:2 noindex nofollow`,
+    /X-Robots-Tag attendu noindex, nofollow; observé absent$/],
+  ...['1:2', '1:02:3', '-4:5', '1:02-4:5'].map((token) => [
+    worker + '/api/health', `${future} ${token} noindex nofollow`,
+    /X-Robots-Tag attendu noindex, nofollow; observé absent$/,
+  ]),
+  [notFound, `Googlebot: ${past} bot1:2Spider : all`,
+    /X-Robots-Tag pour 2spider — all contredit noindex, follow$/],
+]) {
+  test(`distinguishes crawler prefixes from a time in ${header} on ${url}`, async () => {
+    const { code, report } = await observe({ [url]: withRobotsHeader(url, header) }, { now });
+    assert.equal(code, 1, report);
+    assert.match(report, /1 erreur\(s\), 0 avertissement\(s\)/);
+    assert.match(reportLine(report, 'ERREUR', url), failure);
+  });
+}
+
+for (const [location, agent, rule] of [
+  ['head', 'yandex', 'all'],
+  ['body', 'googlebot', 'follow'],
+  ['head', 'Google-Extended', 'all'],
+  ['body', 'meta-externalagent', 'index'],
+  ['head', 'MistralAI-Training', 'follow'],
+  ['body', 'GoogleOther-Image', 'index'],
+  ['head', 'Baiduspider', 'all'],
+  ['head', '360Spider', 'index'],
+  ['head', 'archive.org_bot', 'all'],
+  ['body', 'Mail.RU_Bot', 'follow'],
+  ['head', 'Slurp', 'index'],
+  ['body', 'Googlebot-News', 'indexifembedded'],
+]) {
+  test(`rejects ${agent} ${rule} in the Contact ${location} on both paths`, async () => {
+    const { code, report } = await observe({ [contactUrl]: withRobotsMeta(contactUrl, agent, rule, location) });
+    assert.equal(code, 1, report);
+    assert.match(report, /2 erreur\(s\), 0 avertissement\(s\)/);
+    for (const url of contactUrls) {
+      assert.ok(reportLine(report, 'ERREUR', url).endsWith(`robots HTML pour ${agent.toLowerCase()} — ${rule} contredit noindex, nofollow`), report);
+    }
+  });
+}
+
+test('rejects targeted exclusions on all eight pages and the HTML fallback for Markdown', async () => {
+  const overrides = Object.fromEntries(pages.map((path) => {
+    const url = site + path;
+    return [url, path.startsWith('/fr/') ? withRobotsMeta(url, 'GPTBot', 'noindex', 'body')
+      : withRobotsHeader(url, 'Google-Extended: noindex')];
+  }));
+  const { code, report } = await observe(overrides);
+  assert.equal(code, 1, report);
+  assert.match(report, /9 erreur\(s\), 0 avertissement\(s\)/);
+  for (const path of pages) {
+    assert.match(reportLine(report, 'ERREUR', site + path), path.startsWith('/fr/') ? htmlExclusion : httpExclusion);
+  }
+  assert.match(reportLine(report, 'ERREUR', site + '/ (Accept: text/markdown)'), httpExclusion);
+});
+
+test('accepts compatible rules for every crawler refused by the policy on an indexable page', async () => {
+  const path = '/guide/';
+  const metas = deniedAgents.map((agent) => `<meta name="${agent}" content="max-image-preview: none">`).join('');
+  const { code, report } = await observe({
+    [site + path]: () => reply(html({ path }).replace('</head>', metas + '</head>'), 'text/html', {
+      headers: { 'Content-Signal': signal, 'X-Robots-Tag': deniedAgents.map((agent) => agent + ': nosnippet').join(', ') },
+    }),
+  });
+  assert.equal(code, 0, report);
+  assert.match(report, /0 erreur\(s\), 0 avertissement\(s\)/);
+});
+
+test('ignores malformed crawler names without copying control characters into the report', async () => {
+  const { code, report } = await observe({
+    [contactUrl]: withRobotsMeta(contactUrl, 'bad\nbot', 'all'),
+    [site + '/guide/']: withRobotsMeta(site + '/guide/', 'archive.org_\u202ebot', 'noindex'),
+    [notFound]: withRobotsMeta(notFound, 'googlebot-\x1b[31m', 'index'),
+    [mirror + '/']: withRobotsMeta(mirror + '/', 'googleother-image extra', 'index'),
+  });
+  assert.equal(code, 0, report);
+  assert.match(report, /0 erreur\(s\), 0 avertissement\(s\)/);
+  assert.ok(!report.includes('\x1b') && !report.includes('bad\nbot'), report);
+});
+
+test('reports a malformed X-Robots-Tag crawler as uncertain without copying its control characters', async () => {
+  const { code, report } = await observe({ [notFound]: withRobotsHeader(notFound, 'bad\x9b31mbot: all') });
+  assert.equal(code, 1, report);
+  assert.match(report, /1 erreur\(s\), 0 avertissement\(s\)/);
+  assert.match(reportLine(report, 'ERREUR', notFound), scopeUnverifiable('all', 'follow'));
+  assert.ok(!report.includes('\x9b'), report);
+});
+
+test('escapes control and bidirectional characters from every response field in the report', async () => {
+  const excluded = { headers: { 'X-Robots-Tag': exclusions } };
+  const overrides = {
+    [contactUrl]: [() => reply(html({ path: '/contact/', robotsTag: '\x1b[31mFAKE\x1b[0m \u202eevil \u{e0041}' }), 'text/html', excluded),
+      'observé \\u001b[31mfake\\u001b[0m, \\u202eevil, \\udb40\\udc41'],
+    [worker + '/robots.txt']: [withRobotsHeader(worker + '/robots.txt', 'bad\x9b31m'), 'observé bad\\u009b31m'],
+    [worker + '/api/health']: [() => reply('\n::error::FAKE', 'application/json', excluded), '\\u000a::error::FAKE'],
+    [site + '/llms.txt']: [() => reply(llms, 'text/html\x9b31m'), 'observé 200 text/html\\u009b31m · type de contenu divergent'],
+    [site + '/guide/']: [() => siteDocument(html({ path: '/guide/' }).replace('lang="en"', 'lang="\x9b\u2028"'), 'text/html'),
+      'observée "\\u009b\\u2028"'],
+    [site + '/faq/']: [() => siteDocument(html({ path: '/faq/' }), 'text/html', { 'Content-Signal': 'x\x9b31m' }),
+      'observé "x\\u009b31m"'],
+  };
+  const { code, report } = await observe(Object.fromEntries(
+    Object.entries(overrides).map(([url, [response]]) => [url, response]),
+  ));
+  assert.equal(code, 1, report);
+  for (const [url, [, diagnostic]] of Object.entries(overrides)) {
+    const line = reportLine(report, 'ERREUR', url);
+    assert.ok(line.includes(diagnostic), JSON.stringify(line));
+  }
+  assert.doesNotMatch(report, /[^\P{Cc}\n]|[\p{Cf}\p{Zl}\p{Zp}]/u);
+  assert.doesNotMatch(report, /^::/m);
+});
+
+for (const [path, header, failure] of [
+  ['/robots.txt', 'Bingbot: index', /X-Robots-Tag pour bingbot — index contredit noindex, nofollow$/],
+  ['/api/health', 'Googlebot: follow', /X-Robots-Tag pour googlebot — follow contredit noindex, nofollow$/],
+]) {
+  test(`rejects ${header} on Worker ${path}`, async () => {
+    const url = worker + path;
+    const { code, report } = await observe({ [url]: withRobotsHeader(url, `${exclusions}, ${header}`) });
+    assert.equal(code, 1, report);
+    assert.match(report, /1 erreur\(s\), 0 avertissement\(s\)/);
+    assert.match(reportLine(report, 'ERREUR', url), failure);
+  });
+}
+
+const mirrorGuide = mirror + '/guide/';
+for (const [url, agent, rule, status] of [
+  [notFound, 'archive.org_bot', 'nofollow', 'ERREUR'],
+  [mirrorGuide, 'archive.org_bot', 'none', 'AVERTISSEMENT'],
+  [notFound, 'Google-Extended', 'all', 'ERREUR'],
+  [mirrorGuide, 'MistralAI-Training', 'index', 'AVERTISSEMENT'],
+]) {
+  test(`reports ${agent} ${rule} on ${url}`, async () => {
+    const { code, report } = await observe({ [url]: withRobotsMeta(url, agent, rule) });
+    const official = url === notFound;
+    assert.equal(code, official ? 1 : 0, report);
+    assert.match(report, official ? /1 erreur\(s\), 0 avertissement\(s\)/ : /0 erreur\(s\), 1 avertissement\(s\)/);
+    assert.ok(reportLine(report, status, url).endsWith(`robots HTML pour ${agent.toLowerCase()} — ${rule} contredit noindex, follow`), report);
+  });
+}
+
+for (const [url, agent] of [[notFound, 'yandex'], [mirrorGuide, 'googlebot'], [mirror + '/contact/', 'yandex']]) {
+  for (const [source, serve, failure] of [
+    ['HTML', withRobotsMeta(url, agent, 'index'), `robots HTML pour ${agent} — index contredit noindex, follow`],
+    ['HTTP', withRobotsHeader(url, 'noindex, Bingbot: all'), 'X-Robots-Tag pour bingbot — all contredit noindex, follow'],
+    ['HTTP after a parameter', withRobotsHeader(url, 'noindex Bingbot: max-image-preview: none Googlebot: all'),
+      'X-Robots-Tag pour googlebot — all contredit noindex, follow'],
+  ]) {
+    test(`reports a targeted permission on ${url} (${source})`, async () => {
+      const { code, report } = await observe({ [url]: serve });
+      const official = url === notFound;
+      assert.equal(code, official ? 1 : 0, report);
+      assert.match(report, official ? /1 erreur\(s\), 0 avertissement\(s\)/ : /0 erreur\(s\), 1 avertissement\(s\)/);
+      assert.ok(reportLine(report, official ? 'ERREUR' : 'AVERTISSEMENT', url).endsWith(failure), report);
+    });
+  }
+}
+
+for (const [header, agent, rule] of [
+  ['noindex, Bingbot: all, 2020', 'bingbot', 'all'],
+  ['unavailable_after: Sep 21, 2020, 12:00 GMT Bingbot: all, 2020', 'bingbot', 'all'],
+  ['unavailable_after: Mon, 21 Sep 20 23:30 GMT (UTC+00:00, (note: all)) 360Spider:all', '360spider', 'all'],
+  ['unavailable_after: Mon, 21 Sep 20 23:30 GMT (unclosed, Bingbot: all', 'bingbot', 'all'],
+  ['unavailable_after: Sep 21,2020-Bot:all', '2020-bot', 'all'],
+  ['unavailable_after: Mon,21-Sep-20:all', '21-sep-20', 'all'],
+  ['unavailable_after: 2020-09-21:all', '2020-09-21', 'all'],
+  ['unavailable_after: 2020-09-21 : all', '2020-09-21', 'all'],
+  [`${future} archive.org_bot:all`, 'archive.org_bot', 'all'],
+  [`${future} Mail.RU_Bot:index`, 'mail.ru_bot', 'index'],
+  ['noindex, Googlebot: max-image-preview: none archive.org_bot: all', 'archive.org_bot', 'all'],
+  ['Googlebot: nosnippet, archive.org_bot: all', 'archive.org_bot', 'all'],
+  ['archive.org_bot: nofollow', 'archive.org_bot', 'nofollow'],
+  ['Mail.RU_Bot : InDeX', 'mail.ru_bot', 'index'],
+  [`${future} Y!J-BRW : InDeX`, 'y!j-brw', 'index'],
+]) {
+  for (const [url, status] of [[notFound, 'ERREUR'], [mirrorGuide, 'AVERTISSEMENT']]) {
+    test(`attributes X-Robots-Tag ${header} to ${agent} on ${url}`, async () => {
+      const { code, report } = await observe({ [url]: withRobotsHeader(url, header) });
+      const official = url === notFound;
+      assert.equal(code, official ? 1 : 0, report);
+      assert.match(report, official ? /1 erreur\(s\), 0 avertissement\(s\)/ : /0 erreur\(s\), 1 avertissement\(s\)/);
+      assert.ok(reportLine(report, status, url).endsWith(`X-Robots-Tag pour ${agent} — ${rule} contredit noindex, follow`), report);
+    });
+  }
+}
+
 for (const [header, directive] of [
   ['index', 'index'],
   ['all', 'all'],
+  ['all, 360Spider: nosnippet', 'all'],
+  ['noindex, indexifembedded', 'indexifembedded'],
   ['noindex, \tInDeX, follow', 'index'],
   ['max-image-preview: none, ALL, Bingbot: nosnippet', 'all'],
 ]) {
@@ -651,7 +1200,10 @@ for (const [header, directive] of [
 
 for (const [fields, directive] of [
   [['Bingbot: nosnippet', 'all'], 'all'],
+  [['Bingbot: nosnippet', 'nofollow'], 'nofollow'],
+  [['*: none'], 'none'],
   [['*: index'], 'index'],
+  [['Bingbot: nosnippet', `${afterImagePreview} *: index`], 'index'],
   [[`Bingbot: ${future} *: index`], 'index'],
 ]) {
   test(`reports possibly global X-Robots-Tag ${directive} on the 404 and mirror (${fields.join(' | ')})`, async (t) => {
@@ -668,41 +1220,58 @@ for (const [fields, directive] of [
       observe({ [mirrorUrl]: mirrorPage }),
     ]);
     assert.equal(official.code, 1, official.report);
+    assert.match(official.report, /1 erreur\(s\), 0 avertissement\(s\)/);
     assert.match(reportLine(official.report, 'ERREUR', notFound), scopeUnverifiable(directive, 'follow'));
     assert.equal(mirrored.code, 0, mirrored.report);
+    assert.match(mirrored.report, /0 erreur\(s\), 1 avertissement\(s\)/);
     assert.match(reportLine(mirrored.report, 'AVERTISSEMENT', mirrorUrl), scopeUnverifiable(directive, 'follow'));
   });
 }
 
 test('accepts partial and compatible X-Robots-Tag rules on the 404 and mirror', async () => {
   const { code, report } = await observe({
-    [notFound]: withRobotsHeader(notFound, 'noindex, Bingbot: all'),
+    [notFound]: withRobotsHeader(notFound, 'noindex, Bingbot: nosnippet'),
     [mirror + '/']: withRobotsHeader(mirror + '/', 'follow, Bingbot: nosnippet, noarchive'),
     [mirror + '/guide/']: withRobotsHeader(mirror + '/guide/', 'noindex, follow, max-image-preview: none, Bingbot: nosnippet'),
+    [mirror + '/faq/']: withRobotsHeader(mirror + '/faq/', 'googlebot: noarchive, Yandex: noindex'),
+    [mirror + '/weapons/']: withRobotsHeader(mirror + '/weapons/', 'noindex, archive.org_bot: nosnippet, Mail.RU_Bot: follow'),
   });
   assert.equal(code, 0, report);
   assert.match(report, /0 erreur\(s\), 0 avertissement\(s\)/);
 });
 
-for (const [name, meta, header] of [
-  ['scoped HTML nofollow', '<meta name="googlebot" content="nofollow">'],
-  ['scoped HTML none', '<meta name="yandex" content="none">'],
-  ['global HTTP nofollow', '', 'nofollow'],
-  ['scoped HTTP none', '', 'Googlebot: none'],
+test('accepts a redundant Yandex none alongside complete global exclusions on Contact and the Worker', async () => {
+  const { code, report } = await observe({
+    [contactUrl]: withRobotsMeta(contactUrl, 'yandex', 'none'),
+    [worker + '/api/health']: withRobotsHeader(worker + '/api/health', `${exclusions}, Yandex: none`),
+  });
+  assert.equal(code, 0, report);
+  assert.match(report, /0 erreur\(s\), 0 avertissement\(s\)/);
+});
+
+for (const [name, serve, failure] of [
+  ['scoped HTML index', (url) => withRobotsMeta(url, 'Bytespider', 'index'),
+    /robots HTML pour bytespider — index contredit noindex, follow$/],
+  ['scoped HTML indexifembedded', (url) => withRobotsMeta(url, 'Googlebot', 'indexifembedded'),
+    /robots HTML pour googlebot — indexifembedded contredit noindex, follow$/],
+  ['scoped HTML nofollow', (url) => withRobotsMeta(url, 'googlebot', 'nofollow'),
+    /robots HTML pour googlebot — nofollow contredit noindex, follow$/],
+  ['scoped HTML none', (url) => withRobotsMeta(url, 'yandex', 'none'),
+    /robots HTML pour yandex — none contredit noindex, follow$/],
+  ['global HTTP nofollow', (url) => withRobotsHeader(url, 'nofollow'),
+    /X-Robots-Tag global nofollow contredit noindex, follow dans le HTML$/],
+  ['scoped HTTP none', (url) => withRobotsHeader(url, 'Googlebot: none'),
+    /X-Robots-Tag pour googlebot — none contredit noindex, follow$/],
 ]) {
-  test(`detects ${name} overriding follow on the 404 and mirror`, async () => {
-    const restricted = async (url) => {
-      const response = fixture(url);
-      if (header) response.headers.set('X-Robots-Tag', header);
-      return new Response((await response.text()).replace('</head>', meta + '</head>'), response);
-    };
+  test(`detects conflicting ${name} on the 404 and mirror`, async () => {
     const { code, report } = await observe({
-      [notFound]: () => restricted(notFound),
-      [mirror + '/guide/']: () => restricted(mirror + '/guide/'),
+      [notFound]: serve(notFound),
+      [mirrorGuide]: serve(mirrorGuide),
     });
     assert.equal(code, 1, report);
     assert.match(report, /1 erreur\(s\), 1 avertissement\(s\)/);
-    assert.equal(report.match(/nofollow ou none/g)?.length, 2, report);
+    assert.match(reportLine(report, 'ERREUR', notFound), failure);
+    assert.match(reportLine(report, 'AVERTISSEMENT', mirrorGuide), failure);
   });
 }
 
