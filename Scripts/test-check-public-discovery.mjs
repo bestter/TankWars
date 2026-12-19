@@ -458,6 +458,8 @@ for (const [name, fields, failure] of [
 
 const afterImagePreview = 'noarchive Googlebot: max-image-preview: none';
 for (const [name, fields, failure] of [
+  ['a permission after an empty prefix', [exclusions, 'Google-Extended:: all'],
+    /X-Robots-Tag invérifiable : portée globale possible de all \(après un paramètre ou un préfixe invalide\), en contradiction avec noindex, nofollow$/],
   ['an exception for embedded content', [exclusions, 'Googlebot: indexifembedded'],
     /X-Robots-Tag pour googlebot — indexifembedded contredit noindex, nofollow$/],
   ['an ambiguous exception for embedded content', [exclusions, 'Bingbot: nosnippet', 'indexifembedded'],
@@ -583,6 +585,14 @@ for (const [name, meta, header, failure, checkedAt = now] of [
     'MistralAI-Training: noindex, Googlebot: none', /noindex ou none présent dans X-Robots-Tag/],
   ['possibly global noindex after Google-Extended', {}, 'Google-Extended: nosnippet, noindex', /noindex ou none présent dans X-Robots-Tag/],
   ['noindex for a malformed Google-Extended name', {}, 'Google-Extended/1.0: noindex', /noindex ou none présent dans X-Robots-Tag/],
+  ['noindex after an empty prefix', {}, 'Google-Extended:: noindex', uncertainExclusion],
+  ['none after an empty prefix with spaces', {}, 'Google-Extended: : none', uncertainExclusion],
+  ['noindex after a time and an empty prefix', {}, 'Google-Extended: unavailable_after: 2020-09-23 12:30:00 : noindex',
+    uncertainExclusion],
+  ['expired date after an empty prefix', {}, 'Google-Extended:: ' + past, uncertain],
+  ['denied crawler after an empty prefix', {}, 'Google-Extended:: GPTBot: noindex'],
+  ['allowed crawler after an empty prefix', {}, 'Google-Extended:: Googlebot: noindex',
+    /· noindex ou none présent dans X-Robots-Tag$/],
   ['noindex after a snippet length that may be a prefix', {}, 'Google-Extended: max-snippet: 008: noindex', uncertainExclusion],
   ['noindex after a snippet length and a spaced colon', {}, 'Google-Extended: max-snippet: 008 : noindex', uncertainExclusion],
   ['none after a video duration that may be a prefix', {}, 'Google-Extended:max-video-preview:-1:none', uncertainExclusion],
@@ -675,6 +685,17 @@ for (const [name, meta, header, failure, checkedAt = now] of [
   ]),
   ['RFC 850 date without a zone at midnight GMT', {}, 'unavailable_after: Monday, 21-Sep-20',
     /unavailable_after échu pour Googlebot dans X-Robots-Tag/, Date.parse('2020-09-21T00:00:00Z')],
+  ...[
+    ['2020-09-21 23:30:00-04', '2020-09-22T03:30:00Z'],
+    ['2020-09-22 02:30:00+04', '2020-09-21T22:30:00Z'],
+    ['2020-09-22T02:30+4', '2020-09-21T22:30:00Z'],
+    ['2020-09-21T23:30:00.125-04', '2020-09-22T03:30:00.125Z'],
+    ['Monday, 21-Sep-2020 23:30:00-04', '2020-09-22T03:30:00Z'],
+  ].flatMap(([value, instant]) => [
+    ['just before attached offset deadline ' + value, {}, 'unavailable_after: ' + value, undefined, Date.parse(instant) - 1],
+    ['at attached offset deadline ' + value, {}, 'unavailable_after: ' + value,
+      /unavailable_after échu pour Googlebot dans X-Robots-Tag/, Date.parse(instant)],
+  ]),
   ['future time before an isolated colon', {}, 'unavailable_after: 2020-09-21 23:30:00 : noarchive', undefined,
     Date.parse('2020-09-21T20:00:00Z')],
   ['expired time before an isolated colon', {}, 'unavailable_after: 2020-09-21 23:30:00 : noarchive',
@@ -763,6 +784,27 @@ for (const [name, meta, header, failure, checkedAt = now] of [
     else assert.ok(reportLine(report, 'OK', site + path), report);
   });
 }
+
+test('a hyphenated date with a four-digit year expires at midnight UTC in Toronto and Tokyo', async (t) => {
+  const originalTZ = process.env.TZ;
+  const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  t.after(() => {
+    // On Windows deleting TZ alone does not reset the process time zone.
+    process.env.TZ = originalTZ ?? localZone;
+    if (originalTZ === undefined) delete process.env.TZ;
+  });
+  const url = site + '/guide/';
+  const guide = withRobotsHeader(url, 'unavailable_after: Monday, 21-Sep-2020');
+  const midnight = Date.parse('2020-09-21T00:00:00Z');
+  for (const zone of ['America/Toronto', 'Asia/Tokyo']) {
+    process.env.TZ = zone;
+    const before = await observe({ [url]: guide }, { now: midnight - 1 });
+    assert.equal(before.code, 0, before.report);
+    const at = await observe({ [url]: guide }, { now: midnight });
+    assert.equal(at.code, 1, at.report);
+    assert.match(reportLine(at.report, 'ERREUR', url), /unavailable_after échu pour Googlebot dans X-Robots-Tag/);
+  }
+});
 
 test('ignores parameter values, preserves the global directives before a scoped list and handles RFC dates', async () => {
   const { code, report } = await observe({

@@ -200,11 +200,13 @@ function expiryTime(text) {
     ?? value.match(/^(?:[a-z]+,[ \t]*)?((\d{1,2})(?:[ \t]+|-)[a-z]+(?:[ \t]+|-)\d{2,4})\b/)
     ?? value.match(/^(?:[a-z]+,[ \t]*)?([a-z]+[ \t]+(\d{1,2}),?[ \t]+\d{2,4})\b/);
   if (!date || new Date(date[1] + ' GMT').getUTCDate() !== Number(date[2])) return NaN;
-  // Avoid local timezone dependence when an explicit time has no zone suffix.
-  // Require a zone name or horizontal space before whole hours so "21-Sep-20" stays a date.
-  const hasZone = /(?:z|[+-](?:\d{2}:?|\d:)\d{2}|\b(?:gmt|ut|utc|[a-z]{2,4}t))$/i.test(value)
-    || /(?:\b(?:gmt|ut|utc)|[ \t])[+-]\d{1,2}$/i.test(value);
-  if (hasZone || /^\d{4}-\d{2}-\d{2}$/.test(value)) return Date.parse(value);
+  // Only look for a zone after the calendar date so the year in "21-Sep-20" or
+  // "21-Sep-2020" stays intact. Date.parse needs offset minutes with an ISO "T".
+  const suffix = value.slice(date[0].length).replace(/([+-])(\d{1,2})$/,
+    (_, sign, hours) => sign + hours.padStart(2, '0') + ':00');
+  const hasZone = /(?:z|[+-](?:\d{2}:?|\d:)\d{2}|\b(?:gmt|ut|utc|[a-z]{2,4}t))$/i.test(suffix);
+  if (hasZone) return Date.parse(date[0] + suffix);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return Date.parse(value);
   // A suffix such as "pm" is not ISO 8601. Leave it to the fallback below.
   const isoTimeSeparator = /^(\d{4}-\d{2}-\d{2})(?:t|[ \t]+)(?=\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$)/;
   if (isoTimeSeparator.test(value)) return Date.parse(value.replace(isoTimeSeparator, '$1T') + 'Z');
@@ -240,22 +242,22 @@ function addRobotsRules(result, value, { agent, ambiguous = false, inlineAgents 
     // A value that may itself be a prefix leaves the scope unknown, like "*:". Keeping the previous
     // crawler could hide a noindex, and switching to the new one could hide an expired Googlebot date.
     const cleaned = rules.replace(valueRobotsParameter, (match, colon) => colon ? ' *: ' : ' ').replace(/\s*:\s*/g, ': ');
-    let scoped = Boolean(agent) && !ambiguous;
+    let invalidPrefix = false;
     for (const token of cleaned.split(/\s+/)) {
       if (!token) continue;
       if (token.endsWith(':')) {
-        scoped = true;
-        const label = token.match(robotsAgentPrefix)?.[1];
-        if (inlineAgents && label && !robotsParameters.has(label)) {
+        const label = token.slice(0, -1);
+        if (inlineAgents && !robotsParameters.has(label)) {
+          // An empty HTTP prefix also maps to '*' and ends the previous crawler's scope.
           agent = robotsAgent(label);
           ambiguous = agent === '*';
           if (ambiguous) result.ambiguous = true;
-          scoped = !ambiguous;
-        }
+          invalidPrefix = !label;
+        } else if (!agent) invalidPrefix = true;
         continue;
       }
-      if (ambiguous || (scoped && !agent)) {
-        const reason = ambiguous ? 'après un robot nommé ou *:' : 'après un paramètre ou un préfixe invalide';
+      if (ambiguous || invalidPrefix) {
+        const reason = invalidPrefix ? 'après un paramètre ou un préfixe invalide' : 'après un robot nommé ou *:';
         if (!result.uncertain.has(reason)) result.uncertain.set(reason, new Set());
         result.uncertain.get(reason).add(token);
       } else if (agent) result.targeted.push({ agent, rule: token });
