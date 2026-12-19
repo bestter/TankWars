@@ -389,6 +389,8 @@ const past = 'unavailable_after: 2020-09-21';
 const future = 'unavailable_after: 2020-09-23';
 const uncertain = /indexabilité invérifiable.*unavailable_after.*X-Robots-Tag/;
 const uncertainExclusion = /indexabilité invérifiable \(noindex ou none présent dans X-Robots-Tag avec une portée incertaine\)$/;
+const httpExclusion = /· noindex ou none présent dans X-Robots-Tag$/;
+const htmlExclusion = /· noindex ou none présent dans le HTML$/;
 for (const [first, second, failure] of [
   ['Bingbot: nosnippet', past, uncertain],
   [past, 'Bingbot: nosnippet', /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
@@ -571,26 +573,32 @@ for (const [name, meta, header, failure, checkedAt = now] of [
   ['GoogleOther HTML noindex', { robotsName: 'GoogleOther', robotsTag: 'noindex' }, '', /noindex ou none présent dans le HTML/],
   ['GoogleOther-Video HTML noindex', { robotsName: 'GoogleOther-Video', robotsTag: 'noindex' }, '', /noindex ou none présent dans le HTML/],
   ['archive.org_bot HTML noindex', { robotsName: 'archive.org_bot', robotsTag: 'noindex' }, '', /noindex ou none présent dans le HTML/],
-  ...['Google-Extended', 'MistralAI-Training'].flatMap((agent) => ['noindex', 'none'].flatMap((rule) => [
-    [`${agent} HTML ${rule}`, { robotsName: agent, robotsTag: rule }],
-    [`${agent} HTTP ${rule}`, {}, `${agent}: ${rule}`],
+  ...deniedAgents.flatMap((agent) => ['noindex', 'none'].flatMap((rule) => [
+    [`${agent} HTML ${rule}`, { robotsName: agent, robotsTag: rule }, '', htmlExclusion],
+    [`${agent} HTTP ${rule}`, {}, `${agent}: ${rule}`, httpExclusion],
   ])),
-  ['Google-Extended noindex after an inline Googlebot rule', {}, 'Googlebot: nosnippet Google-Extended: noindex'],
+  ['Google-Extended noindex after an inline Googlebot rule', {}, 'Googlebot: nosnippet Google-Extended: noindex', httpExclusion],
   ['Googlebot HTML noindex', { robotsName: 'Googlebot', robotsTag: 'noindex' }, '', /noindex ou none présent dans le HTML/],
   ['Googlebot HTML none', { robotsName: 'Googlebot', robotsTag: 'none' }, '', /noindex ou none présent dans le HTML/],
-  ['global HTML noindex alongside Google-Extended', { robotsName: 'Google-Extended', robotsTag: 'none', bodyRobots: 'noindex' }, '',
+  ['global HTML noindex alongside Google-Extended', { robotsName: 'Google-Extended', robotsTag: 'nosnippet', bodyRobots: 'noindex' }, '',
     /noindex ou none présent dans le HTML/],
-  ['global HTTP none before Google-Extended', {}, 'none, Google-Extended: noindex', /noindex ou none présent dans X-Robots-Tag/],
-  ['Googlebot HTTP none after MistralAI-Training', { robotsName: 'Google-Extended', robotsTag: 'noindex' },
-    'MistralAI-Training: noindex, Googlebot: none', /noindex ou none présent dans X-Robots-Tag/],
-  ['possibly global noindex after Google-Extended', {}, 'Google-Extended: nosnippet, noindex', /noindex ou none présent dans X-Robots-Tag/],
-  ['noindex for a malformed Google-Extended name', {}, 'Google-Extended/1.0: noindex', /noindex ou none présent dans X-Robots-Tag/],
+  ['global HTTP none before Google-Extended', {}, 'none, Google-Extended: nosnippet', httpExclusion],
+  ['Googlebot HTTP none after MistralAI-Training', {}, 'MistralAI-Training: nosnippet, Googlebot: none', httpExclusion],
+  ['possibly global noindex after Google-Extended', {}, 'Google-Extended: nosnippet, noindex', uncertainExclusion],
+  ['noindex for a malformed Google-Extended name', {}, 'Google-Extended/1.0: noindex', uncertainExclusion],
+  ['numeric fragment after a named crawler', {}, 'Google-Extended: nosnippet, 123 noindex', uncertainExclusion],
+  ['numeric fragment after HTML noindex', { robotsTag: 'noindex, 21 Sep 2020' }, '', htmlExclusion],
+  ['numeric fragment after a rule following a date', {}, future + ' noindex, 2020', httpExclusion],
+  ['numeric fragment after a complete date', {}, past + ', 2020', /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
+  ['noindex instead of a weekday', {}, 'unavailable_after: noindex, 21 Sep 2020', httpExclusion],
+  ['month-first date with a weekday and a time', {}, 'Googlebot:unavailable_after: Mon, Sep 21, 2020, 12:00 GMT',
+    /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
   ['noindex after an empty prefix', {}, 'Google-Extended:: noindex', uncertainExclusion],
   ['none after an empty prefix with spaces', {}, 'Google-Extended: : none', uncertainExclusion],
   ['noindex after a time and an empty prefix', {}, 'Google-Extended: unavailable_after: 2020-09-23 12:30:00 : noindex',
     uncertainExclusion],
   ['expired date after an empty prefix', {}, 'Google-Extended:: ' + past, uncertain],
-  ['denied crawler after an empty prefix', {}, 'Google-Extended:: GPTBot: noindex'],
+  ['denied crawler after an empty prefix', {}, 'Google-Extended:: GPTBot: noindex', httpExclusion],
   ['allowed crawler after an empty prefix', {}, 'Google-Extended:: Googlebot: noindex',
     /· noindex ou none présent dans X-Robots-Tag$/],
   ['noindex after a snippet length that may be a prefix', {}, 'Google-Extended: max-snippet: 008: noindex', uncertainExclusion],
@@ -601,10 +609,10 @@ for (const [name, meta, header, failure, checkedAt = now] of [
   ['global noindex before a snippet length that may be a prefix', {}, 'noindex max-snippet: 8: nosnippet',
     /· noindex ou none présent dans X-Robots-Tag$/],
   ['noindex for a denied crawler after a snippet length that may be a prefix', {},
-    'Google-Extended: max-snippet: 008: Bytespider: noindex'],
+    'Google-Extended: max-snippet: 008: Bytespider: noindex', httpExclusion],
   ['noindex for a numeric crawler after a snippet length', {}, 'Google-Extended: max-snippet: 8 008: noindex',
     /· noindex ou none présent dans X-Robots-Tag$/],
-  ['Google-Extended noindex after a snippet length', {}, 'Google-Extended: max-snippet: 8 noindex'],
+  ['Google-Extended noindex after a snippet length', {}, 'Google-Extended: max-snippet: 8 noindex', httpExclusion],
   ['global noindex after a snippet length', {}, 'max-snippet: 8 noindex', /· noindex ou none présent dans X-Robots-Tag$/],
   ['noindex instead of a snippet length', { robotsTag: 'max-snippet: noindex' }, '', /noindex ou none présent dans le HTML/],
   ['noindex instead of a video duration', {}, 'max-video-preview:noindex', /noindex ou none présent dans X-Robots-Tag/],
@@ -952,12 +960,27 @@ for (const [location, agent, rule] of [
   });
 }
 
-test('accepts an indexable page that excludes every crawler refused by the policy', async () => {
+test('rejects targeted exclusions on all eight pages and the HTML fallback for Markdown', async () => {
+  const overrides = Object.fromEntries(pages.map((path) => {
+    const url = site + path;
+    return [url, path.startsWith('/fr/') ? withRobotsMeta(url, 'GPTBot', 'noindex', 'body')
+      : withRobotsHeader(url, 'Google-Extended: noindex')];
+  }));
+  const { code, report } = await observe(overrides);
+  assert.equal(code, 1, report);
+  assert.match(report, /9 erreur\(s\), 0 avertissement\(s\)/);
+  for (const path of pages) {
+    assert.match(reportLine(report, 'ERREUR', site + path), path.startsWith('/fr/') ? htmlExclusion : httpExclusion);
+  }
+  assert.match(reportLine(report, 'ERREUR', site + '/ (Accept: text/markdown)'), httpExclusion);
+});
+
+test('accepts compatible rules for every crawler refused by the policy on an indexable page', async () => {
   const path = '/guide/';
-  const metas = deniedAgents.map((agent, index) => `<meta name="${agent}" content="${index % 2 ? 'none' : 'noindex'}">`).join('');
+  const metas = deniedAgents.map((agent) => `<meta name="${agent}" content="max-image-preview: none">`).join('');
   const { code, report } = await observe({
     [site + path]: () => reply(html({ path }).replace('</head>', metas + '</head>'), 'text/html', {
-      headers: { 'Content-Signal': signal, 'X-Robots-Tag': deniedAgents.map((agent) => agent + ': noindex').join(', ') },
+      headers: { 'Content-Signal': signal, 'X-Robots-Tag': deniedAgents.map((agent) => agent + ': nosnippet').join(', ') },
     }),
   });
   assert.equal(code, 0, report);
@@ -1056,6 +1079,10 @@ for (const [url, agent] of [[notFound, 'yandex'], [mirrorGuide, 'googlebot'], [m
 }
 
 for (const [header, agent, rule] of [
+  ['noindex, Bingbot: all, 2020', 'bingbot', 'all'],
+  ['unavailable_after: Sep 21, 2020, 12:00 GMT Bingbot: all, 2020', 'bingbot', 'all'],
+  ['unavailable_after: Sep 21,2020-Bot:all', '2020-bot', 'all'],
+  ['unavailable_after: Mon,21-Sep-20:all', '21-sep-20', 'all'],
   [`${future} archive.org_bot:all`, 'archive.org_bot', 'all'],
   [`${future} Mail.RU_Bot:index`, 'mail.ru_bot', 'index'],
   ['noindex, Googlebot: max-image-preview: none archive.org_bot: all', 'archive.org_bot', 'all'],

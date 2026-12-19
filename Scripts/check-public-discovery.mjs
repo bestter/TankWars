@@ -21,9 +21,6 @@ const robotMetaNames = new Set([
   'robots', 'yandex', 'baiduspider', '360spider', 'slurp',
   ...allowedAgents, ...otherAllowedAgents, ...deniedAgents,
 ].map((agent) => agent.toLowerCase()));
-// robots.txt already turns these crawlers away, so a rule that keeps one of them from
-// indexing a page does not contradict the policy.
-const deniedRobots = new Set(deniedAgents.map((agent) => agent.toLowerCase()));
 const robotsParameters = new Set(['max-snippet', 'max-image-preview', 'max-video-preview', 'unavailable_after']);
 // "none" means "noindex, nofollow": it only contradicts an expected follow.
 const robotsConflicts = {
@@ -171,14 +168,40 @@ function redirectDestination(response, from) {
   return new URL(location, from).href;
 }
 
-function robotsParts(value) {
-  // Treat a comma between the date and time as spacing, including any spaces or tabs before it.
-  const text = value.toLowerCase().replace(/(?<=\d)[ \t]*,(?=[ \t]*\d{1,2}:\d{2})/g, ' ');
-  // Keep the comma before "21 Sep 2020", "21-Sep-20" or the year in "Sep 21, 2020".
-  // Any whitespace may follow the year, since a line break can end the rule.
-  // expiryTime still rejects a line break inside the date.
-  // A numeric crawler prefix such as "360Spider:" still starts a new field.
-  return text.split(/,(?![ \t]*(?:\d{1,2}[ \t-]+[a-z]+[ \t-]+)?\d{2,4}(?=$|[\s,])(?!\s*:))/);
+// Share the calendar grammar with expiryTime. Only a weekday can precede the
+// first comma in "Mon, 21 Sep 2020", never a rule such as "noindex".
+function calendarDate(text) {
+  const weekday = text.match(/^(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?),[ \t]*/)?.[0] ?? '';
+  const value = text.slice(weekday.length);
+  // A colon after the year can mark a crawler prefix, as in "Mon,21-Sep-20:all".
+  const date = value.match(/^\d{4}-\d{2}-(\d{2})(?=$|[t \t,])/)
+    ?? value.match(/^(\d{1,2})(?:[ \t]+|-)[a-z]+(?:[ \t]+|-)\d{2,4}(?=$|[\s,])(?!\s*:)/)
+    ?? value.match(/^[a-z]+[ \t]+(\d{1,2}),?[ \t]+\d{2,4}(?=$|[\s,])(?!\s*:)/);
+  if (date) return { calendar: date[0], day: Number(date[1]), length: weekday.length + date[0].length };
+}
+
+const timeComma = /^[ \t]*,(?=[ \t]*\d{1,2}:\d{2})/;
+
+function* robotsParts(value) {
+  const text = value.toLowerCase();
+  let start = 0;
+  let dateEnd = 0;
+  // Protect commas only inside an unavailable_after date and before its time.
+  // In "Bingbot: all, 2020" the comma still separates two fields.
+  for (const match of text.matchAll(/,|(?<=^|[\s,:])unavailable_after\s*:\s*/g)) {
+    if (match[0] === ',') {
+      if (match.index < dateEnd) continue;
+      yield text.slice(start, match.index);
+      start = match.index + 1;
+      continue;
+    }
+    const offset = match.index + match[0].length;
+    const date = calendarDate(text.slice(offset));
+    if (!date) continue;
+    dateEnd = offset + date.length;
+    dateEnd += text.slice(dateEnd).match(timeComma)?.[0].length ?? 0;
+  }
+  yield text.slice(start);
 }
 
 // Group uncertain rules by their original cause. A later merged field can make
@@ -192,21 +215,18 @@ function robotsRules() {
 
 function expiryTime(text) {
   if (/[^\S \t]/.test(text)) return NaN;
-  // Date.parse does not accept the Canadian English "p.m.".
-  const value = text.replace(/(?<![a-z])([ap])\.m\.(?![a-z])/, '$1m');
   // Date.parse rolls dates like February 31 into March. Check the calendar
   // day separately so the time zone offset cannot change it.
-  const date = value.match(/^(\d{4}-\d{2}-(\d{2}))(?=$|[t \t])/)
-    ?? value.match(/^(?:[a-z]+,[ \t]*)?((\d{1,2})(?:[ \t]+|-)[a-z]+(?:[ \t]+|-)\d{2,4})\b/)
-    ?? value.match(/^(?:[a-z]+,[ \t]*)?([a-z]+[ \t]+(\d{1,2}),?[ \t]+\d{2,4})\b/);
-  if (!date || new Date(date[1] + ' GMT').getUTCDate() !== Number(date[2])) return NaN;
+  const date = calendarDate(text);
+  if (!date || new Date(date.calendar + ' GMT').getUTCDate() !== date.day) return NaN;
   // Only look for a zone after the calendar date so the year in "21-Sep-20" or
   // "21-Sep-2020" stays intact. Date.parse needs offset minutes with an ISO "T".
-  const suffix = value.slice(date[0].length).replace(/([+-])(\d{1,2})$/,
-    (_, sign, hours) => sign + hours.padStart(2, '0') + ':00');
+  const suffix = text.slice(date.length).replace(timeComma, ' ')
+    .replace(/(?<![a-z])([ap])\.m\.(?![a-z])/, '$1m')
+    .replace(/([+-])(\d{1,2})$/, (_, sign, hours) => sign + hours.padStart(2, '0') + ':00');
+  const value = date.calendar + suffix;
   const hasZone = /(?:z|[+-](?:\d{2}:?|\d:)\d{2}|\b(?:gmt|ut|utc|[a-z]{2,4}t))$/i.test(suffix);
-  if (hasZone) return Date.parse(date[0] + suffix);
-  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return Date.parse(value);
+  if (hasZone || /^\d{4}-\d{2}-\d{2}$/.test(value)) return Date.parse(value);
   // A suffix such as "pm" is not ISO 8601. Leave it to the fallback below.
   const isoTimeSeparator = /^(\d{4}-\d{2}-\d{2})(?:t|[ \t]+)(?=\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$)/;
   if (isoTimeSeparator.test(value)) return Date.parse(value.replace(isoTimeSeparator, '$1T') + 'Z');
@@ -389,7 +409,8 @@ function requireCanonical(document, headers, url, responseUrl = url) {
 function requireIndexable(document, headers, now) {
   const excludes = (rule) => rule === 'noindex' || rule === 'none';
   function verify({ global, uncertain, targeted, expiresAt, ambiguousExpiry }, source) {
-    const excluded = global.some(excludes) || targeted.some(({ agent, rule }) => excludes(rule) && !deniedRobots.has(agent));
+    // The eight public pages must not exclude even a crawler already denied by robots.txt.
+    const excluded = global.some(excludes) || targeted.some(({ rule }) => excludes(rule));
     requireCheck(!excluded, `noindex ou none présent dans ${source}`);
     requireCheck(expiresAt > now, `unavailable_after échu pour Googlebot dans ${source}`);
     // A rule of uncertain scope may be global, even after a denied crawler.
