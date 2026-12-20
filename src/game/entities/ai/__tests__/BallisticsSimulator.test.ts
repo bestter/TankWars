@@ -24,6 +24,8 @@ import {
 } from "../BallisticsSimulator";
 import { flatTerrain, makeGameState, makePlayer, makeTank, terrainWithMidObstacle } from "../../../__tests__/helpers";
 import { AISimpleStrategy } from "../AISimpleStrategy";
+import { finalizeAdvancedAim } from "../aimCorruption";
+import { solveExpertAim } from "../expertAim";
 import { resolvePhysicalShot } from "../physicalShotForecast";
 import * as random from "../../../../utils/random";
 
@@ -42,6 +44,18 @@ function referenceExit(ref: projectileMotion.BallisticMotion, wind: BallisticWin
     return projectileMotion.projectileOutOfBounds(ref, terrain.width, terrain.height);
   }
   return ref.x < -80 || ref.x > terrain.width + 80 || ref.y > terrain.height + 120;
+}
+
+function referenceGrenadeContact(ref: projectileMotion.BallisticMotion, terrain: TerrainManager, count: number): boolean {
+  ref.y = terrain.getHeightAt(ref.x) - 1.2;
+  const params = grenadeBounceParams(terrain.getMaterialAt(ref.x), () => 0.5);
+  if (params.explodeOnContact || count >= GRENADE_MAX_BOUNCES ||
+      Math.hypot(ref.vx, ref.vy) < 3.2 || Math.abs(ref.vy) < 2) return true;
+
+  ref.vy = -ref.vy * params.restitution;
+  if (ref.vy > -1) ref.vy = -1.6;
+  ref.vx = Math.max(-12, Math.min(12, ref.vx * params.friction));
+  return false;
 }
 
 function searchConfig(terrain: TerrainManager): BallisticSearchConfig {
@@ -473,6 +487,97 @@ describe("BallisticsSimulator", () => {
     expect(Math.hypot(landing.landX - sx, landing.landY - sy)).toBeGreaterThan(55);
   });
 
+  describe("GRENADE with neutral engine draws", () => {
+    const gust = { model: "gust-v4", baseSpeed: 20, gustSpeed: 75, referenceY: 360 } as const;
+
+    function compareShot(sx: number, angle: number, power: number, wind: BallisticWind,
+      material: TerrainMaterial = "DIRT", uphill = false) {
+      const terrain = flatTerrain(800, 480, 0.75);
+      terrain.setMaterialRange(0, 799, material);
+      if (uphill) {
+        terrain.loadHeights(Array.from({ length: 800 }, (_, x) => x < 204 ? 360 : 290), [...terrain.getMaterials()]);
+      }
+      const engineTerrain = new TerrainManager(800, 480);
+      engineTerrain.loadHeights([...terrain.getHeightmap()], [...terrain.getMaterials()]);
+      const engine = new PhysicsEngine(() => 0.5, false);
+      const launch = launchFromBarrel(sx, 360, angle, power);
+      const contacts: { step: number; x: number; y: number; exploded: boolean; vx: number; vy: number }[] = [];
+      let step = 0;
+      engine.onPhysicalObserved = ({ kind, parameters }) => {
+        expect(kind).toBe("grenade");
+        const { x, y, vx, vy } = engine.getProjectiles()[0];
+        contacts.push({ step, x, y, vx, vy, exploded: parameters.exploded === true });
+      };
+      engine.launchProjectile(launch.x, launch.y, angle, power, "GRENADE");
+      while (engine.hasActiveProjectiles() && step < EXPERT_OWN_OPEN_FLIGHT_MAX_STEPS) {
+        step++;
+        engine.updateProjectiles(BALLISTICS_DT, 260, wind, engineTerrain);
+      }
+
+      // The simulator checks the terrain once per step, before repositioning the grenade.
+      const collision = vi.spyOn(terrain, "checkCollision");
+      const simulated = simulateSmartShot(sx, 360, angle, power, wind, 260, terrain, "GRENADE", EXPERT_OWN_OPEN_FLIGHT_MAX_STEPS);
+      const observed = collision.mock.results.flatMap((result, i) =>
+        result.value === true ? [{ step: i + 1, x: collision.mock.calls[i][0] }] : []);
+      expect(contacts.map(c => c.exploded)).toEqual(material === "SOFT" ? [true] : [false, false, false, true]);
+      expect(observed).toHaveLength(contacts.length);
+      contacts.forEach((contact, i) => {
+        expect(observed[i].step).toBe(contact.step);
+        expect(observed[i].x).toBeCloseTo(contact.x, 10);
+      });
+      const detonation = contacts[contacts.length - 1];
+      expect(simulated.complete).toBe(true);
+      expect(simulated.steps).toBe(step);
+      expect(simulated.landX).toBeCloseTo(detonation.x, 10);
+      expect(simulated.landY).toBeCloseTo(detonation.y, 10);
+      expect(simulated.landY).toBeCloseTo(uphill ? 288.8 : 358.8, 10);
+      return contacts;
+    }
+
+    it.each<[string, BallisticWind]>([
+      ["numeric wind", 20],
+      ["apex-gust-v3", { ...gust, model: "apex-gust-v3" }],
+      ["gust-v4", gust],
+    ])("matches every DIRT contact with %s", (_, wind) => {
+      const contacts = compareShot(200, 35, 45, wind);
+      expect(contacts[0].vx).toBe(12);
+    });
+
+    it("lifts off after hitting a slope on ascent", () => {
+      const contacts = compareShot(200, 85, 20, 0, "DIRT", true);
+      expect(contacts[0]).toMatchObject({ step: 27, vy: -1.6 });
+      expect(contacts[1].step).toBe(39);
+      expect(contacts[3].step).toBe(81);
+    });
+
+    it("caps westward speed on ROCK and keeps slower bounces", () => {
+      const contacts = compareShot(600, 145, 25, 0, "ROCK");
+      expect(contacts[0].vx).toBe(-12);
+      expect(contacts[1].vx).toBeCloseTo(-8.41, 2);
+    });
+
+    it("keeps a slow eastward bounce on DIRT", () => {
+      expect(compareShot(200, 85, 20, 0)[0].vx).toBeCloseTo(5.95, 2);
+    });
+
+    it("detonates on the first SOFT contact", () => {
+      compareShot(200, 35, 45, gust, "SOFT");
+    });
+
+    it("lands the finalized EXPERT proposal within four pixels without game RNG", () => {
+      const self = makePlayer({ tank: makeTank("shooter", 200, 360) });
+      const terrain = flatTerrain(800, 480, 0.75);
+      const rng = vi.spyOn(random, "secureRandom");
+      const solution = solveExpertAim(self, 600, 360, gust, 260, terrain, "GRENADE",
+        { variant: "full", penalizeProximity: false, extendOpenFlight: true });
+      expect(solution.complete).toBe(true);
+      const { angle, power } = finalizeAdvancedAim(solution.command);
+      const contacts = compareShot(200, angle, power, gust);
+      expect(Math.abs(contacts[3].x - 600)).toBeLessThanOrEqual(4);
+      expect(rng).not.toHaveBeenCalled();
+    });
+  });
+
   it("simulateSmartShot simulates grenade bounces before settling", () => {
     const terrain = flatTerrain(800, 480, 0.72);
     const sy = 480 * 0.72 - 15;
@@ -527,8 +632,9 @@ describe("BallisticsSimulator", () => {
       ty: sy - 6,
       wind: weather,
       isRight: false,
-      aMin: 115,
-      aMax: 135,
+      // A flatter arc reaches the same target within 420 steps with capped bounces.
+      aMin: 135,
+      aMax: 155,
       coarseStep: 5,
       fineStep: 1.5,
       fineWindow: 3,
@@ -721,7 +827,6 @@ describe("BallisticsSimulator", () => {
     const sy = terrain.getHeightAt(sx);
     const ref = createEmptyBallisticMotion();
     resetMotionFromAngle(ref, sx, sy, angle, power, true);
-    const neutralRng = (): number => 0.5;
     let landX = ref.x;
     let landY = ref.y;
     let hitTerrainEarly = false;
@@ -747,23 +852,12 @@ describe("BallisticsSimulator", () => {
 
       if (terrain.checkCollision(ref.x, ref.y)) {
         if (isGrenade) {
-          ref.y = terrain.getHeightAt(ref.x) - 1.2;
-          bounceCount++;
-          const params = grenadeBounceParams(terrain.getMaterialAt(ref.x), neutralRng);
-          const bounceSpeed = Math.hypot(ref.vx, ref.vy);
-          if (
-            params.explodeOnContact ||
-            bounceCount >= GRENADE_MAX_BOUNCES ||
-            bounceSpeed < 3.2 ||
-            Math.abs(ref.vy) < 2.0
-          ) {
+          if (referenceGrenadeContact(ref, terrain, ++bounceCount)) {
             landX = ref.x;
             landY = ref.y;
             complete = true;
             break;
           }
-          ref.vy = -ref.vy * params.restitution;
-          ref.vx *= params.friction;
         } else {
           landX = ref.x;
           landY = ref.y;
@@ -805,7 +899,6 @@ describe("BallisticsSimulator", () => {
     const angle = 62;
     const power = 20;
     const ref = launchFromBarrel(sx, sy, angle, power);
-    const neutralRng = (): number => 0.5;
     let landX = ref.x;
     let landY = ref.y;
     let complete = false;
@@ -816,23 +909,12 @@ describe("BallisticsSimulator", () => {
       steps = step + 1;
       advanceProjectile(ref, BALLISTICS_DT, 220, wind);
       if (terrain.checkCollision(ref.x, ref.y)) {
-        ref.y = terrain.getHeightAt(ref.x) - 1.2;
-        bounceCount++;
-        const params = grenadeBounceParams(terrain.getMaterialAt(ref.x), neutralRng);
-        const speed = Math.hypot(ref.vx, ref.vy);
-        if (
-          params.explodeOnContact ||
-          bounceCount >= GRENADE_MAX_BOUNCES ||
-          speed < 3.2 ||
-          Math.abs(ref.vy) < 2.0
-        ) {
+        if (referenceGrenadeContact(ref, terrain, ++bounceCount)) {
           landX = ref.x;
           landY = ref.y;
           complete = true;
           break;
         }
-        ref.vy = -ref.vy * params.restitution;
-        ref.vx *= params.friction;
       }
       if (referenceExit(ref, wind, terrain)) {
         complete = true;

@@ -273,17 +273,20 @@ function applyGrenadeBounce(
   const material = terrain.getMaterialAt(motion.x);
   const bounceParams = grenadeBounceParams(material, NEUTRAL_BOUNCE_RNG);
 
-  const speed = Math.hypot(motion.vx, motion.vy);
+  const speedSq = motion.vx * motion.vx + motion.vy * motion.vy;
   const shouldExplode =
     bounceParams.explodeOnContact ||
     bounceCount >= GRENADE_MAX_BOUNCES ||
-    speed < 3.2 ||
+    speedSq < 10.24 ||
     Math.abs(motion.vy) < 2.0;
   if (shouldExplode) {
     return true;
   }
+  // PhysicsEngine.bounceGrenade with neutral draws: no jitter, minimum liftoff of -1.6.
   motion.vy = -motion.vy * bounceParams.restitution;
+  if (motion.vy > -1) motion.vy = -1.6;
   motion.vx *= bounceParams.friction;
+  if (Math.abs(motion.vx) > 12) motion.vx = Math.sign(motion.vx) * 12;
   return false;
 }
 
