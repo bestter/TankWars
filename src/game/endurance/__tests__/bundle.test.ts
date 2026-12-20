@@ -1018,6 +1018,45 @@ describe("progressive endurance bundle", () => {
     expect(notice).toContain(`href="${first.index?.replace("index/root.json", "index.html")}"`);
   });
   it.each([
+    { stage: "first", abortsOn: (_path: string, read: number) => read === 1 },
+    { stage: "last", abortsOn: (path: string) => path === "index.html" },
+  ])("stops the derived catalogue when cancelled while reading its $stage report file", async ({ abortsOn }) => {
+    const disk = new MemoryDisk(), controller = new AbortController(), input = source([entry(1)]);
+    const rows = structuredClone(await input.journal(0));
+    let publishing = false;
+    const reads: string[] = [];
+    vi.spyOn(disk, "write").mockImplementation(async (path, data) => {
+      await MemoryDisk.prototype.write.call(disk, path, data);
+      // The root notice is the last write before the derived catalogue is published.
+      if (path === "index.html") publishing = true;
+    });
+    vi.spyOn(disk, "read").mockImplementation((path, offset, length) => {
+      const chunks = MemoryDisk.prototype.read.call(disk, path, offset, length);
+      if (!publishing) return chunks;
+      reads.push(path);
+      if (!abortsOn(path, reads.length)) return chunks;
+      return (async function* () {
+        let first = true;
+        for await (const chunk of chunks) {
+          yield chunk;
+          if (first) { first = false; controller.abort(); }
+        }
+      })();
+    });
+    await expect(buildBundle(input, disk, {}, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    const aborted = reads.findIndex((path, index) => abortsOn(path, index + 1));
+    expect(aborted).toBeGreaterThanOrEqual(0);
+    // No later report file is read, and the derived catalogue is never written.
+    expect(reads).toHaveLength(aborted + 1);
+    expect([...disk.files.keys()].filter(path => path.startsWith("catalog-reports/"))).toEqual([]);
+    expect(await disk.get("export-state", "manifest")).toBeUndefined();
+    // The source is untouched and a new attempt still publishes a complete report.
+    expect(await input.journal(0)).toEqual(rows);
+    const retried = await buildBundle(input, new MemoryDisk());
+    expect(retried).toMatchObject({ reportComplete: true, reportError: null });
+    expect(retried.derivedCatalogue).toMatch(/^catalog-reports\//);
+  });
+  it.each([
     " javascript:alert(1)",
     "\tjavascript:alert(1)",
     "data:text/html,<script>alert(1)</script>",

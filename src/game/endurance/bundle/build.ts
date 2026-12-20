@@ -245,7 +245,7 @@ export async function buildBundle(source: BundleSource, disk: BundleDisk, input:
     signal?.throwIfAborted();
     await disk.write("index.html", one(new TextEncoder().encode(`<!doctype html><meta charset="utf-8"><title>Endurance</title><a href="${prefix}index.html">Rapport hors ligne / Offline report</a><p>Borne / Boundary: ${manifest.journal.persisted}</p><p>Signé / Signed : Codex — GPT-6</p>`)));
     signal?.throwIfAborted();
-    await publishDerived(disk, manifest, prefix);
+    await publishDerived(disk, manifest, prefix, signal);
     manifest.index = `${prefix}index/root.json`;
     manifest.reportComplete = true;
   } catch (error) {

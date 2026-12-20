@@ -89,15 +89,21 @@ export class Catalogue {
     this.head = path; this.files = []; this.bytes = 0;
   }
 }
-export async function publishDerived(disk: BundleDisk, manifest: BundleManifest, prefix = ""): Promise<void> {
+export async function publishDerived(disk: BundleDisk, manifest: BundleManifest, prefix = "", signal?: AbortSignal): Promise<void> {
   const catalogue = new Catalogue(disk, manifest.options.partSizeMiB * 1048576, `catalog-reports/${manifest.generation}`);
   let order = 0;
   for await (const row of disk.scan("files")) if (row.key === "index.html" ||
     (prefix ? row.key.startsWith(prefix) : row.key.startsWith("index/") || row.key.startsWith("report/"))) {
+    // Cancellation stops between files, before hashing and before any catalogue page can be written.
+    signal?.throwIfAborted();
     const bytes = await readBytes(disk, row.key);
-    await catalogue.add({ path: row.key, type: "derived", order: ++order, bytes: bytes.length, sha256: await sha256(bytes),
+    signal?.throwIfAborted();
+    const digest = await sha256(bytes);
+    signal?.throwIfAborted();
+    await catalogue.add({ path: row.key, type: "derived", order: ++order, bytes: bytes.length, sha256: digest,
       count: 0, firstSequence: null, lastSequence: null, oversized: bytes.length > manifest.options.partSizeMiB * 1048576 });
   }
+  signal?.throwIfAborted();
   await catalogue.flush(); manifest.derivedCatalogue = catalogue.head; manifest.derivedCatalogueSha256 = catalogue.headSha256;
   manifest.indexBoundary = manifest.journal.persisted;
 }

@@ -124,6 +124,48 @@ describe("BundleExport concurrency and zip cleanup", () => {
     expect(create).toHaveBeenCalledTimes(2);
   });
 
+  it("answers a refresh requested during a lease with the refresh run after unlock", async () => {
+    render(<BundleExport source={async () => fakeSource()} />);
+    const bridge = window.__tankwarsEnduranceBundle!;
+    const leased = await bridge.prepare(undefined, true);
+    let answer: BundleManifest | undefined;
+    const refresh = bridge.prepare().then(manifest => { answer = manifest; return manifest; });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    // The leased manifest is older than the request: it cannot answer it.
+    expect(answer).toBeUndefined();
+    // The leaseholder still reads the generation it prepared.
+    expect(await createdDisk!.get("export-state", "manifest")).toMatchObject({ generation: leased.generation });
+    await expect(bridge.filePage()).resolves.not.toHaveLength(0);
+    bridge.unlock();
+    const refreshed = await refresh;
+    expect(refreshed.generation).not.toBe(leased.generation);
+    expect(await createdDisk!.get("export-state", "manifest")).toMatchObject({ generation: refreshed.generation });
+  });
+
+  it("runs a deferred refresh when the leased preparation fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const boundary = deferred<BundleSource>();
+    const source = vi.fn(async () => fakeSource()).mockReturnValueOnce(boundary.promise);
+    render(<BundleExport source={source} />);
+    const bridge = window.__tankwarsEnduranceBundle!;
+    const leased = bridge.prepare(undefined, true);
+    await waitFor(() => expect(source).toHaveBeenCalledTimes(1));
+    const refresh = bridge.prepare();
+    boundary.reject(new Error("source inaccessible"));
+    await expect(leased).rejects.toThrow("source inaccessible");
+    await expect(refresh).resolves.toMatchObject({ reportComplete: true, reportError: null });
+    expect(source).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects a deferred refresh when the bridge is released during the lease", async () => {
+    const { unmount } = render(<BundleExport source={async () => fakeSource()} />);
+    const bridge = window.__tankwarsEnduranceBundle!;
+    await bridge.prepare(undefined, true);
+    const refresh = bridge.prepare();
+    unmount();
+    await expect(refresh).rejects.toMatchObject({ name: "AbortError" });
+  });
+
   it("preserves a failed bridge prepare even if cleanup also fails", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const disk = new TestDisk();
@@ -142,6 +184,20 @@ describe("BundleExport concurrency and zip cleanup", () => {
 const exportButton = () => screen.getByRole<HTMLButtonElement>("button", { name: /Exporter le rapport ZIP|Export ZIP report/ });
 const cancelButton = () => screen.getByRole<HTMLButtonElement>("button", { name: /Annuler l’export|Cancel export/ });
 const status = () => screen.getByRole("status").textContent;
+const zipReportError = "rapport incomplet / report incomplete: Error: index indisponible";
+const zipAlert = `ZIP JSONL / tirs — ${zipReportError}`;
+
+/** Marks the next prepared manifests as incomplete while keeping the real staged files. */
+function withReports(bridge: NonNullable<typeof window.__tankwarsEnduranceBundle>, reports: Array<string | null>) {
+  const original = bridge.prepare.bind(bridge);
+  const prepare = vi.spyOn(bridge, "prepare");
+  for (const report of reports) {
+    prepare.mockImplementationOnce(async (options, lease) => {
+      const manifest = await original(options, lease);
+      return report ? { ...manifest, reportComplete: false, reportError: report } : manifest;
+    });
+  }
+}
 
 describe("manual ZIP export", () => {
   it.each([
@@ -216,6 +272,115 @@ describe("manual ZIP export", () => {
       else pending.reject(new Error("trop tard"));
     });
     expect(screen.getByRole("alert").textContent).toBe("Rapport automatique — rapport final");
+  });
+
+  it.each(["reportError", "rejection"] as const)("shows the final refresh %s deferred by a JSONL or shots ZIP", async failure => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const handoff = deferred<void>();
+    const disk = new TestDisk();
+    disk.download.mockReturnValueOnce(handoff.promise);
+    create.mockResolvedValueOnce(disk);
+    const source = vi.fn(async () => fakeSource());
+    const { rerender } = render(<BundleExport source={source} />);
+    const bridge = window.__tankwarsEnduranceBundle!;
+    const prepare = vi.spyOn(bridge, "prepare");
+    let zip!: Promise<void>;
+    act(() => { zip = bridge.download(); });
+    // The JSONL or shots ZIP holds the lease while the browser receives it.
+    await waitFor(() => expect(disk.download).toHaveBeenCalledTimes(1));
+    const cause = new Error("index indisponible");
+    if (failure === "reportError") {
+      vi.spyOn(disk, "write").mockImplementation(async (path, data) => {
+        if (path.startsWith("derived/")) throw cause;
+        await MemoryDisk.prototype.write.call(disk, path, data);
+      });
+    } else {
+      source.mockRejectedValueOnce(cause);
+    }
+    // Stopping the session requests the final report for the current revision.
+    await act(async () => { rerender(<BundleExport source={source} revision={1} />); });
+    expect(prepare).toHaveBeenCalledTimes(2);
+    let answered = false;
+    void (prepare.mock.results[1].value as Promise<BundleManifest>).then(() => { answered = true; }, () => { answered = true; });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(answered).toBe(false);
+    expect(screen.queryByRole("alert")).toBeNull();
+    await act(async () => {
+      handoff.resolve();
+      await zip;
+    });
+    expect(disk.files.has("bundle.zip")).toBe(false);
+    const message = `rapport incomplet / report incomplete: ${String(cause)}`;
+    await waitFor(() => expect(screen.queryByRole("alert")?.textContent).toBe(`Rapport automatique — ${message}`));
+    expect(answered).toBe(true);
+    if (failure === "rejection") expect(warn).toHaveBeenCalledWith("[Endurance] Report refresh failed", cause);
+  });
+
+  it.each(["complete", "cancelled", "failed"] as const)("shows the report alert of a JSONL or shots ZIP downloaded during a %s manual export", async outcome => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const opening = deferred<TestDisk>();
+    create.mockReturnValueOnce(opening.promise);
+    render(<BundleExport source={async () => fakeSource()} />);
+    const bridge = window.__tankwarsEnduranceBundle!;
+    withReports(bridge, [zipReportError]);
+    fireEvent.click(exportButton());
+    await act(async () => { await bridge.download(); });
+    // The ZIP has reached the browser: its alert does not wait for the manual export.
+    expect(screen.getByRole("alert").textContent).toBe(zipAlert);
+    if (outcome === "cancelled") fireEvent.click(cancelButton());
+    await act(async () => {
+      if (outcome === "failed") opening.reject(new Error("disque plein"));
+      else opening.resolve(new TestDisk());
+    });
+    await waitFor(() => expect(exportButton().disabled).toBe(false));
+    expect(status()).toBe({ complete: "Export terminé", cancelled: "Export annulé", failed: "" }[outcome]);
+    expect(screen.getByRole("alert").textContent).toBe(outcome === "failed" ? `Error: disque plein ${zipAlert}` : zipAlert);
+    // A new manual export makes the previous alert obsolete.
+    fireEvent.click(exportButton());
+    expect(screen.queryByRole("alert")).toBeNull();
+    await waitFor(() => expect(status()).toBe("Export terminé"));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps the alert of a JSONL or shots ZIP delivered after a manual export starts", async () => {
+    const handoff = deferred<void>();
+    const bridgeDisk = new TestDisk();
+    bridgeDisk.download.mockReturnValueOnce(handoff.promise);
+    const opening = deferred<TestDisk>();
+    create.mockResolvedValueOnce(bridgeDisk).mockReturnValueOnce(opening.promise);
+    render(<BundleExport source={async () => fakeSource()} />);
+    const bridge = window.__tankwarsEnduranceBundle!;
+    withReports(bridge, [zipReportError]);
+    let zip!: Promise<void>;
+    act(() => { zip = bridge.download(); });
+    await waitFor(() => expect(bridgeDisk.download).toHaveBeenCalledTimes(1));
+    fireEvent.click(exportButton());
+    await act(async () => {
+      handoff.resolve();
+      await zip;
+    });
+    expect(screen.getByRole("alert").textContent).toBe(zipAlert);
+    await act(async () => { opening.resolve(new TestDisk()); });
+    await waitFor(() => expect(status()).toBe("Export terminé"));
+    expect(screen.getByRole("alert").textContent).toBe(zipAlert);
+  });
+
+  it("drops a JSONL or shots ZIP alert superseded by a newer complete ZIP", async () => {
+    language = "en";
+    const opening = deferred<TestDisk>();
+    create.mockReturnValueOnce(opening.promise);
+    render(<BundleExport source={async () => fakeSource()} />);
+    const bridge = window.__tankwarsEnduranceBundle!;
+    withReports(bridge, [zipReportError, null]);
+    fireEvent.click(exportButton());
+    await act(async () => { await bridge.download(); });
+    expect(screen.getByRole("alert").textContent).toBe(`JSONL / shots ZIP — ${zipReportError}`);
+    await act(async () => { await bridge.download(); });
+    expect(screen.queryByRole("alert")).toBeNull();
+    await act(async () => { opening.resolve(new TestDisk()); });
+    await waitFor(() => expect(status()).toBe("Export complete"));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it.each([

@@ -20,11 +20,22 @@ declare global { interface Window { __tankwarsEnduranceBundle?: BundleBridge } }
 
 type ExportPhase = "idle" | "preparing" | "cancelling" | "finishing";
 
+/** One alert region keeps each export's message apart: manual export, JSONL or shots ZIP, then automatic report. */
+function exportAlert(french: boolean, manual: string | null, zipReport: string | null, automaticReport: string | null): string {
+  return [
+    manual,
+    zipReport && `${french ? "ZIP JSONL / tirs" : "JSONL / shots ZIP"} — ${zipReport}`,
+    automaticReport && `${french ? "Rapport automatique" : "Automatic report"} — ${automaticReport}`,
+  ].filter(Boolean).join(" ");
+}
+
 export function BundleExport({ source, revision = 0 }: { source: () => Promise<BundleSource>; revision?: number }) {
   const french = useTranslation().i18n.language.startsWith("fr");
   const [partSizeMiB, setPartSize] = useState(20), [slowDecisionMs, setSlow] = useState(1000);
   const [progress, setProgress] = useState(""), [error, setError] = useState<string | null>(null);
   const [refreshError, setRefreshError] = useState<{ revision: number; message: string } | null>(null);
+  // Report error of the latest JSONL or shots ZIP handed to the browser, kept apart from the manual export.
+  const [zipReportError, setZipReportError] = useState<string | null>(null);
   const [phase, setPhase] = useState<ExportPhase>("idle");
   const busy = phase !== "idle";
   const manualExport = useRef<{ controller: AbortController; cancellable: boolean } | null>(null);
@@ -40,16 +51,29 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
     let pending: Promise<BundleManifest> | null = null;
     let refresh = false;
     let leased = false;
-    let deferred = false;
+    // The leased manifest predates any refresh requested during the lease, so that
+    // request waits for the lease to end and receives the result of its own build.
+    let waiting: { promise: Promise<BundleManifest>; resolve(manifest: BundleManifest): void; reject(reason: unknown): void } | null = null;
     let downloading: Promise<void> | null = null;
     const lifetime = new AbortController();
+    const releaseLease = () => {
+      leased = false;
+      const request = waiting;
+      if (!request) return;
+      waiting = null;
+      void bridge.prepare().then(request.resolve, request.reject);
+    };
     const bridge: BundleBridge = {
       async summary() { const value = await currentSource.current(); return { schemaVersion: 2, session: value.session, capturedAtSequence: value.status.persisted }; },
       async prepare(options, lease = false) {
         if (leased && !lease) {
-          deferred = true;
-          if (disk) return await disk.get("export-state", "manifest") as BundleManifest;
-          if (pending) return await pending;
+          lifetime.signal.throwIfAborted();
+          if (!waiting) {
+            let resolve!: (manifest: BundleManifest) => void, reject!: (reason: unknown) => void;
+            const promise = new Promise<BundleManifest>((done, fail) => { resolve = done; reject = fail; });
+            waiting = { promise, resolve, reject };
+          }
+          return await waiting.promise;
         }
         if (leased && lease) throw new Error("EXPORT_BUSY");
         if (lease) leased = true;
@@ -86,11 +110,11 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
           try { return await pending; }
           finally { pending = null; }
         } catch (error) {
-          if (lease) leased = false;
+          if (lease) releaseLease();
           throw error;
         }
       },
-      unlock() { leased = false; if (deferred) { deferred = false; void bridge.prepare().catch(e => console.warn("[Endurance] Deferred report failed", e)); } },
+      unlock() { releaseLease(); },
       async filePage(cursor = { path: "", offset: 0 }) {
         if (!disk || !Number.isSafeInteger(cursor.offset) || cursor.offset < 0) throw new Error("INVALID_EXPORT_CURSOR");
         const result: Array<{ path: string; offset: number; base64: string; bytes: number; eof: boolean }> = [];
@@ -121,16 +145,24 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
         for await (const bytes of disk.read(path, offset, 65536)) for (const b of bytes) binary += String.fromCharCode(b);
         return { base64: btoa(binary), bytes: binary.length };
       },
-      async release() { lifetime.abort(); if (pending) await pending.catch(() => {}); if (disk) { const closing = disk; disk = null; await closing.dispose(); } },
+      async release() {
+        lifetime.abort();
+        const request = waiting;
+        waiting = null;
+        request?.reject(lifetime.signal.reason);
+        if (pending) await pending.catch(() => {});
+        if (disk) { const closing = disk; disk = null; await closing.dispose(); }
+      },
       async download(options) {
         if (downloading) return downloading;
         downloading = (async () => {
           const manifest = await bridge.prepare(options ?? currentOptions.current, true);
-          if (manifest.reportError && !manualExport.current) setError(manifest.reportError);
           try {
             if (!disk) throw new Error("EXPORT_NOT_PREPARED");
             await writeZip(disk, lifetime.signal);
             await disk.download("bundle.zip", `${manifest.session.id}-endurance.zip`);
+            // Describe the ZIP the browser received, even while a manual export runs.
+            setZipReportError(manifest.reportError);
           } finally {
             try {
               if (disk) await disk.remove("bundle.zip");
@@ -178,6 +210,7 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
     const { signal } = attempt.controller;
     manualExport.current = attempt;
     setError(null);
+    setZipReportError(null);
     setProgress("");
     setPhase("preparing");
     let disk: BrowserDisk | undefined;
@@ -225,10 +258,8 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
     manualExport.current = null;
     setPhase("idle");
   };
-  const reportAlert = !busy && refreshError?.revision === revision
-    ? `${french ? "Rapport automatique" : "Automatic report"} — ${refreshError.message}`
-    : null;
-  const alert = [error, reportAlert].filter(Boolean).join(" ");
+  const alert = exportAlert(french, error, zipReportError,
+    !busy && refreshError?.revision === revision ? refreshError.message : null);
   return <div className="endurance-export">
     <label>{french ? "Taille des parties (Mio)" : "Part size (MiB)"}<input type="number" min="1" step="1" disabled={busy} value={partSizeMiB} onChange={e => setPartSize(e.target.valueAsNumber)} /></label>
     <label>{french ? "Décision lente (ms)" : "Slow decision (ms)"}<input type="number" min="1" step="1" disabled={busy} value={slowDecisionMs} onChange={e => setSlow(e.target.valueAsNumber)} /></label>
