@@ -166,6 +166,9 @@ function redirectDestination(response, from) {
   return new URL(location, from).href;
 }
 
+// Any other word could be a rule. In "nosnippet 1, 2020" the comma still separates two fields.
+const monthName = /^(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)$/;
+
 // Share the calendar grammar with expiryTime. Only a weekday can precede the
 // first comma in "Mon, 21 Sep 2020", never a rule such as "noindex".
 function calendarDate(text) {
@@ -173,10 +176,13 @@ function calendarDate(text) {
   const value = text.slice(weekday.length);
   // An RFC 822 comment can follow the calendar date directly, even in ISO format.
   // A colon after the year can mark a crawler prefix, as in "Mon,21-Sep-20:all".
-  const date = value.match(/^\d{4}-\d{2}-(\d{2})(?=$|[t \t,(])/)
-    ?? value.match(/^(\d{1,2})(?:[ \t]+|-)[a-z]+(?:[ \t]+|-)\d{2,4}(?=$|[\s,(])(?!\s*:)/)
-    ?? value.match(/^[a-z]+[ \t]+(\d{1,2}),?[ \t]+\d{2,4}(?=$|[\s,(])(?!\s*:)/);
-  if (date) return { calendar: date[0], day: Number(date[1]), length: weekday.length + date[0].length };
+  const date = value.match(/^\d{4}-\d{2}-(?<day>\d{2})(?=$|[t \t,(])/)
+    ?? value.match(/^(?<day>\d{1,2})(?:[ \t]+|-)(?<month>[a-z]+)(?:[ \t]+|-)\d{2,4}(?=$|[\s,(])(?!\s*:)/)
+    ?? value.match(/^(?<month>[a-z]+)[ \t]+(?<day>\d{1,2}),?[ \t]+\d{2,4}(?=$|[\s,(])(?!\s*:)/);
+  if (!date) return;
+  const { day, month } = date.groups;
+  if (month && !monthName.test(month)) return;
+  return { calendar: date[0], day: Number(day), length: weekday.length + date[0].length };
 }
 
 // A comment can separate RFC calendar fields, even without spaces. Only
@@ -186,7 +192,7 @@ function commentedCalendar(text, offset, commentEnd) {
   let prefix = '';
   // At most the weekday, day and month precede the year.
   for (let i = 0; i < 3; i++) {
-    const field = text.slice(position).match(/^(?:[a-z]+|\d{1,2}),?[ \t]*/)?.[0];
+    const field = text.slice(position).match(/^(?:[a-z]+|\d{1,2})(?:-|,?[ \t]*)/)?.[0];
     if (!field) return;
     prefix += field;
     position += field.length;
@@ -207,7 +213,9 @@ function commentedCalendar(text, offset, commentEnd) {
 
 // Only a complete clock time can hide a colon from the crawler prefix parser.
 // 24:00 denotes the end of the day, but 24 is never a valid offset hour.
-const timeToken = /^(?:\d{4}-\d{2}-\d{2}t)?(?:(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?|24:00(?::00(?:\.0+)?)?)$/;
+// Like Date.parse, require a two-digit hour after an ISO "T".
+const timeToken = /^(?:\d{4}-\d{2}-\d{2}t(?=\d{2}:))?(?:(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?|24:00(?::00(?:\.0+)?)?)$/;
+const meridiem = /^(?:[ap]m|[ap]\.m\.)$/;
 const twelveHourClock = /^(?:0?[1-9]|1[0-2]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?$/;
 const offsetSuffix = /([+-])([01]?\d|2[0-3])(?::?([0-5]\d))?$/;
 const namedZone = /(?<![a-z])(?:gmt|utc?|[ecmp][ds]t)$/;
@@ -222,8 +230,9 @@ function isDateToken(token, previous) {
     const clock = base.slice(0, zone.index);
     return !clock || (clock.includes('.') && !clock.includes('t') && timeToken.test(clock));
   }
-  return !base || timeToken.test(base)
-    || (/^(?:[ap]m|[ap]\.m\.)$/.test(base) && twelveHourClock.test(previous));
+  // A separate offset follows a clock, AM/PM or a zone, never the calendar date itself.
+  if (!base) return previous !== '' && (meridiem.test(previous) || isDateToken(previous, ''));
+  return timeToken.test(base) || (meridiem.test(base) && twelveHourClock.test(previous));
 }
 
 // Match nested RFC 822 comments once per value. Rescanning the rest of the
