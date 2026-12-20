@@ -180,7 +180,7 @@ function calendarDate(text) {
   const value = text.slice(weekday.length);
   const date = value.match(isoCalendar)
     ?? value.match(/^(?<day>\d{1,2})(?:[ \t]+|-)(?<month>[a-z]+)(?:[ \t]+|-)\d{2,4}(?=$|[\s,(])(?!\s*:)/)
-    ?? value.match(/^(?<month>[a-z]+)[ \t]+(?<day>\d{1,2}),?[ \t]+\d{2,4}(?=$|[\s,(])(?!\s*:)/);
+    ?? value.match(/^(?<month>[a-z]+)[ \t]+(?<day>\d{1,2})(?:,[ \t]*|[ \t]+)\d{2,4}(?=$|[\s,(])(?!\s*:)/);
   if (!date) return;
   const { day, month } = date.groups;
   if (month && !monthName.test(month)) return;
