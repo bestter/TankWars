@@ -5,7 +5,16 @@
 
 import type { TerrainManager } from "../../engine/Terrain";
 import type { WeaponId } from "../../../types/weapon";
-import { GRENADE_MAX_BOUNCES, grenadeBounceParams } from "../../../types/terrain";
+import {
+  GRENADE_MAX_BOUNCES,
+  GRENADE_SURFACE_OFFSET,
+  GRENADE_MIN_BOUNCE_SPEED_SQUARED,
+  GRENADE_MIN_BOUNCE_VERTICAL_SPEED,
+  GRENADE_LIFTOFF_THRESHOLD_VY,
+  GRENADE_LIFTOFF_RANDOM_SPAN,
+  GRENADE_MAX_BOUNCE_HORIZONTAL_SPEED,
+  grenadeBounceParams,
+} from "../../../types/terrain";
 
 import { GUST_V4_MAX_SPEED, GUST_V4_MIN_SPEED, LEGACY_MAX_GUST_SPEED, QUADRATIC_DRAG, type BallisticWind, type LocalWeather } from "../../wind";
 import {
@@ -65,7 +74,9 @@ export interface DirectBulldozerTrajectory {
   readonly nearDistance: number;
 }
 
-const NEUTRAL_BOUNCE_RNG = (): number => 0.5;
+const NEUTRAL_BOUNCE_DRAW = 0.5;
+const NEUTRAL_BOUNCE_RNG = (): number => NEUTRAL_BOUNCE_DRAW;
+const NEUTRAL_BOUNCE_LIFTOFF_VY = GRENADE_LIFTOFF_THRESHOLD_VY - NEUTRAL_BOUNCE_DRAW * GRENADE_LIFTOFF_RANDOM_SPAN;
 
 const GUST_V4_KICK_EXP = new Float64Array(EXPERT_OWN_OPEN_FLIGHT_MAX_STEPS);
 const GUST_V4_SUSTAIN_FACTOR = new Float64Array(EXPERT_OWN_OPEN_FLIGHT_MAX_STEPS);
@@ -269,7 +280,7 @@ function applyGrenadeBounce(
   bounceCount: number,
 ): boolean {
   const surfaceY = terrain.getHeightAt(motion.x);
-  motion.y = surfaceY - 1.2;
+  motion.y = surfaceY - GRENADE_SURFACE_OFFSET;
   const material = terrain.getMaterialAt(motion.x);
   const bounceParams = grenadeBounceParams(material, NEUTRAL_BOUNCE_RNG);
 
@@ -277,16 +288,18 @@ function applyGrenadeBounce(
   const shouldExplode =
     bounceParams.explodeOnContact ||
     bounceCount >= GRENADE_MAX_BOUNCES ||
-    speedSq < 10.24 ||
-    Math.abs(motion.vy) < 2.0;
+    speedSq < GRENADE_MIN_BOUNCE_SPEED_SQUARED ||
+    Math.abs(motion.vy) < GRENADE_MIN_BOUNCE_VERTICAL_SPEED;
   if (shouldExplode) {
     return true;
   }
-  // PhysicsEngine.bounceGrenade with neutral draws: no jitter, minimum liftoff of -1.6.
+  // Neutral draws cancel the velocity jitter in PhysicsEngine.bounceGrenade.
   motion.vy = -motion.vy * bounceParams.restitution;
-  if (motion.vy > -1) motion.vy = -1.6;
+  if (motion.vy > GRENADE_LIFTOFF_THRESHOLD_VY) motion.vy = NEUTRAL_BOUNCE_LIFTOFF_VY;
   motion.vx *= bounceParams.friction;
-  if (Math.abs(motion.vx) > 12) motion.vx = Math.sign(motion.vx) * 12;
+  if (Math.abs(motion.vx) > GRENADE_MAX_BOUNCE_HORIZONTAL_SPEED) {
+    motion.vx = Math.sign(motion.vx) * GRENADE_MAX_BOUNCE_HORIZONTAL_SPEED;
+  }
   return false;
 }
 

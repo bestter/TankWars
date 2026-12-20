@@ -49,8 +49,8 @@ function referenceExit(ref: projectileMotion.BallisticMotion, wind: BallisticWin
 function referenceGrenadeContact(ref: projectileMotion.BallisticMotion, terrain: TerrainManager, count: number): boolean {
   ref.y = terrain.getHeightAt(ref.x) - 1.2;
   const params = grenadeBounceParams(terrain.getMaterialAt(ref.x), () => 0.5);
-  if (params.explodeOnContact || count >= GRENADE_MAX_BOUNCES ||
-      Math.hypot(ref.vx, ref.vy) < 3.2 || Math.abs(ref.vy) < 2) return true;
+  const speedSq = ref.vx * ref.vx + ref.vy * ref.vy;
+  if (params.explodeOnContact || count >= GRENADE_MAX_BOUNCES || speedSq < 10.24 || Math.abs(ref.vy) < 2) return true;
 
   ref.vy = -ref.vy * params.restitution;
   if (ref.vy > -1) ref.vy = -1.6;
@@ -490,8 +490,17 @@ describe("BallisticsSimulator", () => {
   describe("GRENADE with neutral engine draws", () => {
     const gust = { model: "gust-v4", baseSpeed: 20, gustSpeed: 75, referenceY: 360 } as const;
 
-    function compareShot(sx: number, angle: number, power: number, wind: BallisticWind,
-      material: TerrainMaterial = "DIRT", uphill = false) {
+    function compareShot(
+      sx: number,
+      angle: number,
+      power: number,
+      wind: BallisticWind,
+      { material = "DIRT", uphill = false, expectedExplosions = [false, false, false, true] }: {
+        material?: TerrainMaterial;
+        uphill?: boolean;
+        expectedExplosions?: readonly boolean[];
+      } = {},
+    ) {
       const terrain = flatTerrain(800, 480, 0.75);
       terrain.setMaterialRange(0, 799, material);
       if (uphill) {
@@ -519,7 +528,7 @@ describe("BallisticsSimulator", () => {
       const simulated = simulateSmartShot(sx, 360, angle, power, wind, 260, terrain, "GRENADE", EXPERT_OWN_OPEN_FLIGHT_MAX_STEPS);
       const observed = collision.mock.results.flatMap((result, i) =>
         result.value === true ? [{ step: i + 1, x: collision.mock.calls[i][0] }] : []);
-      expect(contacts.map(c => c.exploded)).toEqual(material === "SOFT" ? [true] : [false, false, false, true]);
+      expect(contacts.map(c => c.exploded)).toEqual(expectedExplosions);
       expect(observed).toHaveLength(contacts.length);
       contacts.forEach((contact, i) => {
         expect(observed[i].step).toBe(contact.step);
@@ -536,6 +545,7 @@ describe("BallisticsSimulator", () => {
 
     it.each<[string, BallisticWind]>([
       ["numeric wind", 20],
+      ["quadratic-v1", { ...gust, model: "quadratic-v1" }],
       ["apex-gust-v3", { ...gust, model: "apex-gust-v3" }],
       ["gust-v4", gust],
     ])("matches every DIRT contact with %s", (_, wind) => {
@@ -544,14 +554,14 @@ describe("BallisticsSimulator", () => {
     });
 
     it("lifts off after hitting a slope on ascent", () => {
-      const contacts = compareShot(200, 85, 20, 0, "DIRT", true);
+      const contacts = compareShot(200, 85, 20, 0, { uphill: true });
       expect(contacts[0]).toMatchObject({ step: 27, vy: -1.6 });
       expect(contacts[1].step).toBe(39);
       expect(contacts[3].step).toBe(81);
     });
 
     it("caps westward speed on ROCK and keeps slower bounces", () => {
-      const contacts = compareShot(600, 145, 25, 0, "ROCK");
+      const contacts = compareShot(600, 145, 25, 0, { material: "ROCK" });
       expect(contacts[0].vx).toBe(-12);
       expect(contacts[1].vx).toBeCloseTo(-8.41, 2);
     });
@@ -561,7 +571,22 @@ describe("BallisticsSimulator", () => {
     });
 
     it("detonates on the first SOFT contact", () => {
-      compareShot(200, 35, 45, gust, "SOFT");
+      compareShot(200, 35, 45, gust, { material: "SOFT", expectedExplosions: [true] });
+    });
+
+    it("detonates on DIRT when total speed is below the bounce threshold", () => {
+      // The muzzle starts at x = 203.999, just before the raised terrain at x = 204.
+      const [{ step, vx, vy }] = compareShot(183.999, 0, 0, 24, { uphill: true, expectedExplosions: [true] });
+      expect(step).toBe(1);
+      expect(Math.abs(vy)).toBeGreaterThanOrEqual(2);
+      expect(vx * vx + vy * vy).toBeLessThan(10.24);
+    });
+
+    it("detonates on DIRT when only vertical speed is below the bounce threshold", () => {
+      const [{ step, vx, vy }] = compareShot(185.3, 21, 1, 0, { uphill: true, expectedExplosions: [true] });
+      expect(step).toBe(1);
+      expect(Math.abs(vy)).toBeLessThan(2);
+      expect(vx * vx + vy * vy).toBeGreaterThanOrEqual(10.24);
     });
 
     it("lands the finalized EXPERT proposal within four pixels without game RNG", () => {
