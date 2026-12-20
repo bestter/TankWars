@@ -28,6 +28,12 @@ import {
   TERRAIN_MATERIAL,
   ROCK_EXPLOSION_DAMAGE_MULTIPLIER,
   GRENADE_MAX_BOUNCES,
+  GRENADE_SURFACE_OFFSET,
+  GRENADE_MIN_BOUNCE_SPEED_SQUARED,
+  GRENADE_MIN_BOUNCE_VERTICAL_SPEED,
+  GRENADE_LIFTOFF_THRESHOLD_VY,
+  GRENADE_LIFTOFF_RANDOM_SPAN,
+  GRENADE_MAX_BOUNCE_HORIZONTAL_SPEED,
   grenadeBounceParams,
 } from "../../types/terrain";
 import type { TankManager } from "../entities/TankManager";
@@ -646,7 +652,7 @@ export class PhysicsEngine {
 
     // Pop the projectile just above the surface to prevent sticking / re-trigger this frame.
     // Use the current x for surface query (heightmap is per-column).
-    p.y = surfaceY - 1.2;
+    p.y = surfaceY - GRENADE_SURFACE_OFFSET;
 
     const bounceCount = (p.bounceCount ?? 0) + 1;
     p.bounceCount = bounceCount;
@@ -666,8 +672,8 @@ export class PhysicsEngine {
     const shouldExplode =
       bounce.explodeOnContact ||
       bounceCount >= GRENADE_MAX_BOUNCES ||
-      speedSq < 10.24 ||
-      Math.abs(p.vy) < 2.0;
+      speedSq < GRENADE_MIN_BOUNCE_SPEED_SQUARED ||
+      Math.abs(p.vy) < GRENADE_MIN_BOUNCE_VERTICAL_SPEED;
 
     if (shouldExplode) {
       this.onPhysicalObserved?.({ kind: "grenade", shotId: p.shotId, munitionId: p.munitionId, draws,
@@ -688,13 +694,13 @@ export class PhysicsEngine {
     p.vy += (random() - 0.5) * 0.5;
 
     // Guarantee a visible (if small) liftoff even on low-angle or final-ish bounces.
-    if (p.vy > -1.0) {
-      p.vy = -1.0 - random() * 1.2;
+    if (p.vy > GRENADE_LIFTOFF_THRESHOLD_VY) {
+      p.vy = GRENADE_LIFTOFF_THRESHOLD_VY - random() * GRENADE_LIFTOFF_RANDOM_SPAN;
     }
 
     // Clamp absurd horizontal speeds after many skids (safety).
-    if (Math.abs(p.vx) > 12) {
-      p.vx = Math.sign(p.vx) * 12;
+    if (Math.abs(p.vx) > GRENADE_MAX_BOUNCE_HORIZONTAL_SPEED) {
+      p.vx = Math.sign(p.vx) * GRENADE_MAX_BOUNCE_HORIZONTAL_SPEED;
     }
     this.onPhysicalObserved?.({ kind: "grenade", shotId: p.shotId, munitionId: p.munitionId, draws,
       parameters: { before, after: { vx: p.vx, vy: p.vy }, bounceCount, ...bounce, exploded: false, x: p.x, y: p.y } });

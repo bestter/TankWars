@@ -1141,14 +1141,19 @@ describe("AI nuclear combat selection (#429)", () => {
       expect(rng).not.toHaveBeenCalled();
     });
 
-    it("priorise GRENADE (relief) et CLUSTER (regroupement) sans consommer de jets nucléaires", async () => {
-      // GRENADE sur relief
+    it.each([
+      { surfaceY: 290, expected: "GRENADE" },
+      { surfaceY: 220, expected: "MISSILE" },
+    ])("priorise GRENADE sans jet nucléaire puis retient $expected sur le relief à Y = $surfaceY", async ({ surfaceY, expected }) => {
+      // Le relief plus élevé ne laisse plus de tir utile à la grenade après plafonnement des rebonds.
       const hilly = flatTerrain(800, 480);
       hilly.loadHeights(
-        Array.from({ length: 800 }, (_, x) => (x > 250 && x < 450 ? 220 : 336)),
+        Array.from({ length: 800 }, (_, x) => (x > 250 && x < 450 ? surfaceY : 336)),
         Array.from({ length: 800 }, () => TERRAIN_MATERIAL.DIRT),
       );
       const grenadeStrategy = new AIHeuristicStrategy();
+      const observed = vi.fn();
+      grenadeStrategy.onDecisionObserved = observed;
       const grenadeShooter = makePlayer({
         id: "ai",
         isHuman: false,
@@ -1167,11 +1172,14 @@ describe("AI nuclear combat selection (#429)", () => {
         makeGameState(grenadeShooter, farTarget, "v2-heuristic"),
         hilly,
       );
-      expect(grenadeShot.weaponId).toBe("GRENADE");
+      expect(observed).toHaveBeenCalledWith(expect.objectContaining({
+        diagnostics: expect.objectContaining({ ordinaryWeapon: "GRENADE", weaponSource: "grenade-relief" }),
+      }));
+      expect(grenadeShot.weaponId).toBe(expected);
       expect(grenadeRng).not.toHaveBeenCalled();
+    });
 
-      // CLUSTER sur regroupement (>= 2 cibles proches)
-      vi.restoreAllMocks();
+    it("priorise CLUSTER sur un regroupement sans consommer de jets nucléaires", async () => {
       const flat = flatTerrain(800, 480);
       const clusterStrategy = new AIHeuristicStrategy();
       const clusterShooter = makePlayer({

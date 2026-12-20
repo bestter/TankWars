@@ -106,6 +106,13 @@ export const GRENADE_DIRT_RESTITUTION_SPAN = 0.12;
 export const GRENADE_DIRT_FRICTION = 0.78;
 export const GRENADE_ROCK_FRICTION = 0.9;
 export const GRENADE_MAX_BOUNCES = 4;
+export const GRENADE_SURFACE_OFFSET = 1.2;
+/** Squared speed cutoff (px²/s²). Squaring 3.2 rounds to a different value. */
+export const GRENADE_MIN_BOUNCE_SPEED_SQUARED = 10.24;
+export const GRENADE_MIN_BOUNCE_VERTICAL_SPEED = 2.0;
+export const GRENADE_LIFTOFF_THRESHOLD_VY = -1.0;
+export const GRENADE_LIFTOFF_RANDOM_SPAN = 1.2;
+export const GRENADE_MAX_BOUNCE_HORIZONTAL_SPEED = 12;
 
 export function grenadeBounceParams(
   material: TerrainMaterial,
