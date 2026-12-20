@@ -1,22 +1,84 @@
 import { safePath, type BundleDisk } from "./io";
 
+const CLEANUP_TIMEOUT_MS = 5000;
+
+async function cleanExport(tasks: Record<string, () => Promise<void>>): Promise<void> {
+  const pending = new Set(Object.keys(tasks));
+  const failures: Error[] = [];
+  let expired = false;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<void>(resolve => {
+    timeout = setTimeout(() => {
+      expired = true;
+      resolve();
+    }, CLEANUP_TIMEOUT_MS);
+  });
+  const deletions = Object.entries(tasks).map(async ([resource, remove]) => {
+    try {
+      await remove();
+    } catch (error) {
+      if (!expired) failures.push(new Error(resource, { cause: error }));
+    } finally {
+      if (!expired) pending.delete(resource);
+    }
+  });
+  // Neither browser API accepts an abort signal. Keep observing late settlements
+  // while returning a fixed result to the caller at the shared deadline.
+  try {
+    await Promise.race([Promise.all(deletions), deadline]);
+    for (const resource of pending) failures.push(new Error(`${resource}: cleanup timed out after ${CLEANUP_TIMEOUT_MS} ms`));
+    if (failures.length) throw new AggregateError(failures, "Temporary export cleanup incomplete");
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function removeDirectory(root: FileSystemDirectoryHandle, id: string): Promise<void> {
+  try {
+    await root.removeEntry(id, { recursive: true });
+  } catch (error) {
+    if (!(error instanceof DOMException && error.name === "NotFoundError")) throw error;
+  }
+}
+
 /** Temporary export files and indexes are separate from the game's archive database. */
 export class BrowserDisk implements BundleDisk {
-  private directory: FileSystemDirectoryHandle; private db: IDBDatabase; private id: string;
-  private constructor(directory: FileSystemDirectoryHandle, db: IDBDatabase, id: string) {
-    this.directory = directory; this.db = db; this.id = id;
+  private readonly root: FileSystemDirectoryHandle;
+  private readonly directory: FileSystemDirectoryHandle;
+  private readonly db: IDBDatabase;
+  private readonly id: string;
+  private disposal: Promise<void> | undefined;
+
+  private constructor(root: FileSystemDirectoryHandle, directory: FileSystemDirectoryHandle, db: IDBDatabase, id: string) {
+    this.root = root;
+    this.directory = directory;
+    this.db = db;
+    this.id = id;
   }
-  static async create(id: string): Promise<BrowserDisk> {
+
+  static async create(id: string, onRollbackFailure?: () => void): Promise<BrowserDisk> {
     const root = await navigator.storage.getDirectory();
     const directory = await root.getDirectoryHandle(id, { create: true });
     // Open the index only after OPFS succeeds; denied storage must not leak an open database.
-    // react-doctor-disable-next-line react-doctor/server-sequential-independent-await
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open(`tankwars-export-${id}`, 1);
-      request.onupgradeneeded = () => request.result.createObjectStore("rows", { keyPath: ["table", "key"] });
-      request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
-    });
-    return new BrowserDisk(directory, db, id);
+    try {
+      // react-doctor-disable-next-line react-doctor/server-sequential-independent-await
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open(`tankwars-export-${id}`, 1);
+        request.onupgradeneeded = () => request.result.createObjectStore("rows", { keyPath: ["table", "key"] });
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      db.onversionchange = () => db.close();
+      return new BrowserDisk(root, directory, db, id);
+    } catch (error) {
+      try {
+        await cleanExport({ [`OPFS ${id}`]: () => removeDirectory(root, id) });
+      } catch (cleanup) {
+        console.error("[Endurance] Export rollback failed", cleanup);
+        onRollbackFailure?.();
+      }
+      throw error;
+    }
   }
   private async file(path: string, create = false): Promise<FileSystemFileHandle> {
     const parts = safePath(path).split("/"); let dir = this.directory;
@@ -89,12 +151,16 @@ export class BrowserDisk implements BundleDisk {
       await new Promise(resolve => setTimeout(resolve, 1000));
     } finally { URL.revokeObjectURL(url); }
   }
-  async dispose(): Promise<void> {
-    this.db.close();
-    await new Promise<void>((resolve, reject) => {
-      const request = indexedDB.deleteDatabase(`tankwars-export-${this.id}`);
-      request.onsuccess = () => resolve(); request.onerror = () => reject(request.error); request.onblocked = () => reject(new Error("EXPORT_INDEX_BLOCKED"));
+  dispose(): Promise<void> {
+    return this.disposal ??= cleanExport({
+      [`IndexedDB tankwars-export-${this.id}`]: () => new Promise<void>((resolve, reject) => {
+        this.db.close();
+        const request = indexedDB.deleteDatabase(`tankwars-export-${this.id}`);
+        // A blocked request stays pending and can still succeed before the deadline.
+        request.onsuccess = () => resolve();
+        request.onerror = () => reject(request.error);
+      }),
+      [`OPFS ${this.id}`]: () => removeDirectory(this.root, this.id),
     });
-    await (await navigator.storage.getDirectory()).removeEntry(this.id, { recursive: true });
   }
 }

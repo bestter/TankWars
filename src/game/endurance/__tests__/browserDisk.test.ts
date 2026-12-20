@@ -1,0 +1,138 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { BrowserDisk } from "../bundle/browserDisk";
+
+function request<T>(result: T) {
+  return {
+    result,
+    error: null as DOMException | null,
+    onsuccess: null as (() => void) | null,
+    onerror: null as (() => void) | null,
+    onblocked: null as (() => void) | null,
+  };
+}
+
+function mockStorage() {
+  const connection = { close: vi.fn(), onversionchange: null as (() => void) | null };
+  const opening = request(connection);
+  const deleting = request(undefined);
+  const getDirectoryHandle = vi.fn(async () => ({}));
+  const removeEntry = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+  const open = vi.fn(() => opening);
+  const deleteDatabase = vi.fn(() => deleting);
+  vi.stubGlobal("indexedDB", { open, deleteDatabase });
+  vi.stubGlobal("navigator", { storage: { getDirectory: async () => ({ getDirectoryHandle, removeEntry }) } });
+  async function create(id = "endurance-export-one") {
+    const result = BrowserDisk.create(id);
+    await Promise.resolve();
+    await Promise.resolve();
+    opening.onsuccess?.();
+    return result;
+  }
+  return { connection, opening, deleting, getDirectoryHandle, removeEntry, open, deleteDatabase, create };
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("BrowserDisk temporary storage", () => {
+  it("waits for a blocked deletion to succeed and removes the directory independently", async () => {
+    vi.useFakeTimers();
+    const storage = mockStorage();
+    const disk = await storage.create();
+    const result = disk.dispose();
+    expect(disk.dispose()).toBe(result);
+    storage.deleting.onblocked?.();
+    expect(storage.connection.close).toHaveBeenCalledTimes(1);
+    expect(storage.deleteDatabase).toHaveBeenCalledExactlyOnceWith("tankwars-export-endurance-export-one");
+    expect(storage.removeEntry).toHaveBeenCalledExactlyOnceWith("endurance-export-one", { recursive: true });
+    await vi.advanceTimersByTimeAsync(4999);
+    storage.deleting.onsuccess?.();
+    await expect(result).resolves.toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(["success", "error"] as const)("bounds both deletions to one deadline with late IndexedDB %s", async event => {
+    vi.useFakeTimers();
+    const storage = mockStorage();
+    let rejectDirectory!: (error: Error) => void;
+    const directoryRemoval = new Promise<void>((_, reject) => { rejectDirectory = reject; });
+    storage.removeEntry.mockReturnValueOnce(directoryRemoval);
+    const disk = await storage.create();
+    const result = disk.dispose();
+    const timeout = expect(result).rejects.toMatchObject({ errors: [
+      { message: "IndexedDB tankwars-export-endurance-export-one: cleanup timed out after 5000 ms" },
+      { message: "OPFS endurance-export-one: cleanup timed out after 5000 ms" },
+    ] });
+    storage.deleting.onblocked?.();
+    expect(storage.removeEntry).toHaveBeenCalledTimes(1);
+    const settled = vi.fn();
+    void result.then(settled, settled);
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await timeout;
+
+    const nextRequest = request(undefined);
+    storage.deleteDatabase.mockReturnValueOnce(nextRequest);
+    const next = await storage.create("endurance-export-two");
+    const retry = next.dispose();
+    storage.deleting.error = new DOMException("late index error", "UnknownError");
+    storage.deleting[`on${event}`]?.();
+    rejectDirectory(new Error("late directory error"));
+    nextRequest.onsuccess?.();
+    await expect(retry).resolves.toBeUndefined();
+    expect(storage.deleteDatabase).toHaveBeenLastCalledWith("tankwars-export-endurance-export-two");
+    expect(storage.removeEntry).toHaveBeenLastCalledWith("endurance-export-two", { recursive: true });
+  });
+
+  it("reports an IndexedDB deletion error after trying OPFS", async () => {
+    const storage = mockStorage();
+    const disk = await storage.create();
+    const result = disk.dispose();
+    const cause = new DOMException("index deletion failed", "UnknownError");
+    storage.deleting.error = cause;
+    storage.deleting.onerror?.();
+    await expect(result).rejects.toMatchObject({ errors: [{ message: "IndexedDB tankwars-export-endurance-export-one", cause }] });
+    expect(storage.removeEntry).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])("attempts IndexedDB deletion when OPFS rejects (already absent: %s)", async absent => {
+    const storage = mockStorage();
+    const cause = new DOMException("directory deletion failed", absent ? "NotFoundError" : "NotAllowedError");
+    storage.removeEntry.mockRejectedValueOnce(cause);
+    const disk = await storage.create();
+    const result = disk.dispose();
+    storage.deleting.onsuccess?.();
+    if (absent) await expect(result).resolves.toBeUndefined();
+    else await expect(result).rejects.toMatchObject({ errors: [{ message: "OPFS endurance-export-one", cause }] });
+    expect(storage.deleteDatabase).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])("rolls back OPFS and preserves an opening error (rollback fails: %s)", async incomplete => {
+    const storage = mockStorage();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const notify = vi.fn();
+    if (incomplete) storage.removeEntry.mockRejectedValueOnce(new Error("denied"));
+    const result = BrowserDisk.create("endurance-export-one", notify);
+    const cause = new DOMException("cannot open index", "UnknownError");
+    await Promise.resolve();
+    await Promise.resolve();
+    storage.opening.error = cause;
+    storage.opening.onerror?.();
+    await expect(result).rejects.toBe(cause);
+    expect(storage.getDirectoryHandle).toHaveBeenCalledWith("endurance-export-one", { create: true });
+    expect(storage.removeEntry).toHaveBeenCalledWith("endurance-export-one", { recursive: true });
+    expect(log).toHaveBeenCalledTimes(Number(incomplete));
+    expect(notify).toHaveBeenCalledTimes(Number(incomplete));
+  });
+
+  it("closes its connection on versionchange", async () => {
+    const storage = mockStorage();
+    await storage.create();
+    storage.connection.onversionchange?.();
+    expect(storage.connection.close).toHaveBeenCalledTimes(1);
+  });
+});

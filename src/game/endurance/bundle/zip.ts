@@ -8,7 +8,9 @@ interface Central { name: string; offset: number; size: number; crc: number }
 
 /** ZIP64 STORE: content and central directory both stream from disk; no entry list in RAM. */
 export async function writeZip(disk: BundleDisk, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
   const generation = Number(await disk.get("zip-generation", "number") ?? 0) + 1;
+  signal?.throwIfAborted();
   await disk.put("zip-generation", "number", generation);
   const centralTable = `zip-central-${generation}`;
   async function* stream(): AsyncIterable<Uint8Array> {
@@ -54,5 +56,6 @@ export async function writeZip(disk: BundleDisk, signal?: AbortSignal): Promise<
     v.setUint32(76, 0x06054b50, true); v.setUint16(84, 65535, true); v.setUint16(86, 65535, true); v.setUint32(88, 0xffffffff, true); v.setUint32(92, 0xffffffff, true);
     yield end.bytes;
   }
+  signal?.throwIfAborted();
   await disk.write("bundle.zip", stream());
 }

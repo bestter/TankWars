@@ -18,11 +18,15 @@ interface BundleBridge {
 }
 declare global { interface Window { __tankwarsEnduranceBundle?: BundleBridge } }
 
+type ExportPhase = "idle" | "preparing" | "cancelling" | "finishing";
+
 export function BundleExport({ source, revision = 0 }: { source: () => Promise<BundleSource>; revision?: number }) {
   const french = useTranslation().i18n.language.startsWith("fr");
   const [partSizeMiB, setPartSize] = useState(20), [slowDecisionMs, setSlow] = useState(1000);
-  const [progress, setProgress] = useState(""), [error, setError] = useState<string | null>(null), [busy, setBusy] = useState(false);
-  const controller = useRef<AbortController | null>(null);
+  const [progress, setProgress] = useState(""), [error, setError] = useState<string | null>(null);
+  const [phase, setPhase] = useState<ExportPhase>("idle");
+  const busy = phase !== "idle";
+  const manualExport = useRef<{ controller: AbortController; cancellable: boolean } | null>(null);
   const currentSource = useRef(source);
   useEffect(() => { currentSource.current = source; }, [source]);
   const currentOptions = useRef({ partSizeMiB, slowDecisionMs });
@@ -51,20 +55,34 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
         try {
           const selectedOptions = exportOptions(options ?? (effective ? JSON.parse(effective) as ExportOptions : {}));
           const selected = JSON.stringify(selectedOptions);
-          if (pending) {
+          while (pending) {
             if (selected === effective) { refresh = true; return await pending; }
             await pending;
           }
-          if (disk && selected !== effective) { await disk.dispose(); disk = null; }
-          disk ??= await BrowserDisk.create(`endurance-export-${randomUUID()}`); effective = selected;
-          const target = disk;
+          lifetime.signal.throwIfAborted();
+          const closing = selected !== effective ? disk : null;
+          if (closing) disk = null;
+          effective = selected;
           pending = (async () => {
-            let result: BundleManifest;
-            do { refresh = false; result = await buildBundle(await currentSource.current(), target, selectedOptions, lifetime.signal); } while (refresh);
-            return result;
+            await closing?.dispose();
+            lifetime.signal.throwIfAborted();
+            const target = disk ??= await BrowserDisk.create(`endurance-export-${randomUUID()}`);
+            try {
+              let result: BundleManifest;
+              do {
+                refresh = false;
+                lifetime.signal.throwIfAborted();
+                result = await buildBundle(await currentSource.current(), target, selectedOptions, lifetime.signal);
+              } while (refresh);
+              return result;
+            } catch (error) {
+              disk = null;
+              try { await target.dispose(); }
+              catch (cleanup) { console.error("[Endurance] Export cleanup failed", cleanup); }
+              throw error;
+            }
           })();
           try { return await pending; }
-          catch (error) { disk = null; await target.dispose(); throw error; }
           finally { pending = null; }
         } catch (error) {
           if (lease) leased = false;
@@ -107,7 +125,7 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
         if (downloading) return downloading;
         downloading = (async () => {
           const manifest = await bridge.prepare(options ?? currentOptions.current, true);
-          if (manifest.reportError) setError(manifest.reportError);
+          if (manifest.reportError && !manualExport.current) setError(manifest.reportError);
           try {
             if (!disk) throw new Error("EXPORT_NOT_PREPARED");
             await writeZip(disk, lifetime.signal);
@@ -127,7 +145,8 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
     window.__tankwarsEnduranceBundle = bridge;
     bridgeRef.current = bridge;
     return () => {
-      controller.current?.abort();
+      manualExport.current?.controller.abort();
+      manualExport.current = null;
       if (window.__tankwarsEnduranceBundle === bridge) delete window.__tankwarsEnduranceBundle;
       void bridge.release().catch(e => console.error("[Endurance] Export cleanup failed", e));
     };
@@ -136,33 +155,81 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
     if (!revision) return;
     let active = true;
     // One pending refresh; a new revision requests the latest confirmed boundary.
-    void bridgeRef.current?.prepare().then(result => { if (active && result.reportError) setError(result.reportError); })
-      .catch(e => { if (active) { setError(`rapport incomplet / report incomplete: ${String(e)}`); console.warn("[Endurance] Report refresh failed", e); } });
+    void bridgeRef.current?.prepare().then(result => {
+      if (active && !manualExport.current && result.reportError) setError(result.reportError);
+    }).catch(e => {
+      if (!active) return;
+      if (!manualExport.current) setError(`rapport incomplet / report incomplete: ${String(e)}`);
+      console.warn("[Endurance] Report refresh failed", e);
+    });
     return () => { active = false; };
   }, [revision]);
+  const cancel = () => {
+    const attempt = manualExport.current;
+    if (!attempt?.cancellable) return;
+    attempt.cancellable = false;
+    attempt.controller.abort();
+    setPhase("cancelling");
+  };
   const download = async () => {
-    setError(null); let disk: BrowserDisk | undefined;
+    if (manualExport.current) return;
+    const attempt = { controller: new AbortController(), cancellable: true };
+    const { signal } = attempt.controller;
+    manualExport.current = attempt;
+    setError(null);
+    setProgress("");
+    setPhase("preparing");
+    let disk: BrowserDisk | undefined;
+    let cleanupIncomplete = false;
+    let result = "";
+    let failure: string | null = null;
     try {
       const options = exportOptions({ partSizeMiB, slowDecisionMs });
-      setBusy(true); controller.current = new AbortController();
-      disk = await BrowserDisk.create(`endurance-export-${randomUUID()}`);
-      const manifest = await buildBundle(await currentSource.current(), disk, options, controller.current.signal,
-        value => setProgress(`${value.stage}: ${value.sequence}/${value.upper}`));
-      controller.current.signal.throwIfAborted(); setProgress("ZIP");
-      await writeZip(disk, controller.current.signal);
+      disk = await BrowserDisk.create(`endurance-export-${randomUUID()}`, () => { cleanupIncomplete = true; });
+      signal.throwIfAborted();
+      const snapshot = await currentSource.current();
+      signal.throwIfAborted();
+      const manifest = await buildBundle(snapshot, disk, options, signal, value => {
+        if (!signal.aborted) setProgress(`${value.stage}: ${value.sequence}/${value.upper}`);
+      });
+      signal.throwIfAborted();
+      setProgress("ZIP");
+      await writeZip(disk, signal);
+      signal.throwIfAborted();
+      attempt.cancellable = false;
+      setPhase("finishing");
       await disk.download("bundle.zip", `${manifest.session.id}-endurance.zip`);
-      setProgress(manifest.reportError ?? (french ? "Export terminé" : "Export complete"));
-    } catch (e) { setError(String(e)); console.error("[Endurance] Bundle export failed", e); }
-    finally {
-      try { await disk?.dispose(); } catch (e) { setError(String(e)); console.error("[Endurance] Export cleanup failed", e); }
-      setBusy(false); controller.current = null;
+      result = manifest.reportError ?? (french ? "Export terminé" : "Export complete");
+    } catch (cause) {
+      if (signal.aborted) {
+        result = french ? "Export annulé" : "Export cancelled";
+      } else {
+        failure = String(cause);
+        console.error("[Endurance] Bundle export failed", cause);
+      }
     }
+    attempt.cancellable = false;
+    if (manualExport.current === attempt && !signal.aborted) setPhase("finishing");
+    try { await disk?.dispose(); }
+    catch (cleanup) {
+      cleanupIncomplete = true;
+      console.error("[Endurance] Export cleanup failed", cleanup);
+    }
+    if (manualExport.current !== attempt) return;
+    const warning = cleanupIncomplete
+      ? (french ? "Des ressources temporaires de l’export peuvent subsister." : "Temporary export resources may remain.")
+      : null;
+    setProgress(result);
+    setError([failure, warning].filter(Boolean).join(" ") || null);
+    manualExport.current = null;
+    setPhase("idle");
   };
   return <div className="endurance-export">
     <label>{french ? "Taille des parties (Mio)" : "Part size (MiB)"}<input type="number" min="1" step="1" disabled={busy} value={partSizeMiB} onChange={e => setPartSize(e.target.valueAsNumber)} /></label>
     <label>{french ? "Décision lente (ms)" : "Slow decision (ms)"}<input type="number" min="1" step="1" disabled={busy} value={slowDecisionMs} onChange={e => setSlow(e.target.valueAsNumber)} /></label>
     <button type="button" disabled={busy} onClick={() => void download()}>{french ? "Exporter le rapport ZIP" : "Export ZIP report"}</button>
-    {busy && <button type="button" onClick={() => controller.current?.abort()}>{french ? "Annuler l’export" : "Cancel export"}</button>}
-    <p role="status">{progress}</p>{error && <p role="alert">{error}</p>}
+    {busy && <button type="button" disabled={phase !== "preparing"} onClick={cancel}>{french ? "Annuler l’export" : "Cancel export"}</button>}
+    <p role="status">{phase === "cancelling" ? (french ? "Annulation en cours…" : "Cancelling…") : progress}</p>
+    {error && <p role="alert">{error}</p>}
   </div>;
 }

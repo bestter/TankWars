@@ -41,6 +41,30 @@ function tiedIncidentSource(incidents: Incident[], confirmedIndex: number): Bund
   return input;
 }
 describe("progressive endurance bundle", () => {
+  it("rejects a pre-aborted empty bundle before its first disk access", async () => {
+    const disk = new MemoryDisk();
+    const read = vi.spyOn(disk, "get");
+    const cancelled = AbortSignal.abort();
+    await expect(buildBundle(source([]), disk, {}, cancelled)).rejects.toBe(cancelled.reason);
+    expect(read).not.toHaveBeenCalled();
+    expect(disk.tables.size).toBe(0);
+    expect(disk.files.size).toBe(0);
+  });
+
+  it("stops before journaling rows if cancellation arrives while reading a page", async () => {
+    const disk = new MemoryDisk();
+    const input = source([entry(1)]);
+    const controller = new AbortController();
+    input.journal = async () => {
+      controller.abort();
+      return [entry(1)];
+    };
+    const progress = vi.fn();
+    await expect(buildBundle(input, disk, {}, controller.signal, progress)).rejects.toMatchObject({ name: "AbortError" });
+    expect(disk.files.size).toBe(0);
+    expect(progress).not.toHaveBeenCalled();
+  });
+
   it("validates safe integer export settings without changing game configuration", () => {
     expect(exportOptions()).toEqual({ partSizeMiB: 20, slowDecisionMs: 1000 });
     for (const partSizeMiB of [0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER]) expect(() => exportOptions({ partSizeMiB })).toThrow("INVALID_EXPORT_OPTIONS");
