@@ -3,15 +3,13 @@ import { resolve } from 'node:path';
 import timers from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import {
-  allowedAgents, contentSignal, officialOrigin, officialPaths, officialRobotsProblems,
+  allowedAgents, contentSignal, deniedAgents, officialOrigin, officialPaths, officialRobotsProblems,
   otherAllowedAgents, parseRobots, signalMatches, signalTokens, workerRobotsProblems,
 } from './robots-policy.ts';
 
 const mirror = 'https://bestter.github.io/TankWars';
 const sitemapNamespace = 'http://www.sitemaps.org/schemas/sitemap/0.9';
 const officialUrls = new Set(officialPaths.map((path) => officialOrigin + path));
-let documents;
-let documentsPromise;
 const redirects = new Set([301, 302, 303, 307, 308]);
 const retryable = new Set([429, 500, 502, 503, 504]);
 const retryDelayMs = 250;
@@ -19,15 +17,25 @@ const contactUrls = new Set(['/contact', '/contact/'].map((path) => officialOrig
 const timeoutMs = 6_000;
 const bodyLimit = 1024 * 1024;
 const robotsLimit = 500 * 1024;
-const robotMetaNames = new Set(
-  ['robots', 'yandex', 'googleother', ...allowedAgents, ...otherAllowedAgents].map((agent) => agent.toLowerCase()),
-);
+const robotMetaNames = new Set([
+  'robots', 'yandex', 'baiduspider', '360spider', 'slurp',
+  ...allowedAgents, ...otherAllowedAgents, ...deniedAgents,
+].map((agent) => agent.toLowerCase()));
 const robotsParameters = new Set(['max-snippet', 'max-image-preview', 'max-video-preview', 'unavailable_after']);
-const indexingPermissions = new Set(['index', 'all']);
-const valueRobotsParameter = /(?<=^|[\s:])(?:max-snippet|max-image-preview|max-video-preview)\s*:\s*\S+/g;
-const robotsAgentPrefix = /^([\w*-]+)\s*:/;
-// Date components can also contain colons and start with digits or a signed offset.
-const nextRobotsRule = /(?<!\S)(?:(?!-?\d)[\w*-]+\s*:|(?:all|none|index|noindex|follow|nofollow|nosnippet|noimageindex|indexifembedded|notranslate|noarchive|nocache)(?!\S))/;
+// "none" means "noindex, nofollow": it only contradicts an expected follow.
+const robotsConflicts = {
+  follow: new Set(['index', 'all', 'indexifembedded', 'nofollow', 'none']),
+  nofollow: new Set(['index', 'all', 'indexifembedded', 'follow']),
+};
+// Consume only complete values. A missing value may be followed by another rule or agent.
+// Capture a colon after the value: in "max-snippet: 008: noindex", "008:" may be a prefix.
+const valueRobotsParameter = /(?<=^|[\s:])(?:(?:max-snippet|max-video-preview)\s*:\s*[+-]?\d+|max-image-preview\s*:\s*(?:none|standard|large))(?:(\s*:)|(?=$|\s))/g;
+// Missing a prefix, even a malformed one, can make later rules look global.
+const robotsAgentPrefix = /^([^\s,:]+)\s*:/;
+const standaloneRobotsRules = new Set([
+  'all', 'none', 'index', 'noindex', 'follow', 'nofollow', 'nosnippet', 'noimageindex',
+  'indexifembedded', 'notranslate', 'noarchive', 'nocache', 'nopagereadaloud',
+]);
 
 function requireCheck(condition, message) {
   if (!condition) throw new Error(message);
@@ -35,6 +43,13 @@ function requireCheck(condition, message) {
 
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error);
+}
+
+// Response data may reach the report through a rule, a header or a parser error. Escape
+// its control and bidirectional characters like JSON so they cannot alter the output.
+function printable(text) {
+  return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (character) => character.split('')
+    .map((unit) => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0')).join(''));
 }
 
 function workerOrigin(value) {
@@ -151,31 +166,259 @@ function redirectDestination(response, from) {
   return new URL(location, from).href;
 }
 
-function robotsParts(value) {
-  // An RFC date in unavailable_after may contain a comma before the day.
-  return value.toLowerCase().split(/,(?!\s*\d)/);
+// Any other word could be a rule. In "nosnippet 1, 2020" the comma still separates two fields.
+const monthName = /^(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)$/;
+
+// An RFC 822 comment can follow the calendar date directly, even in ISO format.
+// A colon after the year can mark a crawler prefix, as in "Mon,21-Sep-20:all".
+const isoCalendar = /^\d{4}-\d{2}-(?<day>\d{2})(?=$|[t\s,(])(?!\s*:)/;
+
+// Share the calendar grammar with expiryTime. Only a weekday can precede the
+// first comma in "Mon, 21 Sep 2020", never a rule such as "noindex".
+function calendarDate(text) {
+  const weekday = text.match(/^(?:mon(?:day)?|tue(?:s(?:day)?)?|wed(?:s|nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?),[ \t]*/)?.[0] ?? '';
+  const value = text.slice(weekday.length);
+  const date = value.match(isoCalendar)
+    ?? value.match(/^(?<day>\d{1,2})(?:[ \t]+|-)(?<month>[a-z]+)(?:[ \t]+|-)\d{2,4}(?=$|[\s,(])(?!\s*:)/)
+    ?? value.match(/^(?<month>[a-z]+)[ \t]+(?<day>\d{1,2})(?:,[ \t]*|[ \t]+)\d{2,4}(?=$|[\s,(])(?!\s*:)/);
+  if (!date) return;
+  const { day, month } = date.groups;
+  if (month && !monthName.test(month)) return;
+  return { calendar: date[0], day: Number(day), length: weekday.length + date[0].length };
 }
 
-// global: certainly global rules. uncertain: rules that may continue a named robot's
-// list or start a new global field. all: every rule, whatever its scope.
+// Return undefined when a comment is never closed.
+function skipSpacesAndComments(text, position, commentEnd) {
+  while (position !== undefined && (text[position] === ' ' || text[position] === '\t' || text[position] === '(')) {
+    position = text[position] === '(' ? commentEnd(position) : position + 1;
+  }
+  return position;
+}
+
+// A comment can separate RFC calendar fields, even without spaces. Only
+// discard it once the whole date matches, so a comma can still start a rule.
+function commentedCalendar(text, offset, commentEnd) {
+  let position = offset;
+  let prefix = '';
+  // At most the weekday, day and month precede the year. Only the weekday can precede a whole ISO date.
+  for (let i = 0; i < 3; i++) {
+    const field = text.slice(position).match(/^(?:[a-z]+|\d{1,2})-?/)?.[0];
+    if (!field) return;
+    prefix += field;
+    let start = position + field.length;
+    position = skipSpacesAndComments(text, start, commentEnd);
+    if (position === undefined) return;
+    // The comma can follow a comment, as in "Mon (note), 21 Sep 2020".
+    if (text[position] === ',') {
+      prefix += ',';
+      start = position + 1;
+      position = skipSpacesAndComments(text, start, commentEnd);
+      if (position === undefined) return;
+    }
+    if (position > start) prefix += ' ';
+    const rest = text.slice(position);
+    const end = (rest.match(isoCalendar) ?? rest.match(/^\d{2,4}(?=$|[\s,(])(?!\s*:)/))?.[0];
+    if (!end) continue;
+    const normalized = prefix + end;
+    const date = calendarDate(normalized);
+    if (date?.length === normalized.length) return { ...date, normalized, length: position + end.length - offset };
+  }
+}
+
+// Only a complete clock time can hide a colon from the crawler prefix parser.
+// 24:00 denotes the end of the day, but 24 is never a valid offset hour.
+// Like Date.parse, require a two-digit hour after an ISO "T".
+const timeToken = /^(?:\d{4}-\d{2}-\d{2}t(?=\d{2}:))?(?:(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?|24:00(?::00(?:\.0+)?)?)$/;
+const meridiemSuffix = /[ap](?:m|\.m\.)$/;
+const twelveHourClock = /^(?:0?[1-9]|1[0-2]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?$/;
+const offsetSuffix = /([+-])([01]?\d|2[0-3])(?::?([0-5]\d))?$/;
+const namedZone = /(?<![a-z])(?:gmt|utc?|[ecmp][ds]t)$/;
+
+function isDateToken(token, previous) {
+  if (token.endsWith('z')) return token === 'z' ? timeToken.test(previous) : timeToken.test(token.slice(0, -1));
+  // The same offset can stand alone or follow a clock, a named zone or AM/PM.
+  const base = token.replace(offsetSuffix, '');
+  // Date.parse also accepts a zone attached to fractional seconds in RFC dates.
+  const zone = base.match(namedZone);
+  if (zone) {
+    const clock = base.slice(0, zone.index);
+    return !clock || (clock.includes('.') && !clock.includes('t') && timeToken.test(clock));
+  }
+  // A separate offset follows a clock, AM/PM or a zone without an existing offset or Z.
+  if (!base) {
+    return previous !== '' && !previous.endsWith('z') && !offsetSuffix.test(previous)
+      && (previous.search(meridiemSuffix) === 0 || isDateToken(previous, ''));
+  }
+  if (timeToken.test(base)) return true;
+  const meridiemStart = base.search(meridiemSuffix);
+  if (meridiemStart < 0) return false;
+  if (meridiemStart === 0) return twelveHourClock.test(previous);
+  // Date.parse accepts AM/PM directly after fractional seconds in a 12-hour clock.
+  const clock = base.slice(0, meridiemStart);
+  return clock.includes('.') && twelveHourClock.test(clock);
+}
+
+// Match nested RFC 822 comments once per value. Rescanning the rest of the
+// line for every unmatched opening parenthesis would take quadratic time.
+function dateCommentEnds(text) {
+  const ends = new Map();
+  const starts = [];
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (char === '\r' || char === '\n') {
+      starts.length = 0;
+      escaped = false;
+    } else if (escaped) escaped = false;
+    else if (char === '\\') escaped = true;
+    else if (char === '(') starts.push(i);
+    else if (char === ')' && starts.length) ends.set(starts.pop(), i + 1);
+  }
+  return ends;
+}
+
+// Treat comments and the optional comma before the time as spaces. Stop at
+// the first non-date token so subsequent crawler names and rules stay intact.
+export function* dateSeparators(text, position, commentEnd) {
+  let pendingComma;
+  let previous = '';
+  while (position < text.length) {
+    while (text[position] === ' ' || text[position] === '\t') position++;
+    // Keep the comma and any following comments intact until a complete
+    // clock confirms they belong to the date rather than the next field.
+    if (!previous && pendingComma === undefined && text[position] === ',') {
+      pendingComma = position++;
+      continue;
+    }
+    if (text[position] === '(') {
+      const end = commentEnd(position);
+      if (end === undefined) return;
+      if (pendingComma === undefined) {
+        let blockEnd = end;
+        if (!previous) {
+          let next = end;
+          while (text[next] === ' ' || text[next] === '\t' || text[next] === '(') {
+            if (text[next] === '(') {
+              const closing = commentEnd(next);
+              if (closing === undefined) break;
+              blockEnd = closing;
+              next = closing;
+            } else next++;
+          }
+          while (next < text.length && /\s/.test(text[next])) next++;
+          // Keep a trailing colon detached from the date so nextRobotsRule does not turn the date into a crawler prefix.
+          if (text[next] === ':') {
+            yield [position, blockEnd, ' () '];
+            return;
+          }
+        }
+        yield [position, blockEnd];
+        // Resume after the entire block already visited by the lookahead.
+        position = blockEnd;
+        continue;
+      }
+      position = end;
+      continue;
+    }
+    const token = text.slice(position).match(/^[^\s,(]+/)?.[0];
+    if (!token || !isDateToken(token, previous)) return;
+    if (pendingComma !== undefined) {
+      if (!/^\d{1,2}:/.test(token)) return;
+      yield [pendingComma, position];
+      pendingComma = undefined;
+    }
+    previous = token;
+    position += token.length;
+  }
+}
+
+function* robotsParts(value) {
+  const text = value.toLowerCase();
+  let commentEnds;
+  const commentEnd = (position) => (commentEnds ??= dateCommentEnds(text)).get(position);
+  let start = 0;
+  let dateEnd = 0;
+  let prefix = '';
+  // Protect commas only inside an unavailable_after date and before its time.
+  // In "Bingbot: all, 2020" the comma still separates two fields.
+  for (const match of text.matchAll(/,|(?<=^|[\s,:])unavailable_after\s*:\s*/g)) {
+    if (match.index < dateEnd) continue;
+    if (match[0] === ',') {
+      yield prefix + text.slice(start, match.index);
+      prefix = '';
+      start = match.index + 1;
+      continue;
+    }
+    const offset = match.index + match[0].length;
+    const date = calendarDate(text.slice(offset)) ?? commentedCalendar(text, offset, commentEnd);
+    if (!date) continue;
+    dateEnd = offset + date.length;
+    if (date.normalized) {
+      prefix += text.slice(start, offset) + date.normalized;
+      start = dateEnd;
+    }
+    // Match the entire ISO timestamp, just as nextRobotsRule does.
+    const timeStart = text[dateEnd] === 't' ? dateEnd - date.calendar.length : dateEnd;
+    for (const [separator, end, replacement = ' '] of dateSeparators(text, timeStart, commentEnd)) {
+      prefix += text.slice(start, separator) + replacement;
+      start = end;
+      dateEnd = end;
+    }
+  }
+  yield prefix + text.slice(start);
+}
+
+// Group uncertain rules by their original cause. A later merged field can make
+// the header ambiguous without changing the cause of an earlier conflict.
 function robotsRules() {
-  return { global: [], uncertain: [], all: [], ambiguous: false, expiresAt: Infinity, ambiguousExpiry: Infinity };
+  return {
+    global: [], uncertain: new Map(), targeted: [],
+    ambiguous: false, expiresAt: Infinity, ambiguousExpiry: Infinity,
+  };
 }
 
-function expiryTime(value) {
-  if (/[^\S \t]/.test(value)) return NaN;
+function expiryTime(text) {
+  if (/[^\S \t]/.test(text)) return NaN;
   // Date.parse rolls dates like February 31 into March. Check the calendar
   // day separately so the time zone offset cannot change it.
-  const date = value.match(/^(\d{4}-\d{2}-(\d{2}))(?=$|[t \t])/)
-    ?? value.match(/^(?:[a-z]+,[ \t]*)?((\d{1,2})(?:[ \t]+|-)[a-z]+(?:[ \t]+|-)\d{2,4})\b/)
-    ?? value.match(/^(?:[a-z]+,[ \t]*)?([a-z]+[ \t]+(\d{1,2}),?[ \t]+\d{2,4})\b/);
-  if (!date || new Date(date[1] + ' GMT').getUTCDate() !== Number(date[2])) return NaN;
-  // Avoid local timezone dependence when an explicit time has no zone suffix.
-  const hasZone = /(?:z|[+-]\d{2}:?\d{2}|\b(?:gmt|ut|utc|[a-z]{2,4}t))$/i.test(value);
+  const date = calendarDate(text);
+  if (!date || new Date(date.calendar + ' GMT').getUTCDate() !== date.day) return NaN;
+  // Only look for a zone after the calendar date so the year in "21-Sep-20" or
+  // "21-Sep-2020" stays intact. With an ISO "T", Date.parse needs a full ±HH:MM or ±HHMM.
+  const raw = text.slice(date.length);
+  if (/[+-]\d+(?::\d+)?$/.test(raw) && !offsetSuffix.test(raw)) return NaN;
+  const suffix = raw.replace(/(?<![a-z])([ap])\.m\.(?![a-z])/, '$1m')
+    .replace(offsetSuffix, (_, sign, hours, minutes = '00') => sign + hours.padStart(2, '0') + ':' + minutes)
+    // A space or a removed comment can separate an ISO clock from its zone.
+    .replace(/^(t[\d:.]+)[ \t]+(?=[+-]\d{2}:\d{2}$|z$)/, '$1');
+  const value = date.calendar + suffix;
+  const hasZone = namedZone.test(suffix) || /(?:z|[+-]\d{2}:?\d{2}|\b[a-z]{2,4}t)$/i.test(suffix);
   if (hasZone || /^\d{4}-\d{2}-\d{2}$/.test(value)) return Date.parse(value);
-  const isoTimeSeparator = /^(\d{4}-\d{2}-\d{2})(?:t|[ \t]+)(?=\d{2}:\d{2})/;
+  // A suffix such as "pm" is not ISO 8601. Leave it to the fallback below.
+  const isoTimeSeparator = /^(\d{4}-\d{2}-\d{2})(?:t|[ \t]+)(?=\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$)/;
   if (isoTimeSeparator.test(value)) return Date.parse(value.replace(isoTimeSeparator, '$1T') + 'Z');
   return Date.parse(`${value} GMT`);
+}
+
+// Crawlers identify themselves with a product token (RFC 9110, section 10.1.5), such as
+// archive.org_bot or Y!J-BRW. Any other prefix has an unknown scope, like "*:", and
+// stays out of the report.
+function robotsAgent(label) {
+  return /^[\w!#$%&'*+.^`|~-]+$/.test(label) ? label : '*';
+}
+
+function nextRobotsRule(text) {
+  let previous = '';
+  for (const match of text.matchAll(/[^\s,]+/g)) {
+    const token = match[0];
+    if (standaloneRobotsRules.has(token)) return match.index;
+    // In "23:30 GMT : all" the colon stands alone. "GMT:all" is a prefix.
+    if (!isDateToken(token, previous) && (token.startsWith(':') || robotsAgentPrefix.test(text.slice(match.index)))) {
+      return match.index;
+    }
+    previous = token;
+  }
+  return -1;
 }
 
 function addRobotsRules(result, value, { agent, ambiguous = false, inlineAgents = false } = {}) {
@@ -184,7 +427,7 @@ function addRobotsRules(result, value, { agent, ambiguous = false, inlineAgents 
   for (const [index, part] of parts.entries()) {
     let rules = part;
     if (index > 0) {
-      const next = part.search(nextRobotsRule);
+      const next = nextRobotsRule(part);
       const date = next < 0 ? part : part.slice(0, next);
       const timestamp = expiryTime(date.trimEnd());
       if (!agent || agent === 'googlebot') {
@@ -195,27 +438,31 @@ function addRobotsRules(result, value, { agent, ambiguous = false, inlineAgents 
       if (next < 0) continue;
       rules = part.slice(next);
     }
-    // Keep parameters such as "max-image-preview: none" out of standalone rules,
-    // while preserving directives following an inline crawler prefix (e.g. "googlebot: noindex").
-    const cleaned = rules.replace(valueRobotsParameter, ' ');
-    let scoped = Boolean(agent) && !ambiguous;
-    for (let token of cleaned.replace(/\s*:\s*/g, ':').split(/\s+/)) {
+    // Removing a parameter can leave consecutive prefixes ("googlebot: yandex: all").
+    // Read each prefix as a separate token so the last one scopes the next rule.
+    // A value that may itself be a prefix leaves the scope unknown, like "*:". Keeping the previous
+    // crawler could hide a noindex, and switching to the new one could hide an expired Googlebot date.
+    const cleaned = rules.replace(valueRobotsParameter, (match, colon) => colon ? ' *: ' : ' ').replace(/\s*:\s*/g, ': ');
+    let invalidPrefix = false;
+    for (const token of cleaned.split(/\s+/)) {
       if (!token) continue;
-      const colon = token.indexOf(':');
-      if (colon >= 0) {
-        scoped = true;
-        const label = token.match(robotsAgentPrefix)?.[1];
-        if (inlineAgents && label && !robotsParameters.has(label)) {
-          agent = label;
+      if (token.endsWith(':')) {
+        const label = token.slice(0, -1);
+        if (inlineAgents && !robotsParameters.has(label)) {
+          // An empty HTTP prefix also maps to '*' and ends the previous crawler's scope.
+          agent = robotsAgent(label);
           ambiguous = agent === '*';
           if (ambiguous) result.ambiguous = true;
-          scoped = !ambiguous;
-        }
-        token = token.slice(colon + 1);
-        if (!token || token.includes(':')) continue;
+          invalidPrefix = !label;
+        } else if (!agent) invalidPrefix = true;
+        continue;
       }
-      result.all.push(token);
-      if (!scoped) (ambiguous ? result.uncertain : result.global).push(token);
+      if (ambiguous || invalidPrefix) {
+        const reason = invalidPrefix ? 'après un paramètre ou un préfixe invalide' : 'après un robot nommé ou *:';
+        if (!result.uncertain.has(reason)) result.uncertain.set(reason, new Set());
+        result.uncertain.get(reason).add(token);
+      } else if (agent) result.targeted.push({ agent, rule: token });
+      else result.global.push(token);
     }
   }
   return agent;
@@ -229,7 +476,7 @@ function robotsHeaders(headers) {
     const label = value.match(robotsAgentPrefix);
     const explicitAgent = label && !robotsParameters.has(label[1]);
     if (explicitAgent) {
-      agent = label[1];
+      agent = robotsAgent(label[1]);
       value = value.slice(label[0].length).trim();
     }
     // Fetch, Cloudflare Pages and intermediaries (RFC 9110, section 5.3) may merge
@@ -247,7 +494,9 @@ function pageRobots(root) {
   const result = robotsRules();
   for (const meta of root.querySelectorAll('meta[name][content]')) {
     const name = meta.getAttribute('name').trim().toLowerCase();
-    if (!robotMetaNames.has(name) && !/bot(?:-.+)?$/.test(name)) continue;
+    // Preserve punctuation in names like archive.org_bot, but keep controls out of diagnostics.
+    if (/[\s\p{Cc}\p{Cf}]/u.test(name)) continue;
+    if (!robotMetaNames.has(name) && !/(?:bot|^googleother)(?:-.+)?$/.test(name)) continue;
     for (const part of robotsParts(meta.content)) {
       addRobotsRules(result, part.trim(), { agent: name === 'robots' ? undefined : name });
     }
@@ -255,39 +504,38 @@ function pageRobots(root) {
   return result;
 }
 
-function requireRobots({ global, uncertain, ambiguous }, follow, source) {
-  // "none" means "noindex, nofollow": it only contradicts an expected follow.
-  const conflict = new Set([...indexingPermissions, ...(follow === 'follow' ? ['nofollow', 'none'] : ['follow'])]);
-  const hint = ambiguous ? ' (portée globale invérifiable après un préfixe)' : '';
-  requireCheck(global.includes('noindex') && global.includes(follow) && !global.some((rule) => conflict.has(rule)),
-    `${source} attendu noindex, ${follow}; observé ${global.join(', ') || 'absent'}${hint}`);
-  requireNoUncertainConflict(uncertain, conflict, follow, source);
-}
+function requireRobots({ global, uncertain, targeted, ambiguous }, follow, source, { optional = false } = {}) {
+  const conflict = robotsConflicts[follow];
+  const globalConflict = global.find((rule) => conflict.has(rule));
+  if (optional) {
+    // Partial HTTP rules on the 404 and mirror must still agree with the HTML.
+    requireCheck(!globalConflict, `${source} global ${globalConflict} contredit noindex, ${follow} dans le HTML`);
+  } else {
+    const prefix = globalConflict ? `Conflit global (${globalConflict}) — ` : '';
+    const hint = ambiguous ? ' (portée globale invérifiable après un préfixe)' : '';
+    requireCheck(!globalConflict && global.includes('noindex') && global.includes(follow),
+      `${prefix}${source} attendu noindex, ${follow}; observé ${global.join(', ') || 'absent'}${hint}`);
+  }
 
-function requireNoUncertainConflict(uncertain, conflict, follow, source) {
+  const target = targeted.find(({ rule }) => conflict.has(rule));
+  if (target) throw new Error(`${source} pour ${target.agent} — ${target.rule} contredit noindex, ${follow}`);
+
   // Not every engine keeps the most restrictive rule (Yandex favours allow rules),
   // so a rule that would contradict the exclusion if global prevents certifying it.
-  const doubtful = [...new Set(uncertain.filter((rule) => conflict.has(rule)))];
-  requireCheck(!doubtful.length, `${source} invérifiable : portée globale possible de ${doubtful.join(', ')}` +
-    ` (après un robot nommé ou *:), en contradiction avec noindex, ${follow}`);
+  const doubtful = [];
+  for (const [reason, rules] of uncertain) {
+    const conflicts = [...rules].filter((rule) => conflict.has(rule));
+    if (conflicts.length) doubtful.push(`${conflicts.join(', ')} (${reason})`);
+  }
+  requireCheck(!doubtful.length, `${source} invérifiable : portée globale possible de ${doubtful.join(' et de ')}` +
+    `, en contradiction avec noindex, ${follow}`);
 }
 
 function requirePageRobots(document, headers, follow) {
   // Google also reads body tags. Reject conflicts anywhere but require a complete head.
-  const page = pageRobots(document);
-  requireRobots(page, follow, 'robots HTML');
+  requireRobots(pageRobots(document), follow, 'robots HTML');
   requireRobots(pageRobots(document.head), follow, 'robots HTML dans <head>');
-  if (follow === 'follow') {
-    // The 404 and mirror need no HTTP exclusion, but a global permission conflicts with the HTML.
-    const http = robotsHeaders(headers);
-    const permission = http.global.find((rule) => indexingPermissions.has(rule));
-    requireCheck(!permission, `X-Robots-Tag global ${permission} contredit noindex dans le HTML`);
-    requireNoUncertainConflict(http.uncertain, indexingPermissions, follow, 'X-Robots-Tag');
-    // A more restrictive crawler-specific rule overrides the global follow.
-    for (const [source, rules] of [['le HTML', page], ['X-Robots-Tag', http]]) {
-      requireCheck(!rules.all.includes('nofollow') && !rules.all.includes('none'), 'nofollow ou none contredit follow dans ' + source);
-    }
-  }
+  requireRobots(robotsHeaders(headers), follow, 'X-Robots-Tag', { optional: follow === 'follow' });
 }
 
 // RFC 8288: commas and semicolons inside a target or quoted parameter are data.
@@ -340,9 +588,15 @@ function requireCanonical(document, headers, url, responseUrl = url) {
 }
 
 function requireIndexable(document, headers, now) {
-  function verify({ all, expiresAt, ambiguousExpiry }, source) {
-    requireCheck(!all.includes('noindex') && !all.includes('none'), `noindex ou none présent dans ${source}`);
+  const excludes = (rule) => rule === 'noindex' || rule === 'none';
+  function verify({ global, uncertain, targeted, expiresAt, ambiguousExpiry }, source) {
+    // The eight public pages must not exclude even a crawler already denied by robots.txt.
+    const excluded = global.some(excludes) || targeted.some(({ rule }) => excludes(rule));
+    requireCheck(!excluded, `noindex ou none présent dans ${source}`);
     requireCheck(expiresAt > now, `unavailable_after échu pour Googlebot dans ${source}`);
+    // A rule of uncertain scope may be global, even after a denied crawler.
+    const doubtful = [...uncertain.values()].some((rules) => [...rules].some(excludes));
+    requireCheck(!doubtful, `indexabilité invérifiable (noindex ou none présent dans ${source} avec une portée incertaine)`);
     requireCheck(ambiguousExpiry > now, `indexabilité invérifiable pour Googlebot (portée incertaine de la directive unavailable_after échue dans ${source})`);
   }
   verify(pageRobots(document), 'le HTML');
@@ -381,8 +635,7 @@ function withSignalHeader(verify) {
   };
 }
 
-function requireSitemap(text) {
-  const document = documents.parseFromString(text, 'application/xml');
+function requireSitemap(document) {
   const root = document.documentElement;
   requireCheck(root?.localName === 'urlset' && root.namespaceURI === sitemapNamespace, 'XML sitemap urlset invalide');
   const urls = [...root.children].map((entry) => {
@@ -452,10 +705,6 @@ async function requireLlms(text) {
   requireCheck(!missing.length, `liens llms.txt manquants : ${missing.join(', ')}`);
 }
 
-function html(text) {
-  return documents.parseFromString(text, 'text/html');
-}
-
 function requireContact(document) {
   requireCheck(/contact/i.test(document.title) && /tankwars/i.test(document.title), 'titre de la page Contact absent');
 }
@@ -465,7 +714,8 @@ function requireRules(text, problems) {
   requireCheck(!failures.length, failures.join(' / '));
 }
 
-function checks(worker, versions, now) {
+function checks(worker, versions, now, documents) {
+  const html = (text) => documents.parseFromString(text, 'text/html');
   const plain = new Set(['text/plain']);
   const htmlType = new Set(['text/html']);
   const xml = new Set(['application/xml', 'text/xml']);
@@ -480,7 +730,6 @@ function checks(worker, versions, now) {
       const document = html(text);
       requireContact(document);
       requirePageRobots(document, headers, 'nofollow');
-      requireRobots(robotsHeaders(headers), 'nofollow', 'X-Robots-Tag');
     }), { contact: true }));
   const mirrorPage = (path, canonical) => page(mirror + path, `200 HTML, noindex, follow, canonique ${canonical}`, (text, headers) => {
     const document = html(text);
@@ -498,7 +747,7 @@ function checks(worker, versions, now) {
     },
     {
       url: officialOrigin + '/sitemap.xml', expectation: `200 XML, huit URL officielles uniques, ${signalHeader}`,
-      types: xml, verify: withSignalHeader(requireSitemap),
+      types: xml, verify: withSignalHeader((text) => requireSitemap(documents.parseFromString(text, 'application/xml'))),
     },
     {
       url: officialOrigin + '/llms.txt', expectation: `200 texte, titre TankWars et huit liens, ${signalHeader}`,
@@ -596,24 +845,33 @@ async function check(spec, fetcher, deadline) {
   }
 }
 
-async function getDocumentParser() {
-  // DOMParser builds inert documents without requesting page assets.
-  documentsPromise ??= import('jsdom').then(({ JSDOM }) => new new JSDOM().window.DOMParser());
-  return documentsPromise;
-}
-
 export async function runPublicChecks({ worker, fetcher = fetch, deadline = timeoutMs, log = console.log, now = Date.now() } = {}) {
-  let specs;
   let timestamp;
+  let origin;
+  let versions;
+  let window;
   try {
     requireCheck(Number.isFinite(now), 'Horodatage invalide.');
     timestamp = new Date(now).toISOString();
-    specs = checks(workerOrigin(worker), protocolVersions(), now);
-    documents ??= await getDocumentParser();
+    origin = workerOrigin(worker);
+    versions = protocolVersions();
+    const { JSDOM } = await import('jsdom');
+    window = new JSDOM().window;
   } catch (error) {
     log(`ERREUR – ${errorMessage(error)}`);
     return 1;
   }
+  try {
+    // DOMParser builds inert documents without requesting page assets. Each
+    // run owns the window that holds the queried documents' listeners.
+    const specs = checks(origin, versions, now, new window.DOMParser());
+    return await runChecks(specs, fetcher, deadline, log, timestamp);
+  } finally {
+    window.close();
+  }
+}
+
+async function runChecks(specs, fetcher, deadline, log, timestamp) {
   log(`Vérification publique TankWars – ${timestamp}`);
   const results = new Array(specs.length);
   let next = 0;
@@ -626,7 +884,7 @@ export async function runPublicChecks({ worker, fetcher = fetch, deadline = time
   let warnings = 0;
   for (const [index, { status, observed }] of results.entries()) {
     const { url, expectation, accept } = specs[index];
-    log(`${status} – ${url}${accept ? ' (Accept: ' + accept + ')' : ''} | attendu ${expectation} | observé ${observed}`);
+    log(`${status} – ${url}${accept ? ' (Accept: ' + accept + ')' : ''} | attendu ${expectation} | observé ${printable(observed)}`);
     if (status === 'ERREUR') errors++;
     if (status === 'AVERTISSEMENT') warnings++;
   }
