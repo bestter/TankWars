@@ -176,7 +176,7 @@ function calendarDate(text) {
   const value = text.slice(weekday.length);
   // An RFC 822 comment can follow the calendar date directly, even in ISO format.
   // A colon after the year can mark a crawler prefix, as in "Mon,21-Sep-20:all".
-  const date = value.match(/^\d{4}-\d{2}-(?<day>\d{2})(?=$|[t \t,(])/)
+  const date = value.match(/^\d{4}-\d{2}-(?<day>\d{2})(?=$|[t\s,(])(?!\s*:)/)
     ?? value.match(/^(?<day>\d{1,2})(?:[ \t]+|-)(?<month>[a-z]+)(?:[ \t]+|-)\d{2,4}(?=$|[\s,(])(?!\s*:)/)
     ?? value.match(/^(?<month>[a-z]+)[ \t]+(?<day>\d{1,2}),?[ \t]+\d{2,4}(?=$|[\s,(])(?!\s*:)/);
   if (!date) return;
@@ -187,7 +187,7 @@ function calendarDate(text) {
 
 // Return undefined when a comment is never closed.
 function skipSpacesAndComments(text, position, commentEnd) {
-  while (text[position] === ' ' || text[position] === '\t' || text[position] === '(') {
+  while (position !== undefined && (text[position] === ' ' || text[position] === '\t' || text[position] === '(')) {
     position = text[position] === '(' ? commentEnd(position) : position + 1;
   }
   return position;
@@ -205,13 +205,14 @@ function commentedCalendar(text, offset, commentEnd) {
     prefix += field;
     let start = position + field.length;
     position = skipSpacesAndComments(text, start, commentEnd);
+    if (position === undefined) return;
     // The comma can follow a comment, as in "Mon (note), 21 Sep 2020".
     if (text[position] === ',') {
       prefix += ',';
       start = position + 1;
       position = skipSpacesAndComments(text, start, commentEnd);
+      if (position === undefined) return;
     }
-    if (position === undefined) return;
     if (position > start) prefix += ' ';
     const year = text.slice(position).match(/^\d{2,4}(?=$|[\s,(])(?!\s*:)/)?.[0];
     if (!year) continue;
@@ -231,7 +232,7 @@ const offsetSuffix = /([+-])([01]?\d|2[0-3])(?::?([0-5]\d))?$/;
 const namedZone = /(?<![a-z])(?:gmt|utc?|[ecmp][ds]t)$/;
 
 function isDateToken(token, previous) {
-  if (token.endsWith('z')) return token === 'z' || timeToken.test(token.slice(0, -1));
+  if (token.endsWith('z')) return token === 'z' ? timeToken.test(previous) : timeToken.test(token.slice(0, -1));
   // The same offset can stand alone or follow a clock, a named zone or AM/PM.
   const base = token.replace(offsetSuffix, '');
   // Date.parse also accepts a zone attached to fractional seconds in RFC dates.
@@ -240,8 +241,11 @@ function isDateToken(token, previous) {
     const clock = base.slice(0, zone.index);
     return !clock || (clock.includes('.') && !clock.includes('t') && timeToken.test(clock));
   }
-  // A separate offset follows a clock, AM/PM or a zone, never the calendar date itself.
-  if (!base) return previous !== '' && (meridiem.test(previous) || isDateToken(previous, ''));
+  // A separate offset follows a clock, AM/PM or a zone without an existing offset or Z.
+  if (!base) {
+    return previous !== '' && !previous.endsWith('z') && !offsetSuffix.test(previous)
+      && (meridiem.test(previous) || isDateToken(previous, ''));
+  }
   return timeToken.test(base) || (meridiem.test(base) && twelveHourClock.test(previous));
 }
 
@@ -280,7 +284,29 @@ function* dateSeparators(text, position, commentEnd) {
     if (text[position] === '(') {
       const end = commentEnd(position);
       if (end === undefined) return;
-      if (pendingComma === undefined) yield [position, end];
+      if (pendingComma === undefined) {
+        let blockEnd = end;
+        if (!previous) {
+          let next = end;
+          while (text[next] === ' ' || text[next] === '\t' || text[next] === '(') {
+            if (text[next] === '(') {
+              const closing = commentEnd(next);
+              if (closing === undefined) break;
+              blockEnd = closing;
+              next = closing;
+            } else next++;
+          }
+          while (next < text.length && /\s/.test(text[next])) next++;
+          // Keep a trailing colon detached from the date so nextRobotsRule does not turn the date into a crawler prefix.
+          if (text[next] === ':') {
+            yield [position, blockEnd, ' () '];
+            return;
+          }
+        }
+        yield [position, blockEnd];
+        position = blockEnd;
+        continue;
+      }
       position = end;
       continue;
     }
@@ -323,8 +349,8 @@ function* robotsParts(value) {
     }
     // Match the entire ISO timestamp, just as nextRobotsRule does.
     const timeStart = text[dateEnd] === 't' ? dateEnd - date.calendar.length : dateEnd;
-    for (const [separator, end] of dateSeparators(text, timeStart, commentEnd)) {
-      prefix += text.slice(start, separator) + ' ';
+    for (const [separator, end, replacement = ' '] of dateSeparators(text, timeStart, commentEnd)) {
+      prefix += text.slice(start, separator) + replacement;
       start = end;
       dateEnd = end;
     }
