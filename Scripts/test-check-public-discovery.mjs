@@ -403,6 +403,8 @@ async function separateRobotsFields(t, fields, type, body, headers = [], status 
 const now = Date.parse('2020-09-22T00:00:00Z');
 const past = 'unavailable_after: 2020-09-21';
 const future = 'unavailable_after: 2020-09-23';
+// Common abbreviations outside RFC 822 that Date.parse reads, with a matching day in September 2020.
+const commonWeekdays = [['Tues', 15], ['Weds', 16], ['Thur', 17], ['Thurs', 17]];
 const uncertain = /indexabilité invérifiable.*unavailable_after.*X-Robots-Tag/;
 const uncertainExclusion = /· indexabilité invérifiable \(noindex ou none présent dans X-Robots-Tag avec une portée incertaine\)$/;
 const uncertainHtmlExclusion = /· indexabilité invérifiable \(noindex ou none présent dans le HTML avec une portée incertaine\)$/;
@@ -523,6 +525,8 @@ for (const [name, fields, failure] of [
   ['a redundant none for a dotted crawler', [exclusions, 'Mail.RU_Bot: none']],
   ['global exclusions after a date with a comma before its time', ['unavailable_after: Sep 21, 2020, 12:00:00 GMT', exclusions]],
   ['global exclusions after a comment attached to the year', ['unavailable_after: Mon, 21 Sep 20(UTC) 23:30 GMT', exclusions]],
+  ...commonWeekdays.map(([weekday, day]) => ['global exclusions around a date starting with ' + weekday,
+    ['noindex', `unavailable_after: ${weekday}, ${day} Sep 2020 12:00 GMT`, 'nofollow']]),
   ['a punctuated crawler after a date', [exclusions, `${future} Y!J-BRW:all`],
     /X-Robots-Tag pour y!j-brw — all contredit noindex, nofollow$/],
   ['a numeric-only crawler after a date', [exclusions, `${future} 008: all`],
@@ -856,6 +860,13 @@ for (const [name, meta, header, failure, checkedAt = now] of [
   ['Bingbot date with extra spaces', {}, 'Bingbot: unavailable_after: Mon, 21  Sep 2020 12:00:00 GMT'],
   ['ambiguous RFC date with tabs', {}, 'Bingbot: nosnippet, unavailable_after: Mon, 21\tSep 2020 12:00:00 GMT', uncertain],
   ['expired RFC 850 date', { robotsTag: 'unavailable_after: Monday, 21-Sep-20 12:00:00 GMT' }, '', /unavailable_after.*HTML/],
+  ...commonWeekdays.flatMap(([weekday, day]) => {
+    const expired = `unavailable_after: ${weekday}, ${day} Sep 2020 12:00:00 GMT`;
+    return [
+      ['expired HTTP date starting with ' + weekday, {}, expired, /unavailable_after échu pour Googlebot dans X-Robots-Tag$/],
+      ['expired HTML date starting with ' + weekday, { robotsTag: expired }, '', /unavailable_after échu pour Googlebot dans le HTML$/],
+    ];
+  }),
   ['earliest Googlebot date', {}, `Bingbot: index, Googlebot: ${past}, ${future}`, /unavailable_after.*X-Robots-Tag/],
   ['future dates', { robotsTag: future }, `Googlebot: ${future}`],
   ['future instant with offset', {}, 'Googlebot: unavailable_after: 2020-09-21T23:30:00-04:00'],

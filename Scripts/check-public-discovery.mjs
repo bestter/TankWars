@@ -176,7 +176,7 @@ const isoCalendar = /^\d{4}-\d{2}-(?<day>\d{2})(?=$|[t\s,(])(?!\s*:)/;
 // Share the calendar grammar with expiryTime. Only a weekday can precede the
 // first comma in "Mon, 21 Sep 2020", never a rule such as "noindex".
 function calendarDate(text) {
-  const weekday = text.match(/^(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?),[ \t]*/)?.[0] ?? '';
+  const weekday = text.match(/^(?:mon(?:day)?|tue(?:s(?:day)?)?|wed(?:s|nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?),[ \t]*/)?.[0] ?? '';
   const value = text.slice(weekday.length);
   const date = value.match(isoCalendar)
     ?? value.match(/^(?<day>\d{1,2})(?:[ \t]+|-)(?<month>[a-z]+)(?:[ \t]+|-)\d{2,4}(?=$|[\s,(])(?!\s*:)/)
