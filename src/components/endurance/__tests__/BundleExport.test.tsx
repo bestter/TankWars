@@ -4,7 +4,8 @@ import { useLayoutEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BundleExport } from "../BundleExport";
 import { downloadEnduranceBundle } from "../journalBridge";
-import type { BundleSource } from "../../../game/endurance/bundle/build";
+import { buildBundle, type BundleSource } from "../../../game/endurance/bundle/build";
+import type { BundleManifest } from "../../../game/endurance/bundle/format";
 import { MemoryDisk } from "../../../game/endurance/__tests__/bundleMemory";
 import { fixture } from "../../../game/endurance/__tests__/helpers";
 
@@ -143,6 +144,80 @@ const cancelButton = () => screen.getByRole<HTMLButtonElement>("button", { name:
 const status = () => screen.getByRole("status").textContent;
 
 describe("manual ZIP export", () => {
+  it.each([
+    { failure: "reportError", cancel: false },
+    { failure: "reportError", cancel: true },
+    { failure: "rejection", cancel: false },
+    { failure: "rejection", cancel: true },
+  ])("shows the final refresh $failure after manual export (cancel=$cancel)", async ({ failure, cancel }) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const opening = deferred<TestDisk>();
+    create.mockReturnValueOnce(opening.promise);
+    const source = async () => fakeSource();
+    const { rerender } = render(<BundleExport source={source} />);
+    const prepare = vi.spyOn(window.__tankwarsEnduranceBundle!, "prepare");
+    const cause = new Error("index indisponible");
+    const reportError = `rapport incomplet / report incomplete: ${String(cause)}`;
+    if (failure === "reportError") {
+      prepare.mockResolvedValueOnce({ ...await buildBundle(fakeSource(), new MemoryDisk()), reportComplete: false, reportError });
+    } else {
+      prepare.mockRejectedValueOnce(cause);
+    }
+
+    fireEvent.click(exportButton());
+    // Stopping the session triggers one last revision while the manual disk is opening.
+    await act(async () => { rerender(<BundleExport source={source} revision={2} />); });
+    expect(prepare).toHaveBeenCalledTimes(1);
+    if (failure === "rejection") expect(warn).toHaveBeenCalledWith("[Endurance] Report refresh failed", cause);
+    expect(screen.queryByRole("alert")).toBeNull();
+    if (cancel) fireEvent.click(cancelButton());
+    await act(async () => { opening.resolve(new TestDisk()); });
+    await waitFor(() => expect(status()).toBe(cancel ? "Export annulé" : "Export terminé"));
+    expect(screen.getByRole("alert").textContent).toContain(`Rapport automatique — ${reportError}`);
+    expect(prepare).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the manual error when a newer refresh supersedes a failed report", async () => {
+    language = "en";
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const opening = deferred<TestDisk>();
+    create.mockReturnValueOnce(opening.promise);
+    const source = async () => fakeSource();
+    const { rerender } = render(<BundleExport source={source} />);
+    const manifest = await buildBundle(fakeSource(), new MemoryDisk());
+    const next = deferred<BundleManifest>();
+    vi.spyOn(window.__tankwarsEnduranceBundle!, "prepare")
+      .mockResolvedValueOnce({ ...manifest, reportComplete: false, reportError: "incomplete index" })
+      .mockReturnValueOnce(next.promise);
+    fireEvent.click(exportButton());
+    await act(async () => { rerender(<BundleExport source={source} revision={1} />); });
+    await act(async () => { opening.reject(new Error("disk full")); });
+    expect(screen.getByRole("alert").textContent).toContain("disk full");
+    expect(screen.getByRole("alert").textContent).toContain("Automatic report — incomplete index");
+    rerender(<BundleExport source={source} revision={2} />);
+    expect(screen.getByRole("alert").textContent).toBe("Error: disk full");
+    await act(async () => { next.resolve(manifest); });
+    expect(screen.getByRole("alert").textContent).toBe("Error: disk full");
+  });
+
+  it.each(["reportError", "rejection"])("ignores a stale %s arriving after a newer alert", async failure => {
+    const source = async () => fakeSource();
+    const { rerender } = render(<BundleExport source={source} />);
+    const pending = deferred<BundleManifest>();
+    const manifest = await buildBundle(fakeSource(), new MemoryDisk());
+    vi.spyOn(window.__tankwarsEnduranceBundle!, "prepare")
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ ...manifest, reportComplete: false, reportError: "rapport final" });
+    rerender(<BundleExport source={source} revision={1} />);
+    rerender(<BundleExport source={source} revision={2} />);
+    expect((await screen.findByRole("alert")).textContent).toContain("rapport final");
+    await act(async () => {
+      if (failure === "reportError") pending.resolve({ ...manifest, reportComplete: false, reportError: "ancien rapport" });
+      else pending.reject(new Error("trop tard"));
+    });
+    expect(screen.getByRole("alert").textContent).toBe("Rapport automatique — rapport final");
+  });
+
   it.each([
     { lang: "fr", stage: "create", waiting: "Annulation en cours…", cancelled: "Export annulé", complete: "Export terminé" },
     { lang: "en", stage: "source", waiting: "Cancelling…", cancelled: "Export cancelled", complete: "Export complete" },

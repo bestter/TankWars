@@ -24,6 +24,7 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
   const french = useTranslation().i18n.language.startsWith("fr");
   const [partSizeMiB, setPartSize] = useState(20), [slowDecisionMs, setSlow] = useState(1000);
   const [progress, setProgress] = useState(""), [error, setError] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useState<{ revision: number; message: string } | null>(null);
   const [phase, setPhase] = useState<ExportPhase>("idle");
   const busy = phase !== "idle";
   const manualExport = useRef<{ controller: AbortController; cancellable: boolean } | null>(null);
@@ -156,10 +157,10 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
     let active = true;
     // One pending refresh; a new revision requests the latest confirmed boundary.
     void bridgeRef.current?.prepare().then(result => {
-      if (active && !manualExport.current && result.reportError) setError(result.reportError);
+      if (active) setRefreshError(result.reportError ? { revision, message: result.reportError } : null);
     }).catch(e => {
       if (!active) return;
-      if (!manualExport.current) setError(`rapport incomplet / report incomplete: ${String(e)}`);
+      setRefreshError({ revision, message: `rapport incomplet / report incomplete: ${String(e)}` });
       console.warn("[Endurance] Report refresh failed", e);
     });
     return () => { active = false; };
@@ -224,12 +225,16 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
     manualExport.current = null;
     setPhase("idle");
   };
+  const reportAlert = !busy && refreshError?.revision === revision
+    ? `${french ? "Rapport automatique" : "Automatic report"} — ${refreshError.message}`
+    : null;
+  const alert = [error, reportAlert].filter(Boolean).join(" ");
   return <div className="endurance-export">
     <label>{french ? "Taille des parties (Mio)" : "Part size (MiB)"}<input type="number" min="1" step="1" disabled={busy} value={partSizeMiB} onChange={e => setPartSize(e.target.valueAsNumber)} /></label>
     <label>{french ? "Décision lente (ms)" : "Slow decision (ms)"}<input type="number" min="1" step="1" disabled={busy} value={slowDecisionMs} onChange={e => setSlow(e.target.valueAsNumber)} /></label>
     <button type="button" disabled={busy} onClick={() => void download()}>{french ? "Exporter le rapport ZIP" : "Export ZIP report"}</button>
     {busy && <button type="button" disabled={phase !== "preparing"} onClick={cancel}>{french ? "Annuler l’export" : "Cancel export"}</button>}
     <p role="status">{phase === "cancelling" ? (french ? "Annulation en cours…" : "Cancelling…") : progress}</p>
-    {error && <p role="alert">{error}</p>}
+    {alert && <p role="alert">{alert}</p>}
   </div>;
 }
