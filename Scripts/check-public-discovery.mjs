@@ -279,7 +279,7 @@ function dateCommentEnds(text) {
 
 // Treat comments and the optional comma before the time as spaces. Stop at
 // the first non-date token so subsequent crawler names and rules stay intact.
-function* dateSeparators(text, position, commentEnd) {
+export function* dateSeparators(text, position, commentEnd) {
   let pendingComma;
   let previous = '';
   while (position < text.length) {
@@ -313,6 +313,7 @@ function* dateSeparators(text, position, commentEnd) {
           }
         }
         yield [position, blockEnd];
+        // Resume after the entire block already visited by the lookahead.
         position = blockEnd;
         continue;
       }

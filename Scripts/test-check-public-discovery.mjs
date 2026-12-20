@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { test } from 'node:test';
 import timers, { setImmediate as nextTask, setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { runPublicChecks } from './check-public-discovery.mjs';
+import { dateSeparators, runPublicChecks } from './check-public-discovery.mjs';
 import { deniedAgents } from './robots-policy.ts';
 
 const site = 'https://tankwars-game.com';
@@ -903,6 +903,18 @@ test('keeps the last rule visible within the probe budget after many unclosed da
   assert.match(reportLine(report, 'ERREUR', guide), htmlExclusion);
   // A timer alone cannot interrupt a synchronous scan of each remaining suffix.
   assert.ok(elapsed < 6_000, 'Parsing many unclosed comments took ' + elapsed + ' ms');
+});
+
+test('visits each comment in a completed date comment block once', () => {
+  const text = ' (a) \t(b)(c) noarchive';
+  const visits = [];
+  const commentEnd = (start) => {
+    visits.push(start);
+    return text.indexOf(')', start) + 1;
+  };
+
+  assert.deepEqual([...dateSeparators(text, 0, commentEnd)], [[1, 12]]);
+  assert.deepEqual(visits, [1, 6, 9]);
 });
 
 for (const comment of ['(outer (inner) noindex)', '(escaped \\) noindex)', '(escaped \\( noindex)', '(escaped \\\\)']) {
