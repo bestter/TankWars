@@ -229,7 +229,7 @@ function commentedCalendar(text, offset, commentEnd) {
 // 24:00 denotes the end of the day, but 24 is never a valid offset hour.
 // Like Date.parse, require a two-digit hour after an ISO "T".
 const timeToken = /^(?:\d{4}-\d{2}-\d{2}t(?=\d{2}:))?(?:(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?|24:00(?::00(?:\.0+)?)?)$/;
-const meridiem = /^(?:[ap]m|[ap]\.m\.)$/;
+const meridiemSuffix = /[ap](?:m|\.m\.)$/;
 const twelveHourClock = /^(?:0?[1-9]|1[0-2]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?$/;
 const offsetSuffix = /([+-])([01]?\d|2[0-3])(?::?([0-5]\d))?$/;
 const namedZone = /(?<![a-z])(?:gmt|utc?|[ecmp][ds]t)$/;
@@ -247,9 +247,15 @@ function isDateToken(token, previous) {
   // A separate offset follows a clock, AM/PM or a zone without an existing offset or Z.
   if (!base) {
     return previous !== '' && !previous.endsWith('z') && !offsetSuffix.test(previous)
-      && (meridiem.test(previous) || isDateToken(previous, ''));
+      && (previous.search(meridiemSuffix) === 0 || isDateToken(previous, ''));
   }
-  return timeToken.test(base) || (meridiem.test(base) && twelveHourClock.test(previous));
+  if (timeToken.test(base)) return true;
+  const meridiemStart = base.search(meridiemSuffix);
+  if (meridiemStart < 0) return false;
+  if (meridiemStart === 0) return twelveHourClock.test(previous);
+  // Date.parse accepts AM/PM directly after fractional seconds in a 12-hour clock.
+  const clock = base.slice(0, meridiemStart);
+  return clock.includes('.') && twelveHourClock.test(clock);
 }
 
 // Match nested RFC 822 comments once per value. Rescanning the rest of the
