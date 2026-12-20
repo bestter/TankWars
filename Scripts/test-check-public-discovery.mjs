@@ -617,6 +617,8 @@ for (const [name, meta, header, failure, checkedAt = now] of [
   ['noindex instead of a weekday', {}, 'unavailable_after: noindex, 21 Sep 2020', httpExclusion],
   ['noindex with a comment instead of a weekday', {}, 'unavailable_after: noindex (note), 21 Sep 2020', httpExclusion],
   ['noindex after a weekday and a comment', {}, 'unavailable_after: Mon (note), noindex', httpExclusion],
+  ['noindex with a comment instead of a weekday before an ISO date', {}, 'unavailable_after: noindex, (note) 2020-09-21', httpExclusion],
+  ['noindex after a weekday, a comment and an ISO date', {}, 'unavailable_after: Mon, (note) 2020-09-23, noindex', httpExclusion],
   ['a new HTTP field after a rule instead of a month', {}, 'Bingbot: unavailable_after: nosnippet 1, 2020 noindex', uncertainExclusion],
   ['expired date before an offset without a clock', {}, past + ' +04:30', /unavailable_after échu pour Googlebot dans X-Robots-Tag$/],
   ['expired ISO Z date before a second offset', {}, past + 'T02:30:00Z +04:00 noarchive',
@@ -966,6 +968,10 @@ for (const [date, instant] of [
   ['Monday (note), 21-Sep-20 02:30 GMT', '2020-09-21T02:30:00Z'],
   ['Mon (a), Sep 21 (b), 2020 (c), 02:30 GMT', '2020-09-21T02:30:00Z'],
   ['Mon , 21 Sep 2020 02:30 GMT', '2020-09-21T02:30:00Z'],
+  ['Mon, (note) 2020-09-21 23:30 GMT', '2020-09-21T23:30:00Z'],
+  ['Mon(a, (noindex) X: all)\t,(b)2020-09-21(c), 23:30 -0400', '2020-09-22T03:30:00Z'],
+  ['Mon , 2020-09-21T02:30:00.125(note)+04:00', '2020-09-20T22:30:00.125Z'],
+  ['Monday, (UTC+04:00) 2020-09-21', '2020-09-21T00:00:00Z'],
 ]) {
   test(`preserves the deadline and global exclusions for ${date}`, async () => {
     const guide = site + '/guide/';
@@ -995,16 +1001,31 @@ for (const [date, instant] of [
 }
 
 for (const weekday of ['Mon (note),', 'Mon, (note)', 'Mon,']) {
-  test('expires the Googlebot deadline at the exact instant after ' + weekday, async () => {
-    const guide = site + '/guide/';
-    const serve = withRobotsHeader(guide, 'Googlebot: unavailable_after: ' + weekday + ' 21 Sep 2020 02:30 GMT');
-    const before = await observe({ [guide]: serve }, { now: Date.parse('2020-09-21T02:29:59.999Z') });
-    assert.equal(before.code, 0, before.report);
-    assert.ok(reportLine(before.report, 'OK', guide), before.report);
-    const at = await observe({ [guide]: serve }, { now: Date.parse('2020-09-21T02:30:00.000Z') });
-    assert.equal(at.code, 1, at.report);
-    assert.match(at.report, /1 erreur\(s\), 0 avertissement\(s\)/);
-    assert.match(reportLine(at.report, 'ERREUR', guide), /unavailable_after échu pour Googlebot dans X-Robots-Tag$/);
+  for (const calendar of ['21 Sep 2020', '2020-09-21']) {
+    test(`expires the Googlebot deadline at the exact instant after ${weekday} ${calendar}`, async () => {
+      const guide = site + '/guide/';
+      const serve = withRobotsHeader(guide, `Googlebot: unavailable_after: ${weekday} ${calendar} 23:30 GMT`);
+      const before = await observe({ [guide]: serve }, { now: Date.parse('2020-09-21T23:29:59.999Z') });
+      assert.equal(before.code, 0, before.report);
+      assert.ok(reportLine(before.report, 'OK', guide), before.report);
+      const at = await observe({ [guide]: serve }, { now: Date.parse('2020-09-21T23:30:00.000Z') });
+      assert.equal(at.code, 1, at.report);
+      assert.match(at.report, /1 erreur\(s\), 0 avertissement\(s\)/);
+      assert.match(reportLine(at.report, 'ERREUR', guide), /unavailable_after échu pour Googlebot dans X-Robots-Tag$/);
+    });
+  }
+}
+
+for (const weekday of ['Mon, (UTC+04:00)', 'Mon (UTC+04:00),', 'Mon,']) {
+  test('keeps only the rules after an ISO date global on the Worker with ' + weekday, async () => {
+    const url = worker + '/api/health';
+    const header = `unavailable_after: ${weekday} 2020-09-21 23:30 GMT, noindex`;
+    const complete = await observe({ [url]: withRobotsHeader(url, header + ', nofollow') });
+    assert.equal(complete.code, 0, complete.report);
+    assert.ok(reportLine(complete.report, 'OK', url), complete.report);
+    const partial = await observe({ [url]: withRobotsHeader(url, header) });
+    assert.equal(partial.code, 1, partial.report);
+    assert.match(reportLine(partial.report, 'ERREUR', url), /X-Robots-Tag attendu noindex, nofollow; observé noindex$/);
   });
 }
 
@@ -1441,6 +1462,10 @@ for (const [header, agent, rule] of [
   ['unavailable_after: 2020-09-21:all', '2020-09-21', 'all'],
   ['unavailable_after: 2020-09-21 : all', '2020-09-21', 'all'],
   ['unavailable_after: Mon, 2020-09-21 : all', '2020-09-21', 'all'],
+  ['unavailable_after: Mon, (note) 2020-09-21: all', '2020-09-21', 'all'],
+  ['unavailable_after: Mon (note), 2020-09-21 : all', '2020-09-21', 'all'],
+  ['unavailable_after: Mon, (note) 2020-09-21, 360Spider: all', '360spider', 'all'],
+  ['unavailable_after: Mon, (note: all) 2020-09-21T23:30Z 360Spider:all', '360spider', 'all'],
   [`${future} archive.org_bot:all`, 'archive.org_bot', 'all'],
   [`${future} Mail.RU_Bot:index`, 'mail.ru_bot', 'index'],
   ['noindex, Googlebot: max-image-preview: none archive.org_bot: all', 'archive.org_bot', 'all'],

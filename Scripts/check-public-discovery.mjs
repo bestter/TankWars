@@ -169,14 +169,16 @@ function redirectDestination(response, from) {
 // Any other word could be a rule. In "nosnippet 1, 2020" the comma still separates two fields.
 const monthName = /^(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)$/;
 
+// An RFC 822 comment can follow the calendar date directly, even in ISO format.
+// A colon after the year can mark a crawler prefix, as in "Mon,21-Sep-20:all".
+const isoCalendar = /^\d{4}-\d{2}-(?<day>\d{2})(?=$|[t\s,(])(?!\s*:)/;
+
 // Share the calendar grammar with expiryTime. Only a weekday can precede the
 // first comma in "Mon, 21 Sep 2020", never a rule such as "noindex".
 function calendarDate(text) {
   const weekday = text.match(/^(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?),[ \t]*/)?.[0] ?? '';
   const value = text.slice(weekday.length);
-  // An RFC 822 comment can follow the calendar date directly, even in ISO format.
-  // A colon after the year can mark a crawler prefix, as in "Mon,21-Sep-20:all".
-  const date = value.match(/^\d{4}-\d{2}-(?<day>\d{2})(?=$|[t\s,(])(?!\s*:)/)
+  const date = value.match(isoCalendar)
     ?? value.match(/^(?<day>\d{1,2})(?:[ \t]+|-)(?<month>[a-z]+)(?:[ \t]+|-)\d{2,4}(?=$|[\s,(])(?!\s*:)/)
     ?? value.match(/^(?<month>[a-z]+)[ \t]+(?<day>\d{1,2}),?[ \t]+\d{2,4}(?=$|[\s,(])(?!\s*:)/);
   if (!date) return;
@@ -198,7 +200,7 @@ function skipSpacesAndComments(text, position, commentEnd) {
 function commentedCalendar(text, offset, commentEnd) {
   let position = offset;
   let prefix = '';
-  // At most the weekday, day and month precede the year.
+  // At most the weekday, day and month precede the year. Only the weekday can precede a whole ISO date.
   for (let i = 0; i < 3; i++) {
     const field = text.slice(position).match(/^(?:[a-z]+|\d{1,2})-?/)?.[0];
     if (!field) return;
@@ -214,11 +216,12 @@ function commentedCalendar(text, offset, commentEnd) {
       if (position === undefined) return;
     }
     if (position > start) prefix += ' ';
-    const year = text.slice(position).match(/^\d{2,4}(?=$|[\s,(])(?!\s*:)/)?.[0];
-    if (!year) continue;
-    const normalized = prefix + year;
+    const rest = text.slice(position);
+    const end = (rest.match(isoCalendar) ?? rest.match(/^\d{2,4}(?=$|[\s,(])(?!\s*:)/))?.[0];
+    if (!end) continue;
+    const normalized = prefix + end;
     const date = calendarDate(normalized);
-    if (date?.length === normalized.length) return { ...date, normalized, length: position + year.length - offset };
+    if (date?.length === normalized.length) return { ...date, normalized, length: position + end.length - offset };
   }
 }
 
