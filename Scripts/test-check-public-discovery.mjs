@@ -613,6 +613,8 @@ for (const [name, meta, header, failure, checkedAt = now] of [
   ['numeric fragment after a rule following a date', {}, future + ' noindex, 2020', httpExclusion],
   ['numeric fragment after a complete date', {}, past + ', 2020', /unavailable_after échu pour Googlebot dans X-Robots-Tag/],
   ['noindex instead of a weekday', {}, 'unavailable_after: noindex, 21 Sep 2020', httpExclusion],
+  ['noindex with a comment instead of a weekday', {}, 'unavailable_after: noindex (note), 21 Sep 2020', httpExclusion],
+  ['noindex after a weekday and a comment', {}, 'unavailable_after: Mon (note), noindex', httpExclusion],
   ['a new HTTP field after a rule instead of a month', {}, 'Bingbot: unavailable_after: nosnippet 1, 2020 noindex', uncertainExclusion],
   ['expired date before an offset without a clock', {}, past + ' +04:30', /unavailable_after échu pour Googlebot dans X-Robots-Tag$/],
   ['noindex after a one-digit ISO hour', {}, future + 'T1:02:03 noindex', httpExclusion],
@@ -934,6 +936,10 @@ for (const [date, instant] of [
   ['Mon, (note) 21-Sep-20 23:30 GMT', '2020-09-21T23:30:00Z'],
   ['Monday,(a, (noindex) X: all) 21-Sep-2020(UTC), 23:30 -0400', '2020-09-22T03:30:00Z'],
   ['Sep 21, 2020 (UTC),\t(a, (noindex) X: all)(b)2:30 AM+430', '2020-09-20T22:00:00Z'],
+  ['Mon(a, (noindex) X: all)(b)\t,(c)21 Sep 2020 02:30 GMT', '2020-09-21T02:30:00Z'],
+  ['Monday (note), 21-Sep-20 02:30 GMT', '2020-09-21T02:30:00Z'],
+  ['Mon (a), Sep 21 (b), 2020 (c), 02:30 GMT', '2020-09-21T02:30:00Z'],
+  ['Mon , 21 Sep 2020 02:30 GMT', '2020-09-21T02:30:00Z'],
 ]) {
   test(`preserves the deadline and global exclusions for ${date}`, async () => {
     const guide = site + '/guide/';
@@ -959,6 +965,20 @@ for (const [date, instant] of [
       assert.ok(reportLine(before.report, 'OK', url), before.report);
       assert.ok(reportLine(at.report, 'OK', url), at.report);
     }
+  });
+}
+
+for (const weekday of ['Mon (note),', 'Mon, (note)', 'Mon,']) {
+  test('expires the Googlebot deadline at the exact instant after ' + weekday, async () => {
+    const guide = site + '/guide/';
+    const serve = withRobotsHeader(guide, 'Googlebot: unavailable_after: ' + weekday + ' 21 Sep 2020 02:30 GMT');
+    const before = await observe({ [guide]: serve }, { now: Date.parse('2020-09-21T02:29:59.999Z') });
+    assert.equal(before.code, 0, before.report);
+    assert.ok(reportLine(before.report, 'OK', guide), before.report);
+    const at = await observe({ [guide]: serve }, { now: Date.parse('2020-09-21T02:30:00.000Z') });
+    assert.equal(at.code, 1, at.report);
+    assert.match(at.report, /1 erreur\(s\), 0 avertissement\(s\)/);
+    assert.match(reportLine(at.report, 'ERREUR', guide), /unavailable_after échu pour Googlebot dans X-Robots-Tag$/);
   });
 }
 
@@ -1181,6 +1201,7 @@ for (const suffix of [
 for (const [rules, failure] of [
   ['unavailable_after: foo 1, ( Bingbot: all ) 2020', /X-Robots-Tag pour bingbot — all contredit noindex, nofollow$/],
   ['Bingbot: unavailable_after: nosnippet 1, 2020 all', scopeUnverifiable('all')],
+  ['Bingbot: unavailable_after: nosnippet 1 (note), 2020 all', scopeUnverifiable('all')],
 ]) {
   test('keeps the rules after a word that is not a month in ' + rules, async () => {
     const header = exclusions + ', ' + rules;
@@ -1367,6 +1388,10 @@ for (const [url, agent] of [[notFound, 'yandex'], [mirrorGuide, 'googlebot'], [m
 
 for (const [header, agent, rule] of [
   ['unavailable_after: Mon, 21(note) Sep (open, Bingbot: all', 'bingbot', 'all'],
+  ['unavailable_after: Mon (open, Bingbot: all', 'bingbot', 'all'],
+  ['unavailable_after: Mon (note), Bingbot: all', 'bingbot', 'all'],
+  ['unavailable_after: Mon (note), 21-Sep-20: all', '21-sep-20', 'all'],
+  ['unavailable_after: Mon (note), 21 Sep 2020, 360Spider: all', '360spider', 'all'],
   [future + ', (unclosed, Bingbot: all', 'bingbot', 'all'],
   [future + ', (note) 360Spider:all', '360spider', 'all'],
   [future + ', (note) 01:30 GMT 360Spider:all', '360spider', 'all'],

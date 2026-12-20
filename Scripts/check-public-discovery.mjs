@@ -185,6 +185,14 @@ function calendarDate(text) {
   return { calendar: date[0], day: Number(day), length: weekday.length + date[0].length };
 }
 
+// Return undefined when a comment is never closed.
+function skipSpacesAndComments(text, position, commentEnd) {
+  while (text[position] === ' ' || text[position] === '\t' || text[position] === '(') {
+    position = text[position] === '(' ? commentEnd(position) : position + 1;
+  }
+  return position;
+}
+
 // A comment can separate RFC calendar fields, even without spaces. Only
 // discard it once the whole date matches, so a comma can still start a rule.
 function commentedCalendar(text, offset, commentEnd) {
@@ -192,17 +200,19 @@ function commentedCalendar(text, offset, commentEnd) {
   let prefix = '';
   // At most the weekday, day and month precede the year.
   for (let i = 0; i < 3; i++) {
-    const field = text.slice(position).match(/^(?:[a-z]+|\d{1,2})(?:-|,?[ \t]*)/)?.[0];
+    const field = text.slice(position).match(/^(?:[a-z]+|\d{1,2})-?/)?.[0];
     if (!field) return;
     prefix += field;
-    position += field.length;
-    if (text[position] === '(') prefix += ' ';
-    while (text[position] === '(') {
-      const end = commentEnd(position);
-      if (end === undefined) return;
-      position = end;
-      while (text[position] === ' ' || text[position] === '\t') position++;
+    let start = position + field.length;
+    position = skipSpacesAndComments(text, start, commentEnd);
+    // The comma can follow a comment, as in "Mon (note), 21 Sep 2020".
+    if (text[position] === ',') {
+      prefix += ',';
+      start = position + 1;
+      position = skipSpacesAndComments(text, start, commentEnd);
     }
+    if (position === undefined) return;
+    if (position > start) prefix += ' ';
     const year = text.slice(position).match(/^\d{2,4}(?=$|[\s,(])(?!\s*:)/)?.[0];
     if (!year) continue;
     const normalized = prefix + year;
