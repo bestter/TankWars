@@ -27,6 +27,28 @@ beforeEach(() => {
 });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetRNG(); });
 
+it("rejects a pre-aborted custom-scenario bundle before reading or staging its terrain", async () => {
+  const f = fixture();
+  const storage = new IndexedEnduranceStorage();
+  const run = new EnduranceSession({ ...f.config, scenario: validateScenario(reference) }, storage);
+  try {
+    await run.start();
+    const input = await run.bundleSource();
+    const terrain = vi.spyOn(input, "terrain");
+    const disk = new MemoryDisk();
+    const read = vi.spyOn(disk, "get");
+    const signal = AbortSignal.abort();
+    await expect(buildBundle(input, disk, {}, signal)).rejects.toBe(signal.reason);
+    expect(terrain).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+    expect(disk.tables.size).toBe(0);
+    expect(disk.files.size).toBe(0);
+  } finally {
+    await run.stop();
+    storage.close();
+  }
+});
+
 it("exports the unconfirmed initial scenario after the first journal write fails", async () => {
   const f = fixture(), scenario = validateScenario(reference), storage = new IndexedEnduranceStorage();
   const write = vi.spyOn(storage, "appendJournal").mockRejectedValue(new Error("quota"));

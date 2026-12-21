@@ -1,6 +1,6 @@
 import type { SessionRecord } from "../types";
 import type { JournalStatus } from "../journal";
-import { jsonBytes, one, readBytes, sha256, type BundleDisk } from "./io";
+import { cancellableDisk, jsonBytes, one, readBytes, sha256, type BundleDisk } from "./io";
 
 export interface ExportOptions { partSizeMiB: number; slowDecisionMs: number }
 export const DEFAULT_EXPORT_OPTIONS: ExportOptions = { partSizeMiB: 20, slowDecisionMs: 1000 };
@@ -89,15 +89,28 @@ export class Catalogue {
     this.head = path; this.files = []; this.bytes = 0;
   }
 }
-export async function publishDerived(disk: BundleDisk, manifest: BundleManifest, prefix = ""): Promise<void> {
+export async function publishDerived(target: BundleDisk, manifest: BundleManifest, prefix = "", signal?: AbortSignal): Promise<void> {
+  const disk = cancellableDisk(target, signal);
   const catalogue = new Catalogue(disk, manifest.options.partSizeMiB * 1048576, `catalog-reports/${manifest.generation}`);
   let order = 0;
-  for await (const row of disk.scan("files")) if (row.key === "index.html" ||
-    (prefix ? row.key.startsWith(prefix) : row.key.startsWith("index/") || row.key.startsWith("report/"))) {
+  const reported = (path: string) => path === "index.html" ||
+    (prefix ? path.startsWith(prefix) : path.startsWith("index/") || path.startsWith("report/"));
+  for await (const row of disk.scan("files")) {
+    // Cancellation is checked for every scanned entry, before the report filter: a tail of files outside
+    // the report cannot keep the scan fetching pages. It stops before hashing and before any catalogue page.
+    signal?.throwIfAborted();
+    if (!reported(row.key)) continue;
     const bytes = await readBytes(disk, row.key);
-    await catalogue.add({ path: row.key, type: "derived", order: ++order, bytes: bytes.length, sha256: await sha256(bytes),
+    signal?.throwIfAborted();
+    const digest = await sha256(bytes);
+    signal?.throwIfAborted();
+    await catalogue.add({ path: row.key, type: "derived", order: ++order, bytes: bytes.length, sha256: digest,
       count: 0, firstSequence: null, lastSequence: null, oversized: bytes.length > manifest.options.partSizeMiB * 1048576 });
+    signal?.throwIfAborted();
   }
-  await catalogue.flush(); manifest.derivedCatalogue = catalogue.head; manifest.derivedCatalogueSha256 = catalogue.headSha256;
+  signal?.throwIfAborted();
+  await catalogue.flush();
+  signal?.throwIfAborted();
+  manifest.derivedCatalogue = catalogue.head; manifest.derivedCatalogueSha256 = catalogue.headSha256;
   manifest.indexBoundary = manifest.journal.persisted;
 }

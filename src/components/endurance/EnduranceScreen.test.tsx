@@ -1,23 +1,29 @@
 import reference from "../../../Scripts/endurance/scenarios/issue-361-rock-cliff.json";
 // @vitest-environment jsdom
-import { Blob as NodeBlob } from "node:buffer";
+import { Blob as NodeBlob, Buffer } from "node:buffer";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EnduranceScreen } from "./EnduranceScreen";
 import { EnduranceSession } from "../../game/endurance/session";
 import { IndexedEnduranceStorage } from "../../game/endurance/storage";
+import type { BundleManifest } from "../../game/endurance/bundle/format";
+import type { JournalEntry } from "../../game/endurance/journal";
 import { fixture } from "../../game/endurance/__tests__/helpers";
 import fr from "../../locales/fr.json";
 import en from "../../locales/en.json";
 
 const language = vi.hoisted(() => ({ value: "fr" }));
-const exports = vi.hoisted(() => ({ manifests: [] as Array<{ journal: { complete: boolean }; session: { id: string; config: { seed?: number | null } } }> }));
+const exports = vi.hoisted(() => ({
+  manifests: [] as Array<{ journal: { complete: boolean }; session: { id: string; config: { seed?: number | null } } }>,
+  disks: [] as Array<{ files: Map<string, Uint8Array> }>,
+}));
 vi.mock("../../game/endurance/bundle/browserDisk", async () => {
   const { MemoryDisk } = await import("../../game/endurance/__tests__/bundleMemory");
   const { readJson } = await import("../../game/endurance/bundle/io");
   return { BrowserDisk: { create: async () => {
     const disk = new MemoryDisk();
+    exports.disks.push(disk);
     return Object.assign(disk, { dispose: async () => {}, download: async () => {
       exports.manifests.push(await readJson(disk, "manifest.json") as typeof exports.manifests[number]);
       blobs.push(new NodeBlob([disk.files.get("bundle.zip")!]));
@@ -40,6 +46,7 @@ let blobs: NodeBlob[] = [];
 beforeEach(() => {
   blobs = [];
   exports.manifests = [];
+  exports.disks = [];
   vi.stubEnv("MODE", "endurance"); vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);
   vi.stubGlobal("Blob", NodeBlob);
   vi.stubGlobal("URL", { createObjectURL: (blob: NodeBlob) => { blobs.push(blob); return "blob:test"; }, revokeObjectURL: vi.fn() });
@@ -210,6 +217,106 @@ describe("JSONL and native exports through the interface (combat replaced by a f
     ).toMatchObject({ freeWeapons: false, freeAdvisor: true });
 
     fireEvent.click(stop);
+    await waitFor(() => expect((screen.getByRole("button", { name: fr.btn_menu }) as HTMLButtonElement).disabled).toBe(false));
+  });
+});
+
+describe("final automatic report after a stop during an active block", () => {
+  /** Decodes every confirmed journal part staged for the automatic report. */
+  function stagedJournal(disk: { files: Map<string, Uint8Array> }) {
+    return [...disk.files.keys()].filter(path => path.startsWith("journal/")).toSorted()
+      .flatMap(path => new TextDecoder().decode(disk.files.get(path)).trim().split("\n"))
+      .map(line => JSON.parse(line) as { sequence: number; event: { kind: string } });
+  }
+
+  async function stopDuringBlock() {
+    language.value = "fr";
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    let releaseStop!: () => void;
+    const held = new Promise<void>(resolve => { releaseStop = resolve; });
+    let blockActive = false, stopSaveHeld = false;
+    const save = IndexedEnduranceStorage.prototype.save;
+    vi.spyOn(IndexedEnduranceStorage.prototype, "save").mockImplementation(async function (this: IndexedEnduranceStorage, checkpoint) {
+      // Hold the interrupted block's checkpoint: the stop has already published its status.
+      if (checkpoint.block?.status === "interrupted" && !stopSaveHeld) { stopSaveHeld = true; await held; }
+      await save.call(this, checkpoint);
+      if (checkpoint.block?.status === "running") blockActive = true;
+    });
+    render(<EnduranceScreen onExit={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: fr.endurance_start }));
+    const stop = await screen.findByRole("button", { name: fr.endurance_stop });
+    await waitFor(() => expect(blockActive).toBe(true));
+    const prepare = vi.spyOn(window.__tankwarsEnduranceBundle!, "prepare");
+    fireEvent.click(stop);
+    await waitFor(() => expect(stopSaveHeld).toBe(true));
+    // The stopped status and interrupted block already moved the revision to its last value.
+    await waitFor(() => expect(prepare).toHaveBeenCalledTimes(1));
+    let answered = false;
+    void prepare.mock.results[0].value.then(() => { answered = true; }, () => { answered = true; });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(answered).toBe(false);
+    await act(async () => { releaseStop(); });
+    await waitFor(() => expect((screen.getByRole("button", { name: fr.btn_menu }) as HTMLButtonElement).disabled).toBe(false));
+    const manifests = await Promise.all(prepare.mock.results.map(result => result.value as Promise<BundleManifest>));
+    const report = manifests.at(-1)!;
+    expect(report.session).toMatchObject({ status: "stopped", reason: "manual", interrupted: 1 });
+    return { report, log };
+  }
+
+  it("includes the rejected stop batch exactly once in each JSONL and shots ZIP after automatic refresh", async () => {
+    const append = IndexedEnduranceStorage.prototype.appendJournal;
+    const rejected: JournalEntry[] = [];
+    vi.spyOn(IndexedEnduranceStorage.prototype, "appendJournal").mockImplementation(async function (this: IndexedEnduranceStorage, entries, status) {
+      if (entries.some(entry => entry.event.kind === "session-stop")) {
+        rejected.push(...entries);
+        throw new DOMException("final batch quota", "QuotaExceededError");
+      }
+      await append.call(this, entries, status);
+    });
+    const { report } = await stopDuringBlock();
+    expect(report).toMatchObject({ complete: false, unconfirmed: true, journal: { complete: false, error: expect.stringContaining("quota") } });
+    expect(rejected.at(-1)?.event.kind).toBe("session-stop");
+    expect(report.journal.persisted + rejected.length).toBe(report.journal.emitted);
+    for (const [i, name] of ["JSONL", fr.diagnostics_export].entries()) {
+      fireEvent.click(screen.getByRole("button", { name }));
+      await waitFor(() => expect(blobs).toHaveLength(i + 1));
+      expect(exports.disks).toHaveLength(1);
+      expect(exports.manifests[i].journal).toEqual(report.journal);
+      // ZIP64 STORE contains each native JSONL line verbatim.
+      const zip = Buffer.from(await blobs[i].arrayBuffer());
+      for (const entry of rejected) {
+        const bytes = Buffer.from(JSON.stringify(entry) + "\n");
+        expect(zip.indexOf(bytes)).toBeGreaterThan(0);
+        expect.soft(zip.lastIndexOf(bytes)).toBe(zip.indexOf(bytes));
+      }
+    }
+  });
+
+  it.each([false, true])("prepares it from the finalized journal, including session-stop (final status write fails: %s)", async failFinal => {
+    if (failFinal) {
+      const append = IndexedEnduranceStorage.prototype.appendJournal;
+      vi.spyOn(IndexedEnduranceStorage.prototype, "appendJournal").mockImplementation(async function (this: IndexedEnduranceStorage, entries, status) {
+        // Entries, session-stop included, are confirmed; only the final complete status fails.
+        if (!entries.length && status.complete) throw new Error("final status quota");
+        await append.call(this, entries, status);
+      });
+    }
+    const { report, log } = await stopDuringBlock();
+    expect(report.journal.persisted).toBe(report.journal.emitted);
+    expect(exports.disks).toHaveLength(1);
+    const journal = stagedJournal(exports.disks[0]);
+    expect(journal.at(-1)).toMatchObject({ sequence: report.journal.persisted, event: { kind: "session-stop" } });
+    if (failFinal) {
+      // A real finalization failure stays visible in the final report and the interface.
+      expect(report.journal).toMatchObject({ complete: false, error: "Error: final status quota" });
+      expect(report).toMatchObject({ complete: false, session: { collection: "incomplete", storageError: "Journal: Error: final status quota" } });
+      expect(screen.getAllByRole("alert").map(alert => alert.textContent)).toContain("Journal: Error: final status quota");
+      expect(log).toHaveBeenCalledWith("[Endurance] Journal failed", expect.any(Error));
+    } else {
+      expect(report.journal).toMatchObject({ complete: true, error: null });
+      expect(report).toMatchObject({ complete: true, reportComplete: true, reportError: null, session: { collection: "complete", storageError: null } });
+      expect(log).not.toHaveBeenCalled();
+    }
   });
 });
 
