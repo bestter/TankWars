@@ -267,9 +267,19 @@ export async function buildBundle(source: BundleSource, disk: BundleDisk, input:
   if (manifest.reportComplete) {
     try {
       const prefix = `derived/${manifest.generation}/`, catalogPrefix = `catalog-reports/${manifest.generation}/`;
-      for await (const row of disk.scan("files")) if ((row.key.startsWith("derived/") && !row.key.startsWith(prefix)) ||
-        (row.key.startsWith("catalog-reports/") && !row.key.startsWith(catalogPrefix))) await disk.remove(row.key);
-    } catch (error) { console.warn("[Endurance] Old derived generation cleanup failed", error); }
+      for await (const row of disk.scan("files")) {
+        signal?.throwIfAborted();
+        if ((row.key.startsWith("derived/") && !row.key.startsWith(prefix)) ||
+          (row.key.startsWith("catalog-reports/") && !row.key.startsWith(catalogPrefix))) {
+          await disk.remove(row.key);
+          signal?.throwIfAborted();
+        }
+      }
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      console.warn("[Endurance] Old derived generation cleanup failed", error);
+    }
+    signal?.throwIfAborted();
   }
   return manifest;
 }

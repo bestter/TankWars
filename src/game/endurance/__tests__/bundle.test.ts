@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MemoryDisk } from "./bundleMemory";
+import { MemoryDisk, PagedDisk } from "./bundleMemory";
 import { buildBundle, storedBundleSource, type BundleSource } from "../bundle/build";
 import { exportOptions, PartWriter, type FileReference } from "../bundle/format";
 import { encoder, identity, jsonBytes, one, readBytes, readJson, safePath, safeRelativeHref, sha256 } from "../bundle/io";
@@ -1057,27 +1057,7 @@ describe("progressive endurance bundle", () => {
     expect(retried.derivedCatalogue).toMatch(/^catalog-reports\//);
   });
   it("stops the derived catalogue when cancelled while fetching the first page of non-report files after index.html", async () => {
-    const pageSize = 128;
-    /** Pages the file scan like BrowserDisk: each request returns at most 128 keys after the last one seen. */
-    class PagedDisk extends MemoryDisk {
-      requests: Array<string | undefined> = [];
-      onRequest: (after: string | undefined) => void = () => {};
-      override async *scan(table: string, prefix = "") {
-        if (table !== "files") { yield* super.scan(table, prefix); return; }
-        let after: string | undefined;
-        for (;;) {
-          this.requests.push(after);
-          this.onRequest(after);
-          await Promise.resolve();
-          const page = [...this.tables.get(table)?.entries() ?? []]
-            .filter(([key]) => key.startsWith(prefix) && (after === undefined || key > after))
-            .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).slice(0, pageSize);
-          if (!page.length) return;
-          for (const [key, value] of page) yield { key, value: structuredClone(value) };
-          after = page[page.length - 1][0];
-        }
-      }
-    }
+    const pageSize = PagedDisk.pageSize;
     const disk = new PagedDisk(), controller = new AbortController(), input = source([entry(1)]);
     let publishing = false;
     const published: string[] = [], lateReads: string[] = [];

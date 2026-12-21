@@ -26,3 +26,24 @@ export class MemoryDisk implements BundleDisk {
     if (entries.size === 0) this.tables.delete(table);
   }
 }
+
+/** File index requests follow BrowserDisk.scan, including the final empty page. */
+export class PagedDisk extends MemoryDisk {
+  static readonly pageSize = 128;
+  requests: Array<string | undefined> = [];
+  onRequest: (after: string | undefined) => void | Promise<void> = () => {};
+  override async *scan(table: string, prefix = "") {
+    if (table !== "files") { yield* super.scan(table, prefix); return; }
+    let after: string | undefined;
+    for (;;) {
+      this.requests.push(after);
+      await this.onRequest(after);
+      const page = [...this.tables.get(table)?.entries() ?? []]
+        .filter(([key]) => key.startsWith(prefix) && (after === undefined || key > after))
+        .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).slice(0, PagedDisk.pageSize);
+      if (!page.length) return;
+      for (const [key, value] of page) yield { key, value: structuredClone(value) };
+      after = page[page.length - 1][0];
+    }
+  }
+}

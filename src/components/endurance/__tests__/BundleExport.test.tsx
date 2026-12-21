@@ -4,9 +4,11 @@ import { useLayoutEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BundleExport } from "../BundleExport";
 import { downloadEnduranceBundle } from "../journalBridge";
-import { buildBundle, type BundleSource } from "../../../game/endurance/bundle/build";
+import * as bundle from "../../../game/endurance/bundle/build";
+import type { BundleSource } from "../../../game/endurance/bundle/build";
 import type { BundleManifest } from "../../../game/endurance/bundle/format";
-import { MemoryDisk } from "../../../game/endurance/__tests__/bundleMemory";
+import { one } from "../../../game/endurance/bundle/io";
+import { MemoryDisk, PagedDisk } from "../../../game/endurance/__tests__/bundleMemory";
 import { fixture } from "../../../game/endurance/__tests__/helpers";
 
 let createdDisk: MemoryDisk | null = null;
@@ -215,7 +217,7 @@ describe("manual ZIP export", () => {
     const cause = new Error("index indisponible");
     const reportError = `rapport incomplet / report incomplete: ${String(cause)}`;
     if (failure === "reportError") {
-      prepare.mockResolvedValueOnce({ ...await buildBundle(fakeSource(), new MemoryDisk()), reportComplete: false, reportError });
+      prepare.mockResolvedValueOnce({ ...await bundle.buildBundle(fakeSource(), new MemoryDisk()), reportComplete: false, reportError });
     } else {
       prepare.mockRejectedValueOnce(cause);
     }
@@ -240,7 +242,7 @@ describe("manual ZIP export", () => {
     create.mockReturnValueOnce(opening.promise);
     const source = async () => fakeSource();
     const { rerender } = render(<BundleExport source={source} />);
-    const manifest = await buildBundle(fakeSource(), new MemoryDisk());
+    const manifest = await bundle.buildBundle(fakeSource(), new MemoryDisk());
     const next = deferred<BundleManifest>();
     vi.spyOn(window.__tankwarsEnduranceBundle!, "prepare")
       .mockResolvedValueOnce({ ...manifest, reportComplete: false, reportError: "incomplete index" })
@@ -260,7 +262,7 @@ describe("manual ZIP export", () => {
     const source = async () => fakeSource();
     const { rerender } = render(<BundleExport source={source} />);
     const pending = deferred<BundleManifest>();
-    const manifest = await buildBundle(fakeSource(), new MemoryDisk());
+    const manifest = await bundle.buildBundle(fakeSource(), new MemoryDisk());
     vi.spyOn(window.__tankwarsEnduranceBundle!, "prepare")
       .mockReturnValueOnce(pending.promise)
       .mockResolvedValueOnce({ ...manifest, reportComplete: false, reportError: "rapport final" });
@@ -424,6 +426,56 @@ describe("manual ZIP export", () => {
     await waitFor(() => expect(status()).toBe(complete));
     expect(nextDisk.download).toHaveBeenCalledTimes(1);
     expect(create.mock.calls[0][0]).not.toBe(create.mock.calls[1][0]);
+  });
+
+  it.each(["final scan", "catalogue write"])("requests no further page after cancellation during the %s and retries", async stage => {
+    const disk = Object.assign(new PagedDisk(), {
+      dispose: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+      download: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+    });
+    const retry = new TestDisk(), snapshot = fakeSource();
+    create.mockResolvedValueOnce(disk).mockResolvedValueOnce(retry);
+    const build = vi.spyOn(bundle, "buildBundle");
+    const warn = vi.spyOn(console, "warn");
+    const pending = deferred<void>();
+    const started = vi.fn(() => pending.promise);
+    if (stage === "final scan") {
+      for (let i = 0; i < 9 * PagedDisk.pageSize; i++) await disk.put("files", `journal/staged-${i}`, {});
+      disk.onRequest = after => {
+        // Only the final scan runs after the manifest is committed.
+        if (after === undefined && disk.tables.get("export-state")?.has("manifest")) return started();
+      };
+    } else {
+      vi.spyOn(disk, "write").mockImplementation(async (path, data) => {
+        if (path.startsWith("catalog-reports/")) await started();
+        await MemoryDisk.prototype.write.call(disk, path, data);
+        if (path !== "index.html") return;
+        // Make index.html report file 257 (triggering add's flush) and the last key of page 3.
+        const derived = [...disk.files.keys()].filter(key => key.startsWith("derived/"));
+        const prefix = derived[0].split("/").slice(0, 2).join("/");
+        for (let i = derived.length; i < 256; i++) await disk.write(`${prefix}/extra-${i}`, one(new Uint8Array()));
+        const through = [...disk.tables.get("files")!.keys()].filter(key => key <= "index.html").length;
+        for (let i = through; i < 3 * PagedDisk.pageSize; i++) await disk.put("files", `captures/staged-${i}`, {});
+      });
+    }
+    render(<BundleExport source={async () => snapshot} />);
+    fireEvent.click(exportButton());
+    await waitFor(() => expect(started).toHaveBeenCalledTimes(1));
+    const requests = disk.requests.length;
+    if (stage === "final scan") expect(disk.requests.at(-1)).toBeUndefined();
+    else expect(requests).toBe(3);
+    fireEvent.click(cancelButton());
+    expect(disk.dispose).not.toHaveBeenCalled();
+    await act(async () => { pending.resolve(); });
+    await waitFor(() => expect(status()).toBe("Export annulé"));
+    expect(disk.requests).toHaveLength(requests);
+    await expect(build.mock.results[0].value).rejects.toBe(build.mock.calls[0][3]!.reason);
+    expect(warn).not.toHaveBeenCalled();
+    expect(disk.dispose).toHaveBeenCalledTimes(1);
+    expect(disk.download).not.toHaveBeenCalled();
+    fireEvent.click(exportButton());
+    await waitFor(() => expect(status()).toBe("Export terminé"));
+    expect(retry.download).toHaveBeenCalledTimes(1);
   });
 
   it("stops before download when cancelled as ZIP writing finishes and locks cancellation at handoff", async () => {

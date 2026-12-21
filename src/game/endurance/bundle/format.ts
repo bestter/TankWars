@@ -105,6 +105,7 @@ export async function publishDerived(disk: BundleDisk, manifest: BundleManifest,
     signal?.throwIfAborted();
     await catalogue.add({ path: row.key, type: "derived", order: ++order, bytes: bytes.length, sha256: digest,
       count: 0, firstSequence: null, lastSequence: null, oversized: bytes.length > manifest.options.partSizeMiB * 1048576 });
+    signal?.throwIfAborted();
   }
   signal?.throwIfAborted();
   await catalogue.flush(); manifest.derivedCatalogue = catalogue.head; manifest.derivedCatalogueSha256 = catalogue.headSha256;
