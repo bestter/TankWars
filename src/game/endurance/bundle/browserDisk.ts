@@ -41,6 +41,15 @@ async function removeDirectory(root: FileSystemDirectoryHandle, id: string): Pro
   }
 }
 
+function deleteIndex(name: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const request = indexedDB.deleteDatabase(name);
+    // A blocked request stays pending and can still succeed before the deadline.
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error ?? new Error("EXPORT_INDEX_DELETE_FAILED"));
+  });
+}
+
 /** Temporary export files and indexes are separate from the game's archive database. */
 export class BrowserDisk implements BundleDisk {
   private readonly root: FileSystemDirectoryHandle;
@@ -60,32 +69,49 @@ export class BrowserDisk implements BundleDisk {
 
   static async create(id: string, onRollbackFailure?: () => void, onRollbackStart?: () => void, signal?: AbortSignal): Promise<BrowserDisk> {
     signal?.throwIfAborted();
+    if (typeof id !== "string" || !id || /[^a-zA-Z0-9_-]/.test(id)) throw new Error("INVALID_EXPORT_ID");
     const root = await navigator.storage.getDirectory();
     signal?.throwIfAborted();
     const directory = await root.getDirectoryHandle(id, { create: true });
+    const indexName = `tankwars-export-${id}`;
+    let indexRequested = false;
+    let db: IDBDatabase | undefined;
     // Cancellation after directory creation also needs the OPFS rollback.
     try {
       signal?.throwIfAborted();
       // react-doctor-disable-next-line react-doctor/server-sequential-independent-await
-      const db = await new Promise<IDBDatabase>((resolve, reject) => {
-        const request = indexedDB.open(`tankwars-export-${id}`, 1);
-        request.onupgradeneeded = () => request.result.createObjectStore("rows", { keyPath: ["table", "key"] });
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error ?? new Error("EXPORT_INDEX_OPEN_FAILED"));
-        request.onblocked = () => {
-          // Rejecting the promise does not cancel an IndexedDB request.
+      const connection = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open(indexName, 1);
+        indexRequested = true;
+        const abandon = (error: unknown) => {
+          signal?.removeEventListener("abort", onAbort);
+          // The request can still reach an upgrade or open a connection after rejection.
           request.onupgradeneeded = () => request.transaction?.abort();
           request.onsuccess = () => request.result.close();
-          reject(new Error("EXPORT_INDEX_BLOCKED"));
+          reject(error);
         };
+        const onAbort = () => abandon(signal?.reason);
+        request.onupgradeneeded = () => request.result.createObjectStore("rows", { keyPath: ["table", "key"] });
+        request.onsuccess = () => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve(request.result);
+        };
+        request.onerror = () => abandon(request.error ?? new Error("EXPORT_INDEX_OPEN_FAILED"));
+        request.onblocked = () => abandon(new Error("EXPORT_INDEX_BLOCKED"));
+        signal?.addEventListener("abort", onAbort, { once: true });
       });
-      db.onversionchange = () => db.close();
-      return new BrowserDisk(root, directory, db, id);
+      db = connection;
+      signal?.throwIfAborted();
+      connection.onversionchange = () => connection.close();
+      return new BrowserDisk(root, directory, connection, id);
     } catch (error) {
       // The opening error is final even if removing the directory takes several seconds.
       onRollbackStart?.();
       try {
-        await cleanExport({ [`OPFS ${id}`]: () => removeDirectory(root, id) });
+        db?.close();
+        const tasks: Record<string, () => Promise<void>> = { [`OPFS ${id}`]: () => removeDirectory(root, id) };
+        if (indexRequested) tasks[`IndexedDB ${indexName}`] = () => deleteIndex(indexName);
+        await cleanExport(tasks);
       } catch (cleanup) {
         console.error("[Endurance] Export rollback failed", cleanup);
         onRollbackFailure?.();
@@ -193,9 +219,11 @@ export class BrowserDisk implements BundleDisk {
   }
   async get(table: string, key: string): Promise<unknown> {
     return new Promise((resolve, reject) => {
-      const request = this.db.transaction("rows").objectStore("rows").get([table, key]);
+      const tx = this.db.transaction("rows");
+      const request = tx.objectStore("rows").get([table, key]);
       request.onsuccess = () => resolve((request.result as { value: unknown } | undefined)?.value);
       request.onerror = () => reject(request.error ?? new Error("EXPORT_INDEX_READ_FAILED"));
+      tx.onabort = () => reject(tx.error ?? request.error ?? new Error("EXPORT_INDEX_READ_FAILED"));
     });
   }
   async *scan(table: string, prefix = ""): AsyncIterable<{ key: string; value: unknown }> {
@@ -206,6 +234,7 @@ export class BrowserDisk implements BundleDisk {
         const request = tx.objectStore("rows").getAll(IDBKeyRange.bound([table, after ?? prefix], [table, prefix + "\uffff"], after !== undefined), 128);
         request.onsuccess = () => resolve(request.result as Array<{ key: string; value: unknown }>);
         request.onerror = () => reject(request.error ?? new Error("EXPORT_INDEX_READ_FAILED"));
+        tx.onabort = () => reject(tx.error ?? request.error ?? new Error("EXPORT_INDEX_READ_FAILED"));
       });
       if (!page.length) return;
       for (const row of page) yield row;
@@ -229,13 +258,10 @@ export class BrowserDisk implements BundleDisk {
     const startedAt = this.writerAborts.values().next().value;
     const released = Promise.all(this.writerAborts.keys());
     this.disposal = cleanExport({
-      [`IndexedDB tankwars-export-${this.id}`]: () => new Promise<void>((resolve, reject) => {
+      [`IndexedDB tankwars-export-${this.id}`]: () => {
         this.db.close();
-        const request = indexedDB.deleteDatabase(`tankwars-export-${this.id}`);
-        // A blocked request stays pending and can still succeed before the deadline.
-        request.onsuccess = () => resolve();
-        request.onerror = () => reject(request.error ?? new Error("EXPORT_INDEX_DELETE_FAILED"));
-      }),
+        return deleteIndex(`tankwars-export-${this.id}`);
+      },
       [`OPFS writer ${this.id}`]: async () => {
         await released;
         if (this.writerFailure) throw this.writerFailure;

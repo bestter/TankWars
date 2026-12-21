@@ -25,8 +25,8 @@ function removeTemporaryZip(disk: BrowserDisk, signal: AbortSignal): Promise<voi
   return new Promise<void>(resolve => {
     const onRelease = () => resolve();
     signal.addEventListener("abort", onRelease, { once: true });
-    void disk.remove("bundle.zip").catch(error => {
-      if (signal.aborted && error instanceof DOMException && error.name === "NotFoundError") return;
+    void disk.remove("bundle.zip", signal).catch(error => {
+      if (signal.aborted && (error === signal.reason || (error instanceof DOMException && error.name === "NotFoundError"))) return;
       console.warn("[Endurance] Temporary ZIP cleanup failed", error);
     }).finally(() => {
       signal.removeEventListener("abort", onRelease);
@@ -121,10 +121,10 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
             if (previous) await Promise.allSettled([previous]);
             lifetime.signal.throwIfAborted();
             const closing = selected !== effective ? disk : null;
-            effective = selected;
             await detach(closing);
             lifetime.signal.throwIfAborted();
             const target = disk ??= await BrowserDisk.create(`endurance-export-${randomUUID()}`, undefined, undefined, lifetime.signal);
+            effective = selected;
             try {
               lifetime.signal.throwIfAborted();
               return await buildBundle(await currentSource.current(), target, selectedOptions, lifetime.signal);

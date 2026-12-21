@@ -286,14 +286,25 @@ describe("BrowserDisk temporary storage", () => {
     await expect(write()).rejects.toEqual(new Error("EXPORT_INDEX_WRITE_FAILED"));
   });
 
-  it.each(["get", "scan"])("diagnoses an index %s failure without a request error", async operation => {
+  it.each(["get", "scan"])("diagnoses a failed or aborted index %s", async operation => {
     const storage = mockStorage(), pending = request(undefined);
+    const tx = { objectStore: () => ({ get: () => pending, getAll: () => pending }),
+      error: null as DOMException | null, onabort: null as (() => void) | null };
     vi.stubGlobal("IDBKeyRange", IDBKeyRange);
-    storage.connection.transaction.mockReturnValue({ objectStore: () => ({ get: () => pending, getAll: () => pending }) });
+    storage.connection.transaction.mockReturnValue(tx);
     const disk = await storage.create();
-    const read = operation === "get" ? disk.get("files", "a") : disk.scan("files")[Symbol.asyncIterator]().next();
+    const read = () => operation === "get" ? disk.get("files", "a") : disk.scan("files")[Symbol.asyncIterator]().next();
+    const failed = read();
     pending.onerror?.();
-    await expect(read).rejects.toEqual(new Error("EXPORT_INDEX_READ_FAILED"));
+    await expect(failed).rejects.toEqual(new Error("EXPORT_INDEX_READ_FAILED"));
+    const aborted = read();
+    tx.error = new DOMException("index aborted", "AbortError");
+    tx.onabort?.();
+    await expect(aborted).rejects.toBe(tx.error);
+    const unexplained = read();
+    tx.error = null;
+    tx.onabort?.();
+    await expect(unexplained).rejects.toEqual(new Error("EXPORT_INDEX_READ_FAILED"));
   });
 
   it("waits for a blocked deletion to succeed and removes the directory independently", async () => {
@@ -380,6 +391,8 @@ describe("BrowserDisk temporary storage", () => {
     await Promise.resolve();
     storage.opening.error = cause;
     storage.opening.onerror?.();
+    await vi.waitFor(() => expect(storage.deleteDatabase).toHaveBeenCalledExactlyOnceWith("tankwars-export-endurance-export-one"));
+    storage.deleting.onsuccess?.();
     await expect(result).rejects.toBe(cause);
     expect(storage.getDirectoryHandle).toHaveBeenCalledWith("endurance-export-one", { create: true });
     expect(storage.removeEntry).toHaveBeenCalledWith("endurance-export-one", { recursive: true });
@@ -387,19 +400,54 @@ describe("BrowserDisk temporary storage", () => {
     expect(notify).toHaveBeenCalledTimes(Number(incomplete));
   });
 
-  it.each(["upgrade", "success"])("rolls back a blocked opening and handles late %s", async event => {
+  it.each([
+    { failure: "blocked", event: "upgrade" },
+    { failure: "blocked", event: "success" },
+    { failure: "abort", event: "upgrade" },
+    { failure: "abort", event: "success" },
+  ])("rolls back a $failure opening and handles late $event", async ({ failure, event }) => {
     const storage = mockStorage();
-    const abort = vi.fn();
+    const controller = new AbortController(), abort = vi.fn(), rollback = vi.fn();
+    const removeListener = vi.spyOn(controller.signal, "removeEventListener");
     const request = Object.assign(storage.opening, { transaction: { abort }, onupgradeneeded: null as (() => void) | null });
-    const opening = BrowserDisk.create("blocked");
+    const opening = BrowserDisk.create("opening", undefined, rollback, controller.signal);
+    const reason = new Error("cancelled during opening");
+    const rejected = failure === "blocked" ? expect(opening).rejects.toThrow("EXPORT_INDEX_BLOCKED") : expect(opening).rejects.toBe(reason);
     await vi.waitFor(() => expect(storage.open).toHaveBeenCalledTimes(1));
-    request.onblocked?.();
-    await expect(opening).rejects.toThrow("EXPORT_INDEX_BLOCKED");
-    expect(storage.removeEntry).toHaveBeenCalledExactlyOnceWith("blocked", { recursive: true });
+    if (failure === "blocked") request.onblocked?.();
+    else controller.abort(reason);
+    await vi.waitFor(() => expect(storage.deleteDatabase).toHaveBeenCalledExactlyOnceWith("tankwars-export-opening"));
+    expect(rollback).toHaveBeenCalledTimes(1);
+    expect(removeListener).toHaveBeenCalledExactlyOnceWith("abort", expect.any(Function));
+    expect(storage.removeEntry).toHaveBeenCalledExactlyOnceWith("opening", { recursive: true });
     if (event === "upgrade") request.onupgradeneeded?.();
     else request.onsuccess?.();
+    storage.deleting.onsuccess?.();
+    await rejected;
     expect(abort).toHaveBeenCalledTimes(Number(event === "upgrade"));
     expect(storage.connection.close).toHaveBeenCalledTimes(Number(event === "success"));
+  });
+
+  it("closes the connection if cancelled between open success and return", async () => {
+    const storage = mockStorage(), controller = new AbortController();
+    const opening = BrowserDisk.create("ready", undefined, undefined, controller.signal);
+    const rejected = expect(opening).rejects.toMatchObject({ name: "AbortError" });
+    await vi.waitFor(() => expect(storage.open).toHaveBeenCalledTimes(1));
+    storage.opening.onsuccess?.();
+    controller.abort();
+    await vi.waitFor(() => expect(storage.deleteDatabase).toHaveBeenCalledExactlyOnceWith("tankwars-export-ready"));
+    expect(storage.connection.close).toHaveBeenCalledTimes(1);
+    storage.deleting.onsuccess?.();
+    await rejected;
+  });
+
+  it.each(["", "../archive", "one/two", "one\\two", "trailing\n"])("refuses invalid export id %j before storage access", async id => {
+    const storage = mockStorage();
+    const directory = vi.spyOn(navigator.storage, "getDirectory");
+    await expect(BrowserDisk.create(id)).rejects.toThrow("INVALID_EXPORT_ID");
+    expect(directory).not.toHaveBeenCalled();
+    expect(storage.open).not.toHaveBeenCalled();
+    expect(storage.deleteDatabase).not.toHaveBeenCalled();
   });
 
   it("identifies missing IndexedDB errors on open and delete", async () => {
@@ -407,6 +455,8 @@ describe("BrowserDisk temporary storage", () => {
     const opening = BrowserDisk.create("failed");
     await vi.waitFor(() => expect(storage.open).toHaveBeenCalledTimes(1));
     storage.opening.onerror?.();
+    await vi.waitFor(() => expect(storage.deleteDatabase).toHaveBeenCalledTimes(1));
+    storage.deleting.onsuccess?.();
     await expect(opening).rejects.toThrow("EXPORT_INDEX_OPEN_FAILED");
     const disk = await storage.create();
     const cleanup = disk.dispose();

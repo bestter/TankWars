@@ -174,11 +174,15 @@ describe("BundleExport concurrency and zip cleanup", () => {
     expect(disk.dispose).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["resolve", "reject"])("releases the disk while ZIP removal is still pending (late %s)", async outcome => {
+  it.each(["resolve", "reject", "abort"])("releases the disk while ZIP removal is still pending (late %s)", async outcome => {
     const disk = new TestDisk(), removal = deferred<void>();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     create.mockResolvedValueOnce(disk);
-    const remove = vi.spyOn(disk, "remove").mockReturnValueOnce(removal.promise);
+    let removalSignal: AbortSignal | undefined;
+    const remove = vi.spyOn(disk, "remove").mockImplementationOnce((_path: string, signal?: AbortSignal) => {
+      removalSignal = signal;
+      return removal.promise;
+    });
     const { unmount } = render(<BundleExport source={async () => fakeSource()} />);
     const bridge = window.__tankwarsEnduranceBundle!;
     const download = bridge.download();
@@ -189,6 +193,7 @@ describe("BundleExport concurrency and zip cleanup", () => {
     expect(disk.dispose).not.toHaveBeenCalled();
     vi.useFakeTimers();
     unmount();
+    expect(removalSignal?.aborted).toBe(true);
     const released = vi.fn();
     const closing = bridge.release().then(released);
     await expect(refresh).rejects.toMatchObject({ name: "AbortError" });
@@ -196,11 +201,26 @@ describe("BundleExport concurrency and zip cleanup", () => {
     expect.soft(disk.dispose).toHaveBeenCalledTimes(1);
     expect.soft(released).toHaveBeenCalledTimes(1);
     if (outcome === "resolve") removal.resolve();
+    else if (outcome === "abort") removal.reject(removalSignal!.reason);
     else removal.reject(new DOMException("directory removed", "NotFoundError"));
     await Promise.all([closing, download]);
     expect(warn).not.toHaveBeenCalled();
     expect(disk.dispose).toHaveBeenCalledTimes(1);
     expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["dispose", "create"])("keeps the prior options for an automatic refresh after %s fails", async stage => {
+    const disk = new TestDisk(), failure = new Error("disk unavailable");
+    create.mockResolvedValueOnce(disk);
+    render(<BundleExport source={async () => fakeSource()} />);
+    const bridge = window.__tankwarsEnduranceBundle!;
+    await bridge.prepare({ partSizeMiB: 1 });
+    if (stage === "dispose") disk.dispose.mockRejectedValueOnce(failure);
+    else create.mockRejectedValueOnce(failure);
+    const change = bridge.prepare({ partSizeMiB: 2 }), automatic = bridge.prepare();
+    await expect(change).rejects.toBe(failure);
+    await expect(automatic).resolves.toMatchObject({ options: { partSizeMiB: 1 } });
+    expect(disk.dispose).toHaveBeenCalledTimes(1);
   });
 
   it("reports an options cleanup failure to the download and to release after unmount", async () => {

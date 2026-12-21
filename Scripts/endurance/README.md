@@ -30,6 +30,8 @@ python Scripts/endurance/supervise.py --safety-seconds 480 -- \
 
 Durée obligatoire positive (ms entières), cible facultative de blocs **complétés**; arrêt au premier seuil atteint (`>=`). La limite native de tentatives reste désactivée (`maxBlocks=null`), la durée native reste active. Le verdict utilise `stoppedAtDurationMs`, figé au début de `stop()`, sans compter préparation/export/récupération. La durée historique du résumé reste inchangée. Un ancien build sans cette capacité échoue explicitement.
 
+Si un bloc est déjà en cours de finalisation au début de l’arrêt, la session attend sa sauvegarde et la vidange de son journal avant de clore la collecte et d’émettre `session-stop`.
+
 Résultats/codes : **Terminé** (`completed`, 0), **Écourté par protection** (`protected-stop`, 2, uniquement `archive-budget`), **Interrompu** (`interrupted`, 3), **Erreur** (`error`, 1). Budget et seuil simultanés donnent 2 avec `objectiveReached=true`. Toute erreur réelle prévaut. Les incidents historiques suivent toujours `stopOnIncident`. Un bloc interrompu ou zéro tir peut être valide.
 
 `status.json` versionné et `summary.md` proviennent du même résultat, nul avant clôture vérifiée. Motif natif et déclencheur sont séparés. Preuves requises : build/configuration appliqués, clôture complète, journal contigu/confirmé, archive validée par le validateur TypeScript du dépôt, égalité binaire du journal natif (retrait de sa première ligne LF seulement), puis journal/archive récupérés identiques après réouverture du même profil et résumé cohérent. Aucun verdict positif avant récupération. Aucun `passed` décisionnel; anciens artefacts inchangés, champs absents = information indisponible.
@@ -68,6 +70,8 @@ Run from the repository root with Python 3.11+, Node dependencies and Chromium. 
 To replay a block, add `--seed 4106073387` to the driver arguments after the supervisor’s `--`, or set `"seed": 4106073387` in the JSON configuration. The command line takes precedence. Use an integer from 0 through 4294967295. Block 1 uses that seed. Each subsequent block increments it by one, wrapping to 0 after 4294967295. With no option and a missing or null JSON seed, the game draws a random seed for each block. The driver checks the requested seed against `session.config.seed` in `initial.json`.
 
 Stop at the first active objective (`>=`). Native attempted-block limits are disabled; native duration remains enabled. Frozen native stop duration excludes preparation, saving and recovery; historical summary duration is preserved. Missing capabilities are errors. Results/codes: completed/0, protected-stop/2 (archive-budget only), interrupted/3, error/1. Real errors override objectives; budget overrides simultaneous attainment. Partial rounds and zero shots may be valid; native incident policy is preserved.
+
+If a block is already finalizing when the session stops, the session waits for its checkpoint and journal flush before closing collection and emitting `session-stop`.
 
 Versioned status and readable summary share one result, null until all required checks finish. Build/configuration, finalized session, contiguous confirmed journal, native archive validation, strict binary journal equality and closed-profile recovery comparisons are required. Recovery compares journal/archive bytes exactly and the complete session summary; it never resumes combat. No `passed` dependency or historical rewrite. Missing legacy fields mean unavailable information.
 
@@ -184,6 +188,10 @@ If creating the JSONL or shots ZIP fails, the bridge holds the lease while dispo
 Si la suppression de `bundle.zip` est en cours au retour au menu, le nettoyage du répertoire démarre sans attendre sa réponse. Une réponse tardive ne touche pas à l’index fermé. Si la libération de l’ancien disque échoue pendant un changement d’options, les appels concurrents à `release()` reçoivent la même erreur et le démontage la journalise une seule fois.
 
 If removal of `bundle.zip` is still pending when returning to the menu, directory cleanup starts immediately. A late response leaves the closed index untouched. If disposing of the previous disk fails during an options change, concurrent `release()` calls receive the same error and unmount logs it once.
+
+Une annulation pendant l’ouverture de l’index déclenche le nettoyage du répertoire et de la base temporaire sous le même délai de cinq secondes. Une ouverture tardive est fermée pour permettre la suppression. Si le changement d’options échoue avant que le nouveau disque soit prêt, les rafraîchissements automatiques réutilisent les options précédentes.
+
+Cancelling while the index is opening starts directory and temporary database cleanup under the same five-second deadline. A late connection is closed so deletion can finish. If changing options fails before the new disk is ready, automatic refreshes reuse the previous options.
 
 Lorsqu’un ZIP JSONL ou « Exporter les tirs » est remis au navigateur avec un rapport incomplet, l’alerte « ZIP JSONL / tirs » s’affiche dès sa remise, même pendant un export manuel, et reste visible après la fin, l’annulation ou l’échec de celui-ci, à côté de son propre statut. Un nouvel export manuel l’efface; un ZIP JSONL ou tirs plus récent la remplace.
 

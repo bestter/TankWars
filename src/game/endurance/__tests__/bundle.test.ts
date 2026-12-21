@@ -1084,6 +1084,7 @@ describe("progressive endurance bundle", () => {
     const initial = { ...terrain, id: fingerprint(terrain) };
     recorder.record({ kind: "boundary", status: "initial-scenario", detail: {} }, initial);
     const input = source([]), disk = new MemoryDisk();
+    const scan = vi.spyOn(disk, "scan");
     input.pending = pending;
     // Emitted can exceed the last recoverable sequence after a storage failure.
     input.status = { ...input.status, emitted: pending.length + 1, complete: false, error: "storage" };
@@ -1092,19 +1093,24 @@ describe("progressive endurance bundle", () => {
     expect(first).toBeDefined();
     recorder.record({ kind: "boundary", status: "initial-scenario", detail: {} }, initial);
     await buildBundle(input, disk);
-    const changed = { ...terrain, heights: heights.map(y => y + 1) };
-    const next = { ...changed, id: fingerprint(changed) };
-    recorder.record({ kind: "boundary", status: "initial-scenario", detail: {} }, next);
+    const newTerrains = [1, 2].map(offset => {
+      const changed = { ...terrain, heights: heights.map(y => y + offset) };
+      return { ...changed, id: fingerprint(changed) };
+    }).sort((a, b) => a.id < b.id ? -1 : 1);
+    for (const next of newTerrains.toReversed()) recorder.record({ kind: "boundary", status: "initial-scenario", detail: {} }, next);
     input.status.emitted = pending.length;
     await buildBundle(input, disk);
     const manifest = await buildBundle(input, disk);
     expect(manifest).toMatchObject({ complete: false, unconfirmed: true, journal: { persisted: 0 } });
     expect(disk.files.get("unconfirmed/journal/part-000001.jsonl")).toBe(first);
     expect([...disk.files.keys()].filter(path => path.startsWith("unconfirmed/"))).toHaveLength(5);
-    expect(disk.files.get("unconfirmed/journal/part-000002.jsonl")).toEqual(jsonBytes(pending.at(-2)));
-    expect(disk.files.get("unconfirmed/journal/part-000003.jsonl")).toEqual(jsonBytes(pending.at(-1)));
+    expect(disk.files.get("unconfirmed/journal/part-000002.jsonl")).toEqual(jsonBytes(pending[2]));
+    expect(new TextDecoder().decode(disk.files.get("unconfirmed/journal/part-000003.jsonl")))
+      .toBe(pending.slice(3).map(row => JSON.stringify(row) + "\n").join(""));
     expect(disk.files.get("unconfirmed/terrains/part-000001.jsonl")).toEqual(jsonBytes(initial));
-    expect(disk.files.get("unconfirmed/terrains/part-000002.jsonl")).toEqual(jsonBytes(next));
+    expect(new TextDecoder().decode(disk.files.get("unconfirmed/terrains/part-000002.jsonl")))
+      .toBe(newTerrains.map(row => JSON.stringify(row) + "\n").join(""));
+    expect(scan.mock.calls.some(([table]) => table === "unconfirmed-terrains")).toBe(false);
     expect(await validateBundle(disk)).toEqual(manifest);
   });
 

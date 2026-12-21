@@ -236,9 +236,15 @@ export async function buildBundle(source: BundleSource, target: BundleDisk, inpu
     await pending.flush();
     if (newTerrains.size) {
       const dependencies = new PartWriter(disk, "unconfirmed/terrains", limit, publish);
-      for await (const row of disk.scan("unconfirmed-terrains")) {
+      // Terrain fingerprints are ASCII, so this matches the index's key order.
+      for (const id of [...newTerrains].toSorted()) {
         signal?.throwIfAborted();
-        if (newTerrains.has(row.key)) await dependencies.append(jsonBytes(row.value));
+        // Keep part appends ordered and read only terrain added by this preparation.
+        // react-doctor-disable-next-line react-doctor/async-await-in-loop
+        const terrain = await disk.get("unconfirmed-terrains", id);
+        if (terrain === undefined) throw new Error("MISSING_UNCONFIRMED_TERRAIN");
+        // react-doctor-disable-next-line react-doctor/async-await-in-loop
+        await dependencies.append(jsonBytes(terrain));
       }
       signal?.throwIfAborted();
       await dependencies.flush();

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { one } from "../bundle/io";
+import { cancellableDisk, one, type BundleDisk } from "../bundle/io";
 import { writeZip } from "../bundle/zip";
 import { MemoryDisk, PagedDisk } from "./bundleMemory";
 
@@ -27,6 +27,28 @@ function observeZip(disk: MemoryDisk, onWritten?: (signature: number) => void) {
 }
 
 describe("ZIP64 cancellation", () => {
+  it.each(["read", "write", "size", "remove"] as const)("combines cancellation signals for disk %s", async operation => {
+    const outer = new AbortController(), inner = new AbortController(), reason = new Error("inner operation cancelled");
+    const target: BundleDisk = new MemoryDisk();
+    const method = vi.spyOn(target, operation);
+    const disk = cancellableDisk(target, outer.signal);
+    const invoke = (signal: AbortSignal) => {
+      if (operation === "write") return disk.write("one.bin", one(new Uint8Array([1])), signal);
+      if (operation === "read") return disk.read("one.bin", undefined, undefined, signal)[Symbol.asyncIterator]().next();
+      return disk[operation]("one.bin", signal);
+    };
+    inner.abort(reason);
+    await expect(invoke(inner.signal)).rejects.toBe(reason);
+    expect(method).not.toHaveBeenCalled();
+    const live = new AbortController();
+    await target.write("one.bin", one(new Uint8Array([1])));
+    await invoke(live.signal);
+    const active = method.mock.lastCall?.at(-1);
+    expect(active).toBeInstanceOf(AbortSignal);
+    expect(active).not.toBe(live.signal);
+    outer.abort(reason);
+    expect(active).toMatchObject({ aborted: true, reason });
+  });
   it("produces the same ZIP bytes on retry with a fresh signal", async () => {
     const disk = new MemoryDisk(), reference = new MemoryDisk(), controller = new AbortController();
     await stageFiles(disk, 2);

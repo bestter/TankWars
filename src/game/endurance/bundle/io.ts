@@ -13,32 +13,44 @@ export interface BundleDisk {
 /** Stop between disk operations, including individual chunks supplied to a streaming writer. */
 export function cancellableDisk(disk: BundleDisk, signal?: AbortSignal): BundleDisk {
   if (!signal) return disk;
-  const check = () => signal.throwIfAborted();
-  async function run<T>(operation: () => Promise<T>): Promise<T> {
-    check();
+  const combined = (inner?: AbortSignal) => inner && inner !== signal ? AbortSignal.any([signal, inner]) : signal;
+  async function run<T>(operation: () => Promise<T>, active: AbortSignal): Promise<T> {
+    active.throwIfAborted();
     const result = await operation();
-    check();
+    active.throwIfAborted();
     return result;
   }
-  async function* iterate<T>(open: () => AsyncIterable<T>): AsyncIterable<T> {
-    check();
+  async function* iterate<T>(open: () => AsyncIterable<T>, active: AbortSignal): AsyncIterable<T> {
+    active.throwIfAborted();
     for await (const item of open()) {
-      check();
+      active.throwIfAborted();
       yield item;
       // The consumer may have awaited a write. Stop before resuming the producer.
-      check();
+      active.throwIfAborted();
     }
-    check(); // The last request may have returned an empty page.
+    active.throwIfAborted(); // The last request may have returned an empty page.
   }
   return {
-    get: (...args) => run(() => disk.get(...args)),
-    put: (...args) => run(() => disk.put(...args)),
-    size: path => run(() => disk.size(path, signal)),
-    remove: path => run(() => disk.remove(path, signal)),
-    read: (path, offset, length) => iterate(() => disk.read(path, offset, length, signal)),
-    scan: (...args) => iterate(() => disk.scan(...args)),
-    write: (path, data) => run(() => disk.write(path, iterate(() => data), signal)),
-    clear: disk.clear ? (...args) => run(() => disk.clear!(...args)) : undefined,
+    get: (...args) => run(() => disk.get(...args), signal),
+    put: (...args) => run(() => disk.put(...args), signal),
+    size(path, inner) {
+      const active = combined(inner);
+      return run(() => disk.size(path, active), active);
+    },
+    remove(path, inner) {
+      const active = combined(inner);
+      return run(() => disk.remove(path, active), active);
+    },
+    read(path, offset, length, inner) {
+      const active = combined(inner);
+      return iterate(() => disk.read(path, offset, length, active), active);
+    },
+    scan: (...args) => iterate(() => disk.scan(...args), signal),
+    write(path, data, inner) {
+      const active = combined(inner);
+      return run(() => disk.write(path, iterate(() => data, active), active), active);
+    },
+    clear: disk.clear ? (...args) => run(() => disk.clear!(...args), signal) : undefined,
   };
 }
 

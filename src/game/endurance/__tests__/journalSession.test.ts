@@ -208,6 +208,59 @@ describe("session journal lifecycle and reconciliation", () => {
     expect(run.journalStatus?.complete).toBe(true);
     await expect(requested).resolves.toMatchObject({ status: { complete: true } });
   });
+  it.each(["success", "checkpoint failure", "journal failure"])("waits for an already-ending block before stopping (%s)", async outcome => {
+    const f = fixture(), storage = new JournalMemory(), run = new EnduranceSession(f.config, storage);
+    await run.start(); run.attach(f.host);
+    const finish = vi.spyOn(run.recorder, "finish"), close = vi.spyOn(storage, "close");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      let release!: () => void;
+      const held = new Promise<void>(resolve => { release = resolve; });
+      const failure = new Error("block persistence failed");
+      const save = storage.save.bind(storage);
+      const writing = outcome === "journal failure"
+        ? vi.spyOn(storage, "appendJournal").mockImplementationOnce(async () => { await held; throw failure; })
+        : vi.spyOn(storage, "save").mockImplementationOnce(async checkpoint => {
+          await held;
+          if (outcome === "checkpoint failure") throw failure;
+          await save(checkpoint);
+        });
+      run.incident("exception", "test incident");
+      await vi.waitFor(() => expect(writing).toHaveBeenCalledTimes(1));
+      expect(run.block?.status).toBe("abandoned");
+      const stopping = run.stop();
+      await settled();
+      expect(finish).not.toHaveBeenCalled();
+      expect(run.busy).toBe(true);
+      release();
+      await stopping;
+      expect(run.session).toMatchObject({ attempted: 1, abandoned: 1, collection: outcome === "success" ? "complete" : "incomplete" });
+      expect(finish).toHaveBeenCalledExactlyOnceWith(outcome === "success" ? null : expect.stringContaining(failure.message));
+      expect(run.busy).toBe(false);
+      if (outcome === "success") expect(storage.entries.at(-1)?.event.kind).toBe("session-stop");
+      run.close();
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally { log.mockRestore(); }
+  });
+  it("releases a stop started by a block subscriber that then throws", async () => {
+    const f = fixture(), storage = new JournalMemory(), run = new EnduranceSession(f.config, storage);
+    await run.start(); run.attach(f.host);
+    const failure = new Error("block subscriber failed"), finish = vi.spyOn(run.recorder, "finish");
+    let stopping: Promise<void> | undefined;
+    const unsubscribe = run.subscribe(() => {
+      if (run.block?.status !== "abandoned") return;
+      unsubscribe();
+      stopping = run.stop();
+      throw failure;
+    });
+    run.incident("exception", "test incident");
+    await Promise.resolve();
+    expect(stopping).toBeDefined();
+    await expect(stopping).rejects.toBe(failure);
+    expect(run.busy).toBe(false);
+    expect(finish).not.toHaveBeenCalled();
+    await expect(run.bundleSource()).resolves.toMatchObject({ session: { collection: "incomplete" }, status: { complete: false } });
+  });
   it("still answers a source when an unexpected exception interrupts the stop", async () => {
     const f = fixture(), storage = new JournalMemory(), run = new EnduranceSession(f.config, storage);
     await run.start(); run.attach(f.host);
