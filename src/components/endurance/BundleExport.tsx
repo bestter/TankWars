@@ -20,6 +20,21 @@ declare global { interface Window { __tankwarsEnduranceBundle?: BundleBridge } }
 
 type ExportPhase = "idle" | "preparing" | "cancelling" | "finishing";
 
+/** Keep the lease until the ZIP is removed, unless release takes over the whole directory. */
+function removeTemporaryZip(disk: BrowserDisk, signal: AbortSignal): Promise<void> {
+  return new Promise<void>(resolve => {
+    const onRelease = () => resolve();
+    signal.addEventListener("abort", onRelease, { once: true });
+    void disk.remove("bundle.zip").catch(error => {
+      if (signal.aborted && error instanceof DOMException && error.name === "NotFoundError") return;
+      console.warn("[Endurance] Temporary ZIP cleanup failed", error);
+    }).finally(() => {
+      signal.removeEventListener("abort", onRelease);
+      resolve();
+    });
+  });
+}
+
 /** One alert region keeps each export's message apart: manual export, JSONL or shots ZIP, then automatic report. */
 function exportAlert(french: boolean, manual: string | null, zipReport: string | null, automaticReport: string | null): string {
   return [
@@ -55,7 +70,15 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
     let waiting: { promise: Promise<BundleManifest>; resolve(manifest: BundleManifest): void; reject(reason: unknown): void } | null = null;
     let downloading: Promise<void> | null = null;
     let releasing: Promise<void> | null = null;
+    // A preparation can detach the disk before release starts waiting for it.
+    let detachedCleanup: Promise<void> | undefined;
     const lifetime = new AbortController();
+    const detach = (target: BrowserDisk | null) => {
+      if (!target) return;
+      disk = null;
+      detachedCleanup = target.dispose();
+      return detachedCleanup;
+    };
     const startWaitingRefresh = () => {
       const request = waiting;
       if (!request || pending || leased) return;
@@ -90,24 +113,26 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
             if (previous) await Promise.allSettled([previous]);
             lifetime.signal.throwIfAborted();
             const closing = selected !== effective ? disk : null;
-            if (closing) disk = null;
             effective = selected;
-            await closing?.dispose();
+            await detach(closing);
             lifetime.signal.throwIfAborted();
             const target = disk ??= await BrowserDisk.create(`endurance-export-${randomUUID()}`);
             try {
               lifetime.signal.throwIfAborted();
               return await buildBundle(await currentSource.current(), target, selectedOptions, lifetime.signal);
             } catch (error) {
-              disk = null;
-              try { await target.dispose(); }
-              catch (cleanup) { console.error("[Endurance] Export cleanup failed", cleanup); }
+              try { await detach(target); }
+              catch (cleanup) {
+                // A concurrent release reports the cleanup failure separately from this error.
+                if (!lifetime.signal.aborted) console.error("[Endurance] Export cleanup failed", cleanup);
+              }
               throw error;
             }
           })();
           pending = preparation;
           try { return await preparation; }
           finally {
+            if (!lifetime.signal.aborted) detachedCleanup = undefined;
             if (pending === preparation) pending = null;
             startWaitingRefresh();
           }
@@ -153,7 +178,7 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
         releasing = Promise.allSettled([pending, downloading]).then(() => {
           const closing = disk;
           disk = null;
-          return closing?.dispose();
+          return closing ? closing.dispose() : detachedCleanup;
         });
         lifetime.abort();
         const request = waiting;
@@ -174,12 +199,7 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
             // Describe the ZIP the browser received, even while a manual export runs.
             if (!lifetime.signal.aborted) setZipReportError(manifest.reportError);
           } finally {
-            try {
-              // On release, dispose removes the whole directory and handles a locked writer.
-              if (disk && !lifetime.signal.aborted) await disk.remove("bundle.zip");
-            } catch (cleanup) {
-              console.warn("[Endurance] Temporary ZIP cleanup failed", cleanup);
-            }
+            if (disk && !lifetime.signal.aborted) await removeTemporaryZip(disk, lifetime.signal);
             bridge.unlock();
           }
         })();

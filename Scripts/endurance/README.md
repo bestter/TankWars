@@ -177,6 +177,10 @@ Pendant un bail, seules les actualisations sans options attendent leur tour. Une
 
 During a lease, only refreshes without options are queued. A new preparation with explicit options fails with `EXPORT_BUSY`. Leaving the screen while the JSONL or shots ZIP is being built cancels preparation. The bridge waits for the current write or an ongoing browser handoff to finish before disposing of temporary storage.
 
+Si la suppression de `bundle.zip` est en cours au retour au menu, le nettoyage du répertoire démarre sans attendre sa réponse. Une réponse tardive ne touche pas à l’index fermé. Si la libération de l’ancien disque échoue pendant un changement d’options, les appels concurrents à `release()` reçoivent la même erreur et le démontage la journalise une seule fois.
+
+If removal of `bundle.zip` is still pending when returning to the menu, directory cleanup starts immediately. A late response leaves the closed index untouched. If disposing of the previous disk fails during an options change, concurrent `release()` calls receive the same error and unmount logs it once.
+
 Lorsqu’un ZIP JSONL ou « Exporter les tirs » est remis au navigateur avec un rapport incomplet, l’alerte « ZIP JSONL / tirs » s’affiche dès sa remise, même pendant un export manuel, et reste visible après la fin, l’annulation ou l’échec de celui-ci, à côté de son propre statut. Un nouvel export manuel l’efface; un ZIP JSONL ou tirs plus récent la remplace.
 
 When a JSONL or “Export shots” ZIP reaches the browser with an incomplete report, the “JSONL / shots ZIP” alert appears on handoff, even during a manual export, and stays visible after that export ends, is cancelled or fails, next to its own status. A new manual export clears it; a newer JSONL or shots ZIP replaces it.

@@ -174,6 +174,77 @@ describe("BundleExport concurrency and zip cleanup", () => {
     expect(disk.dispose).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["resolve", "reject"])("releases the disk while ZIP removal is still pending (late %s)", async outcome => {
+    const disk = new TestDisk(), removal = deferred<void>();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    create.mockResolvedValueOnce(disk);
+    const remove = vi.spyOn(disk, "remove").mockReturnValueOnce(removal.promise);
+    const { unmount } = render(<BundleExport source={async () => fakeSource()} />);
+    const bridge = window.__tankwarsEnduranceBundle!;
+    const download = bridge.download();
+    await waitFor(() => expect(remove).toHaveBeenCalledTimes(1));
+    expect(disk.download).toHaveBeenCalledTimes(1);
+    const refresh = bridge.prepare();
+    await expect(bridge.prepare({}, true)).rejects.toThrow("EXPORT_BUSY");
+    expect(disk.dispose).not.toHaveBeenCalled();
+    vi.useFakeTimers();
+    unmount();
+    const released = vi.fn();
+    const closing = bridge.release().then(released);
+    await expect(refresh).rejects.toMatchObject({ name: "AbortError" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect.soft(disk.dispose).toHaveBeenCalledTimes(1);
+    expect.soft(released).toHaveBeenCalledTimes(1);
+    if (outcome === "resolve") removal.resolve();
+    else removal.reject(new DOMException("directory removed", "NotFoundError"));
+    await Promise.all([closing, download]);
+    expect(warn).not.toHaveBeenCalled();
+    expect(disk.dispose).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports an options cleanup failure to the download and to release after unmount", async () => {
+    const disk = new TestDisk(), disposal = deferred<void>();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    create.mockResolvedValueOnce(disk);
+    disk.dispose.mockReturnValueOnce(disposal.promise);
+    const { unmount } = render(<BundleExport source={async () => fakeSource()} />);
+    const bridge = window.__tankwarsEnduranceBundle!;
+    await bridge.prepare();
+    const download = bridge.download({ partSizeMiB: 1 });
+    await waitFor(() => expect(disk.dispose).toHaveBeenCalledTimes(1));
+    unmount();
+    const first = bridge.release(), second = bridge.release();
+    const failure = new Error("old index blocked");
+    disposal.reject(failure);
+    await expect(download).rejects.toBe(failure);
+    await expect(first).rejects.toBe(failure);
+    await expect(second).rejects.toBe(failure);
+    expect(log).toHaveBeenCalledExactlyOnceWith("[Endurance] Export cleanup failed", failure);
+    expect(disk.dispose).toHaveBeenCalledTimes(1);
+    expect(disk.download).not.toHaveBeenCalled();
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the source error separate from a concurrent release failure", async () => {
+    const disk = new TestDisk(), source = deferred<BundleSource>();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failure = new Error("source unavailable"), cleanupFailure = new Error("cleanup timeout");
+    create.mockResolvedValueOnce(disk);
+    disk.dispose.mockRejectedValueOnce(cleanupFailure);
+    const read = vi.fn(() => source.promise);
+    const { unmount } = render(<BundleExport source={read} />);
+    const bridge = window.__tankwarsEnduranceBundle!;
+    const preparation = bridge.prepare();
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    unmount();
+    source.reject(failure);
+    await expect(preparation).rejects.toBe(failure);
+    await expect(bridge.release()).rejects.toBe(cleanupFailure);
+    expect(log).toHaveBeenCalledExactlyOnceWith("[Endurance] Export cleanup failed", cleanupFailure);
+    expect(disk.dispose).toHaveBeenCalledTimes(1);
+  });
+
   it("removes bundle.zip on download completion", async () => {
     render(<BundleExport source={async () => fakeSource()} />);
     const bridge = window.__tankwarsEnduranceBundle!;

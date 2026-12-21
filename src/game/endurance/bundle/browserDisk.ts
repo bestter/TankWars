@@ -176,6 +176,8 @@ export class BrowserDisk implements BundleDisk {
     const parts = safePath(path).split("/"); let directory = this.directory;
     for (const part of parts.slice(0, -1)) directory = await directory.getDirectoryHandle(part);
     await directory.removeEntry(parts[parts.length - 1]);
+    // Release may have closed the index while OPFS was removing the temporary ZIP.
+    if (this.disposal) return;
     await this.writeIndex(rows => rows.delete(["files", path]));
   }
   put(table: string, key: string, value: unknown): Promise<void> {

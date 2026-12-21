@@ -217,6 +217,23 @@ describe("BrowserDisk temporary storage", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
+  it("does not reopen an index transaction when ZIP removal settles after disposal", async () => {
+    const storage = mockStorage();
+    let removed!: () => void;
+    const removal = new Promise<void>(resolve => { removed = resolve; });
+    const removeEntry = vi.fn(() => removal);
+    storage.getDirectoryHandle.mockResolvedValueOnce({ removeEntry });
+    const disk = await storage.create();
+    const removing = disk.remove("bundle.zip");
+    expect(removeEntry).toHaveBeenCalledWith("bundle.zip");
+    const cleanup = disk.dispose();
+    storage.deleting.onsuccess?.();
+    await cleanup;
+    removed();
+    await expect(removing).resolves.toBeUndefined();
+    expect(storage.connection.transaction).not.toHaveBeenCalled();
+  });
+
   it.each(["put", "remove", "clear"])("keeps the request error and diagnoses an unexplained index abort on %s", async operation => {
     const storage = mockStorage(), failure = new DOMException("no space", "QuotaExceededError");
     const aborted = new DOMException("commit failed", "UnknownError");
