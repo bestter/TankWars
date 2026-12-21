@@ -149,6 +149,41 @@ describe("session journal lifecycle and reconciliation", () => {
     const { pending } = await run.bundleSource();
     expect(pending?.some(row => row.event.kind === "combat" && row.event.event.kind === "credit")).toBe(true);
   });
+  it("answers a source requested during the stop with session-stop confirmed", async () => {
+    const f = fixture(), storage = new JournalMemory(), run = new EnduranceSession(f.config, storage);
+    await run.start(); run.attach(f.host);
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    // The interrupted block's checkpoint is the first save of the stop.
+    vi.spyOn(storage, "save").mockImplementationOnce(async () => { await held; });
+    const stopping = run.stop();
+    expect(run.session.status).toBe("stopped");
+    let answered = false;
+    const requested = run.bundleSource().finally(() => { answered = true; });
+    await settled();
+    expect(answered).toBe(false);
+    release(); await stopping;
+    const source = await requested;
+    expect(source.status).toMatchObject({ complete: true, error: null, persisted: source.status.emitted });
+    expect(source.session).toMatchObject({ status: "stopped", collection: "complete", interrupted: 1 });
+    expect((await source.journal(source.status.persisted - 1)).map(entry => entry.event.kind)).toEqual(["session-stop"]);
+  });
+  it("still answers a source when an unexpected exception interrupts the stop", async () => {
+    const f = fixture(), storage = new JournalMemory(), run = new EnduranceSession(f.config, storage);
+    await run.start(); run.attach(f.host);
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    vi.spyOn(storage, "save").mockImplementationOnce(async () => { await held; });
+    vi.spyOn(run.recorder, "finish").mockImplementation(() => { throw new Error("recorder closed"); });
+    const stopping = run.stop();
+    const requested = run.bundleSource();
+    release();
+    await expect(stopping).rejects.toThrow("recorder closed");
+    // The journal never received session-stop: the source must say so rather than wait forever.
+    const source = await requested;
+    expect(source.status.complete).toBe(false);
+    expect(storage.entries.some(entry => entry.event.kind === "session-stop")).toBe(false);
+  });
 });
 
 

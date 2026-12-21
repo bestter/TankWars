@@ -1056,6 +1056,58 @@ describe("progressive endurance bundle", () => {
     expect(retried).toMatchObject({ reportComplete: true, reportError: null });
     expect(retried.derivedCatalogue).toMatch(/^catalog-reports\//);
   });
+  it("stops the derived catalogue when cancelled while fetching the first page of non-report files after index.html", async () => {
+    const pageSize = 128;
+    /** Pages the file scan like BrowserDisk: each request returns at most 128 keys after the last one seen. */
+    class PagedDisk extends MemoryDisk {
+      requests: Array<string | undefined> = [];
+      onRequest: (after: string | undefined) => void = () => {};
+      override async *scan(table: string, prefix = "") {
+        if (table !== "files") { yield* super.scan(table, prefix); return; }
+        let after: string | undefined;
+        for (;;) {
+          this.requests.push(after);
+          this.onRequest(after);
+          await Promise.resolve();
+          const page = [...this.tables.get(table)?.entries() ?? []]
+            .filter(([key]) => key.startsWith(prefix) && (after === undefined || key > after))
+            .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).slice(0, pageSize);
+          if (!page.length) return;
+          for (const [key, value] of page) yield { key, value: structuredClone(value) };
+          after = page[page.length - 1][0];
+        }
+      }
+    }
+    const disk = new PagedDisk(), controller = new AbortController(), input = source([entry(1)]);
+    let publishing = false;
+    const published: string[] = [], lateReads: string[] = [];
+    vi.spyOn(disk, "write").mockImplementation(async (path, data) => {
+      await MemoryDisk.prototype.write.call(disk, path, data);
+      if (path !== "index.html") return;
+      // The root notice is the last write before the derived catalogue. Its page ends on index.html,
+      // and 512 staged files outside the report follow it, as in a long session.
+      const through = [...disk.tables.get("files")!.keys()].filter(key => key <= "index.html").length;
+      for (let i = 0; i < (pageSize - through % pageSize) % pageSize; i++) await disk.put("files", `captures/staged-${String(i).padStart(6, "0")}`, {});
+      for (let i = 0; i < 4 * pageSize; i++) await disk.put("files", `journal/staged-${String(i).padStart(6, "0")}`, {});
+      disk.requests = [];
+      publishing = true;
+    });
+    vi.spyOn(disk, "read").mockImplementation((path, offset, length) => {
+      if (controller.signal.aborted) lateReads.push(path);
+      else if (publishing) published.push(path);
+      return MemoryDisk.prototype.read.call(disk, path, offset, length);
+    });
+    disk.onRequest = after => { if (publishing && after === "index.html") controller.abort(); };
+    await expect(buildBundle(input, disk, {}, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    // Every report file, index.html last, was hashed before the cancellation.
+    expect(published.at(-1)).toBe("index.html");
+    // The page that saw the cancellation is the last one requested, and nothing else is read.
+    expect(disk.requests.at(-1)).toBe("index.html");
+    expect(disk.requests.filter(after => after === "index.html")).toHaveLength(1);
+    expect(lateReads).toEqual([]);
+    expect([...disk.files.keys()].filter(path => path.startsWith("catalog-reports/"))).toEqual([]);
+    expect(await disk.get("export-state", "manifest")).toBeUndefined();
+  });
   it.each([
     " javascript:alert(1)",
     "\tjavascript:alert(1)",

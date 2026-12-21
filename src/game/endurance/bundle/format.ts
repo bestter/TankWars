@@ -92,10 +92,13 @@ export class Catalogue {
 export async function publishDerived(disk: BundleDisk, manifest: BundleManifest, prefix = "", signal?: AbortSignal): Promise<void> {
   const catalogue = new Catalogue(disk, manifest.options.partSizeMiB * 1048576, `catalog-reports/${manifest.generation}`);
   let order = 0;
-  for await (const row of disk.scan("files")) if (row.key === "index.html" ||
-    (prefix ? row.key.startsWith(prefix) : row.key.startsWith("index/") || row.key.startsWith("report/"))) {
-    // Cancellation stops between files, before hashing and before any catalogue page can be written.
+  const reported = (path: string) => path === "index.html" ||
+    (prefix ? path.startsWith(prefix) : path.startsWith("index/") || path.startsWith("report/"));
+  for await (const row of disk.scan("files")) {
+    // Cancellation is checked for every scanned entry, before the report filter: a tail of files outside
+    // the report cannot keep the scan fetching pages. It stops before hashing and before any catalogue page.
     signal?.throwIfAborted();
+    if (!reported(row.key)) continue;
     const bytes = await readBytes(disk, row.key);
     signal?.throwIfAborted();
     const digest = await sha256(bytes);

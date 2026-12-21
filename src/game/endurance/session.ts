@@ -128,6 +128,8 @@ export class EnduranceSession implements CombatObserver {
   private writes: Promise<void> = Promise.resolve();
   private pendingWrites = 0;
   private stopped = false;
+  // Settles once a stop has finalized the journal and its last checkpoint, whatever their outcome.
+  private finalization: Promise<void> | null = null;
   private storageUnavailable = false;
   private finishing: Promise<void> | null = null;
   private journal: EnduranceJournal | null = null;
@@ -204,6 +206,8 @@ export class EnduranceSession implements CombatObserver {
     return formatJournalTextPage(entries, this.session.id, validated.after, validated.limit, status);
   }
   async bundleSource(): Promise<BundleSource> {
+    // A stop publishes its status before session-stop is confirmed: describe the finalized journal.
+    await this.finalization;
     await this.writes; await this.journal?.flush();
     const status = this.journalStatus;
     if (!status) throw new Error("JOURNAL_UNAVAILABLE");
@@ -523,18 +527,23 @@ export class EnduranceSession implements CombatObserver {
     return this.finishing;
   }
   async stop(reason = "manual"): Promise<void> {
+    // A nested stop (journal or storage failure) must not wait for the finalization that triggers it.
     if (this.stopped) return;
-    this.stoppedAtDurationMs = this.time.now() - this.started;
-    this.finalizing = true;
-    this.stopped = true;
-    this.session.status = "stopped"; this.session.reason = reason;
-    if (this.block?.status === "running") await this.finishBlock("interrupted", reason);
-    else { try { this.halt(); } catch (error) { this.session.storageError = `Cleanup: ${String(error)}`; } }
-    this.session.collection = this.session.storageError ? "incomplete" : "complete";
-    this.recorder.finish(this.session.storageError);
-    this.recordJournal({ kind: "session-stop", reason, players: [] });
-    await this.journal?.finish();
-    await this.save(); this.finalizing = false; this.changed();
+    let finalized!: () => void;
+    this.finalization = new Promise<void>(resolve => { finalized = resolve; });
+    try {
+      this.stoppedAtDurationMs = this.time.now() - this.started;
+      this.finalizing = true;
+      this.stopped = true;
+      this.session.status = "stopped"; this.session.reason = reason;
+      if (this.block?.status === "running") await this.finishBlock("interrupted", reason);
+      else { try { this.halt(); } catch (error) { this.session.storageError = `Cleanup: ${String(error)}`; } }
+      this.session.collection = this.session.storageError ? "incomplete" : "complete";
+      this.recorder.finish(this.session.storageError);
+      this.recordJournal({ kind: "session-stop", reason, players: [] });
+      await this.journal?.finish();
+      await this.save(); this.finalizing = false; this.changed();
+    } finally { finalized(); }
   }
   close(): void { if (!this.running && !this.busy) this.storage.close(); }
 }
