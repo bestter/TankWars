@@ -102,7 +102,13 @@ function createMockCtx() {
     waitUntil: vi.fn(), storage,
   };
 
-  return { ctx: ctx as unknown, mockStorage, storage, blockConcurrencyWhile: ctx.blockConcurrencyWhile };
+  return {
+    ctx: ctx as unknown,
+    mockStorage,
+    storage,
+    blockConcurrencyWhile: ctx.blockConcurrencyWhile,
+    waitUntil: ctx.waitUntil,
+  };
 }
 
 function catchUpSnapshot(ws: MockWebSocket): CombatSnapshot | null {
@@ -2304,7 +2310,8 @@ describe('Authoritative free-weapon rounds', () => {
   });
 
   it.each([undefined, '10'])('returns 413 on an oversized invitation stream (Content-Length %s) without waiting for cancellation', async (length) => {
-    const { room } = await boot([{ type: 'human' }, { type: 'ai' }], false);
+    const { room, waitUntil } = await boot([{ type: 'human' }, { type: 'ai' }], false);
+    waitUntil.mockClear();
     let pulledChunks = 0;
     let finishCancellation: (() => void) | undefined;
     const body = new ReadableStream<Uint8Array>({
@@ -2328,14 +2335,17 @@ describe('Authoritative free-weapon rounds', () => {
     };
     const response = await room.fetch(new Request('http://localhost/api/rooms/free-rounds/join', init));
     expect(finishCancellation).toBeDefined();
+    expect(waitUntil).toHaveBeenCalledOnce();
     finishCancellation?.();
+    await expect(waitUntil.mock.calls[0][0]).resolves.toBeUndefined();
     expect(response.status).toBe(413);
     expect(body.locked).toBe(false);
     expect(pulledChunks).toBeLessThanOrEqual(4);
   });
 
   it('handles cancellation failure after rejecting an oversized invitation without logging the token', async () => {
-    const { room } = await boot([{ type: 'human' }, { type: 'ai' }], false);
+    const { room, waitUntil } = await boot([{ type: 'human' }, { type: 'ai' }], false);
+    waitUntil.mockClear();
     const token = room.getRoster()!.tokens[0];
     const cancel = vi.fn().mockRejectedValue(new Error(token));
     const body = new ReadableStream<Uint8Array>({
@@ -2350,10 +2360,10 @@ describe('Authoritative free-weapon rounds', () => {
       const response = await room.fetch(new Request('http://localhost/api/rooms/free-rounds/join', init));
       expect(response.status).toBe(413);
       expect(cancel).toHaveBeenCalledOnce();
+      expect(waitUntil).toHaveBeenCalledOnce();
       expect(body.locked).toBe(false);
-      await vi.waitFor(() => {
-        expect(log).toHaveBeenCalledExactlyOnceWith('[GameRoom] Failed to cancel oversized invitation body');
-      });
+      await expect(waitUntil.mock.calls[0][0]).resolves.toBeUndefined();
+      expect(log).toHaveBeenCalledExactlyOnceWith('[GameRoom] Failed to cancel oversized invitation body');
     } finally {
       log.mockRestore();
     }

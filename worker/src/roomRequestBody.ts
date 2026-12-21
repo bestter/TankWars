@@ -19,7 +19,17 @@ export function parseDeclaredContentLength(
 export async function readBoundedJsonBody(
   request: Request,
   declaredLength: number | null,
-  { maxBytes, logPrefix, bodyLabel }: { maxBytes: number; logPrefix: string; bodyLabel: string },
+  {
+    maxBytes,
+    logPrefix,
+    bodyLabel,
+    waitUntil,
+  }: {
+    maxBytes: number;
+    logPrefix: string;
+    bodyLabel: string;
+    waitUntil?: (promise: Promise<unknown>) => void;
+  },
 ): Promise<{ ok: true; data: unknown } | BodyFailure> {
   if (request.bodyUsed) return { ok: false, status: 400 };
 
@@ -34,9 +44,10 @@ export async function readBoundedJsonBody(
       if (!value?.byteLength) continue;
       if (value.byteLength > maxBytes - length) {
         // Return 413 without waiting for the source to finish cancelling.
-        void reader.cancel().catch(() => {
+        const cancellation = reader.cancel().catch(() => {
           console.warn(`${logPrefix} Failed to cancel oversized ${bodyLabel}`);
         });
+        waitUntil?.(cancellation);
         return { ok: false, status: 413 };
       }
       bytes ??= new Uint8Array(maxBytes);

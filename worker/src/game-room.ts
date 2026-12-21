@@ -1086,6 +1086,7 @@ export class GameRoom extends DurableObject {
       maxBytes: MAX_INVITATION_BODY_BYTES,
       logPrefix: '[GameRoom]',
       bodyLabel: 'invitation body',
+      waitUntil: (promise) => this.ctx.waitUntil(promise),
     });
     if (!parsed.ok) return rejectBody(parsed.status);
     const body = parsed.data;
