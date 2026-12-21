@@ -40,6 +40,16 @@ function tiedIncidentSource(incidents: Incident[], confirmedIndex: number): Bund
     ? incidents.map(value => ({ key: value.id, value, capturedAtSequence: 2 })) : [];
   return input;
 }
+
+async function reportEvents(disk: MemoryDisk, count: number) {
+  const label = "Tous les événements / All events", id = await identity(label);
+  await disk.put("views", id, { id, label });
+  const location = { path: "journal/part-000001.jsonl", offset: 0, length: 1 };
+  disk.tables.set(`view-${id}`, new Map(Array.from({ length: count }, (_, i) =>
+    [String(i).padStart(6, "0"), { sequence: i + 1, kind: "phase", role: "session", location }])));
+  return id;
+}
+
 describe("progressive endurance bundle", () => {
   it("rejects a pre-aborted empty bundle before its first disk access", async () => {
     const disk = new MemoryDisk();
@@ -63,6 +73,84 @@ describe("progressive endurance bundle", () => {
     await expect(buildBundle(input, disk, {}, controller.signal, progress)).rejects.toMatchObject({ name: "AbortError" });
     expect(disk.files.size).toBe(0);
     expect(progress).not.toHaveBeenCalled();
+  });
+
+  it.each(["events", "turn-captures", "profiles", "durations", "empty final page"])(
+    "stops report rendering on the cancelled page of %s", async stage => {
+      const manifest = await buildBundle(source([]), new MemoryDisk());
+      const disk = new PagedDisk(), controller = new AbortController();
+      const finalPage = stage === "empty final page";
+      if (stage === "events" || finalPage) {
+        disk.pagedTable = `view-${await reportEvents(disk, finalPage ? 1 : 601)}`;
+      } else if (stage === "turn-captures") {
+        disk.pagedTable = stage;
+        await disk.put("shot-contexts", "b:1:1", "b/1/1");
+        const prefix = await identity("b/1/1");
+        for (let i = 0; i < 300; i++) await disk.put(stage, `${prefix}/${i}`, { sequence: i });
+      } else {
+        disk.pagedTable = stage === "profiles" ? "profiles" : "durations-p";
+        await disk.put("profiles", "p", "v2-heuristic");
+        await disk.put("duration-count", "p", 300);
+        for (let i = 0; i < 300; i++) await disk.put("durations-p", String(i), { durationMs: 300 - i });
+      }
+      const write = vi.spyOn(disk, "write"), get = vi.spyOn(disk, "get");
+      disk.onRequest = after => {
+        if (controller.signal.aborted || (finalPage && after === undefined)) return;
+        write.mockClear();
+        get.mockClear();
+        controller.abort();
+      };
+      const result = await renderReport(disk, manifest, controller.signal).catch((error: unknown) => error);
+      expect(controller.signal.aborted).toBe(true);
+      expect({ requests: disk.requests.length, rows: disk.rowsYielded, writes: write.mock.calls.length })
+        .toEqual({ requests: finalPage ? 2 : 1, rows: 1, writes: 0 });
+      expect(get).not.toHaveBeenCalled();
+      expect(result).toBe(controller.signal.reason);
+    });
+
+  it("stops report rendering when cancelled while checking a confirmed incident", async () => {
+    const manifest = await buildBundle(source([]), new MemoryDisk());
+    const disk = new PagedDisk(), controller = new AbortController();
+    const label = "Examen / Review incident", id = await identity(label);
+    await disk.put("views", id, { id, label });
+    disk.pagedTable = "incident-metadata";
+    await disk.put("incident-metadata", "confirmed", {});
+    await disk.put("confirmed-incidents", "confirmed", true);
+    vi.spyOn(disk, "get").mockImplementation(async (table, key) => {
+      if (table === "confirmed-incidents") controller.abort();
+      return MemoryDisk.prototype.get.call(disk, table, key);
+    });
+    await expect(renderReport(disk, manifest, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(disk.requests).toEqual([undefined]);
+    expect(disk.files.size).toBe(0);
+  });
+
+  it.each([false, true])("stops report rendering after an in-flight HTML write (cached: %s)", async cached => {
+    const manifest = await buildBundle(source([]), new MemoryDisk());
+    const disk = new MemoryDisk(), controller = new AbortController();
+    const id = await reportEvents(disk, 201);
+    if (cached) await renderReport(disk, manifest, undefined, "first/");
+    const write = vi.spyOn(disk, "write").mockImplementation(async (path, data) => {
+      await MemoryDisk.prototype.write.call(disk, path, data);
+      controller.abort();
+    });
+    const read = vi.spyOn(disk, "read");
+    await expect(renderReport(disk, manifest, controller.signal, "next/")).rejects.toMatchObject({ name: "AbortError" });
+    expect(write.mock.calls.map(([path]) => path)).toEqual([`next/report/${id}-1.html`]);
+    expect(read.mock.calls.map(([path]) => path)).toEqual(cached ? [`first/report/${id}-1.html`] : []);
+    expect(await disk.get("closed-views", `${id}/1`)).toEqual(cached ? expect.objectContaining({ html: `first/report/${id}-1.html` }) : undefined);
+  });
+
+  it("preserves report bytes and write order with a live signal, including cached pages", async () => {
+    const manifest = await buildBundle(source([]), new MemoryDisk());
+    const disk = new MemoryDisk();
+    await reportEvents(disk, 201);
+    await renderReport(disk, manifest, undefined, "first/");
+    const first = [...disk.files.keys()];
+    await renderReport(disk, manifest, new AbortController().signal, "next/");
+    const next = [...disk.files.keys()].slice(first.length);
+    expect(next).toEqual(first.map(path => path.replace("first/", "next/")));
+    first.forEach((path, i) => expect(Buffer.compare(disk.files.get(path)!, disk.files.get(next[i])!), path).toBe(0));
   });
 
   it("validates safe integer export settings without changing game configuration", () => {

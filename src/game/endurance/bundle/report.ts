@@ -173,7 +173,41 @@ export async function indexEntry(disk: BundleDisk, entry: JournalEntry, location
   }
 }
 
-export async function renderReport(disk: BundleDisk, manifest: BundleManifest, signal?: AbortSignal, prefix = ""): Promise<void> {
+/** A pending disk operation can finish, but cancellation must precede the next page, chunk or write. */
+function cancellableReportDisk(disk: BundleDisk, signal: AbortSignal): Pick<BundleDisk, "get" | "put" | "write" | "read" | "scan"> {
+  async function run<T>(operation: () => Promise<T>): Promise<T> {
+    signal.throwIfAborted();
+    const result = await operation();
+    signal.throwIfAborted();
+    return result;
+  }
+  async function* iterate<T>(items: AsyncIterable<T>): AsyncIterable<T> {
+    signal.throwIfAborted();
+    for await (const item of items) {
+      signal.throwIfAborted();
+      yield item;
+      // The consumer may have awaited a flush before requesting another page.
+      signal.throwIfAborted();
+    }
+    signal.throwIfAborted(); // The last request may have returned an empty page.
+  }
+  return {
+    get: (...args) => run(() => disk.get(...args)),
+    put: (...args) => run(() => disk.put(...args)),
+    write: (...args) => run(() => disk.write(...args)),
+    read(...args) {
+      signal.throwIfAborted();
+      return iterate(disk.read(...args));
+    },
+    scan(...args) {
+      signal.throwIfAborted();
+      return iterate(disk.scan(...args));
+    },
+  };
+}
+
+export async function renderReport(source: BundleDisk, manifest: BundleManifest, signal?: AbortSignal, prefix = ""): Promise<void> {
+  const disk = signal ? cancellableReportDisk(source, signal) : source;
   const output = { async write(path: string, data: AsyncIterable<Uint8Array>): Promise<void> {
     async function* adjusted() {
       for await (const bytes of data) yield prefix && path.endsWith(".html") ? encoder.encode(new TextDecoder().decode(bytes).replace(/href="\.\.\/(journal|captures|terrains|session|unconfirmed)\//g, 'href="../../../$1/')) : bytes;
@@ -192,7 +226,6 @@ export async function renderReport(disk: BundleDisk, manifest: BundleManifest, s
     menuPage++; menu = []; menuRefs = []; menuBytes = 0;
   };
   for await (const entry of disk.scan("views")) {
-    signal?.throwIfAborted();
     const info = entry.value;
     // View IDs are SHA-256 hex digests and are reused in links and output paths.
     if (!object(info) || typeof info.label !== "string" ||
@@ -248,7 +281,6 @@ export async function renderReport(disk: BundleDisk, manifest: BundleManifest, s
     };
     if (label === incidentView) {
       for await (const { key, value } of disk.scan("incident-metadata")) {
-        signal?.throwIfAborted();
         // The journal can confirm an incident before or after its original collection part is indexed.
         if (await disk.get("confirmed-incidents", key)) continue;
         if (!isViewMetadata(value)) throw new Error("INVALID_REPORT_METADATA");
@@ -269,7 +301,6 @@ export async function renderReport(disk: BundleDisk, manifest: BundleManifest, s
   }
   await flushMenu(false);
   for await (const item of disk.scan("shot-contexts")) {
-    signal?.throwIfAborted();
     const hash = await identity(item.key), context = String(item.value);
     let refs: unknown[] = [], number = 1;
     const flush = async (next: boolean) => {

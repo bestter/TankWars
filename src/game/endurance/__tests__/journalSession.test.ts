@@ -168,6 +168,44 @@ describe("session journal lifecycle and reconciliation", () => {
     expect(source.session).toMatchObject({ status: "stopped", collection: "complete", interrupted: 1 });
     expect((await source.journal(source.status.persisted - 1)).map(entry => entry.event.kind)).toEqual(["session-stop"]);
   });
+  it.each(["round-start", "incident"])("includes a stop that starts while the source waits for %s", async kind => {
+    const f = fixture(), storage = new JournalMemory(), run = new EnduranceSession(f.config, storage);
+    await run.start(); run.attach(f.host);
+    const append = storage.appendJournal.bind(storage);
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const writing = new Promise<readonly JournalEntry[]>(resolve => {
+      vi.spyOn(storage, "appendJournal").mockImplementationOnce(async (rows, status) => {
+        resolve(rows);
+        await held;
+        await append(rows, status);
+      });
+    });
+    if (kind === "incident") run.markDiagnostic();
+    const requested = run.bundleSource();
+    const batch = await writing;
+    const stopping = run.stop();
+    release();
+    await stopping;
+    const source = await requested;
+    expect(batch.at(-1)?.event.kind).toBe(kind);
+    expect(source.session).toMatchObject({ status: "stopped", collection: "complete", interrupted: 1 });
+    expect(source.status).toMatchObject({ complete: true, error: null, persisted: source.status.emitted });
+    expect((await source.journal(source.status.persisted - 1)).map(entry => entry.event.kind)).toEqual(["session-stop"]);
+  });
+  it("does not interfere with the final journal flush when a subscriber exports after block-end", async () => {
+    const f = fixture(), storage = new JournalMemory(), run = new EnduranceSession(f.config, storage);
+    await run.start(); run.attach(f.host);
+    const blockSaved = new Promise<void>(resolve => {
+      run.subscribe(() => {
+        if (storage.entries.at(-1)?.event.kind === "block-end") resolve();
+      });
+    });
+    const requested = blockSaved.then(() => run.bundleSource());
+    await run.stop();
+    expect(run.journalStatus?.complete).toBe(true);
+    await expect(requested).resolves.toMatchObject({ status: { complete: true } });
+  });
   it("still answers a source when an unexpected exception interrupts the stop", async () => {
     const f = fixture(), storage = new JournalMemory(), run = new EnduranceSession(f.config, storage);
     await run.start(); run.attach(f.host);

@@ -49,24 +49,26 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
     let disk: BrowserDisk | null = null;
     let effective: string | undefined;
     let pending: Promise<BundleManifest> | null = null;
-    let refresh = false;
     let leased = false;
-    // The leased manifest predates any refresh requested during the lease, so that
-    // request waits for the lease to end and receives the result of its own build.
+    // Revisions arriving during a build, its cleanup or a lease share the next
+    // preparation. Neither a previous manifest nor its failure answers them.
     let waiting: { promise: Promise<BundleManifest>; resolve(manifest: BundleManifest): void; reject(reason: unknown): void } | null = null;
     let downloading: Promise<void> | null = null;
     const lifetime = new AbortController();
-    const releaseLease = () => {
-      leased = false;
+    const startWaitingRefresh = () => {
       const request = waiting;
-      if (!request) return;
+      if (!request || pending || leased) return;
       waiting = null;
       void bridge.prepare().then(request.resolve, request.reject);
+    };
+    const releaseLease = () => {
+      leased = false;
+      startWaitingRefresh();
     };
     const bridge: BundleBridge = {
       async summary() { const value = await currentSource.current(); return { schemaVersion: 2, session: value.session, capturedAtSequence: value.status.persisted }; },
       async prepare(options, lease = false) {
-        if (leased && !lease) {
+        if (!lease && (leased || (pending && options === undefined))) {
           lifetime.signal.throwIfAborted();
           if (!waiting) {
             let resolve!: (manifest: BundleManifest) => void, reject!: (reason: unknown) => void;
@@ -80,26 +82,22 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
         try {
           const selectedOptions = exportOptions(options ?? (effective ? JSON.parse(effective) as ExportOptions : {}));
           const selected = JSON.stringify(selectedOptions);
-          while (pending) {
-            if (selected === effective) { refresh = true; return await pending; }
-            await pending;
-          }
           lifetime.signal.throwIfAborted();
-          const closing = selected !== effective ? disk : null;
-          if (closing) disk = null;
-          effective = selected;
-          pending = (async () => {
+          const previous = pending;
+          const preparation = (async () => {
+            // Explicit requests also wait for exclusive disk access. The previous
+            // caller owns its result, including a rejection during cleanup.
+            if (previous) await Promise.allSettled([previous]);
+            lifetime.signal.throwIfAborted();
+            const closing = selected !== effective ? disk : null;
+            if (closing) disk = null;
+            effective = selected;
             await closing?.dispose();
             lifetime.signal.throwIfAborted();
             const target = disk ??= await BrowserDisk.create(`endurance-export-${randomUUID()}`);
             try {
-              let result: BundleManifest;
-              do {
-                refresh = false;
-                lifetime.signal.throwIfAborted();
-                result = await buildBundle(await currentSource.current(), target, selectedOptions, lifetime.signal);
-              } while (refresh);
-              return result;
+              lifetime.signal.throwIfAborted();
+              return await buildBundle(await currentSource.current(), target, selectedOptions, lifetime.signal);
             } catch (error) {
               disk = null;
               try { await target.dispose(); }
@@ -107,8 +105,12 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
               throw error;
             }
           })();
-          try { return await pending; }
-          finally { pending = null; }
+          pending = preparation;
+          try { return await preparation; }
+          finally {
+            if (pending === preparation) pending = null;
+            startWaitingRefresh();
+          }
         } catch (error) {
           if (lease) releaseLease();
           throw error;
@@ -178,7 +180,7 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
     window.__tankwarsEnduranceBundle = bridge;
     bridgeRef.current = bridge;
     return () => {
-      manualExport.current?.controller.abort();
+      if (manualExport.current?.cancellable) manualExport.current.controller.abort();
       manualExport.current = null;
       if (window.__tankwarsEnduranceBundle === bridge) delete window.__tankwarsEnduranceBundle;
       void bridge.release().catch(e => console.error("[Endurance] Export cleanup failed", e));
@@ -217,9 +219,14 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
     let cleanupIncomplete = false;
     let result = "";
     let failure: string | null = null;
+    const lockCancellation = () => {
+      if (!attempt.cancellable) return;
+      attempt.cancellable = false;
+      if (manualExport.current === attempt) setPhase("finishing");
+    };
     try {
       const options = exportOptions({ partSizeMiB, slowDecisionMs });
-      disk = await BrowserDisk.create(`endurance-export-${randomUUID()}`, () => { cleanupIncomplete = true; });
+      disk = await BrowserDisk.create(`endurance-export-${randomUUID()}`, () => { cleanupIncomplete = true; }, lockCancellation);
       signal.throwIfAborted();
       const snapshot = await currentSource.current();
       signal.throwIfAborted();
@@ -230,8 +237,7 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
       setProgress("ZIP");
       await writeZip(disk, signal);
       signal.throwIfAborted();
-      attempt.cancellable = false;
-      setPhase("finishing");
+      lockCancellation();
       await disk.download("bundle.zip", `${manifest.session.id}-endurance.zip`);
       result = manifest.reportError ?? (french ? "Export terminé" : "Export complete");
     } catch (cause) {
@@ -242,8 +248,7 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
         console.error("[Endurance] Bundle export failed", cause);
       }
     }
-    attempt.cancellable = false;
-    if (manualExport.current === attempt && !signal.aborted) setPhase("finishing");
+    lockCancellation();
     try { await disk?.dispose(); }
     catch (cleanup) {
       cleanupIncomplete = true;

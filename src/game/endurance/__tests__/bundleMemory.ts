@@ -27,13 +27,15 @@ export class MemoryDisk implements BundleDisk {
   }
 }
 
-/** File index requests follow BrowserDisk.scan, including the final empty page. */
+/** Requests for the selected table follow BrowserDisk.scan, including the final empty page. */
 export class PagedDisk extends MemoryDisk {
   static readonly pageSize = 128;
+  pagedTable = "files";
+  rowsYielded = 0;
   requests: Array<string | undefined> = [];
   onRequest: (after: string | undefined) => void | Promise<void> = () => {};
   override async *scan(table: string, prefix = "") {
-    if (table !== "files") { yield* super.scan(table, prefix); return; }
+    if (table !== this.pagedTable) { yield* super.scan(table, prefix); return; }
     let after: string | undefined;
     for (;;) {
       this.requests.push(after);
@@ -42,7 +44,10 @@ export class PagedDisk extends MemoryDisk {
         .filter(([key]) => key.startsWith(prefix) && (after === undefined || key > after))
         .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).slice(0, PagedDisk.pageSize);
       if (!page.length) return;
-      for (const [key, value] of page) yield { key, value: structuredClone(value) };
+      for (const [key, value] of page) {
+        this.rowsYielded++;
+        yield { key, value: structuredClone(value) };
+      }
       after = page[page.length - 1][0];
     }
   }

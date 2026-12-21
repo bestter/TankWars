@@ -13,14 +13,15 @@ import { fixture } from "../../../game/endurance/__tests__/helpers";
 
 let createdDisk: MemoryDisk | null = null;
 let language = "fr";
-const create = vi.fn<(id: string, onRollbackFailure?: () => void) => Promise<TestDisk>>();
+type CreateArgs = Parameters<typeof import("../../../game/endurance/bundle/browserDisk").BrowserDisk.create>;
+const create = vi.fn<(...args: CreateArgs) => Promise<TestDisk>>();
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ i18n: { language }, t: (k: string) => k }),
 }));
 
 vi.mock("../../../game/endurance/bundle/browserDisk", () => ({
-  BrowserDisk: { create: (id: string, onRollbackFailure?: () => void) => create(id, onRollbackFailure) },
+  BrowserDisk: { create: (...args: CreateArgs) => create(...args) },
 }));
 
 class TestDisk extends MemoryDisk {
@@ -168,6 +169,29 @@ describe("BundleExport concurrency and zip cleanup", () => {
     await expect(refresh).rejects.toMatchObject({ name: "AbortError" });
   });
 
+  it("keeps a new lease exclusive when the previous preparation fails with a refresh waiting", async () => {
+    const boundary = deferred<BundleSource>();
+    const source = vi.fn(async () => fakeSource()).mockReturnValueOnce(boundary.promise);
+    render(<BundleExport source={source} />);
+    const bridge = window.__tankwarsEnduranceBundle!;
+    const first = bridge.prepare();
+    await waitFor(() => expect(source).toHaveBeenCalledTimes(1));
+    const refresh = bridge.prepare();
+    const leased = bridge.prepare({ partSizeMiB: 1 }, true);
+    boundary.reject(new Error("première lecture"));
+    await expect(first).rejects.toThrow("première lecture");
+    const manifest = await leased;
+    expect(manifest.options.partSizeMiB).toBe(1);
+    expect(source).toHaveBeenCalledTimes(2);
+    expect(create).toHaveBeenCalledTimes(2);
+    await expect(bridge.filePage()).resolves.not.toHaveLength(0);
+    bridge.unlock();
+    const updated = await refresh;
+    expect(updated.generation).not.toBe(manifest.generation);
+    expect(updated.options).toEqual(manifest.options);
+    expect(source).toHaveBeenCalledTimes(3);
+  });
+
   it("preserves a failed bridge prepare even if cleanup also fails", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const disk = new TestDisk();
@@ -180,6 +204,39 @@ describe("BundleExport concurrency and zip cleanup", () => {
     await expect(bridge.prepare()).rejects.toBe(failure);
     await expect(bridge.files()).rejects.toThrow("EXPORT_NOT_PREPARED");
     expect(log).toHaveBeenCalledWith("[Endurance] Export cleanup failed", cleanupFailure);
+  });
+
+  it.each([false, true])("builds the latest revision after a failed refresh finishes cleanup (new build fails: %s)", async fails => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const first = new TestDisk(), next = new TestDisk();
+    vi.spyOn(first, "put").mockRejectedValueOnce(new Error("ancien index"));
+    const cleanup = deferred<void>();
+    first.dispose.mockReturnValueOnce(cleanup.promise);
+    create.mockResolvedValueOnce(first).mockResolvedValueOnce(next);
+    const source = vi.fn(async () => fakeSource());
+    const { rerender } = render(<BundleExport source={source} revision={1} />);
+    await waitFor(() => expect(first.dispose).toHaveBeenCalledTimes(1));
+    rerender(<BundleExport source={source} revision={2} />);
+    rerender(<BundleExport source={source} revision={3} />);
+    expect(create).toHaveBeenCalledTimes(1);
+    const final = fakeSource();
+    final.session.status = "stopped";
+    const failure = new Error("nouvel index");
+    if (fails) source.mockRejectedValueOnce(failure);
+    else source.mockResolvedValueOnce(final);
+    await act(async () => { cleanup.resolve(); });
+    expect(source).toHaveBeenCalledTimes(2);
+    if (fails) {
+      expect((await screen.findByRole("alert")).textContent).toContain("nouvel index");
+      expect(warn).toHaveBeenCalledExactlyOnceWith("[Endurance] Report refresh failed", failure);
+    } else {
+      await waitFor(() => expect(next.tables.get("export-state")?.get("manifest")).toMatchObject({
+        session: { status: "stopped" }, reportComplete: true,
+      }));
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(warn).not.toHaveBeenCalled();
+    }
+    expect(create).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -557,6 +614,50 @@ describe("manual ZIP export", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     await waitFor(() => expect(status()).toBe("Export terminé"));
     expect(nextDisk.download).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["success", "failure", "early cancel"])("locks cancellation during an index opening rollback (%s)", async outcome => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { BrowserDisk } = await vi.importActual<typeof import("../../../game/endurance/bundle/browserDisk")>(
+      "../../../game/endurance/bundle/browserDisk",
+    );
+    const opening = deferred<void>(), rollback = deferred<void>();
+    const removeEntry = vi.fn(() => rollback.promise);
+    const root = { getDirectoryHandle: () => opening.promise, removeEntry };
+    vi.stubGlobal("navigator", { storage: { getDirectory: async () => root } });
+    const failure = new DOMException("index inaccessible", "UnknownError");
+    vi.stubGlobal("indexedDB", { open: () => { throw failure; } });
+    create.mockImplementationOnce(async (...args) => {
+      await BrowserDisk.create(...args);
+      throw new Error("expected opening failure");
+    });
+    render(<BundleExport source={async () => fakeSource()} />);
+    fireEvent.click(exportButton());
+    if (outcome === "early cancel") fireEvent.click(cancelButton());
+    await act(async () => { opening.resolve(); });
+    expect(removeEntry).toHaveBeenCalledTimes(1);
+    expect(cancelButton().disabled).toBe(true);
+    expect(exportButton().disabled).toBe(true);
+    fireEvent.click(cancelButton());
+    await act(async () => {
+      if (outcome === "failure") rollback.reject(new Error("OPFS indisponible"));
+      else rollback.resolve();
+    });
+    if (outcome === "early cancel") {
+      expect(status()).toBe("Export annulé");
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(log).not.toHaveBeenCalled();
+    } else {
+      expect(status()).toBe("");
+      expect(screen.getByRole("alert").textContent).toContain("index inaccessible");
+      expect(log).toHaveBeenCalledWith("[Endurance] Bundle export failed", failure);
+      if (outcome === "failure") {
+        expect(screen.getByRole("alert").textContent).toContain("ressources temporaires");
+        expect(log).toHaveBeenCalledWith("[Endurance] Export rollback failed", expect.any(AggregateError));
+      } else expect(log).toHaveBeenCalledTimes(1);
+    }
+    fireEvent.click(exportButton());
+    await waitFor(() => expect(status()).toBe("Export terminé"));
   });
 
   it("disposes a manual disk that opens after unmount without reading the source", async () => {

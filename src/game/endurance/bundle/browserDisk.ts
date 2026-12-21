@@ -56,7 +56,7 @@ export class BrowserDisk implements BundleDisk {
     this.id = id;
   }
 
-  static async create(id: string, onRollbackFailure?: () => void): Promise<BrowserDisk> {
+  static async create(id: string, onRollbackFailure?: () => void, onRollbackStart?: () => void): Promise<BrowserDisk> {
     const root = await navigator.storage.getDirectory();
     const directory = await root.getDirectoryHandle(id, { create: true });
     // Open the index only after OPFS succeeds; denied storage must not leak an open database.
@@ -71,6 +71,8 @@ export class BrowserDisk implements BundleDisk {
       db.onversionchange = () => db.close();
       return new BrowserDisk(root, directory, db, id);
     } catch (error) {
+      // The opening error is final even if removing the directory takes several seconds.
+      onRollbackStart?.();
       try {
         await cleanExport({ [`OPFS ${id}`]: () => removeDirectory(root, id) });
       } catch (cleanup) {

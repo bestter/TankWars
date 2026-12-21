@@ -206,9 +206,10 @@ export class EnduranceSession implements CombatObserver {
     return formatJournalTextPage(entries, this.session.id, validated.after, validated.limit, status);
   }
   async bundleSource(): Promise<BundleSource> {
-    // A stop publishes its status before session-stop is confirmed: describe the finalized journal.
-    await this.finalization;
-    await this.writes; await this.journal?.flush();
+    await this.writes;
+    // Let an ongoing stop flush its own session-stop. A stop can also start during a live flush.
+    if (!this.finalization) await this.journal?.flush();
+    if (this.finalization) await this.finalization;
     const status = this.journalStatus;
     if (!status) throw new Error("JOURNAL_UNAVAILABLE");
     const source = storedBundleSource(this.storage, this.session, status);
