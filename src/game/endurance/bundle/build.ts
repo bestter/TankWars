@@ -162,45 +162,45 @@ export async function buildBundle(source: BundleSource, target: BundleDisk, inpu
       }
       if (!newer) await append(key, value, sequence);
     };
-    try {
-      for (;;) {
+    for (;;) {
+      signal?.throwIfAborted();
+      const rows = await source.collection(name, cursor, signal);
+      signal?.throwIfAborted();
+      if (!rows.length) break;
+      seen += rows.length;
+      for (const row of rows) {
         signal?.throwIfAborted();
-        const rows = await source.collection(name, cursor, signal);
-        signal?.throwIfAborted();
-        if (!rows.length) break;
-        seen += rows.length;
-        for (const row of rows) {
+        // Each row advances the same bounded writer and its publication cursor.
+        // react-doctor-disable-next-line react-doctor/async-await-in-loop
+        await collect(row);
+      }
+      cursor = rows[rows.length - 1].key;
+    }
+    // A later checkpoint in another tab can add incidents after the session snapshot was frozen,
+    // even while these pages are read. The frozen ordinal proves the candidate's membership on
+    // its own; only legacy rows without one still depend on the frozen incident count.
+    if (latest && (latest.ordered || seen === source.session.incidents)) {
+      manifest.complete = false;
+      await append(latest.key, latest.value, null);
+      if (latest.tiesPrefix) {
+        for await (const { key, value } of disk.scan("legacy-incident-ties", latest.tiesPrefix)) {
           signal?.throwIfAborted();
-          // Each row advances the same bounded writer and its publication cursor.
-          // react-doctor-disable-next-line react-doctor/async-await-in-loop
-          await collect(row);
-        }
-        cursor = rows[rows.length - 1].key;
-      }
-      // A later checkpoint in another tab can add incidents after the session snapshot was frozen,
-      // even while these pages are read. The frozen ordinal proves the candidate's membership on
-      // its own; only legacy rows without one still depend on the frozen incident count.
-      if (latest && (latest.ordered || seen === source.session.incidents)) {
-        manifest.complete = false;
-        await append(latest.key, latest.value, null);
-        if (latest.tiesPrefix) {
-          for await (const { key, value } of disk.scan("legacy-incident-ties", latest.tiesPrefix)) {
-            signal?.throwIfAborted();
-            await append(key.slice(latest.tiesPrefix.length), value, null);
-          }
-        }
-      }
-    } finally {
-      if (wroteLegacyTies) {
-        try {
-          await disk.clear?.("legacy-incident-ties", `${manifest.generation}/`);
-        } catch (error) {
-          console.warn("[Endurance] Legacy incident ties cleanup failed", error);
+          await append(key.slice(latest.tiesPrefix.length), value, null);
         }
       }
     }
     signal?.throwIfAborted();
     await writer.flush();
+    // Only a successful collection needs to free scratch rows for reuse. On failure
+    // the owner disposes of the entire disk under the shared cleanup deadline.
+    if (wroteLegacyTies) {
+      try {
+        await disk.clear?.("legacy-incident-ties", `${manifest.generation}/`);
+      } catch (error) {
+        signal?.throwIfAborted();
+        console.warn("[Endurance] Legacy incident ties cleanup failed", error);
+      }
+    }
   }
   signal?.throwIfAborted();
   const sessionWriter = new PartWriter(disk, "session/metadata", limit, publish);

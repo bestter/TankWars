@@ -302,12 +302,15 @@ const actualBrowserDisk = () => vi.importActual<typeof import("../../../game/end
   "../../../game/endurance/bundle/browserDisk",
 );
 
-/** Stage the report in memory, but write bundle.zip and dispose through BrowserDisk. */
-async function startOpfsZip(blockedIndex = false) {
+/** Stage in memory except for the selected OPFS write and BrowserDisk disposal. */
+async function startOpfsWrite({ blockedIndex = false, file = "bundle.zip", source = fakeSource(), disk = new TestDisk() } = {}) {
   const { BrowserDisk } = await actualBrowserDisk();
   const writing = deferred<void>(), aborting = deferred<void>();
   const writer = { write: vi.fn(() => writing.promise), abort: vi.fn(() => aborting.promise), close: vi.fn() };
-  const directory = { getFileHandle: async () => ({ createWritable: async () => writer }) };
+  const directory = {
+    getDirectoryHandle: async () => directory,
+    getFileHandle: async () => ({ createWritable: async () => writer }),
+  };
   const removeEntry = vi.fn(async () => {});
   const root = { getDirectoryHandle: async () => directory, removeEntry };
   vi.stubGlobal("navigator", { storage: { getDirectory: async () => root } });
@@ -322,15 +325,15 @@ async function startOpfsZip(blockedIndex = false) {
     return request;
   };
   vi.stubGlobal("indexedDB", { open, deleteDatabase });
-  const disk = new TestDisk();
   create.mockImplementationOnce(async (...args) => {
     const browser = await BrowserDisk.create(...args);
-    vi.spyOn(disk, "write").mockImplementation((path, data, signal?: AbortSignal) => path === "bundle.zip"
+    vi.spyOn(disk, "write").mockImplementation((path, data, signal?: AbortSignal) => path === file
       ? browser.write(path, data, signal) : MemoryDisk.prototype.write.call(disk, path, data));
     disk.dispose.mockImplementation(() => browser.dispose());
     return disk;
   });
-  render(<BundleExport source={async () => fakeSource()} />);
+  render(<BundleExport source={async () => source} />);
+  fireEvent.change(screen.getByRole("spinbutton", { name: /Taille des parties/ }), { target: { value: "1" } });
   fireEvent.click(exportButton());
   await waitFor(() => expect(writer.write).toHaveBeenCalledTimes(1));
   return { disk, writer, writing, aborting, deleteDatabase, deleting, removeEntry };
@@ -625,9 +628,46 @@ describe("manual ZIP export", () => {
     expect(retry.download).toHaveBeenCalledTimes(1);
   });
 
+  it.each([true, false])("goes straight to disposal when a legacy incident part fails (cancelled first: %s)", async cancelled => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const source = fakeSource();
+    source.status.complete = false;
+    source.session.incidents = 2;
+    // No ordinal. Appending the tied record forces a part rotation during the scan.
+    source.collection = async (name, after) => name === "incidents" && after === undefined
+      ? ["a", "b"].map(key => ({ key, capturedAtSequence: 1, value: { id: key, reason: "x".repeat(520 * 1024) } })) : [];
+    const disk = new TestDisk(), held = deferred<void>();
+    const clear = vi.spyOn(disk, "clear").mockReturnValue(held.promise);
+    const { writer, writing, aborting } = await startOpfsWrite({ source, disk, file: "session/incidents/part-000001.jsonl" });
+    expect(disk.tables.get("legacy-incident-ties")?.size).toBe(1);
+    const failure = new Error("quota incidents");
+    vi.useFakeTimers();
+    try {
+      if (cancelled) fireEvent.click(cancelButton());
+      await act(async () => { if (cancelled) writing.resolve(); else writing.reject(failure); });
+      expect(writer.abort).toHaveBeenCalledTimes(1);
+      expect.soft(clear).not.toHaveBeenCalled();
+      expect.soft(disk.dispose).toHaveBeenCalledTimes(1);
+      expect.soft(cancelButton().disabled).toBe(true);
+      fireEvent.click(cancelButton());
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(exportButton().disabled).toBe(false);
+      expect(status()).toBe(cancelled ? "Export annulé" : "");
+      const alert = screen.getByRole("alert").textContent;
+      expect(alert).toContain("ressources temporaires");
+      if (!cancelled) {
+        expect(alert).toContain(failure.message);
+        expect(log).toHaveBeenCalledWith("[Endurance] Bundle export failed", failure);
+      }
+      expect(disk.download).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => { held.resolve(); aborting.resolve(); });
+    }
+  });
+
   it("shares five seconds between ZIP writer abort and blocked index cleanup, then retries", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
-    const { disk, writer, writing, aborting, deleteDatabase, deleting, removeEntry } = await startOpfsZip(true);
+    const { disk, writer, writing, aborting, deleteDatabase, deleting, removeEntry } = await startOpfsWrite({ blockedIndex: true });
     vi.useFakeTimers();
     fireEvent.click(cancelButton());
     // The in-flight write may finish. Cleanup starts when the writer is aborted.
@@ -662,7 +702,7 @@ describe("manual ZIP export", () => {
 
   it.each([false, true])("locks cancellation while aborting a failed ZIP writer (cancelled first: %s)", async cancelled => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
-    const { disk, writer, writing, aborting } = await startOpfsZip();
+    const { disk, writer, writing, aborting } = await startOpfsWrite();
     const failure = new Error("écriture ZIP refusée");
     if (cancelled) fireEvent.click(cancelButton());
     await act(async () => { writing.reject(failure); });

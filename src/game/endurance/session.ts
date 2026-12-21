@@ -165,7 +165,7 @@ export class EnduranceSession implements CombatObserver {
         return operation;
       }, error => {
         console.error("[Endurance] Journal failed", error);
-        this.session.storageError = `Journal: ${String(error)}`; this.session.collection = "incomplete";
+        this.session.storageError ??= `Journal: ${String(error)}`; this.session.collection = "incomplete";
         void this.stop("journal-failure"); this.changed();
       });
   }
@@ -553,6 +553,9 @@ export class EnduranceSession implements CombatObserver {
       this.working = false;
       this.session.collection = "incomplete";
       this.session.storageError ??= `Finalization: ${String(error)}`;
+      // A failed block notification can skip save(). Settle queued events before
+      // releasing snapshot readers, without certifying an unfinished journal.
+      if (this.journal?.pendingCount) await this.journal.flush();
       throw error;
     } finally {
       this.finalizing = false;

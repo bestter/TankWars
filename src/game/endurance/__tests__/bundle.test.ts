@@ -1430,13 +1430,13 @@ describe("progressive endurance bundle", () => {
 
     const abortDisk = new MemoryDisk();
     const controller = new AbortController();
-    vi.spyOn(abortDisk, "clear").mockRejectedValue(clearFailure);
-    const baseCollection = input.collection;
-    input.collection = async (name, after) => {
-      const page = await baseCollection(name, after);
-      if (name === "incidents" && after !== undefined) controller.abort(new DOMException("Aborted", "AbortError"));
-      return page;
-    };
-    await expect(buildBundle(input, abortDisk, {}, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    const reason = new DOMException("Aborted", "AbortError");
+    vi.spyOn(abortDisk, "clear").mockImplementationOnce(async () => {
+      controller.abort(reason);
+      throw clearFailure;
+    });
+    await expect(buildBundle(input, abortDisk, {}, controller.signal)).rejects.toBe(reason);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
   });
 });

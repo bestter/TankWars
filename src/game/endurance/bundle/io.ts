@@ -38,8 +38,7 @@ export function cancellableDisk(disk: BundleDisk, signal?: AbortSignal): BundleD
     read: (path, offset, length) => iterate(() => disk.read(path, offset, length, signal)),
     scan: (...args) => iterate(() => disk.scan(...args)),
     write: (path, data) => run(() => disk.write(path, iterate(() => data), signal)),
-    // Temporary tables still need cleanup when the export is cancelled.
-    clear: disk.clear?.bind(disk),
+    clear: disk.clear ? (...args) => run(() => disk.clear!(...args)) : undefined,
   };
 }
 

@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { EnduranceSession } from "../session";
+import { buildBundle } from "../bundle/build";
+import { MemoryDisk } from "./bundleMemory";
 import { MemoryStorage, fixture } from "./helpers";
 import type { JournalEntry, JournalStatus } from "../journal";
 import type { TerrainRecord } from "../../diagnostics/types";
@@ -231,17 +233,47 @@ describe("session journal lifecycle and reconciliation", () => {
     run.close();
     expect(close).toHaveBeenCalledTimes(1);
   });
-  it("clears the busy block when the stop is interrupted before its checkpoint", async () => {
-    const storage = new JournalMemory(), run = new EnduranceSession(fixture().config, storage);
-    await run.start();
+  it.each([false, true])("exports queued entries when stop fails before its checkpoint (quota: %s)", async quota => {
+    const f = fixture(), storage = new JournalMemory(), run = new EnduranceSession(f.config, storage);
+    await run.start(); run.attach(f.host);
+    const confirmed = storage.entries.length;
+    const append = storage.appendJournal.bind(storage);
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const write = vi.spyOn(storage, "appendJournal").mockImplementationOnce(async (rows, status) => {
+      await held;
+      if (quota) throw new Error("journal quota");
+      await append(rows, status);
+    });
     const close = vi.spyOn(storage, "close");
     const unsubscribe = run.subscribe(() => {
       unsubscribe();
       throw new Error("block notification failed");
     });
-    await expect(run.stop()).rejects.toThrow("block notification failed");
+    const stopped = expect(run.stop()).rejects.toThrow("block notification failed");
+    const requested = run.bundleSource();
+    await settled();
+    run.close();
+    expect.soft(close).not.toHaveBeenCalled();
+    expect.soft(run.busy).toBe(true);
+    release();
+    await stopped;
     expect(run.busy).toBe(false);
-    expect(run.session.collection).toBe("incomplete");
+    const source = await requested;
+    expect(source.session).toMatchObject({ collection: "incomplete", storageError: expect.stringContaining("block notification failed") });
+    expect(source.status).toMatchObject({ complete: false, persisted: quota ? confirmed : source.status.emitted,
+      error: quota ? expect.stringContaining("journal quota") : null });
+    expect(write).toHaveBeenCalledTimes(1);
+    const batch = write.mock.calls[0][0];
+    expect(batch.map(row => row.event.kind)).toEqual(expect.arrayContaining(["round-start", "block-end"]));
+    expect(batch.some(row => row.event.kind === "session-stop")).toBe(false);
+    expect(source.status.emitted).toBe(confirmed + batch.length);
+    expect(source.pending).toEqual(quota ? batch : undefined);
+    const disk = new MemoryDisk(), manifest = await buildBundle(source, disk);
+    expect(manifest).toMatchObject({ complete: !quota, unconfirmed: quota, journal: source.status });
+    const jsonl = (rows: readonly JournalEntry[]) => rows.map(row => JSON.stringify(row) + "\n").join("");
+    expect(new TextDecoder().decode(disk.files.get("journal/part-000001.jsonl"))).toBe(jsonl(storage.entries));
+    expect(new TextDecoder().decode(disk.files.get("unconfirmed/journal/part-000001.jsonl"))).toBe(quota ? jsonl(batch) : "");
     run.close();
     expect(close).toHaveBeenCalledTimes(1);
   });
