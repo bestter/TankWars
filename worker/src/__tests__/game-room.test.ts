@@ -2285,7 +2285,8 @@ describe('Authoritative free-weapon rounds', () => {
   });
 
   it.each([
-    ['2049', 413], ['9'.repeat(320), 413],
+    ['2049', 413], ['9007199254740992', 413], ['9'.repeat(320), 413],
+    ['0', 400], ['000', 400],
     ['2049, 2049', 400], ['abc', 400], ['-1', 400], ['', 400],
     ['0x1000', 400], ['1e5', 400], ['2.0', 400], ['+2', 400],
   ] as const)('rejects Content-Length %j directly in GameRoom with %i without reading the stream', async (length, status) => {
@@ -2333,7 +2334,45 @@ describe('Authoritative free-weapon rounds', () => {
     expect(pulledChunks).toBeLessThanOrEqual(4);
   });
 
-  it('rejects bodyUsed, shorter, locked, errored, and invalid UTF-8 invitation bodies without logging request data', async () => {
+  it('handles cancellation failure after rejecting an oversized invitation without logging the token', async () => {
+    const { room } = await boot([{ type: 'human' }, { type: 'ai' }], false);
+    const token = room.getRoster()!.tokens[0];
+    const cancel = vi.fn().mockRejectedValue(new Error(token));
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(2049));
+      },
+      cancel,
+    });
+    const init: RequestInit & { duplex: 'half' } = { method: 'POST', body, duplex: 'half' };
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const response = await room.fetch(new Request('http://localhost/api/rooms/free-rounds/join', init));
+      expect(response.status).toBe(413);
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(body.locked).toBe(false);
+      await vi.waitFor(() => {
+        expect(log).toHaveBeenCalledExactlyOnceWith('[GameRoom] Failed to cancel oversized invitation body');
+      });
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it.each([-1, 1])('rejects a valid invitation when the declared length differs by %i byte', async (difference) => {
+    const { room } = await boot([{ type: 'human' }, { type: 'ai' }], false);
+    const token = room.getRoster()!.tokens[0];
+    const body = new TextEncoder().encode(JSON.stringify({ slot: 0, token }));
+    const response = await room.fetch(new Request('http://localhost/api/rooms/free-rounds/join', {
+      method: 'POST',
+      headers: { 'Content-Length': String(body.byteLength + difference) },
+      body,
+    }));
+    expect(response.status).toBe(400);
+    await expect(response.text()).resolves.toBe('Invalid invitation payload');
+  });
+
+  it('rejects bodyUsed, locked, errored, and invalid UTF-8 invitation bodies without logging request data', async () => {
     const { room } = await boot([{ type: 'human' }, { type: 'ai' }], false);
     const token = room.getRoster()!.tokens[0];
     const log = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -2344,13 +2383,6 @@ describe('Authoritative free-weapon rounds', () => {
       });
       await consumed.text();
       expect((await room.fetch(consumed)).status).toBe(400);
-
-      const shorter = new Request('http://localhost/api/rooms/free-rounds/join', {
-        method: 'POST',
-        headers: { 'Content-Length': '50' },
-        body: '{}',
-      });
-      expect((await room.fetch(shorter)).status).toBe(400);
 
       const locked = new Request('http://localhost/api/rooms/free-rounds/join', {
         method: 'POST',
@@ -2391,7 +2423,7 @@ describe('Authoritative free-weapon rounds', () => {
     }
   });
 
-  it('accepts an exact 2048-byte UTF-8 invitation body with split BOM and empty chunks, and rejects 2049 bytes', async () => {
+  it.each([undefined, '2048'])('accepts 2048 bytes with split BOM and empty chunks (Content-Length %s), and rejects 2049 bytes', async (length) => {
     const { room } = await boot([{ type: 'human' }, { type: 'ai' }], false);
     const token = room.getRoster()!.tokens[0];
     const bom = new Uint8Array([0xef, 0xbb, 0xbf]);
@@ -2411,7 +2443,12 @@ describe('Authoritative free-weapon rounds', () => {
         controller.close();
       },
     });
-    const exactInit: RequestInit & { duplex: 'half' } = { method: 'POST', body: exactStream, duplex: 'half' };
+    const exactInit: RequestInit & { duplex: 'half' } = {
+      method: 'POST',
+      headers: length === undefined ? {} : { 'Content-Length': length },
+      body: exactStream,
+      duplex: 'half',
+    };
     const okResponse = await room.fetch(new Request('http://localhost/api/rooms/free-rounds/join', exactInit));
     expect(okResponse.status).toBe(200);
 

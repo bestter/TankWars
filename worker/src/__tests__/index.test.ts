@@ -620,19 +620,22 @@ describe('Worker Entrypoint', () => {
   });
 
   describe('/api/rooms/:roomId/join', () => {
-    it('forwards the invitation credentials in the body and returns non-cacheable settings', async () => {
+    it.each(['absent', 'exact', 'maximum'] as const)('forwards the invitation untouched and returns non-cacheable settings (Content-Length %s)', async (length) => {
       const { env, mockStub } = createMockEnv();
       const settings = { ok: true, numPlayers: 2, freeWeapons: true, freeAdvisor: true };
       mockStub.fetch.mockResolvedValue(Response.json(settings));
       const invitation = { slot: 1, token: 'synthetic-token' };
+      const body = new TextEncoder().encode(JSON.stringify(invitation).padEnd(length === 'maximum' ? 2048 : 0));
+      const headers = new Headers({ 'Content-Type': 'application/json' });
+      if (length !== 'absent') headers.set('Content-Length', String(body.byteLength));
       const request = new Request(`https://tankwars.pages.dev/api/rooms/${TEST_ROOM_ID}/join`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(invitation),
+        method: 'POST', headers, body,
       });
       const response = await worker.fetch(request, env);
-      const forwarded = mockStub.fetch.mock.calls[0]?.[0] as Request;
-      expect(new URL(forwarded.url).search).toBe('');
-      await expect(forwarded.json()).resolves.toEqual(invitation);
+      expect(mockStub.fetch).toHaveBeenCalledExactlyOnceWith(request);
+      expect(request.bodyUsed).toBe(false);
+      expect(new URL(request.url).search).toBe('');
+      await expect(request.json()).resolves.toEqual(invitation);
       expect(response.status).toBe(200);
       expect(response.headers.get('cache-control')).toBe('no-store');
       expectSecurityHeaders(response);
@@ -735,7 +738,8 @@ describe('Worker Entrypoint', () => {
     });
 
     it.each([
-      ['2049', 413], ['9'.repeat(320), 413],
+      ['2049', 413], ['9007199254740992', 413], ['9'.repeat(320), 413],
+      ['0', 400], ['000', 400],
       ['2049, 2049', 400], ['abc', 400], ['-1', 400], ['', 400],
       ['0x1000', 400], ['1e5', 400], ['2.0', 400], ['+2', 400],
     ] as const)('rejects Content-Length %j on /api/rooms/:roomId/join with %i before either Durable Object', async (length, status) => {
