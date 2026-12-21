@@ -155,6 +155,25 @@ describe("BundleExport concurrency and zip cleanup", () => {
     await waitFor(() => expect(disk.dispose).toHaveBeenCalledTimes(1));
   });
 
+  it("shares a pending disk release and its failure with concurrent callers and unmount", async () => {
+    const disk = new TestDisk(), disposal = deferred<void>();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    disk.dispose.mockReturnValueOnce(disposal.promise);
+    create.mockResolvedValueOnce(disk);
+    const { unmount } = render(<BundleExport source={async () => fakeSource()} />);
+    const bridge = window.__tankwarsEnduranceBundle!;
+    await bridge.prepare();
+    const first = bridge.release(), second = bridge.release();
+    await waitFor(() => expect(disk.dispose).toHaveBeenCalledTimes(1));
+    unmount();
+    const failure = new Error("cleanup timeout");
+    disposal.reject(failure);
+    await expect(first).rejects.toBe(failure);
+    await expect(second).rejects.toBe(failure);
+    expect(log).toHaveBeenCalledExactlyOnceWith("[Endurance] Export cleanup failed", failure);
+    expect(disk.dispose).toHaveBeenCalledTimes(1);
+  });
+
   it("removes bundle.zip on download completion", async () => {
     render(<BundleExport source={async () => fakeSource()} />);
     const bridge = window.__tankwarsEnduranceBundle!;

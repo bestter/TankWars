@@ -140,7 +140,14 @@ export class BrowserDisk implements BundleDisk {
     try {
       while (!done) {
         signal?.throwIfAborted();
-        const next = await reader.read();
+        let next: ReadableStreamReadResult<Uint8Array>;
+        try {
+          next = await reader.read();
+        } catch (error) {
+          // Cancelling an errored stream would reject with the same error.
+          done = true;
+          throw error;
+        }
         done = next.done;
         signal?.throwIfAborted();
         if (!next.done) yield next.value;
@@ -156,26 +163,29 @@ export class BrowserDisk implements BundleDisk {
     signal?.throwIfAborted();
     return (await handle.getFile()).size;
   }
+  private writeIndex<T>(change: (rows: IDBObjectStore) => IDBRequest<T>): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const tx = this.db.transaction("rows", "readwrite");
+      const request = change(tx.objectStore("rows"));
+      tx.oncomplete = () => resolve();
+      // A request error can bubble to the transaction before tx.error is set.
+      tx.onerror = tx.onabort = () => reject(tx.error ?? request.error ?? new Error("EXPORT_INDEX_WRITE_FAILED"));
+    });
+  }
   async remove(path: string): Promise<void> {
     const parts = safePath(path).split("/"); let directory = this.directory;
     for (const part of parts.slice(0, -1)) directory = await directory.getDirectoryHandle(part);
     await directory.removeEntry(parts[parts.length - 1]);
-    await new Promise<void>((resolve, reject) => {
-      const tx = this.db.transaction("rows", "readwrite"); tx.objectStore("rows").delete(["files", path]);
-      tx.oncomplete = () => resolve(); tx.onabort = () => reject(tx.error); tx.onerror = () => reject(tx.error);
-    });
+    await this.writeIndex(rows => rows.delete(["files", path]));
   }
-  async put(table: string, key: string, value: unknown): Promise<void> {
-    await new Promise<void>((resolve, reject) => {
-      const tx = this.db.transaction("rows", "readwrite"); tx.objectStore("rows").put({ table, key, value });
-      tx.oncomplete = () => resolve(); tx.onabort = () => reject(tx.error); tx.onerror = () => reject(tx.error);
-    });
+  put(table: string, key: string, value: unknown): Promise<void> {
+    return this.writeIndex(rows => rows.put({ table, key, value }));
   }
   async get(table: string, key: string): Promise<unknown> {
     return new Promise((resolve, reject) => {
       const request = this.db.transaction("rows").objectStore("rows").get([table, key]);
       request.onsuccess = () => resolve((request.result as { value: unknown } | undefined)?.value);
-      request.onerror = () => reject(request.error);
+      request.onerror = () => reject(request.error ?? new Error("EXPORT_INDEX_READ_FAILED"));
     });
   }
   async *scan(table: string, prefix = ""): AsyncIterable<{ key: string; value: unknown }> {
@@ -185,19 +195,15 @@ export class BrowserDisk implements BundleDisk {
         const tx = this.db.transaction("rows");
         const request = tx.objectStore("rows").getAll(IDBKeyRange.bound([table, after ?? prefix], [table, prefix + "\uffff"], after !== undefined), 128);
         request.onsuccess = () => resolve(request.result as Array<{ key: string; value: unknown }>);
-        request.onerror = () => reject(request.error);
+        request.onerror = () => reject(request.error ?? new Error("EXPORT_INDEX_READ_FAILED"));
       });
       if (!page.length) return;
       for (const row of page) yield row;
       after = page[page.length - 1].key;
     }
   }
-  async clear(table: string, prefix = ""): Promise<void> {
-    await new Promise<void>((resolve, reject) => {
-      const tx = this.db.transaction("rows", "readwrite");
-      tx.objectStore("rows").delete(IDBKeyRange.bound([table, prefix], [table, prefix + "\uffff"]));
-      tx.oncomplete = () => resolve(); tx.onabort = () => reject(tx.error); tx.onerror = () => reject(tx.error);
-    });
+  clear(table: string, prefix = ""): Promise<void> {
+    return this.writeIndex(rows => rows.delete(IDBKeyRange.bound([table, prefix], [table, prefix + "\uffff"])));
   }
   async download(path: string, name: string): Promise<void> {
     const url = URL.createObjectURL(await (await this.file(path)).getFile());

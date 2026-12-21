@@ -1,3 +1,4 @@
+import { IDBKeyRange } from "fake-indexeddb";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BrowserDisk } from "../bundle/browserDisk";
 import { one } from "../bundle/io";
@@ -13,7 +14,7 @@ function request<T>(result: T) {
 }
 
 function mockStorage() {
-  const connection = { close: vi.fn(), onversionchange: null as (() => void) | null };
+  const connection = { close: vi.fn(), transaction: vi.fn(), onversionchange: null as (() => void) | null };
   const opening = request(connection);
   const deleting = request(undefined);
   const getDirectoryHandle = vi.fn(async () => ({}));
@@ -200,6 +201,67 @@ describe("BrowserDisk temporary storage", () => {
     else expect((await reader.next()).done).toBe(true);
     expect(cancel).toHaveBeenCalledTimes(outcome === "end" ? 0 : 1);
     expect(stream.locked).toBe(false);
+  });
+
+  it("releases an errored stream without cancelling it or warning about the same failure", async () => {
+    const storage = mockStorage(), failure = new DOMException("read failed", "NotReadableError");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const stream = new ReadableStream<Uint8Array>({ start(source) { source.error(failure); } });
+    const reader = stream.getReader(), cancel = vi.spyOn(reader, "cancel");
+    const file = { slice: () => ({ stream: () => ({ getReader: () => reader }) }) };
+    storage.getDirectoryHandle.mockResolvedValueOnce({ getFileHandle: async () => ({ getFile: async () => file }) });
+    const disk = await storage.create();
+    await expect(disk.read("index.html")[Symbol.asyncIterator]().next()).rejects.toBe(failure);
+    expect(stream.locked).toBe(false);
+    expect(cancel).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each(["put", "remove", "clear"])("keeps the request error and diagnoses an unexplained index abort on %s", async operation => {
+    const storage = mockStorage(), failure = new DOMException("no space", "QuotaExceededError");
+    const aborted = new DOMException("commit failed", "UnknownError");
+    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    storage.getDirectoryHandle.mockResolvedValueOnce({ removeEntry: async () => {} });
+    const disk = await storage.create();
+    const write = () => {
+      if (operation === "put") return disk.put("files", "a", {});
+      if (operation === "remove") return disk.remove("a");
+      return disk.clear("files");
+    };
+    function failedTransaction(requestError: DOMException | null, transactionError: DOMException | null) {
+      const pending = request(undefined);
+      const tx = {
+        error: transactionError, objectStore: () => ({ put: () => pending, delete: () => pending }),
+        onerror: null as (() => void) | null, onabort: null as (() => void) | null,
+      };
+      queueMicrotask(() => {
+        // A request error bubbles before the transaction has its own error.
+        if (requestError) {
+          pending.error = requestError;
+          pending.onerror?.();
+          tx.onerror?.();
+        }
+        tx.onabort?.();
+      });
+      return tx;
+    }
+    storage.connection.transaction
+      .mockImplementationOnce(() => failedTransaction(failure, null))
+      .mockImplementationOnce(() => failedTransaction(null, aborted))
+      .mockImplementationOnce(() => failedTransaction(null, null));
+    await expect(write()).rejects.toBe(failure);
+    await expect(write()).rejects.toBe(aborted);
+    await expect(write()).rejects.toEqual(new Error("EXPORT_INDEX_WRITE_FAILED"));
+  });
+
+  it.each(["get", "scan"])("diagnoses an index %s failure without a request error", async operation => {
+    const storage = mockStorage(), pending = request(undefined);
+    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    storage.connection.transaction.mockReturnValue({ objectStore: () => ({ get: () => pending, getAll: () => pending }) });
+    const disk = await storage.create();
+    const read = operation === "get" ? disk.get("files", "a") : disk.scan("files")[Symbol.asyncIterator]().next();
+    pending.onerror?.();
+    await expect(read).rejects.toEqual(new Error("EXPORT_INDEX_READ_FAILED"));
   });
 
   it("waits for a blocked deletion to succeed and removes the directory independently", async () => {

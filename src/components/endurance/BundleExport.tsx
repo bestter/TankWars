@@ -54,6 +54,7 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
     // preparation. Neither a previous manifest nor its failure answers them.
     let waiting: { promise: Promise<BundleManifest>; resolve(manifest: BundleManifest): void; reject(reason: unknown): void } | null = null;
     let downloading: Promise<void> | null = null;
+    let releasing: Promise<void> | null = null;
     const lifetime = new AbortController();
     const startWaitingRefresh = () => {
       const request = waiting;
@@ -146,14 +147,19 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
         for await (const bytes of disk.read(path, offset, 65536)) for (const b of bytes) binary += String.fromCharCode(b);
         return { base64: btoa(binary), bytes: binary.length };
       },
-      async release() {
+      release() {
+        if (releasing) return releasing;
+        // Share cleanup before abort listeners run. The ZIP owns the disk through browser handoff.
+        releasing = Promise.allSettled([pending, downloading]).then(() => {
+          const closing = disk;
+          disk = null;
+          return closing?.dispose();
+        });
         lifetime.abort();
         const request = waiting;
         waiting = null;
         request?.reject(lifetime.signal.reason);
-        // The ZIP still owns the disk after preparation, through writer abort or browser handoff.
-        await Promise.allSettled([pending, downloading]);
-        if (disk) { const closing = disk; disk = null; await closing.dispose(); }
+        return releasing;
       },
       async download(options) {
         lifetime.signal.throwIfAborted();
