@@ -1075,6 +1075,39 @@ describe("progressive endurance bundle", () => {
         captureLast: 2, journal: { persisted: 2, emitted: 3, complete: false } });
     });
   });
+
+  it("appends only new unconfirmed entries and keeps each pending terrain once across generations", async () => {
+    const { width, heights, materials } = makeRoundMap();
+    const terrain = { width, height: 480, heights, materials };
+    const pending: JournalEntry[] = [];
+    const recorder = new ShotRecorder("id-1", write => pending.push(entry(pending.length + 1, { kind: "archive", write })));
+    const initial = { ...terrain, id: fingerprint(terrain) };
+    recorder.record({ kind: "boundary", status: "initial-scenario", detail: {} }, initial);
+    const input = source([]), disk = new MemoryDisk();
+    input.pending = pending;
+    // Emitted can exceed the last recoverable sequence after a storage failure.
+    input.status = { ...input.status, emitted: pending.length + 1, complete: false, error: "storage" };
+    await buildBundle(input, disk);
+    const first = disk.files.get("unconfirmed/journal/part-000001.jsonl");
+    expect(first).toBeDefined();
+    recorder.record({ kind: "boundary", status: "initial-scenario", detail: {} }, initial);
+    await buildBundle(input, disk);
+    const changed = { ...terrain, heights: heights.map(y => y + 1) };
+    const next = { ...changed, id: fingerprint(changed) };
+    recorder.record({ kind: "boundary", status: "initial-scenario", detail: {} }, next);
+    input.status.emitted = pending.length;
+    await buildBundle(input, disk);
+    const manifest = await buildBundle(input, disk);
+    expect(manifest).toMatchObject({ complete: false, unconfirmed: true, journal: { persisted: 0 } });
+    expect(disk.files.get("unconfirmed/journal/part-000001.jsonl")).toBe(first);
+    expect([...disk.files.keys()].filter(path => path.startsWith("unconfirmed/"))).toHaveLength(5);
+    expect(disk.files.get("unconfirmed/journal/part-000002.jsonl")).toEqual(jsonBytes(pending.at(-2)));
+    expect(disk.files.get("unconfirmed/journal/part-000003.jsonl")).toEqual(jsonBytes(pending.at(-1)));
+    expect(disk.files.get("unconfirmed/terrains/part-000001.jsonl")).toEqual(jsonBytes(initial));
+    expect(disk.files.get("unconfirmed/terrains/part-000002.jsonl")).toEqual(jsonBytes(next));
+    expect(await validateBundle(disk)).toEqual(manifest);
+  });
+
   it("checks the width of a pending terrain even before the first snapshot", async () => {
     const terrain = { width: 1, height: 480, heights: [300], materials: ["DIRT" as const] };
     const pending: JournalEntry[] = [];

@@ -124,7 +124,7 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
             effective = selected;
             await detach(closing);
             lifetime.signal.throwIfAborted();
-            const target = disk ??= await BrowserDisk.create(`endurance-export-${randomUUID()}`);
+            const target = disk ??= await BrowserDisk.create(`endurance-export-${randomUUID()}`, undefined, undefined, lifetime.signal);
             try {
               lifetime.signal.throwIfAborted();
               return await buildBundle(await currentSource.current(), target, selectedOptions, lifetime.signal);
@@ -265,7 +265,7 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
     };
     try {
       const options = exportOptions({ partSizeMiB, slowDecisionMs });
-      disk = await BrowserDisk.create(`endurance-export-${randomUUID()}`, () => { cleanupIncomplete = true; }, lockCancellation);
+      disk = await BrowserDisk.create(`endurance-export-${randomUUID()}`, () => { cleanupIncomplete = true; }, lockCancellation, signal);
       signal.throwIfAborted();
       const snapshot = await currentSource.current();
       signal.throwIfAborted();

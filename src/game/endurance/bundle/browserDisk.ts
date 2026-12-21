@@ -58,11 +58,14 @@ export class BrowserDisk implements BundleDisk {
     this.id = id;
   }
 
-  static async create(id: string, onRollbackFailure?: () => void, onRollbackStart?: () => void): Promise<BrowserDisk> {
+  static async create(id: string, onRollbackFailure?: () => void, onRollbackStart?: () => void, signal?: AbortSignal): Promise<BrowserDisk> {
+    signal?.throwIfAborted();
     const root = await navigator.storage.getDirectory();
+    signal?.throwIfAborted();
     const directory = await root.getDirectoryHandle(id, { create: true });
-    // Open the index only after OPFS succeeds; denied storage must not leak an open database.
+    // Cancellation after directory creation also needs the OPFS rollback.
     try {
+      signal?.throwIfAborted();
       // react-doctor-disable-next-line react-doctor/server-sequential-independent-await
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
         const request = indexedDB.open(`tankwars-export-${id}`, 1);

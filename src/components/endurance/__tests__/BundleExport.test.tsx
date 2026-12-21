@@ -966,23 +966,62 @@ describe("manual ZIP export", () => {
     expect(nextDisk.download).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["manual", "bridge"])("does not create a directory after cancellation during OPFS root lookup (%s)", async owner => {
+    const { BrowserDisk } = await actualBrowserDisk();
+    const root = { getDirectoryHandle: vi.fn(), removeEntry: vi.fn() };
+    const lookup = deferred<typeof root>(), getDirectory = vi.fn(() => lookup.promise);
+    const open = vi.fn(() => { throw new Error("unexpected index opening"); });
+    vi.stubGlobal("navigator", { storage: { getDirectory } });
+    vi.stubGlobal("indexedDB", { open });
+    create.mockImplementationOnce(async (...args) => {
+      await BrowserDisk.create(...args);
+      throw new Error("expected cancellation");
+    });
+    const source = vi.fn(async () => fakeSource());
+    const { unmount } = render(<BundleExport source={source} />);
+    const bridge = window.__tankwarsEnduranceBundle!;
+    if (owner === "manual") {
+      fireEvent.click(exportButton());
+      expect(getDirectory).toHaveBeenCalledTimes(1);
+      fireEvent.click(cancelButton());
+      await act(async () => { lookup.resolve(root); });
+      await waitFor(() => expect(status()).toBe("Export annulé"));
+      expect(exportButton().disabled).toBe(false);
+      expect(screen.queryByRole("alert")).toBeNull();
+    } else {
+      const preparation = bridge.prepare();
+      await waitFor(() => expect(getDirectory).toHaveBeenCalledTimes(1));
+      unmount();
+      lookup.resolve(root);
+      await expect(preparation).rejects.toMatchObject({ name: "AbortError" });
+      await bridge.release();
+    }
+    expect(root.getDirectoryHandle).not.toHaveBeenCalled();
+    expect(root.removeEntry).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+    expect(source).not.toHaveBeenCalled();
+  });
+
   it.each(["success", "failure", "early cancel"])("locks cancellation during an index opening rollback (%s)", async outcome => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const { BrowserDisk } = await actualBrowserDisk();
     const opening = deferred<void>(), rollback = deferred<void>();
     const removeEntry = vi.fn(() => rollback.promise);
-    const root = { getDirectoryHandle: () => opening.promise, removeEntry };
+    const root = { getDirectoryHandle: vi.fn(() => opening.promise), removeEntry };
     vi.stubGlobal("navigator", { storage: { getDirectory: async () => root } });
     const failure = new DOMException("index inaccessible", "UnknownError");
-    vi.stubGlobal("indexedDB", { open: () => { throw failure; } });
+    const open = vi.fn(() => { throw failure; });
+    vi.stubGlobal("indexedDB", { open });
     create.mockImplementationOnce(async (...args) => {
       await BrowserDisk.create(...args);
       throw new Error("expected opening failure");
     });
     render(<BundleExport source={async () => fakeSource()} />);
     fireEvent.click(exportButton());
+    await waitFor(() => expect(root.getDirectoryHandle).toHaveBeenCalledTimes(1));
     if (outcome === "early cancel") fireEvent.click(cancelButton());
     await act(async () => { opening.resolve(); });
+    expect(open).toHaveBeenCalledTimes(outcome === "early cancel" ? 0 : 1);
     expect(removeEntry).toHaveBeenCalledTimes(1);
     expect(cancelButton().disabled).toBe(true);
     expect(exportButton().disabled).toBe(true);

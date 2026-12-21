@@ -1,6 +1,6 @@
 import reference from "../../../Scripts/endurance/scenarios/issue-361-rock-cliff.json";
 // @vitest-environment jsdom
-import { Blob as NodeBlob } from "node:buffer";
+import { Blob as NodeBlob, Buffer } from "node:buffer";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,6 +8,7 @@ import { EnduranceScreen } from "./EnduranceScreen";
 import { EnduranceSession } from "../../game/endurance/session";
 import { IndexedEnduranceStorage } from "../../game/endurance/storage";
 import type { BundleManifest } from "../../game/endurance/bundle/format";
+import type { JournalEntry } from "../../game/endurance/journal";
 import { fixture } from "../../game/endurance/__tests__/helpers";
 import fr from "../../locales/fr.json";
 import en from "../../locales/en.json";
@@ -216,6 +217,7 @@ describe("JSONL and native exports through the interface (combat replaced by a f
     ).toMatchObject({ freeWeapons: false, freeAdvisor: true });
 
     fireEvent.click(stop);
+    await waitFor(() => expect((screen.getByRole("button", { name: fr.btn_menu }) as HTMLButtonElement).disabled).toBe(false));
   });
 });
 
@@ -227,7 +229,7 @@ describe("final automatic report after a stop during an active block", () => {
       .map(line => JSON.parse(line) as { sequence: number; event: { kind: string } });
   }
 
-  it.each([false, true])("prepares it from the finalized journal, including session-stop (final status write fails: %s)", async failFinal => {
+  async function stopDuringBlock() {
     language.value = "fr";
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     let releaseStop!: () => void;
@@ -240,14 +242,6 @@ describe("final automatic report after a stop during an active block", () => {
       await save.call(this, checkpoint);
       if (checkpoint.block?.status === "running") blockActive = true;
     });
-    if (failFinal) {
-      const append = IndexedEnduranceStorage.prototype.appendJournal;
-      vi.spyOn(IndexedEnduranceStorage.prototype, "appendJournal").mockImplementation(async function (this: IndexedEnduranceStorage, entries, status) {
-        // Entries, session-stop included, are confirmed; only the final complete status fails.
-        if (!entries.length && status.complete) throw new Error("final status quota");
-        await append.call(this, entries, status);
-      });
-    }
     render(<EnduranceScreen onExit={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: fr.endurance_start }));
     const stop = await screen.findByRole("button", { name: fr.endurance_stop });
@@ -266,6 +260,48 @@ describe("final automatic report after a stop during an active block", () => {
     const manifests = await Promise.all(prepare.mock.results.map(result => result.value as Promise<BundleManifest>));
     const report = manifests.at(-1)!;
     expect(report.session).toMatchObject({ status: "stopped", reason: "manual", interrupted: 1 });
+    return { report, log };
+  }
+
+  it("includes the rejected stop batch exactly once in each JSONL and shots ZIP after automatic refresh", async () => {
+    const append = IndexedEnduranceStorage.prototype.appendJournal;
+    const rejected: JournalEntry[] = [];
+    vi.spyOn(IndexedEnduranceStorage.prototype, "appendJournal").mockImplementation(async function (this: IndexedEnduranceStorage, entries, status) {
+      if (entries.some(entry => entry.event.kind === "session-stop")) {
+        rejected.push(...entries);
+        throw new DOMException("final batch quota", "QuotaExceededError");
+      }
+      await append.call(this, entries, status);
+    });
+    const { report } = await stopDuringBlock();
+    expect(report).toMatchObject({ complete: false, unconfirmed: true, journal: { complete: false, error: expect.stringContaining("quota") } });
+    expect(rejected.at(-1)?.event.kind).toBe("session-stop");
+    expect(report.journal.persisted + rejected.length).toBe(report.journal.emitted);
+    for (const [i, name] of ["JSONL", fr.diagnostics_export].entries()) {
+      fireEvent.click(screen.getByRole("button", { name }));
+      await waitFor(() => expect(blobs).toHaveLength(i + 1));
+      expect(exports.disks).toHaveLength(1);
+      expect(exports.manifests[i].journal).toEqual(report.journal);
+      // ZIP64 STORE contains each native JSONL line verbatim.
+      const zip = Buffer.from(await blobs[i].arrayBuffer());
+      for (const entry of rejected) {
+        const bytes = Buffer.from(JSON.stringify(entry) + "\n");
+        expect(zip.indexOf(bytes)).toBeGreaterThan(0);
+        expect.soft(zip.lastIndexOf(bytes)).toBe(zip.indexOf(bytes));
+      }
+    }
+  });
+
+  it.each([false, true])("prepares it from the finalized journal, including session-stop (final status write fails: %s)", async failFinal => {
+    if (failFinal) {
+      const append = IndexedEnduranceStorage.prototype.appendJournal;
+      vi.spyOn(IndexedEnduranceStorage.prototype, "appendJournal").mockImplementation(async function (this: IndexedEnduranceStorage, entries, status) {
+        // Entries, session-stop included, are confirmed; only the final complete status fails.
+        if (!entries.length && status.complete) throw new Error("final status quota");
+        await append.call(this, entries, status);
+      });
+    }
+    const { report, log } = await stopDuringBlock();
     expect(report.journal.persisted).toBe(report.journal.emitted);
     expect(exports.disks).toHaveLength(1);
     const journal = stagedJournal(exports.disks[0]);

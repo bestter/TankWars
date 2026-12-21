@@ -25,10 +25,14 @@ export function storedBundleSource(storage: EnduranceStorage, session: SessionRe
     collection: (name, after, signal) => storage.collectionPage!(name, session.id, after, signal) };
 }
 export interface BundleProgress { stage: string; sequence: number; upper: number }
-async function rememberUnconfirmedTerrain(disk: BundleDisk, terrain: TerrainRecord): Promise<void> {
+async function rememberUnconfirmedTerrain(disk: BundleDisk, terrain: TerrainRecord): Promise<boolean> {
   const previous = await disk.get("unconfirmed-terrains", terrain.id);
-  if (previous !== undefined && JSON.stringify(previous) !== JSON.stringify(terrain)) throw new Error("TERRAIN_ID_COLLISION");
+  if (previous !== undefined) {
+    if (JSON.stringify(previous) !== JSON.stringify(terrain)) throw new Error("TERRAIN_ID_COLLISION");
+    return false;
+  }
   await disk.put("unconfirmed-terrains", terrain.id, terrain);
+  return true;
 }
 export async function buildBundle(source: BundleSource, target: BundleDisk, input: Partial<ExportOptions> = {},
   signal?: AbortSignal, progress: (value: BundleProgress) => void = () => {}): Promise<BundleManifest> {
@@ -208,30 +212,38 @@ export async function buildBundle(source: BundleSource, target: BundleDisk, inpu
   signal?.throwIfAborted();
   await sessionWriter.flush();
   if (source.pending?.length) {
+    // The automatic report and later ZIPs share immutable parts. Only actual
+    // queued entries count here: emitted can advance after the queue has failed.
+    const published = Math.max(source.status.persisted, Number(await disk.get("export-state", "unconfirmed-through") ?? 0));
+    let through = published;
+    const newTerrains = new Set<string>();
     const pending = new PartWriter(disk, "unconfirmed/journal", limit, publish);
     for (const entry of source.pending) {
       signal?.throwIfAborted();
-      if (entry.sequence <= source.status.persisted) continue;
+      if (entry.sequence <= through) continue;
       // Preserve the unconfirmed native suffix's sequence and byte offsets.
       // react-doctor-disable-next-line react-doctor/async-await-in-loop
       await pending.append(jsonBytes(entry), entry.sequence);
+      through = entry.sequence;
       if (entry.event.kind === "archive") for (const terrain of entry.event.write.terrains) {
         signal?.throwIfAborted();
         // The dependency map must finish each update before the next suffix record.
         // react-doctor-disable-next-line react-doctor/async-await-in-loop
-        await rememberUnconfirmedTerrain(disk, terrain);
+        if (await rememberUnconfirmedTerrain(disk, terrain)) newTerrains.add(terrain.id);
       }
     }
     signal?.throwIfAborted();
     await pending.flush();
-    const dependencies = new PartWriter(disk, "unconfirmed/terrains", limit, publish);
-    signal?.throwIfAborted();
-    for await (const row of disk.scan("unconfirmed-terrains")) {
+    if (newTerrains.size) {
+      const dependencies = new PartWriter(disk, "unconfirmed/terrains", limit, publish);
+      for await (const row of disk.scan("unconfirmed-terrains")) {
+        signal?.throwIfAborted();
+        if (newTerrains.has(row.key)) await dependencies.append(jsonBytes(row.value));
+      }
       signal?.throwIfAborted();
-      await dependencies.append(jsonBytes(row.value));
+      await dependencies.flush();
     }
-    signal?.throwIfAborted();
-    await dependencies.flush();
+    if (through > published) await disk.put("export-state", "unconfirmed-through", through);
   }
   signal?.throwIfAborted();
   await catalogue.flush(); manifest.catalogue = catalogue.head;
