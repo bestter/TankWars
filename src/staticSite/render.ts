@@ -53,7 +53,8 @@ function htmlText(value: string): string {
 
 function jsonLdScript(schema: Record<string, unknown>, id?: string): string {
   // A JSON data block, not inline JavaScript. Prevent a literal closing tag in its data.
-  return `<script type="application/ld+json"${id ? ` id="${htmlText(id)}"` : ''}>${JSON.stringify(schema).replaceAll('<', '\\u003c')}</script>`;
+  // Keep the double backslash: '\u003c' alone is just '<' and would escape nothing.
+  return `<script type="application/ld+json"${id ? ` id="${htmlText(id)}"` : ''}>${JSON.stringify(schema).replace(/</g, '\\u003c')}</script>`;
 }
 
 function replaceHtmlSlot(
