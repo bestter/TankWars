@@ -227,6 +227,7 @@ export class EnduranceSession implements CombatObserver {
     }
     const readCollection = source.collection;
     source.collection = async (name, after, signal) => {
+      signal?.throwIfAborted();
       const frozen = mutable[name];
       const marker = "__bundle_frozen_current__";
       // An in-memory snapshot after a write failure has no confirmed checkpoint sequence.
@@ -546,8 +547,19 @@ export class EnduranceSession implements CombatObserver {
       this.recorder.finish(this.session.storageError);
       this.recordJournal({ kind: "session-stop", reason, players: [] });
       await this.journal?.finish();
-      await this.save(); this.finalizing = false; this.changed();
-    } finally { finalized(); }
+      await this.save();
+    } catch (error) {
+      // An interrupted finishBlock can still hold the busy flag. Never advertise a failed stop as saved.
+      this.working = false;
+      this.session.collection = "incomplete";
+      this.session.storageError ??= `Finalization: ${String(error)}`;
+      throw error;
+    } finally {
+      this.finalizing = false;
+      // Release snapshot readers even if a subscriber throws during notification.
+      finalized();
+      this.changed();
+    }
   }
   close(): void { if (!this.running && !this.busy) this.storage.close(); }
 }

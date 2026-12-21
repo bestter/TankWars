@@ -213,14 +213,44 @@ describe("session journal lifecycle and reconciliation", () => {
     const held = new Promise<void>(resolve => { release = resolve; });
     vi.spyOn(storage, "save").mockImplementationOnce(async () => { await held; });
     vi.spyOn(run.recorder, "finish").mockImplementation(() => { throw new Error("recorder closed"); });
+    const close = vi.spyOn(storage, "close"), notified = vi.fn();
+    run.subscribe(() => notified(run.busy));
     const stopping = run.stop();
     const requested = run.bundleSource();
+    run.close();
+    expect(close).not.toHaveBeenCalled();
     release();
     await expect(stopping).rejects.toThrow("recorder closed");
+    expect(run.busy).toBe(false);
+    expect(notified).toHaveBeenLastCalledWith(false);
     // The journal never received session-stop: the source must say so rather than wait forever.
     const source = await requested;
     expect(source.status.complete).toBe(false);
+    expect(source.session).toMatchObject({ collection: "incomplete", storageError: expect.stringContaining("recorder closed") });
     expect(storage.entries.some(entry => entry.event.kind === "session-stop")).toBe(false);
+    run.close();
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+  it("clears the busy block when the stop is interrupted before its checkpoint", async () => {
+    const storage = new JournalMemory(), run = new EnduranceSession(fixture().config, storage);
+    await run.start();
+    const close = vi.spyOn(storage, "close");
+    const unsubscribe = run.subscribe(() => {
+      unsubscribe();
+      throw new Error("block notification failed");
+    });
+    await expect(run.stop()).rejects.toThrow("block notification failed");
+    expect(run.busy).toBe(false);
+    expect(run.session.collection).toBe("incomplete");
+    run.close();
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+  it("releases the final snapshot even if a subscriber throws on the last notification", async () => {
+    const run = new EnduranceSession(fixture().config, new JournalMemory());
+    await run.start();
+    run.subscribe(() => { if (!run.busy) throw new Error("subscriber failed"); });
+    await expect(run.stop()).rejects.toThrow("subscriber failed");
+    await expect(run.bundleSource()).resolves.toMatchObject({ status: { complete: true } });
   });
 });
 

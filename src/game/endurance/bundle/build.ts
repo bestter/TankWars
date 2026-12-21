@@ -251,7 +251,7 @@ export async function buildBundle(source: BundleSource, target: BundleDisk, inpu
     manifest.index = `${prefix}index/root.json`;
     manifest.reportComplete = true;
   } catch (error) {
-    if (signal?.aborted) throw error;
+    signal?.throwIfAborted();
     manifest.reportError = `rapport incomplet / report incomplete: ${String(error)}`;
     console.warn("[Endurance] Derived report failed", error);
     try {
@@ -260,7 +260,7 @@ export async function buildBundle(source: BundleSource, target: BundleDisk, inpu
       const link = safeHref !== "#" && previous ? `<a href="${safeHref}">Dernier rapport / Last report (${escapeHtml(previous.indexBoundary)})</a>` : "";
       await disk.write("index.html", one(new TextEncoder().encode(`<!doctype html><meta charset="utf-8"><title>Rapport incomplet / Incomplete report</title><h1>Rapport incomplet / Incomplete report</h1><p>Données confirmées / Confirmed data: ${manifest.journal.persisted}</p>${link}<p>Régénération / Regeneration: node Scripts/endurance/build-report.mjs manifest.json --output new-folder</p><p>Signé / Signed : Codex — GPT-6</p>`)));
     } catch (warning) {
-      if (signal?.aborted) throw warning;
+      signal?.throwIfAborted();
       console.warn("[Endurance] Incomplete report notice could not be written", warning);
     }
   }
@@ -281,7 +281,7 @@ export async function buildBundle(source: BundleSource, target: BundleDisk, inpu
         }
       }
     } catch (error) {
-      if (signal?.aborted) throw error;
+      signal?.throwIfAborted();
       console.warn("[Endurance] Old derived generation cleanup failed", error);
     }
     signal?.throwIfAborted();

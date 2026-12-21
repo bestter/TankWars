@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BundleExport } from "../BundleExport";
 import { downloadEnduranceBundle } from "../journalBridge";
 import * as bundle from "../../../game/endurance/bundle/build";
+import * as zip from "../../../game/endurance/bundle/zip";
 import type { BundleSource } from "../../../game/endurance/bundle/build";
 import type { BundleManifest } from "../../../game/endurance/bundle/format";
 import { one } from "../../../game/endurance/bundle/io";
@@ -102,6 +103,56 @@ describe("BundleExport concurrency and zip cleanup", () => {
     await expect(bridge.prepare(undefined, true)).rejects.toThrow("EXPORT_BUSY");
     await p1;
     bridge.unlock();
+  });
+
+  it("rejects explicit options during a lease without changing the queued refresh", async () => {
+    render(<BundleExport source={async () => fakeSource()} />);
+    const bridge = window.__tankwarsEnduranceBundle!;
+    await bridge.prepare({ partSizeMiB: 1 }, true);
+    const refresh = bridge.prepare();
+    const explicit = bridge.prepare({ partSizeMiB: 2 }, false);
+    bridge.unlock();
+    await expect(explicit).rejects.toThrow("EXPORT_BUSY");
+    await expect(refresh).resolves.toMatchObject({ options: { partSizeMiB: 1 } });
+    await expect(bridge.prepare({ partSizeMiB: 2 })).resolves.toMatchObject({ options: { partSizeMiB: 2 } });
+  });
+
+  it("waits for the bridge ZIP writer on unmount and never starts a late download", async () => {
+    const disk = new TestDisk(), writing = deferred<void>();
+    create.mockResolvedValueOnce(disk);
+    const write = vi.spyOn(zip, "writeZip").mockReturnValueOnce(writing.promise);
+    const { unmount } = render(<BundleExport source={async () => fakeSource()} />);
+    const bridge = window.__tankwarsEnduranceBundle!;
+    const download = bridge.download();
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+    const refresh = bridge.prepare();
+    unmount();
+    await expect(refresh).rejects.toMatchObject({ name: "AbortError" });
+    expect(write.mock.calls[0][1]?.aborted).toBe(true);
+    expect(disk.dispose).not.toHaveBeenCalled();
+    writing.resolve();
+    await expect(download).rejects.toMatchObject({ name: "AbortError" });
+    expect(disk.download).not.toHaveBeenCalled();
+    await waitFor(() => expect(disk.dispose).toHaveBeenCalledTimes(1));
+  });
+
+  it("keeps the bridge ZIP alive through browser handoff and rejects new calls after unmount", async () => {
+    const disk = new TestDisk(), handoff = deferred<void>();
+    create.mockResolvedValueOnce(disk);
+    disk.download.mockReturnValueOnce(handoff.promise);
+    const { unmount } = render(<BundleExport source={async () => fakeSource()} />);
+    const bridge = window.__tankwarsEnduranceBundle!;
+    const download = bridge.download();
+    await waitFor(() => expect(disk.download).toHaveBeenCalledTimes(1));
+    unmount();
+    const late = bridge.download();
+    const rejected = expect(late).rejects.toMatchObject({ name: "AbortError" });
+    expect(disk.dispose).not.toHaveBeenCalled();
+    expect(disk.files.has("bundle.zip")).toBe(true);
+    handoff.resolve();
+    await rejected;
+    await expect(download).resolves.toBeUndefined();
+    await waitFor(() => expect(disk.dispose).toHaveBeenCalledTimes(1));
   });
 
   it("removes bundle.zip on download completion", async () => {

@@ -68,7 +68,13 @@ export class BrowserDisk implements BundleDisk {
         const request = indexedDB.open(`tankwars-export-${id}`, 1);
         request.onupgradeneeded = () => request.result.createObjectStore("rows", { keyPath: ["table", "key"] });
         request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error);
+        request.onerror = () => reject(request.error ?? new Error("EXPORT_INDEX_OPEN_FAILED"));
+        request.onblocked = () => {
+          // Rejecting the promise does not cancel an IndexedDB request.
+          request.onupgradeneeded = () => request.transaction?.abort();
+          request.onsuccess = () => request.result.close();
+          reject(new Error("EXPORT_INDEX_BLOCKED"));
+        };
       });
       db.onversionchange = () => db.close();
       return new BrowserDisk(root, directory, db, id);
@@ -116,11 +122,11 @@ export class BrowserDisk implements BundleDisk {
         signal?.throwIfAborted();
       }
       signal?.throwIfAborted();
-      await writable.close();
     } catch (error) {
       this.abortWriter(path, writable);
       throw error;
     }
+    await writable.close();
     signal?.throwIfAborted();
     await this.put("files", path, { path });
   }
@@ -130,15 +136,20 @@ export class BrowserDisk implements BundleDisk {
     const file = await handle.getFile();
     signal?.throwIfAborted();
     const reader = file.slice(offset, length === undefined ? undefined : offset + length).stream().getReader();
+    let done = false;
     try {
-      for (;;) {
+      while (!done) {
         signal?.throwIfAborted();
         const next = await reader.read();
+        done = next.done;
         signal?.throwIfAborted();
-        if (next.done) break;
-        yield next.value;
+        if (!next.done) yield next.value;
       }
-    } finally { reader.releaseLock(); }
+    } finally {
+      // Don't let a slow reader delay the ZIP writer's abort or mask its error.
+      if (!done) void reader.cancel?.().catch(error => console.warn("[Endurance] Temporary reader cancellation failed", error));
+      reader.releaseLock();
+    }
   }
   async size(path: string, signal?: AbortSignal): Promise<number> {
     const handle = await this.file(path, false, signal);
@@ -207,7 +218,7 @@ export class BrowserDisk implements BundleDisk {
         const request = indexedDB.deleteDatabase(`tankwars-export-${this.id}`);
         // A blocked request stays pending and can still succeed before the deadline.
         request.onsuccess = () => resolve();
-        request.onerror = () => reject(request.error);
+        request.onerror = () => reject(request.error ?? new Error("EXPORT_INDEX_DELETE_FAILED"));
       }),
       [`OPFS writer ${this.id}`]: async () => {
         await released;

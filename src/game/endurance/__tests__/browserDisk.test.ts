@@ -129,6 +129,22 @@ describe("BrowserDisk temporary storage", () => {
     expect(put).not.toHaveBeenCalled();
   });
 
+  it("preserves a failed close without aborting the writer again or failing disposal", async () => {
+    const storage = mockStorage(), failure = new Error("close failed");
+    const writer = { write: vi.fn(), close: vi.fn().mockRejectedValue(failure),
+      abort: vi.fn().mockRejectedValue(new Error("already closing")) };
+    storage.getDirectoryHandle.mockResolvedValueOnce({
+      getFileHandle: async () => ({ createWritable: async () => writer }),
+    });
+    const disk = await storage.create(), put = vi.spyOn(disk, "put");
+    await expect(disk.write("bundle.zip", one(new Uint8Array([1])))).rejects.toBe(failure);
+    expect(writer.abort).not.toHaveBeenCalled();
+    expect(put).not.toHaveBeenCalled();
+    const cleanup = disk.dispose();
+    storage.deleting.onsuccess?.();
+    await expect(cleanup).resolves.toBeUndefined();
+  });
+
   it("does not index a file when cancelled while closing its OPFS writer", async () => {
     const storage = mockStorage(), controller = new AbortController();
     const writer = { write: vi.fn(), close: vi.fn(async () => controller.abort()), abort: vi.fn() };
@@ -154,6 +170,36 @@ describe("BrowserDisk temporary storage", () => {
     const chunks = disk.read("index.html", 0, undefined, controller.signal);
     await expect(chunks[Symbol.asyncIterator]().next()).rejects.toMatchObject({ name: "AbortError" });
     expect(slice).not.toHaveBeenCalled();
+  });
+
+  it.each(["break", "abort", "end"])("cancels only unfinished readers and releases the lock (%s)", async outcome => {
+    const storage = mockStorage(), controller = new AbortController();
+    const failure = new Error("cancel failed");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const cancel = vi.fn(async () => {
+      if (outcome === "abort") throw failure;
+      if (outcome === "break") return new Promise<void>(() => {});
+    });
+    const stream = new ReadableStream<Uint8Array>({
+      start(source) {
+        source.enqueue(new Uint8Array([1]));
+        if (outcome === "end") source.close();
+      },
+      cancel,
+    });
+    const file = { slice: () => ({ stream: () => stream }) };
+    storage.getDirectoryHandle.mockResolvedValueOnce({ getFileHandle: async () => ({ getFile: async () => file }) });
+    const disk = await storage.create();
+    const reader = disk.read("index.html", 0, undefined, controller.signal)[Symbol.asyncIterator]();
+    expect((await reader.next()).done).toBe(false);
+    if (outcome === "abort") {
+      controller.abort();
+      await expect(reader.next()).rejects.toBe(controller.signal.reason);
+      await vi.waitFor(() => expect(warn).toHaveBeenCalledWith("[Endurance] Temporary reader cancellation failed", failure));
+    } else if (outcome === "break") await reader.return!();
+    else expect((await reader.next()).done).toBe(true);
+    expect(cancel).toHaveBeenCalledTimes(outcome === "end" ? 0 : 1);
+    expect(stream.locked).toBe(false);
   });
 
   it("waits for a blocked deletion to succeed and removes the directory independently", async () => {
@@ -245,6 +291,33 @@ describe("BrowserDisk temporary storage", () => {
     expect(storage.removeEntry).toHaveBeenCalledWith("endurance-export-one", { recursive: true });
     expect(log).toHaveBeenCalledTimes(Number(incomplete));
     expect(notify).toHaveBeenCalledTimes(Number(incomplete));
+  });
+
+  it.each(["upgrade", "success"])("rolls back a blocked opening and handles late %s", async event => {
+    const storage = mockStorage();
+    const abort = vi.fn();
+    const request = Object.assign(storage.opening, { transaction: { abort }, onupgradeneeded: null as (() => void) | null });
+    const opening = BrowserDisk.create("blocked");
+    await vi.waitFor(() => expect(storage.open).toHaveBeenCalledTimes(1));
+    request.onblocked?.();
+    await expect(opening).rejects.toThrow("EXPORT_INDEX_BLOCKED");
+    expect(storage.removeEntry).toHaveBeenCalledExactlyOnceWith("blocked", { recursive: true });
+    if (event === "upgrade") request.onupgradeneeded?.();
+    else request.onsuccess?.();
+    expect(abort).toHaveBeenCalledTimes(Number(event === "upgrade"));
+    expect(storage.connection.close).toHaveBeenCalledTimes(Number(event === "success"));
+  });
+
+  it("identifies missing IndexedDB errors on open and delete", async () => {
+    const storage = mockStorage();
+    const opening = BrowserDisk.create("failed");
+    await vi.waitFor(() => expect(storage.open).toHaveBeenCalledTimes(1));
+    storage.opening.onerror?.();
+    await expect(opening).rejects.toThrow("EXPORT_INDEX_OPEN_FAILED");
+    const disk = await storage.create();
+    const cleanup = disk.dispose();
+    storage.deleting.onerror?.();
+    await expect(cleanup).rejects.toMatchObject({ errors: [{ cause: new Error("EXPORT_INDEX_DELETE_FAILED") }] });
   });
 
   it("closes its connection on versionchange", async () => {

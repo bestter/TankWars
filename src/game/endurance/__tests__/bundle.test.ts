@@ -61,6 +61,30 @@ describe("progressive endurance bundle", () => {
     expect(disk.files.size).toBe(0);
   });
 
+  it.each(["report", "notice", "cleanup"])("keeps the cancellation reason over a concurrent %s error", async stage => {
+    const disk = new MemoryDisk(), controller = new AbortController();
+    const reason = new Error("export stopped");
+    const fail = () => { controller.abort(reason); throw new Error("late disk error"); };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      if (stage === "cleanup") {
+        await disk.put("files", "derived/old/index.html", {});
+        vi.spyOn(disk, "remove").mockImplementationOnce(fail);
+      } else {
+        vi.spyOn(disk, "write").mockImplementation(async (path, data) => {
+          if (path.startsWith("derived/")) {
+            if (stage === "report") fail();
+            throw new Error("report failed");
+          }
+          if (path === "index.html") fail();
+          await MemoryDisk.prototype.write.call(disk, path, data);
+        });
+      }
+      await expect(buildBundle(source([]), disk, {}, controller.signal)).rejects.toBe(reason);
+      expect(warn).toHaveBeenCalledTimes(stage === "notice" ? 1 : 0);
+    } finally { warn.mockRestore(); }
+  });
+
   it("stops before journaling rows if cancellation arrives while reading a page", async () => {
     const disk = new MemoryDisk();
     const input = source([entry(1)]);
@@ -207,6 +231,8 @@ describe("progressive endurance bundle", () => {
     await run.start(); const snapshot = await run.bundleSource(), upper = snapshot.status.persisted;
     run.incident("warning", "AFTER_SNAPSHOT");
     await run.stop("manual");
+    const cancelled = AbortSignal.abort();
+    await expect(snapshot.collection("blocks", undefined, cancelled)).rejects.toBe(cancelled.reason);
     const first = await snapshot.collection("blocks");
     expect(first).toHaveLength(1); expect(first[0].value).toMatchObject({ status: "running", reason: null });
     expect(await snapshot.collection("blocks", first[0].key)).toEqual([]);

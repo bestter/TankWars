@@ -68,8 +68,8 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
     const bridge: BundleBridge = {
       async summary() { const value = await currentSource.current(); return { schemaVersion: 2, session: value.session, capturedAtSequence: value.status.persisted }; },
       async prepare(options, lease = false) {
-        if (!lease && (leased || (pending && options === undefined))) {
-          lifetime.signal.throwIfAborted();
+        lifetime.signal.throwIfAborted();
+        if (!lease && options === undefined && (leased || pending)) {
           if (!waiting) {
             let resolve!: (manifest: BundleManifest) => void, reject!: (reason: unknown) => void;
             const promise = new Promise<BundleManifest>((done, fail) => { resolve = done; reject = fail; });
@@ -77,12 +77,11 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
           }
           return await waiting.promise;
         }
-        if (leased && lease) throw new Error("EXPORT_BUSY");
+        if (leased) throw new Error("EXPORT_BUSY");
         if (lease) leased = true;
         try {
           const selectedOptions = exportOptions(options ?? (effective ? JSON.parse(effective) as ExportOptions : {}));
           const selected = JSON.stringify(selectedOptions);
-          lifetime.signal.throwIfAborted();
           const previous = pending;
           const preparation = (async () => {
             // Explicit requests also wait for exclusive disk access. The previous
@@ -152,22 +151,26 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
         const request = waiting;
         waiting = null;
         request?.reject(lifetime.signal.reason);
-        if (pending) await pending.catch(() => {});
+        // The ZIP still owns the disk after preparation, through writer abort or browser handoff.
+        await Promise.allSettled([pending, downloading]);
         if (disk) { const closing = disk; disk = null; await closing.dispose(); }
       },
       async download(options) {
+        lifetime.signal.throwIfAborted();
         if (downloading) return downloading;
         downloading = (async () => {
           const manifest = await bridge.prepare(options ?? currentOptions.current, true);
           try {
             if (!disk) throw new Error("EXPORT_NOT_PREPARED");
             await writeZip(disk, lifetime.signal);
+            lifetime.signal.throwIfAborted();
             await disk.download("bundle.zip", `${manifest.session.id}-endurance.zip`);
             // Describe the ZIP the browser received, even while a manual export runs.
-            setZipReportError(manifest.reportError);
+            if (!lifetime.signal.aborted) setZipReportError(manifest.reportError);
           } finally {
             try {
-              if (disk) await disk.remove("bundle.zip");
+              // On release, dispose removes the whole directory and handles a locked writer.
+              if (disk && !lifetime.signal.aborted) await disk.remove("bundle.zip");
             } catch (cleanup) {
               console.warn("[Endurance] Temporary ZIP cleanup failed", cleanup);
             }
