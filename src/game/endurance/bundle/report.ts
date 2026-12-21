@@ -3,7 +3,7 @@ import type { ArchiveRecord } from "../../diagnostics/types";
 import type { JournalEntry } from "../journal";
 import type { Player } from "../../../types/player";
 import { object } from "../../diagnostics/validate";
-import { encoder, escapeHtml, identity, jsonBytes, one, safeRelativeHref, sha256, type BundleDisk } from "./io";
+import { cancellableDisk, encoder, escapeHtml, identity, jsonBytes, one, safeRelativeHref, sha256, type BundleDisk } from "./io";
 import type { BundleManifest, Location } from "./format";
 
 interface Row {
@@ -173,7 +173,8 @@ export async function indexEntry(disk: BundleDisk, entry: JournalEntry, location
   }
 }
 
-export async function renderReport(disk: BundleDisk, manifest: BundleManifest, signal?: AbortSignal, prefix = ""): Promise<void> {
+export async function renderReport(source: BundleDisk, manifest: BundleManifest, signal?: AbortSignal, prefix = ""): Promise<void> {
+  const disk = cancellableDisk(source, signal);
   const output = { async write(path: string, data: AsyncIterable<Uint8Array>): Promise<void> {
     async function* adjusted() {
       for await (const bytes of data) yield prefix && path.endsWith(".html") ? encoder.encode(new TextDecoder().decode(bytes).replace(/href="\.\.\/(journal|captures|terrains|session|unconfirmed)\//g, 'href="../../../$1/')) : bytes;
@@ -192,7 +193,6 @@ export async function renderReport(disk: BundleDisk, manifest: BundleManifest, s
     menuPage++; menu = []; menuRefs = []; menuBytes = 0;
   };
   for await (const entry of disk.scan("views")) {
-    signal?.throwIfAborted();
     const info = entry.value;
     // View IDs are SHA-256 hex digests and are reused in links and output paths.
     if (!object(info) || typeof info.label !== "string" ||
@@ -248,7 +248,6 @@ export async function renderReport(disk: BundleDisk, manifest: BundleManifest, s
     };
     if (label === incidentView) {
       for await (const { key, value } of disk.scan("incident-metadata")) {
-        signal?.throwIfAborted();
         // The journal can confirm an incident before or after its original collection part is indexed.
         if (await disk.get("confirmed-incidents", key)) continue;
         if (!isViewMetadata(value)) throw new Error("INVALID_REPORT_METADATA");
@@ -269,7 +268,6 @@ export async function renderReport(disk: BundleDisk, manifest: BundleManifest, s
   }
   await flushMenu(false);
   for await (const item of disk.scan("shot-contexts")) {
-    signal?.throwIfAborted();
     const hash = await identity(item.key), context = String(item.value);
     let refs: unknown[] = [], number = 1;
     const flush = async (next: boolean) => {

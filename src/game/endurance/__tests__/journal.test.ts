@@ -26,6 +26,22 @@ describe("bounded JSONL journal", () => {
     expect(journal.status).toMatchObject({ complete: true, emitted: 601, persisted: 601 });
     journal.append(entry); expect(journal.status.emitted).toBe(601);
   });
+  it("confirms entries added after the last batch settles but before the flush promise is released", async () => {
+    const batches: number[][] = [];
+    const journal = new EnduranceJournal("s", batch => {
+      batches.push(batch.map(row => row.sequence));
+      return Promise.resolve();
+    }, vi.fn());
+    journal.append(entry);
+    const first = journal.flush();
+    await Promise.resolve(); // The write is confirmed, but the flush's finally is still queued.
+    expect(journal.status.persisted).toBe(1);
+    journal.append(entry);
+    await Promise.all([first, journal.finish()]);
+    expect(batches).toEqual([[1], [2], []]);
+    expect(journal.pendingCount).toBe(0);
+    expect(journal.status).toMatchObject({ complete: true, emitted: 2, persisted: 2 });
+  });
   it("stops on saturation without silently deleting accepted entries or interrupting the caller", async () => {
     let release: () => void = () => {}; const blocked = new Promise<void>(r => { release = r; });
     const rows: JournalEntry[] = []; const failure = vi.fn();

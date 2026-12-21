@@ -1,8 +1,8 @@
 import { Buffer } from "node:buffer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MemoryDisk } from "./bundleMemory";
+import { MemoryDisk, PagedDisk } from "./bundleMemory";
 import { buildBundle, storedBundleSource, type BundleSource } from "../bundle/build";
-import { exportOptions, PartWriter, type FileReference } from "../bundle/format";
+import { exportOptions, PartWriter, publishDerived, type FileReference } from "../bundle/format";
 import { encoder, identity, jsonBytes, one, readBytes, readJson, safePath, safeRelativeHref, sha256 } from "../bundle/io";
 import { extractShot, extractShotByHash, readManifest, validateBundle } from "../bundle/read";
 import { writeZip } from "../bundle/zip";
@@ -16,7 +16,7 @@ import { APEX_GUST_V2_RULES_ID, APEX_GUST_V3_RULES_ID, emptyArchive, fingerprint
 import { replayShot } from "../../diagnostics/replay";
 import { validateArchive } from "../../diagnostics/validate";
 import type { ArchiveRecord } from "../../diagnostics/types";
-import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { IDBCursor, IDBFactory, IDBIndex, IDBKeyRange } from "fake-indexeddb";
 import { IndexedEnduranceStorage } from "../storage";
 import { EnduranceSession } from "../session";
 
@@ -40,7 +40,160 @@ function tiedIncidentSource(incidents: Incident[], confirmedIndex: number): Bund
     ? incidents.map(value => ({ key: value.id, value, capturedAtSequence: 2 })) : [];
   return input;
 }
+
+async function reportEvents(disk: MemoryDisk, count: number) {
+  const label = "Tous les événements / All events", id = await identity(label);
+  await disk.put("views", id, { id, label });
+  const location = { path: "journal/part-000001.jsonl", offset: 0, length: 1 };
+  disk.tables.set(`view-${id}`, new Map(Array.from({ length: count }, (_, i) =>
+    [String(i).padStart(6, "0"), { sequence: i + 1, kind: "phase", role: "session", location }])));
+  return id;
+}
+
 describe("progressive endurance bundle", () => {
+  it("rejects a pre-aborted empty bundle before its first disk access", async () => {
+    const disk = new MemoryDisk();
+    const read = vi.spyOn(disk, "get");
+    const cancelled = AbortSignal.abort();
+    await expect(buildBundle(source([]), disk, {}, cancelled)).rejects.toBe(cancelled.reason);
+    expect(read).not.toHaveBeenCalled();
+    expect(disk.tables.size).toBe(0);
+    expect(disk.files.size).toBe(0);
+  });
+
+  it.each(["report", "notice", "cleanup"])("keeps the cancellation reason over a concurrent %s error", async stage => {
+    const disk = new MemoryDisk(), controller = new AbortController();
+    const reason = new Error("export stopped");
+    const fail = () => { controller.abort(reason); throw new Error("late disk error"); };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      if (stage === "cleanup") {
+        await disk.put("files", "derived/old/index.html", {});
+        vi.spyOn(disk, "remove").mockImplementationOnce(fail);
+      } else {
+        vi.spyOn(disk, "write").mockImplementation(async (path, data) => {
+          if (path.startsWith("derived/")) {
+            if (stage === "report") fail();
+            throw new Error("report failed");
+          }
+          if (path === "index.html") fail();
+          await MemoryDisk.prototype.write.call(disk, path, data);
+        });
+      }
+      await expect(buildBundle(source([]), disk, {}, controller.signal)).rejects.toBe(reason);
+      expect(warn).toHaveBeenCalledTimes(stage === "notice" ? 1 : 0);
+    } finally { warn.mockRestore(); }
+  });
+
+  it("stops before journaling rows if cancellation arrives while reading a page", async () => {
+    const disk = new MemoryDisk();
+    const input = source([entry(1)]);
+    const controller = new AbortController();
+    input.journal = async () => {
+      controller.abort();
+      return [entry(1)];
+    };
+    const progress = vi.fn();
+    await expect(buildBundle(input, disk, {}, controller.signal, progress)).rejects.toMatchObject({ name: "AbortError" });
+    expect(disk.files.size).toBe(0);
+    expect(progress).not.toHaveBeenCalled();
+  });
+
+  it("stops before indexing a phase cancelled while opening the journal writer", async () => {
+    const disk = new MemoryDisk(), controller = new AbortController(), input = source([entry(1)]);
+    const get = vi.spyOn(disk, "get");
+    const accesses = [get, vi.spyOn(disk, "put"), vi.spyOn(disk, "read"), vi.spyOn(disk, "write"),
+      vi.spyOn(disk, "scan"), vi.spyOn(disk, "size"), vi.spyOn(disk, "remove"), vi.spyOn(disk, "clear")];
+    get.mockImplementation(async (table, key) => {
+      if (table === "writer-order" && key === "journal" && !controller.signal.aborted) {
+        for (const access of accesses) access.mockClear();
+        controller.abort();
+      }
+      return MemoryDisk.prototype.get.call(disk, table, key);
+    });
+    await expect(buildBundle(input, disk, {}, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    for (const access of accesses) expect(access).not.toHaveBeenCalled();
+    expect(await buildBundle(input, disk)).toMatchObject({ reportComplete: true, journal: { persisted: 1 } });
+  });
+
+  it.each(["events", "turn-captures", "profiles", "durations", "empty final page"])(
+    "stops report rendering on the cancelled page of %s", async stage => {
+      const manifest = await buildBundle(source([]), new MemoryDisk());
+      const disk = new PagedDisk(), controller = new AbortController();
+      const finalPage = stage === "empty final page";
+      if (stage === "events" || finalPage) {
+        disk.pagedTable = `view-${await reportEvents(disk, finalPage ? 1 : 601)}`;
+      } else if (stage === "turn-captures") {
+        disk.pagedTable = stage;
+        await disk.put("shot-contexts", "b:1:1", "b/1/1");
+        const prefix = await identity("b/1/1");
+        for (let i = 0; i < 300; i++) await disk.put(stage, `${prefix}/${i}`, { sequence: i });
+      } else {
+        disk.pagedTable = stage === "profiles" ? "profiles" : "durations-p";
+        await disk.put("profiles", "p", "v2-heuristic");
+        await disk.put("duration-count", "p", 300);
+        for (let i = 0; i < 300; i++) await disk.put("durations-p", String(i), { durationMs: 300 - i });
+      }
+      const write = vi.spyOn(disk, "write"), get = vi.spyOn(disk, "get");
+      disk.onRequest = after => {
+        if (controller.signal.aborted || (finalPage && after === undefined)) return;
+        write.mockClear();
+        get.mockClear();
+        controller.abort();
+      };
+      const result = await renderReport(disk, manifest, controller.signal).catch((error: unknown) => error);
+      expect(controller.signal.aborted).toBe(true);
+      expect({ requests: disk.requests.length, rows: disk.rowsYielded, writes: write.mock.calls.length })
+        .toEqual({ requests: finalPage ? 2 : 1, rows: 1, writes: 0 });
+      expect(get).not.toHaveBeenCalled();
+      expect(result).toBe(controller.signal.reason);
+    });
+
+  it("stops report rendering when cancelled while checking a confirmed incident", async () => {
+    const manifest = await buildBundle(source([]), new MemoryDisk());
+    const disk = new PagedDisk(), controller = new AbortController();
+    const label = "Examen / Review incident", id = await identity(label);
+    await disk.put("views", id, { id, label });
+    disk.pagedTable = "incident-metadata";
+    await disk.put("incident-metadata", "confirmed", {});
+    await disk.put("confirmed-incidents", "confirmed", true);
+    vi.spyOn(disk, "get").mockImplementation(async (table, key) => {
+      if (table === "confirmed-incidents") controller.abort();
+      return MemoryDisk.prototype.get.call(disk, table, key);
+    });
+    await expect(renderReport(disk, manifest, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(disk.requests).toEqual([undefined]);
+    expect(disk.files.size).toBe(0);
+  });
+
+  it.each([false, true])("stops report rendering after an in-flight HTML write (cached: %s)", async cached => {
+    const manifest = await buildBundle(source([]), new MemoryDisk());
+    const disk = new MemoryDisk(), controller = new AbortController();
+    const id = await reportEvents(disk, 201);
+    if (cached) await renderReport(disk, manifest, undefined, "first/");
+    const write = vi.spyOn(disk, "write").mockImplementation(async (path, data) => {
+      await MemoryDisk.prototype.write.call(disk, path, data);
+      controller.abort();
+    });
+    const read = vi.spyOn(disk, "read");
+    await expect(renderReport(disk, manifest, controller.signal, "next/")).rejects.toMatchObject({ name: "AbortError" });
+    expect(write.mock.calls.map(([path]) => path)).toEqual([`next/report/${id}-1.html`]);
+    expect(read.mock.calls.map(([path]) => path)).toEqual(cached ? [`first/report/${id}-1.html`] : []);
+    expect(await disk.get("closed-views", `${id}/1`)).toEqual(cached ? expect.objectContaining({ html: `first/report/${id}-1.html` }) : undefined);
+  });
+
+  it("preserves report bytes and write order with a live signal, including cached pages", async () => {
+    const manifest = await buildBundle(source([]), new MemoryDisk());
+    const disk = new MemoryDisk();
+    await reportEvents(disk, 201);
+    await renderReport(disk, manifest, undefined, "first/");
+    const first = [...disk.files.keys()];
+    await renderReport(disk, manifest, new AbortController().signal, "next/");
+    const next = [...disk.files.keys()].slice(first.length);
+    expect(next).toEqual(first.map(path => path.replace("first/", "next/")));
+    first.forEach((path, i) => expect(Buffer.compare(disk.files.get(path)!, disk.files.get(next[i])!), path).toBe(0));
+  });
+
   it("validates safe integer export settings without changing game configuration", () => {
     expect(exportOptions()).toEqual({ partSizeMiB: 20, slowDecisionMs: 1000 });
     for (const partSizeMiB of [0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER]) expect(() => exportOptions({ partSizeMiB })).toThrow("INVALID_EXPORT_OPTIONS");
@@ -78,6 +231,8 @@ describe("progressive endurance bundle", () => {
     await run.start(); const snapshot = await run.bundleSource(), upper = snapshot.status.persisted;
     run.incident("warning", "AFTER_SNAPSHOT");
     await run.stop("manual");
+    const cancelled = AbortSignal.abort();
+    await expect(snapshot.collection("blocks", undefined, cancelled)).rejects.toBe(cancelled.reason);
     const first = await snapshot.collection("blocks");
     expect(first).toHaveLength(1); expect(first[0].value).toMatchObject({ status: "running", reason: null });
     expect(await snapshot.collection("blocks", first[0].key)).toEqual([]);
@@ -88,6 +243,59 @@ describe("progressive endurance bundle", () => {
     expect(html).toContain("Recorded state"); expect(html).toContain("Configuration"); expect(html).toContain("running");
     expect(new TextDecoder().decode(await readBytes(disk, "journal/part-000001.jsonl"))).not.toContain('"kind":"session-stop"');
     storage.close();
+  });
+  it("stops on the first physical page even when the frozen block hides every row", async () => {
+    vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    const storage = new IndexedEnduranceStorage(), f = fixture(), run = new EnduranceSession(f.config, storage, f.clock);
+    try {
+      await run.start();
+      await run.stop();
+      const input = await run.bundleSource(), controller = new AbortController(), disk = new MemoryDisk();
+      const read = storage.collectionPage.bind(storage);
+      const pages = vi.spyOn(storage, "collectionPage").mockImplementationOnce(async (...args) => {
+        const rows = await read(...args);
+        expect(args[0]).toBe("blocks");
+        expect(rows).toMatchObject([{ key: run.block?.id }]);
+        controller.abort();
+        return rows;
+      });
+      const result = await buildBundle(input, disk, {}, controller.signal).catch((error: unknown) => error);
+      expect(result).toBe(controller.signal.reason);
+      expect(pages).toHaveBeenCalledTimes(1);
+      expect(disk.files.has("manifest.json")).toBe(false);
+
+      const retry = new MemoryDisk(), manifest = await buildBundle(input, retry, {}, new AbortController().signal);
+      expect(manifest).toMatchObject({ complete: true, reportComplete: true });
+      expect(await validateBundle(retry)).toEqual(manifest);
+      expect(retry.files.get("session/blocks/part-000001.jsonl")).toEqual(jsonBytes({
+        capturedAtSequence: input.status.persisted, exportedAtSequence: input.status.persisted, record: run.block,
+      }));
+    } finally { await run.stop(); storage.close(); }
+  });
+  it("lets the collection transaction finish without advancing the IndexedDB cursor after cancellation", async () => {
+    vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    const storage = new IndexedEnduranceStorage(), f = fixture(), run = new EnduranceSession(f.config, storage, f.clock);
+    const controller = new AbortController(), complete = vi.fn(), aborted = vi.fn();
+    const open = IDBIndex.prototype.openCursor;
+    const cursor = vi.spyOn(IDBIndex.prototype, "openCursor").mockImplementationOnce(function (this: IDBIndex, ...args) {
+      const request = open.apply(this, args);
+      this.objectStore.transaction.addEventListener("complete", complete);
+      this.objectStore.transaction.addEventListener("abort", aborted);
+      controller.abort();
+      return request;
+    });
+    const advance = vi.spyOn(IDBCursor.prototype, "continue");
+    try {
+      await run.start();
+      await run.stop();
+      const input = storedBundleSource(storage, run.session, run.journalStatus!);
+      const result = await buildBundle(input, new MemoryDisk(), {}, controller.signal).catch((error: unknown) => error);
+      expect(result).toBe(controller.signal.reason);
+      expect(advance).not.toHaveBeenCalled();
+      expect(complete).toHaveBeenCalledTimes(1);
+      expect(aborted).not.toHaveBeenCalled();
+      expect(await buildBundle(input, new MemoryDisk())).toMatchObject({ reportComplete: true });
+    } finally { advance.mockRestore(); cursor.mockRestore(); await run.stop(); storage.close(); }
   });
   it.each(["live", "recovered"] as const)("keeps a saved incident beyond the confirmed journal exactly once in the %s ZIP", async mode => {
     vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);
@@ -867,6 +1075,45 @@ describe("progressive endurance bundle", () => {
         captureLast: 2, journal: { persisted: 2, emitted: 3, complete: false } });
     });
   });
+
+  it("appends only new unconfirmed entries and keeps each pending terrain once across generations", async () => {
+    const { width, heights, materials } = makeRoundMap();
+    const terrain = { width, height: 480, heights, materials };
+    const pending: JournalEntry[] = [];
+    const recorder = new ShotRecorder("id-1", write => pending.push(entry(pending.length + 1, { kind: "archive", write })));
+    const initial = { ...terrain, id: fingerprint(terrain) };
+    recorder.record({ kind: "boundary", status: "initial-scenario", detail: {} }, initial);
+    const input = source([]), disk = new MemoryDisk();
+    const scan = vi.spyOn(disk, "scan");
+    input.pending = pending;
+    // Emitted can exceed the last recoverable sequence after a storage failure.
+    input.status = { ...input.status, emitted: pending.length + 1, complete: false, error: "storage" };
+    await buildBundle(input, disk);
+    const first = disk.files.get("unconfirmed/journal/part-000001.jsonl");
+    expect(first).toBeDefined();
+    recorder.record({ kind: "boundary", status: "initial-scenario", detail: {} }, initial);
+    await buildBundle(input, disk);
+    const newTerrains = [1, 2].map(offset => {
+      const changed = { ...terrain, heights: heights.map(y => y + offset) };
+      return { ...changed, id: fingerprint(changed) };
+    }).sort((a, b) => a.id < b.id ? -1 : 1);
+    for (const next of newTerrains.toReversed()) recorder.record({ kind: "boundary", status: "initial-scenario", detail: {} }, next);
+    input.status.emitted = pending.length;
+    await buildBundle(input, disk);
+    const manifest = await buildBundle(input, disk);
+    expect(manifest).toMatchObject({ complete: false, unconfirmed: true, journal: { persisted: 0 } });
+    expect(disk.files.get("unconfirmed/journal/part-000001.jsonl")).toBe(first);
+    expect([...disk.files.keys()].filter(path => path.startsWith("unconfirmed/"))).toHaveLength(5);
+    expect(disk.files.get("unconfirmed/journal/part-000002.jsonl")).toEqual(jsonBytes(pending[2]));
+    expect(new TextDecoder().decode(disk.files.get("unconfirmed/journal/part-000003.jsonl")))
+      .toBe(pending.slice(3).map(row => JSON.stringify(row) + "\n").join(""));
+    expect(disk.files.get("unconfirmed/terrains/part-000001.jsonl")).toEqual(jsonBytes(initial));
+    expect(new TextDecoder().decode(disk.files.get("unconfirmed/terrains/part-000002.jsonl")))
+      .toBe(newTerrains.map(row => JSON.stringify(row) + "\n").join(""));
+    expect(scan.mock.calls.some(([table]) => table === "unconfirmed-terrains")).toBe(false);
+    expect(await validateBundle(disk)).toEqual(manifest);
+  });
+
   it("checks the width of a pending terrain even before the first snapshot", async () => {
     const terrain = { width: 1, height: 480, heights: [300], materials: ["DIRT" as const] };
     const pending: JournalEntry[] = [];
@@ -992,6 +1239,101 @@ describe("progressive endurance bundle", () => {
     expect(second.index).toBe(first.index);
     const notice = new TextDecoder().decode(await readBytes(disk, "index.html"));
     expect(notice).toContain(`href="${first.index?.replace("index/root.json", "index.html")}"`);
+  });
+  it.each([
+    { stage: "first", abortsOn: (_path: string, read: number) => read === 1 },
+    { stage: "last", abortsOn: (path: string) => path === "index.html" },
+  ])("stops the derived catalogue when cancelled while reading its $stage report file", async ({ abortsOn }) => {
+    const disk = new MemoryDisk(), controller = new AbortController(), input = source([entry(1)]);
+    const rows = structuredClone(await input.journal(0));
+    let publishing = false;
+    let chunksRequested = 0;
+    const reads: string[] = [];
+    vi.spyOn(disk, "write").mockImplementation(async (path, data) => {
+      await MemoryDisk.prototype.write.call(disk, path, data);
+      // The root notice is the last write before the derived catalogue is published.
+      if (path === "index.html") publishing = true;
+    });
+    vi.spyOn(disk, "read").mockImplementation((path, offset, length) => {
+      const chunks = MemoryDisk.prototype.read.call(disk, path, offset, length);
+      if (!publishing) return chunks;
+      reads.push(path);
+      if (!abortsOn(path, reads.length)) return chunks;
+      return (async function* () {
+        for await (const chunk of chunks) {
+          if (++chunksRequested === 1) controller.abort();
+          yield chunk;
+        }
+      })();
+    });
+    await expect(buildBundle(input, disk, {}, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    const aborted = reads.findIndex((path, index) => abortsOn(path, index + 1));
+    expect(aborted).toBeGreaterThanOrEqual(0);
+    // No later chunk or report file is read, and the derived catalogue is never written.
+    expect(chunksRequested).toBe(1);
+    expect(reads).toHaveLength(aborted + 1);
+    expect([...disk.files.keys()].filter(path => path.startsWith("catalog-reports/"))).toEqual([]);
+    expect(await disk.get("export-state", "manifest")).toBeUndefined();
+    // The source is untouched and a new attempt still publishes a complete report.
+    expect(await input.journal(0)).toEqual(rows);
+    const retried = await buildBundle(input, new MemoryDisk());
+    expect(retried).toMatchObject({ reportComplete: true, reportError: null });
+    expect(retried.derivedCatalogue).toMatch(/^catalog-reports\//);
+  });
+  it.each([
+    { stage: "final", count: 1, pages: 1 },
+    { stage: "intermediate", count: 257, pages: 2 },
+  ])("leaves the manifest untouched when cancelled during the $stage derived catalogue write", async ({ count, pages }) => {
+    const disk = new MemoryDisk(), controller = new AbortController();
+    const manifest = { ...await buildBundle(source([entry(1)]), new MemoryDisk()),
+      derivedCatalogue: null, derivedCatalogueSha256: null, indexBoundary: null };
+    // The 257th reference forces a flush inside Catalogue.add.
+    const bytes = encoder.encode("report");
+    await Promise.all(Array.from({ length: count }, (_, i) => disk.write(`report/${i}.html`, one(bytes))));
+    const put = vi.spyOn(disk, "put");
+    vi.spyOn(disk, "write").mockImplementationOnce(async (path, data) => {
+      await MemoryDisk.prototype.write.call(disk, path, data);
+      if (path.startsWith("catalog-reports/")) controller.abort();
+    });
+    await expect(publishDerived(disk, manifest, "", controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(put).not.toHaveBeenCalledWith("catalogue-state", expect.anything(), expect.anything());
+    expect(manifest).toMatchObject({ derivedCatalogue: null, derivedCatalogueSha256: null, indexBoundary: null });
+    await publishDerived(disk, manifest);
+    expect(await disk.get("catalogue-state", `catalog-reports/${manifest.generation}`)).toBe(pages);
+    expect(manifest).toMatchObject({ derivedCatalogue: expect.stringMatching(/^catalog-reports\//), indexBoundary: 1 });
+  });
+
+  it("stops the derived catalogue when cancelled while fetching the first page of non-report files after index.html", async () => {
+    const pageSize = PagedDisk.pageSize;
+    const disk = new PagedDisk(), controller = new AbortController(), input = source([entry(1)]);
+    let publishing = false;
+    const published: string[] = [], lateReads: string[] = [];
+    vi.spyOn(disk, "write").mockImplementation(async (path, data) => {
+      await MemoryDisk.prototype.write.call(disk, path, data);
+      if (path !== "index.html") return;
+      // The root notice is the last write before the derived catalogue. Its page ends on index.html,
+      // and 512 staged files outside the report follow it, as in a long session.
+      const through = [...disk.tables.get("files")!.keys()].filter(key => key <= "index.html").length;
+      for (let i = 0; i < (pageSize - through % pageSize) % pageSize; i++) await disk.put("files", `captures/staged-${String(i).padStart(6, "0")}`, {});
+      for (let i = 0; i < 4 * pageSize; i++) await disk.put("files", `journal/staged-${String(i).padStart(6, "0")}`, {});
+      disk.requests = [];
+      publishing = true;
+    });
+    vi.spyOn(disk, "read").mockImplementation((path, offset, length) => {
+      if (controller.signal.aborted) lateReads.push(path);
+      else if (publishing) published.push(path);
+      return MemoryDisk.prototype.read.call(disk, path, offset, length);
+    });
+    disk.onRequest = after => { if (publishing && after === "index.html") controller.abort(); };
+    await expect(buildBundle(input, disk, {}, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    // Every report file, index.html last, was hashed before the cancellation.
+    expect(published.at(-1)).toBe("index.html");
+    // The page that saw the cancellation is the last one requested, and nothing else is read.
+    expect(disk.requests.at(-1)).toBe("index.html");
+    expect(disk.requests.filter(after => after === "index.html")).toHaveLength(1);
+    expect(lateReads).toEqual([]);
+    expect([...disk.files.keys()].filter(path => path.startsWith("catalog-reports/"))).toEqual([]);
+    expect(await disk.get("export-state", "manifest")).toBeUndefined();
   });
   it.each([
     " javascript:alert(1)",
@@ -1127,13 +1469,13 @@ describe("progressive endurance bundle", () => {
 
     const abortDisk = new MemoryDisk();
     const controller = new AbortController();
-    vi.spyOn(abortDisk, "clear").mockRejectedValue(clearFailure);
-    const baseCollection = input.collection;
-    input.collection = async (name, after) => {
-      const page = await baseCollection(name, after);
-      if (name === "incidents" && after !== undefined) controller.abort(new DOMException("Aborted", "AbortError"));
-      return page;
-    };
-    await expect(buildBundle(input, abortDisk, {}, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    const reason = new DOMException("Aborted", "AbortError");
+    vi.spyOn(abortDisk, "clear").mockImplementationOnce(async () => {
+      controller.abort(reason);
+      throw clearFailure;
+    });
+    await expect(buildBundle(input, abortDisk, {}, controller.signal)).rejects.toBe(reason);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
   });
 });

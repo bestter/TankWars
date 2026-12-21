@@ -88,6 +88,7 @@ function SessionView({ session, onExit }: { session: EnduranceSession; onExit: (
     </div>
     <DiagnosticPanel source={{ read: filter => session.exportArchive(filter), exportAll: downloadEnduranceBundle, list: (query, page) => session.listShots(query, page),
       capture: () => session.captureCurrent(), mark: () => session.markDiagnostic() }} />
+    {/* "stopped" counts as soon as the stop begins; bundleSource waits for its journal finalization. */}
     <BundleExport source={() => session.bundleSource()} revision={s.completed + s.abandoned + s.interrupted + (s.status === "stopped" ? 1 : 0)} />
     <p>{t("endurance_limits_help")}</p>
     {session.ready && session.block && <EnduranceBoundary key={session.block.id} session={session}>
