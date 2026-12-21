@@ -70,7 +70,7 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
     let waiting: { promise: Promise<BundleManifest>; resolve(manifest: BundleManifest): void; reject(reason: unknown): void } | null = null;
     let downloading: Promise<void> | null = null;
     let releasing: Promise<void> | null = null;
-    // A preparation can detach the disk before release starts waiting for it.
+    // A preparation or a failed ZIP can detach the disk before release starts waiting for it.
     let detachedCleanup: Promise<void> | undefined;
     const lifetime = new AbortController();
     const detach = (target: BrowserDisk | null) => {
@@ -78,6 +78,14 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
       disk = null;
       detachedCleanup = target.dispose();
       return detachedCleanup;
+    };
+    const discardFailedDisk = async (target: BrowserDisk) => {
+      try { await detach(target); }
+      catch (cleanup) {
+        // A concurrent release reports the cleanup failure separately from the original error.
+        if (!lifetime.signal.aborted) console.error("[Endurance] Export cleanup failed", cleanup);
+      }
+      if (!lifetime.signal.aborted) detachedCleanup = undefined;
     };
     const startWaitingRefresh = () => {
       const request = waiting;
@@ -121,11 +129,7 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
               lifetime.signal.throwIfAborted();
               return await buildBundle(await currentSource.current(), target, selectedOptions, lifetime.signal);
             } catch (error) {
-              try { await detach(target); }
-              catch (cleanup) {
-                // A concurrent release reports the cleanup failure separately from this error.
-                if (!lifetime.signal.aborted) console.error("[Endurance] Export cleanup failed", cleanup);
-              }
+              await discardFailedDisk(target);
               throw error;
             }
           })();
@@ -191,15 +195,21 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
         if (downloading) return downloading;
         downloading = (async () => {
           const manifest = await bridge.prepare(options ?? currentOptions.current, true);
+          let zipWritten = false;
           try {
             if (!disk) throw new Error("EXPORT_NOT_PREPARED");
             await writeZip(disk, lifetime.signal);
+            zipWritten = true;
             lifetime.signal.throwIfAborted();
             await disk.download("bundle.zip", `${manifest.session.id}-endurance.zip`);
             // Describe the ZIP the browser received, even while a manual export runs.
             if (!lifetime.signal.aborted) setZipReportError(manifest.reportError);
           } finally {
-            if (disk && !lifetime.signal.aborted) await removeTemporaryZip(disk, lifetime.signal);
+            if (disk && !lifetime.signal.aborted) {
+              // Only disposal can retry a locked directory after the ZIP writer's abort.
+              if (zipWritten) await removeTemporaryZip(disk, lifetime.signal);
+              else await discardFailedDisk(disk);
+            }
             bridge.unlock();
           }
         })();

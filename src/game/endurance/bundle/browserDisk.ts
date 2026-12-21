@@ -172,10 +172,15 @@ export class BrowserDisk implements BundleDisk {
       tx.onerror = tx.onabort = () => reject(tx.error ?? request.error ?? new Error("EXPORT_INDEX_WRITE_FAILED"));
     });
   }
-  async remove(path: string): Promise<void> {
+  async remove(path: string, signal?: AbortSignal): Promise<void> {
     const parts = safePath(path).split("/"); let directory = this.directory;
-    for (const part of parts.slice(0, -1)) directory = await directory.getDirectoryHandle(part);
+    signal?.throwIfAborted();
+    for (const part of parts.slice(0, -1)) {
+      directory = await directory.getDirectoryHandle(part);
+      signal?.throwIfAborted();
+    }
     await directory.removeEntry(parts[parts.length - 1]);
+    signal?.throwIfAborted();
     // Release may have closed the index while OPFS was removing the temporary ZIP.
     if (this.disposal) return;
     await this.writeIndex(rows => rows.delete(["files", path]));

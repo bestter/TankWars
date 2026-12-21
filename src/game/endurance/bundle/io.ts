@@ -3,7 +3,7 @@ export interface BundleDisk {
   write(path: string, data: AsyncIterable<Uint8Array>, signal?: AbortSignal): Promise<void>;
   read(path: string, offset?: number, length?: number, signal?: AbortSignal): AsyncIterable<Uint8Array>;
   size(path: string, signal?: AbortSignal): Promise<number>;
-  remove(path: string): Promise<void>;
+  remove(path: string, signal?: AbortSignal): Promise<void>;
   put(table: string, key: string, value: unknown): Promise<void>;
   get(table: string, key: string): Promise<unknown>;
   scan(table: string, prefix?: string): AsyncIterable<{ key: string; value: unknown }>;
@@ -34,7 +34,7 @@ export function cancellableDisk(disk: BundleDisk, signal?: AbortSignal): BundleD
     get: (...args) => run(() => disk.get(...args)),
     put: (...args) => run(() => disk.put(...args)),
     size: path => run(() => disk.size(path, signal)),
-    remove: path => run(() => disk.remove(path)),
+    remove: path => run(() => disk.remove(path, signal)),
     read: (path, offset, length) => iterate(() => disk.read(path, offset, length, signal)),
     scan: (...args) => iterate(() => disk.scan(...args)),
     write: (path, data) => run(() => disk.write(path, iterate(() => data), signal)),

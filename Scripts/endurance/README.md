@@ -177,6 +177,10 @@ Pendant un bail, seules les actualisations sans options attendent leur tour. Une
 
 During a lease, only refreshes without options are queued. A new preparation with explicit options fails with `EXPORT_BUSY`. Leaving the screen while the JSONL or shots ZIP is being built cancels preparation. The bridge waits for the current write or an ongoing browser handoff to finish before disposing of temporary storage.
 
+Si la création du ZIP JSONL ou des tirs échoue, le pont conserve le bail pendant le nettoyage du disque temporaire, jusqu’à la limite commune de cinq secondes. La tentative suivante utilise un disque neuf. Une suppression retardée par un verrou ne peut donc pas toucher le nouveau ZIP. Si on quitte l’écran pendant la suppression d’un ancien rapport, le pont ne lance aucun autre accès OPFS ni aucune mise à jour de l’index pour ce rapport.
+
+If creating the JSONL or shots ZIP fails, the bridge holds the lease while disposing of temporary storage, up to the shared five-second deadline. The next attempt uses a fresh disk, so a delayed deletion cannot affect the new ZIP. Leaving the screen while an old report is being removed stops further OPFS operations and index updates for that report.
+
 Si la suppression de `bundle.zip` est en cours au retour au menu, le nettoyage du répertoire démarre sans attendre sa réponse. Une réponse tardive ne touche pas à l’index fermé. Si la libération de l’ancien disque échoue pendant un changement d’options, les appels concurrents à `release()` reçoivent la même erreur et le démontage la journalise une seule fois.
 
 If removal of `bundle.zip` is still pending when returning to the menu, directory cleanup starts immediately. A late response leaves the closed index untouched. If disposing of the previous disk fails during an options change, concurrent `release()` calls receive the same error and unmount logs it once.

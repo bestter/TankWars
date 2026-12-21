@@ -1,7 +1,7 @@
 import { IDBKeyRange } from "fake-indexeddb";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BrowserDisk } from "../bundle/browserDisk";
-import { one } from "../bundle/io";
+import { cancellableDisk, one } from "../bundle/io";
 
 function request<T>(result: T) {
   return {
@@ -215,6 +215,21 @@ describe("BrowserDisk temporary storage", () => {
     expect(stream.locked).toBe(false);
     expect(cancel).not.toHaveBeenCalled();
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each(["directory", "file"])("stops an old generation removal cancelled during the %s operation", async step => {
+    const storage = mockStorage(), controller = new AbortController();
+    const removeEntry = vi.fn(async () => controller.abort());
+    const getDirectoryHandle = vi.fn(async () => {
+      if (step === "directory") controller.abort();
+      return { removeEntry };
+    });
+    storage.getDirectoryHandle.mockResolvedValueOnce({ getDirectoryHandle });
+    const disk = cancellableDisk(await storage.create(), controller.signal);
+    await expect(disk.remove("derived/old.html")).rejects.toMatchObject({ name: "AbortError" });
+    expect(getDirectoryHandle).toHaveBeenCalledExactlyOnceWith("derived");
+    expect(removeEntry).toHaveBeenCalledTimes(step === "directory" ? 0 : 1);
+    expect(storage.connection.transaction).not.toHaveBeenCalled();
   });
 
   it("does not reopen an index transaction when ZIP removal settles after disposal", async () => {

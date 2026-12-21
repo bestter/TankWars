@@ -245,6 +245,72 @@ describe("BundleExport concurrency and zip cleanup", () => {
     expect(disk.dispose).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["released", "timeout"])("isolates a failed bridge ZIP while its writer still locks the file (%s)", async outcome => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { disk, writer, writing, aborting, removeEntry } = await mockOpfsWrite();
+    const locked = new DOMException("writer open", "NoModificationAllowedError");
+    const removeFile = vi.spyOn(disk, "remove").mockRejectedValueOnce(locked);
+    removeEntry.mockRejectedValueOnce(locked);
+    render(<BundleExport source={async () => fakeSource()} />);
+    const bridge = window.__tankwarsEnduranceBundle!;
+    const failed = vi.fn(), failure = new Error("ZIP write failed");
+    const download = bridge.download().catch(failed);
+    await waitFor(() => expect(writer.write).toHaveBeenCalledTimes(1));
+    const oldId = create.mock.calls[0][0];
+    vi.useFakeTimers();
+    writing.reject(failure);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writer.abort).toHaveBeenCalledTimes(1);
+    expect(removeFile).not.toHaveBeenCalled();
+    expect(removeEntry).toHaveBeenCalledExactlyOnceWith(oldId, { recursive: true });
+    await expect(bridge.prepare({}, true)).rejects.toThrow("EXPORT_BUSY");
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(failed).not.toHaveBeenCalled();
+    if (outcome === "released") aborting.resolve();
+    await vi.advanceTimersByTimeAsync(1);
+    await download;
+    expect(failed).toHaveBeenCalledExactlyOnceWith(failure);
+    expect(disk.download).not.toHaveBeenCalled();
+    if (outcome === "timeout") expect(log).toHaveBeenCalledExactlyOnceWith("[Endurance] Export cleanup failed", expect.any(AggregateError));
+    else expect(log).not.toHaveBeenCalled();
+
+    vi.useRealTimers();
+    const retry = new TestDisk(), handoff = deferred<void>();
+    retry.download.mockReturnValueOnce(handoff.promise);
+    create.mockResolvedValueOnce(retry);
+    const second = bridge.download();
+    await waitFor(() => expect(retry.download).toHaveBeenCalledTimes(1));
+    expect(create.mock.calls[1][0]).not.toBe(oldId);
+    if (outcome === "timeout") aborting.resolve();
+    await waitFor(() => expect(removeEntry).toHaveBeenCalledTimes(2));
+    expect(removeEntry).toHaveBeenLastCalledWith(oldId, { recursive: true });
+    expect(retry.files.has("bundle.zip")).toBe(true);
+    handoff.resolve();
+    await second;
+    expect(retry.files.has("bundle.zip")).toBe(false);
+    await expect(bridge.release()).resolves.toBeUndefined();
+  });
+
+  it("preserves the ZIP failure when release joins a failed disk cleanup", async () => {
+    const disk = new TestDisk(), cleanup = deferred<void>();
+    const failure = new Error("ZIP source unavailable"), locked = new Error("OPFS locked");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    create.mockResolvedValueOnce(disk);
+    disk.dispose.mockReturnValueOnce(cleanup.promise);
+    vi.spyOn(zip, "writeZip").mockRejectedValueOnce(failure);
+    const { unmount } = render(<BundleExport source={async () => fakeSource()} />);
+    const bridge = window.__tankwarsEnduranceBundle!;
+    const download = expect(bridge.download()).rejects.toBe(failure);
+    await waitFor(() => expect(disk.dispose).toHaveBeenCalledTimes(1));
+    unmount();
+    const released = bridge.release();
+    cleanup.reject(locked);
+    await download;
+    await expect(released).rejects.toBe(locked);
+    expect(disk.dispose).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledExactlyOnceWith("[Endurance] Export cleanup failed", locked);
+  });
+
   it("removes bundle.zip on download completion", async () => {
     render(<BundleExport source={async () => fakeSource()} />);
     const bridge = window.__tankwarsEnduranceBundle!;
@@ -392,8 +458,10 @@ const actualBrowserDisk = () => vi.importActual<typeof import("../../../game/end
   "../../../game/endurance/bundle/browserDisk",
 );
 
+type OpfsWriteOptions = { blockedIndex?: boolean; file?: string; disk?: TestDisk };
+
 /** Stage in memory except for the selected OPFS write and BrowserDisk disposal. */
-async function startOpfsWrite({ blockedIndex = false, file = "bundle.zip", source = fakeSource(), disk = new TestDisk() } = {}) {
+async function mockOpfsWrite({ blockedIndex = false, file = "bundle.zip", disk = new TestDisk() }: OpfsWriteOptions = {}) {
   const { BrowserDisk } = await actualBrowserDisk();
   const writing = deferred<void>(), aborting = deferred<void>();
   const writer = { write: vi.fn(() => writing.promise), abort: vi.fn(() => aborting.promise), close: vi.fn() };
@@ -422,11 +490,16 @@ async function startOpfsWrite({ blockedIndex = false, file = "bundle.zip", sourc
     disk.dispose.mockImplementation(() => browser.dispose());
     return disk;
   });
+  return { disk, writer, writing, aborting, deleteDatabase, deleting, removeEntry };
+}
+
+async function startOpfsWrite({ source = fakeSource(), ...options }: OpfsWriteOptions & { source?: BundleSource } = {}) {
+  const opfs = await mockOpfsWrite(options);
   render(<BundleExport source={async () => source} />);
   fireEvent.change(screen.getByRole("spinbutton", { name: /Taille des parties/ }), { target: { value: "1" } });
   fireEvent.click(exportButton());
-  await waitFor(() => expect(writer.write).toHaveBeenCalledTimes(1));
-  return { disk, writer, writing, aborting, deleteDatabase, deleting, removeEntry };
+  await waitFor(() => expect(opfs.writer.write).toHaveBeenCalledTimes(1));
+  return opfs;
 }
 
 /** Marks the next prepared manifests as incomplete while keeping the real staged files. */
