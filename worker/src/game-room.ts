@@ -3,6 +3,7 @@ import type { AimMemory } from "../../src/game/entities/ai/aimMemory";
 import { COMBAT_GRAVITY } from "../../src/game/combatConstants";
 import { tokenMatches } from './tokenComparison';
 import { fillReservedSeatNames, isRequestedRoomSlot, recoverSeatNames, resolveRoomSeatNames } from './roomSlots';
+import { MAX_INVITATION_BODY_BYTES, parseDeclaredContentLength, readBoundedJsonBody } from './roomRequestBody';
 import { getPlayerNameIssue, hasUniquePlayerNames, normalizePlayerName, truncatePlayerName } from '../../src/game/playerNames';
 import { createAdvisorAccount, processAdvisorMessage, refundPendingAdvice, type AdvisorAccount } from './advisorAccount';
 import { isAllowedSiteOrigin, PAGES_ORIGIN } from './siteOrigin';
@@ -339,39 +340,7 @@ function migrateAcceptedFireActions(
   };
 }
 
-const MAX_INVITATION_BODY_BYTES = 2048;
 const MAX_INVITATION_TOKEN_LENGTH = 256;
-
-async function readBoundedInvitationBody(
-  request: Request,
-): Promise<{ ok: true; data: unknown } | { ok: false; status: 400 | 413 }> {
-  const contentLength = Number(request.headers.get('content-length'));
-  if (Number.isFinite(contentLength) && contentLength > MAX_INVITATION_BODY_BYTES) {
-    return { ok: false, status: 413 };
-  }
-  if (!request.body) return { ok: false, status: 400 };
-  const reader = request.body.getReader();
-  const bytes = new Uint8Array(MAX_INVITATION_BODY_BYTES);
-  let length = 0;
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (value.byteLength > MAX_INVITATION_BODY_BYTES - length) {
-        await reader.cancel().catch(() => { /* The rejected body is no longer used. */ });
-        return { ok: false, status: 413 };
-      }
-      bytes.set(value, length);
-      length += value.byteLength;
-    }
-    const raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes.subarray(0, length));
-    return { ok: true, data: JSON.parse(raw) };
-  } catch {
-    return { ok: false, status: 400 };
-  } finally {
-    reader.releaseLock();
-  }
-}
 
 export class GameRoom extends DurableObject {
   private state: RoomState | null = null;
@@ -1106,13 +1075,22 @@ export class GameRoom extends DurableObject {
     const state = this.state;
     if (!state || state.roomId !== roomId) return new Response('Room not found', { status: 404 });
 
-    const parsed = await readBoundedInvitationBody(request);
-    if (!parsed.ok) {
-      return parsed.status === 413
-        ? new Response('Payload too large', { status: 413 })
-        : new Response('Invalid invitation payload', { status: 400 });
-    }
+    const rejectBody = (status: 400 | 413) => new Response(
+      status === 413 ? 'Payload too large' : 'Invalid invitation payload',
+      { status },
+    );
+    const declared = parseDeclaredContentLength(request, MAX_INVITATION_BODY_BYTES);
+    if (!declared.ok) return rejectBody(declared.status);
+    if (declared.length === 0) return rejectBody(400);
+    const parsed = await readBoundedJsonBody(request, declared.length, {
+      maxBytes: MAX_INVITATION_BODY_BYTES,
+      logPrefix: '[GameRoom]',
+      bodyLabel: 'invitation body',
+      waitUntil: (promise) => this.ctx.waitUntil(promise),
+    });
+    if (!parsed.ok) return rejectBody(parsed.status);
     const body = parsed.data;
+    if (body === undefined) return rejectBody(400);
     if (typeof body !== 'object' || body === null || Array.isArray(body) ||
         !('slot' in body) || typeof body.slot !== 'number' || !Number.isInteger(body.slot) ||
         body.slot < 0 || body.slot >= state.numPlayers ||
