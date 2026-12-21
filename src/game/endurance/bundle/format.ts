@@ -1,6 +1,6 @@
 import type { SessionRecord } from "../types";
 import type { JournalStatus } from "../journal";
-import { jsonBytes, one, readBytes, sha256, type BundleDisk } from "./io";
+import { cancellableDisk, jsonBytes, one, readBytes, sha256, type BundleDisk } from "./io";
 
 export interface ExportOptions { partSizeMiB: number; slowDecisionMs: number }
 export const DEFAULT_EXPORT_OPTIONS: ExportOptions = { partSizeMiB: 20, slowDecisionMs: 1000 };
@@ -89,7 +89,8 @@ export class Catalogue {
     this.head = path; this.files = []; this.bytes = 0;
   }
 }
-export async function publishDerived(disk: BundleDisk, manifest: BundleManifest, prefix = "", signal?: AbortSignal): Promise<void> {
+export async function publishDerived(target: BundleDisk, manifest: BundleManifest, prefix = "", signal?: AbortSignal): Promise<void> {
+  const disk = cancellableDisk(target, signal);
   const catalogue = new Catalogue(disk, manifest.options.partSizeMiB * 1048576, `catalog-reports/${manifest.generation}`);
   let order = 0;
   const reported = (path: string) => path === "index.html" ||
@@ -108,6 +109,8 @@ export async function publishDerived(disk: BundleDisk, manifest: BundleManifest,
     signal?.throwIfAborted();
   }
   signal?.throwIfAborted();
-  await catalogue.flush(); manifest.derivedCatalogue = catalogue.head; manifest.derivedCatalogueSha256 = catalogue.headSha256;
+  await catalogue.flush();
+  signal?.throwIfAborted();
+  manifest.derivedCatalogue = catalogue.head; manifest.derivedCatalogueSha256 = catalogue.headSha256;
   manifest.indexBoundary = manifest.journal.persisted;
 }

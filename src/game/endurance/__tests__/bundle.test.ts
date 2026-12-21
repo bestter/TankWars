@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryDisk, PagedDisk } from "./bundleMemory";
 import { buildBundle, storedBundleSource, type BundleSource } from "../bundle/build";
-import { exportOptions, PartWriter, type FileReference } from "../bundle/format";
+import { exportOptions, PartWriter, publishDerived, type FileReference } from "../bundle/format";
 import { encoder, identity, jsonBytes, one, readBytes, readJson, safePath, safeRelativeHref, sha256 } from "../bundle/io";
 import { extractShot, extractShotByHash, readManifest, validateBundle } from "../bundle/read";
 import { writeZip } from "../bundle/zip";
@@ -73,6 +73,23 @@ describe("progressive endurance bundle", () => {
     await expect(buildBundle(input, disk, {}, controller.signal, progress)).rejects.toMatchObject({ name: "AbortError" });
     expect(disk.files.size).toBe(0);
     expect(progress).not.toHaveBeenCalled();
+  });
+
+  it("stops before indexing a phase cancelled while opening the journal writer", async () => {
+    const disk = new MemoryDisk(), controller = new AbortController(), input = source([entry(1)]);
+    const get = vi.spyOn(disk, "get");
+    const accesses = [get, vi.spyOn(disk, "put"), vi.spyOn(disk, "read"), vi.spyOn(disk, "write"),
+      vi.spyOn(disk, "scan"), vi.spyOn(disk, "size"), vi.spyOn(disk, "remove"), vi.spyOn(disk, "clear")];
+    get.mockImplementation(async (table, key) => {
+      if (table === "writer-order" && key === "journal" && !controller.signal.aborted) {
+        for (const access of accesses) access.mockClear();
+        controller.abort();
+      }
+      return MemoryDisk.prototype.get.call(disk, table, key);
+    });
+    await expect(buildBundle(input, disk, {}, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    for (const access of accesses) expect(access).not.toHaveBeenCalled();
+    expect(await buildBundle(input, disk)).toMatchObject({ reportComplete: true, journal: { persisted: 1 } });
   });
 
   it.each(["events", "turn-captures", "profiles", "durations", "empty final page"])(
@@ -1112,6 +1129,7 @@ describe("progressive endurance bundle", () => {
     const disk = new MemoryDisk(), controller = new AbortController(), input = source([entry(1)]);
     const rows = structuredClone(await input.journal(0));
     let publishing = false;
+    let chunksRequested = 0;
     const reads: string[] = [];
     vi.spyOn(disk, "write").mockImplementation(async (path, data) => {
       await MemoryDisk.prototype.write.call(disk, path, data);
@@ -1124,17 +1142,17 @@ describe("progressive endurance bundle", () => {
       reads.push(path);
       if (!abortsOn(path, reads.length)) return chunks;
       return (async function* () {
-        let first = true;
         for await (const chunk of chunks) {
+          if (++chunksRequested === 1) controller.abort();
           yield chunk;
-          if (first) { first = false; controller.abort(); }
         }
       })();
     });
     await expect(buildBundle(input, disk, {}, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
     const aborted = reads.findIndex((path, index) => abortsOn(path, index + 1));
     expect(aborted).toBeGreaterThanOrEqual(0);
-    // No later report file is read, and the derived catalogue is never written.
+    // No later chunk or report file is read, and the derived catalogue is never written.
+    expect(chunksRequested).toBe(1);
     expect(reads).toHaveLength(aborted + 1);
     expect([...disk.files.keys()].filter(path => path.startsWith("catalog-reports/"))).toEqual([]);
     expect(await disk.get("export-state", "manifest")).toBeUndefined();
@@ -1144,6 +1162,29 @@ describe("progressive endurance bundle", () => {
     expect(retried).toMatchObject({ reportComplete: true, reportError: null });
     expect(retried.derivedCatalogue).toMatch(/^catalog-reports\//);
   });
+  it.each([
+    { stage: "final", count: 1, pages: 1 },
+    { stage: "intermediate", count: 257, pages: 2 },
+  ])("leaves the manifest untouched when cancelled during the $stage derived catalogue write", async ({ count, pages }) => {
+    const disk = new MemoryDisk(), controller = new AbortController();
+    const manifest = { ...await buildBundle(source([entry(1)]), new MemoryDisk()),
+      derivedCatalogue: null, derivedCatalogueSha256: null, indexBoundary: null };
+    // The 257th reference forces a flush inside Catalogue.add.
+    const bytes = encoder.encode("report");
+    await Promise.all(Array.from({ length: count }, (_, i) => disk.write(`report/${i}.html`, one(bytes))));
+    const put = vi.spyOn(disk, "put");
+    vi.spyOn(disk, "write").mockImplementationOnce(async (path, data) => {
+      await MemoryDisk.prototype.write.call(disk, path, data);
+      if (path.startsWith("catalog-reports/")) controller.abort();
+    });
+    await expect(publishDerived(disk, manifest, "", controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(put).not.toHaveBeenCalledWith("catalogue-state", expect.anything(), expect.anything());
+    expect(manifest).toMatchObject({ derivedCatalogue: null, derivedCatalogueSha256: null, indexBoundary: null });
+    await publishDerived(disk, manifest);
+    expect(await disk.get("catalogue-state", `catalog-reports/${manifest.generation}`)).toBe(pages);
+    expect(manifest).toMatchObject({ derivedCatalogue: expect.stringMatching(/^catalog-reports\//), indexBoundary: 1 });
+  });
+
   it("stops the derived catalogue when cancelled while fetching the first page of non-report files after index.html", async () => {
     const pageSize = PagedDisk.pageSize;
     const disk = new PagedDisk(), controller = new AbortController(), input = source([entry(1)]);

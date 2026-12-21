@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BrowserDisk } from "../bundle/browserDisk";
+import { one } from "../bundle/io";
 
 function request<T>(result: T) {
   return {
@@ -38,6 +39,53 @@ afterEach(() => {
 });
 
 describe("BrowserDisk temporary storage", () => {
+  it("aborts an open OPFS writer without requesting another ZIP block", async () => {
+    const storage = mockStorage(), controller = new AbortController();
+    const writer = { write: vi.fn(async () => controller.abort()), close: vi.fn(), abort: vi.fn(async () => {}) };
+    storage.getDirectoryHandle.mockResolvedValueOnce({
+      getFileHandle: async () => ({ createWritable: async () => writer }),
+    });
+    const disk = await storage.create();
+    const nextBlock = vi.fn(), put = vi.spyOn(disk, "put").mockResolvedValue(undefined);
+    async function* blocks() {
+      yield new Uint8Array([1]);
+      nextBlock();
+      yield new Uint8Array([2]);
+    }
+    await expect(disk.write("bundle.zip", blocks(), controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(nextBlock).not.toHaveBeenCalled();
+    expect(writer.abort).toHaveBeenCalledTimes(1);
+    expect(writer.close).not.toHaveBeenCalled();
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it("does not index a file when cancelled while closing its OPFS writer", async () => {
+    const storage = mockStorage(), controller = new AbortController();
+    const writer = { write: vi.fn(), close: vi.fn(async () => controller.abort()), abort: vi.fn() };
+    storage.getDirectoryHandle.mockResolvedValueOnce({
+      getFileHandle: async () => ({ createWritable: async () => writer }),
+    });
+    const disk = await storage.create();
+    const put = vi.spyOn(disk, "put").mockResolvedValue(undefined);
+    await expect(disk.write("bundle.zip", one(new Uint8Array([1])), controller.signal))
+      .rejects.toMatchObject({ name: "AbortError" });
+    expect(writer.close).toHaveBeenCalledTimes(1);
+    expect(writer.abort).not.toHaveBeenCalled();
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it("does not open a byte stream after cancellation during getFile", async () => {
+    const storage = mockStorage(), controller = new AbortController();
+    const slice = vi.fn(() => new Blob());
+    storage.getDirectoryHandle.mockResolvedValueOnce({
+      getFileHandle: async () => ({ getFile: async () => { controller.abort(); return { slice }; } }),
+    });
+    const disk = await storage.create();
+    const chunks = disk.read("index.html", 0, undefined, controller.signal);
+    await expect(chunks[Symbol.asyncIterator]().next()).rejects.toMatchObject({ name: "AbortError" });
+    expect(slice).not.toHaveBeenCalled();
+  });
+
   it("waits for a blocked deletion to succeed and removes the directory independently", async () => {
     vi.useFakeTimers();
     const storage = mockStorage();

@@ -546,7 +546,7 @@ describe("manual ZIP export", () => {
     create.mockResolvedValueOnce(disk).mockResolvedValueOnce(nextDisk);
     render(<BundleExport source={async () => fakeSource()} />);
     fireEvent.click(exportButton());
-    await waitFor(() => expect(write).toHaveBeenCalledWith("bundle.zip", expect.anything()));
+    await waitFor(() => expect(write).toHaveBeenCalledWith("bundle.zip", expect.anything(), expect.any(AbortSignal)));
     fireEvent.click(cancelButton());
     await act(async () => { zip.resolve(); });
     expect(disk.download).not.toHaveBeenCalled();

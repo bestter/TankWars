@@ -7,7 +7,7 @@ import type { SessionRecord } from "../types";
 import { formatJournalTextPage } from "../journalJsonl";
 import type { CollectionRow, EnduranceStorage } from "../storage";
 import { Catalogue, exportOptions, PartWriter, publishDerived, type BundleManifest, type ExportOptions, type Location } from "./format";
-import { escapeHtml, identity, jsonBytes, one, safeRelativeHref, sha256, type BundleDisk } from "./io";
+import { cancellableDisk, escapeHtml, identity, jsonBytes, one, safeRelativeHref, sha256, type BundleDisk } from "./io";
 import { indexCollection, indexEntry, renderReport } from "./report";
 
 export interface BundleSource {
@@ -29,9 +29,10 @@ async function rememberUnconfirmedTerrain(disk: BundleDisk, terrain: TerrainReco
   if (previous !== undefined && JSON.stringify(previous) !== JSON.stringify(terrain)) throw new Error("TERRAIN_ID_COLLISION");
   await disk.put("unconfirmed-terrains", terrain.id, terrain);
 }
-export async function buildBundle(source: BundleSource, disk: BundleDisk, input: Partial<ExportOptions> = {},
+export async function buildBundle(source: BundleSource, target: BundleDisk, input: Partial<ExportOptions> = {},
   signal?: AbortSignal, progress: (value: BundleProgress) => void = () => {}): Promise<BundleManifest> {
   signal?.throwIfAborted();
+  const disk = cancellableDisk(target, signal);
   const options = exportOptions(input), limit = options.partSizeMiB * 1048576;
   const catalogue = new Catalogue(disk, limit), publish = catalogue.add.bind(catalogue);
   const previous = await disk.get("export-state", "manifest") as BundleManifest | undefined;
@@ -241,11 +242,11 @@ export async function buildBundle(source: BundleSource, disk: BundleDisk, input:
   try {
     progress({ stage: "report", sequence: after, upper: source.status.persisted });
     const prefix = `derived/${manifest.generation}/`;
-    await renderReport(disk, manifest, signal, prefix);
+    await renderReport(target, manifest, signal, prefix);
     signal?.throwIfAborted();
     await disk.write("index.html", one(new TextEncoder().encode(`<!doctype html><meta charset="utf-8"><title>Endurance</title><a href="${prefix}index.html">Rapport hors ligne / Offline report</a><p>Borne / Boundary: ${manifest.journal.persisted}</p><p>Signé / Signed : Codex — GPT-6</p>`)));
     signal?.throwIfAborted();
-    await publishDerived(disk, manifest, prefix, signal);
+    await publishDerived(target, manifest, prefix, signal);
     manifest.index = `${prefix}index/root.json`;
     manifest.reportComplete = true;
   } catch (error) {
@@ -257,7 +258,10 @@ export async function buildBundle(source: BundleSource, disk: BundleDisk, input:
       const safeHref = safeRelativeHref(rawPath);
       const link = safeHref !== "#" && previous ? `<a href="${safeHref}">Dernier rapport / Last report (${escapeHtml(previous.indexBoundary)})</a>` : "";
       await disk.write("index.html", one(new TextEncoder().encode(`<!doctype html><meta charset="utf-8"><title>Rapport incomplet / Incomplete report</title><h1>Rapport incomplet / Incomplete report</h1><p>Données confirmées / Confirmed data: ${manifest.journal.persisted}</p>${link}<p>Régénération / Regeneration: node Scripts/endurance/build-report.mjs manifest.json --output new-folder</p><p>Signé / Signed : Codex — GPT-6</p>`)));
-    } catch (warning) { console.warn("[Endurance] Incomplete report notice could not be written", warning); }
+    } catch (warning) {
+      if (signal?.aborted) throw warning;
+      console.warn("[Endurance] Incomplete report notice could not be written", warning);
+    }
   }
   signal?.throwIfAborted();
   await disk.write("manifest.json", one(jsonBytes(manifest)));

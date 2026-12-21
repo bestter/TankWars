@@ -1,4 +1,4 @@
-import { encoder, type BundleDisk } from "./io";
+import { cancellableDisk, encoder, type BundleDisk } from "./io";
 
 const crcTable = new Uint32Array(256);
 for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; crcTable[n] = c >>> 0; }
@@ -7,16 +7,15 @@ function header(size: number): { bytes: Uint8Array; view: DataView } { const byt
 interface Central { name: string; offset: number; size: number; crc: number }
 
 /** ZIP64 STORE: content and central directory both stream from disk; no entry list in RAM. */
-export async function writeZip(disk: BundleDisk, signal?: AbortSignal): Promise<void> {
-  signal?.throwIfAborted();
+export async function writeZip(target: BundleDisk, signal?: AbortSignal): Promise<void> {
+  // Guard both sides of each yield, including the final end record written by the consumer.
+  const disk = cancellableDisk(target, signal);
   const generation = Number(await disk.get("zip-generation", "number") ?? 0) + 1;
-  signal?.throwIfAborted();
   await disk.put("zip-generation", "number", generation);
   const centralTable = `zip-central-${generation}`;
   async function* stream(): AsyncIterable<Uint8Array> {
     let offset = 0, count = 0;
     for await (const file of disk.scan("files")) {
-      signal?.throwIfAborted();
       const name = file.key;
       if (name === "bundle.zip") continue;
       const encoded = encoder.encode(name), start = offset;
@@ -29,7 +28,7 @@ export async function writeZip(disk: BundleDisk, signal?: AbortSignal): Promise<
       v.setUint16(at, 1, true); v.setUint16(at + 2, 16, true); v.setBigUint64(at + 4, BigInt(size), true); v.setBigUint64(at + 12, BigInt(size), true);
       yield local.bytes; offset += local.bytes.length;
       let checksum = 0xffffffff, written = 0;
-      for await (const bytes of disk.read(name)) { signal?.throwIfAborted(); checksum = crc(bytes, checksum); written += bytes.length; yield bytes; offset += bytes.length; }
+      for await (const bytes of disk.read(name)) { checksum = crc(bytes, checksum); written += bytes.length; yield bytes; offset += bytes.length; }
       if (written !== size) throw new Error("ZIP_SOURCE_CHANGED");
       checksum = (checksum ^ 0xffffffff) >>> 0;
       const descriptor = header(24); descriptor.view.setUint32(0, 0x08074b50, true); descriptor.view.setUint32(4, checksum, true);
@@ -39,7 +38,6 @@ export async function writeZip(disk: BundleDisk, signal?: AbortSignal): Promise<
     }
     const centralStart = offset;
     for await (const row of disk.scan(centralTable)) {
-      signal?.throwIfAborted();
       const item = row.value as Central, name = encoder.encode(item.name), h = header(46 + name.length + 28), v = h.view;
       v.setUint32(0, 0x02014b50, true); v.setUint16(4, 45, true); v.setUint16(6, 45, true); v.setUint16(8, 0x808, true);
       v.setUint32(16, item.crc, true); v.setUint32(20, 0xffffffff, true); v.setUint32(24, 0xffffffff, true);
@@ -56,6 +54,5 @@ export async function writeZip(disk: BundleDisk, signal?: AbortSignal): Promise<
     v.setUint32(76, 0x06054b50, true); v.setUint16(84, 65535, true); v.setUint16(86, 65535, true); v.setUint32(88, 0xffffffff, true); v.setUint32(92, 0xffffffff, true);
     yield end.bytes;
   }
-  signal?.throwIfAborted();
   await disk.write("bundle.zip", stream());
 }

@@ -1,14 +1,48 @@
 /** Disk-backed adapters: OPFS/IndexedDB in Chromium, filesystem/SQLite in Node. */
 export interface BundleDisk {
-  write(path: string, data: AsyncIterable<Uint8Array>): Promise<void>;
-  read(path: string, offset?: number, length?: number): AsyncIterable<Uint8Array>;
-  size(path: string): Promise<number>;
+  write(path: string, data: AsyncIterable<Uint8Array>, signal?: AbortSignal): Promise<void>;
+  read(path: string, offset?: number, length?: number, signal?: AbortSignal): AsyncIterable<Uint8Array>;
+  size(path: string, signal?: AbortSignal): Promise<number>;
   remove(path: string): Promise<void>;
   put(table: string, key: string, value: unknown): Promise<void>;
   get(table: string, key: string): Promise<unknown>;
   scan(table: string, prefix?: string): AsyncIterable<{ key: string; value: unknown }>;
   clear?(table: string, prefix?: string): Promise<void>;
 }
+
+/** Stop between disk operations, including individual chunks supplied to a streaming writer. */
+export function cancellableDisk(disk: BundleDisk, signal?: AbortSignal): BundleDisk {
+  if (!signal) return disk;
+  const check = () => signal.throwIfAborted();
+  async function run<T>(operation: () => Promise<T>): Promise<T> {
+    check();
+    const result = await operation();
+    check();
+    return result;
+  }
+  async function* iterate<T>(open: () => AsyncIterable<T>): AsyncIterable<T> {
+    check();
+    for await (const item of open()) {
+      check();
+      yield item;
+      // The consumer may have awaited a write. Stop before resuming the producer.
+      check();
+    }
+    check(); // The last request may have returned an empty page.
+  }
+  return {
+    get: (...args) => run(() => disk.get(...args)),
+    put: (...args) => run(() => disk.put(...args)),
+    size: path => run(() => disk.size(path, signal)),
+    remove: path => run(() => disk.remove(path)),
+    read: (path, offset, length) => iterate(() => disk.read(path, offset, length, signal)),
+    scan: (...args) => iterate(() => disk.scan(...args)),
+    write: (path, data) => run(() => disk.write(path, iterate(() => data), signal)),
+    // Temporary tables still need cleanup when the export is cancelled.
+    clear: disk.clear?.bind(disk),
+  };
+}
+
 export const encoder = new TextEncoder();
 export const jsonBytes = (value: unknown): Uint8Array => encoder.encode(JSON.stringify(value) + "\n");
 export async function* one(value: Uint8Array): AsyncIterable<Uint8Array> { yield value; }

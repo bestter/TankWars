@@ -3,7 +3,7 @@ import type { ArchiveRecord } from "../../diagnostics/types";
 import type { JournalEntry } from "../journal";
 import type { Player } from "../../../types/player";
 import { object } from "../../diagnostics/validate";
-import { encoder, escapeHtml, identity, jsonBytes, one, safeRelativeHref, sha256, type BundleDisk } from "./io";
+import { cancellableDisk, encoder, escapeHtml, identity, jsonBytes, one, safeRelativeHref, sha256, type BundleDisk } from "./io";
 import type { BundleManifest, Location } from "./format";
 
 interface Row {
@@ -173,41 +173,8 @@ export async function indexEntry(disk: BundleDisk, entry: JournalEntry, location
   }
 }
 
-/** A pending disk operation can finish, but cancellation must precede the next page, chunk or write. */
-function cancellableReportDisk(disk: BundleDisk, signal: AbortSignal): Pick<BundleDisk, "get" | "put" | "write" | "read" | "scan"> {
-  async function run<T>(operation: () => Promise<T>): Promise<T> {
-    signal.throwIfAborted();
-    const result = await operation();
-    signal.throwIfAborted();
-    return result;
-  }
-  async function* iterate<T>(items: AsyncIterable<T>): AsyncIterable<T> {
-    signal.throwIfAborted();
-    for await (const item of items) {
-      signal.throwIfAborted();
-      yield item;
-      // The consumer may have awaited a flush before requesting another page.
-      signal.throwIfAborted();
-    }
-    signal.throwIfAborted(); // The last request may have returned an empty page.
-  }
-  return {
-    get: (...args) => run(() => disk.get(...args)),
-    put: (...args) => run(() => disk.put(...args)),
-    write: (...args) => run(() => disk.write(...args)),
-    read(...args) {
-      signal.throwIfAborted();
-      return iterate(disk.read(...args));
-    },
-    scan(...args) {
-      signal.throwIfAborted();
-      return iterate(disk.scan(...args));
-    },
-  };
-}
-
 export async function renderReport(source: BundleDisk, manifest: BundleManifest, signal?: AbortSignal, prefix = ""): Promise<void> {
-  const disk = signal ? cancellableReportDisk(source, signal) : source;
+  const disk = cancellableDisk(source, signal);
   const output = { async write(path: string, data: AsyncIterable<Uint8Array>): Promise<void> {
     async function* adjusted() {
       for await (const bytes of data) yield prefix && path.endsWith(".html") ? encoder.encode(new TextDecoder().decode(bytes).replace(/href="\.\.\/(journal|captures|terrains|session|unconfirmed)\//g, 'href="../../../$1/')) : bytes;

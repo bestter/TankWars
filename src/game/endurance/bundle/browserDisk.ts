@@ -82,26 +82,53 @@ export class BrowserDisk implements BundleDisk {
       throw error;
     }
   }
-  private async file(path: string, create = false): Promise<FileSystemFileHandle> {
+  private async file(path: string, create = false, signal?: AbortSignal): Promise<FileSystemFileHandle> {
     const parts = safePath(path).split("/"); let dir = this.directory;
-    for (const part of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(part, { create });
+    signal?.throwIfAborted();
+    for (const part of parts.slice(0, -1)) {
+      dir = await dir.getDirectoryHandle(part, { create });
+      signal?.throwIfAborted();
+    }
     return dir.getFileHandle(parts[parts.length - 1], { create });
   }
-  async write(path: string, data: AsyncIterable<Uint8Array>): Promise<void> {
-    const writable = await (await this.file(path, true)).createWritable();
+  async write(path: string, data: AsyncIterable<Uint8Array>, signal?: AbortSignal): Promise<void> {
+    const file = await this.file(path, true, signal);
+    signal?.throwIfAborted();
+    const writable = await file.createWritable();
     try {
-      for await (const chunk of data) await writable.write(new Uint8Array(chunk));
+      signal?.throwIfAborted();
+      for await (const chunk of data) {
+        signal?.throwIfAborted();
+        await writable.write(new Uint8Array(chunk));
+        signal?.throwIfAborted();
+      }
+      signal?.throwIfAborted();
       await writable.close();
-      await this.put("files", path, { path });
     } catch (error) { await writable.abort().catch(cleanup => console.warn("[Endurance] Temporary writer abort failed", cleanup)); throw error; }
+    signal?.throwIfAborted();
+    await this.put("files", path, { path });
   }
-  async *read(path: string, offset = 0, length?: number): AsyncIterable<Uint8Array> {
-    const file = await (await this.file(path)).getFile();
+  async *read(path: string, offset = 0, length?: number, signal?: AbortSignal): AsyncIterable<Uint8Array> {
+    const handle = await this.file(path, false, signal);
+    signal?.throwIfAborted();
+    const file = await handle.getFile();
+    signal?.throwIfAborted();
     const reader = file.slice(offset, length === undefined ? undefined : offset + length).stream().getReader();
-    try { for (;;) { const next = await reader.read(); if (next.done) break; yield next.value; } }
-    finally { reader.releaseLock(); }
+    try {
+      for (;;) {
+        signal?.throwIfAborted();
+        const next = await reader.read();
+        signal?.throwIfAborted();
+        if (next.done) break;
+        yield next.value;
+      }
+    } finally { reader.releaseLock(); }
   }
-  async size(path: string): Promise<number> { return (await (await this.file(path)).getFile()).size; }
+  async size(path: string, signal?: AbortSignal): Promise<number> {
+    const handle = await this.file(path, false, signal);
+    signal?.throwIfAborted();
+    return (await handle.getFile()).size;
+  }
   async remove(path: string): Promise<void> {
     const parts = safePath(path).split("/"); let directory = this.directory;
     for (const part of parts.slice(0, -1)) directory = await directory.getDirectoryHandle(part);
