@@ -162,9 +162,13 @@ npm run worker:deploy
 
 **Room creation.** `POST /api/rooms` accepts an empty body for the default settings or a UTF-8 JSON object up to 4096 bytes, including an optional BOM. If present, `Content-Length` must be a single decimal byte count matching the body. The Worker returns `413` if the declared or received size exceeds the limit and `400` for an invalid length, unreadable body or malformed configuration. Neither response creates a room.
 
+**Invitation lookup.** `POST /api/rooms/:roomId/join` accepts a UTF-8 JSON object up to 2048 bytes, including an optional BOM. If present, `Content-Length` must be a single decimal byte count matching the body. The Worker rejects an invalid length with `400` and an oversized declared or received payload with `413` before rate limiting or waking the room, and stops oversized streams without waiting for cancellation cleanup.
+
 When `slots` is present, `numPlayers` must be the number 2, 3 or 4 and match the array length exactly. Omitting `slots` keeps the historical defaults and player count normalization. Online combat messages and saved sessions require a distinct color per tank from the eight seat colors. Existing v8 rooms already use this palette. Older lobby records may omit colors until the room supplies them.
 
 Quand `slots` est fourni, `numPlayers` doit être le nombre 2, 3 ou 4 et correspondre exactement à la longueur du tableau. Sans `slots`, le Worker conserve les valeurs par défaut et la normalisation historiques. Les messages et sauvegardes de combat en ligne exigent une couleur distincte par tank parmi les huit couleurs des sièges. Les salles v8 existantes utilisent déjà cette palette. Les anciennes sauvegardes du lobby peuvent omettre les couleurs en attendant la réponse de la salle.
+
+**Consultation d’invitation.** `POST /api/rooms/:roomId/join` accepte un objet JSON UTF-8 d’au plus 2048 octets, BOM optionnel compris. S’il est présent, `Content-Length` doit être un seul entier décimal égal à la taille réelle du corps. Le Worker rejette une longueur invalide avec `400` et une charge déclarée ou reçue excessive avec `413` avant la limitation de débit et sans réveiller la salle, puis interrompt un flux trop volumineux sans attendre la fin de son annulation.
 
 ### Validation
 

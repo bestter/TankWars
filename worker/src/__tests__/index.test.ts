@@ -734,17 +734,27 @@ describe('Worker Entrypoint', () => {
       expect(mockNamespace.idFromName).not.toHaveBeenCalled();
     });
 
-    it('rejects oversized Content-Length on /api/rooms/:roomId/join before waking a GameRoom DO', async () => {
+    it.each([
+      ['2049', 413], ['9'.repeat(320), 413],
+      ['2049, 2049', 400], ['abc', 400], ['-1', 400], ['', 400],
+      ['0x1000', 400], ['1e5', 400], ['2.0', 400], ['+2', 400],
+    ] as const)('rejects Content-Length %j on /api/rooms/:roomId/join with %i before either Durable Object', async (length, status) => {
       const { env, mockNamespace } = createMockEnv();
       const request = new Request(`https://tankwars.pages.dev/api/rooms/${TEST_ROOM_ID}/join`, {
         method: 'POST',
-        headers: { 'Content-Length': '3000' },
+        headers: { 'Content-Length': length },
+        body: '{}',
       });
       const response = await worker.fetch(request, env);
 
-      expect(response.status).toBe(413);
+      expect(response.status).toBe(status);
       expect(response.headers.get('cache-control')).toBe('no-store');
-      await expect(response.json()).resolves.toEqual({ error: 'Payload too large' });
+      expectSecurityHeaders(response);
+      await expect(response.json()).resolves.toEqual({
+        error: status === 413 ? 'Payload too large' : 'Invalid invitation payload',
+      });
+      expect(request.bodyUsed).toBe(false);
+      expect(env.RATE_LIMITER.idFromName).not.toHaveBeenCalled();
       expect(mockNamespace.idFromName).not.toHaveBeenCalled();
     });
 

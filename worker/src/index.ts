@@ -14,6 +14,8 @@
 export { GameRoom } from './game-room';
 export { RateLimiter } from './rate-limiter';
 
+import { MAX_INVITATION_BODY_BYTES, parseDeclaredContentLength } from './game-room';
+
 import {
   MINIMUM_CLIENT_PROTOCOL_VERSION,
   ONLINE_PROTOCOL_VERSION,
@@ -413,8 +415,14 @@ export default {
             headers: joinHeaders,
           }));
         }
-        const contentLength = Number(request.headers.get('content-length'));
-        if (Number.isFinite(contentLength) && contentLength > 2048) {
+        const declared = parseDeclaredContentLength(request);
+        if (!declared.ok) {
+          return withResponseHeaders(new Response(JSON.stringify({ error: 'Invalid invitation payload' }), {
+            status: 400,
+            headers: joinHeaders,
+          }));
+        }
+        if (declared.length !== null && declared.length > MAX_INVITATION_BODY_BYTES) {
           return withResponseHeaders(new Response(JSON.stringify({ error: 'Payload too large' }), {
             status: 413,
             headers: joinHeaders,

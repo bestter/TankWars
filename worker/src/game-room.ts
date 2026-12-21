@@ -339,37 +339,64 @@ function migrateAcceptedFireActions(
   };
 }
 
-const MAX_INVITATION_BODY_BYTES = 2048;
+export const MAX_INVITATION_BODY_BYTES = 2048;
 const MAX_INVITATION_TOKEN_LENGTH = 256;
+const INVITATION_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
+
+export function parseDeclaredContentLength(
+  request: Request,
+): { ok: true; length: number | null } | { ok: false } {
+  const header = request.headers.get('content-length');
+  if (header === null) return { ok: true, length: null };
+  if (!/^\d+$/.test(header)) return { ok: false };
+  return { ok: true, length: Number(header) };
+}
 
 async function readBoundedInvitationBody(
   request: Request,
 ): Promise<{ ok: true; data: unknown } | { ok: false; status: 400 | 413 }> {
-  const contentLength = Number(request.headers.get('content-length'));
-  if (Number.isFinite(contentLength) && contentLength > MAX_INVITATION_BODY_BYTES) {
+  const declared = parseDeclaredContentLength(request);
+  if (!declared.ok) return { ok: false, status: 400 };
+  if (declared.length !== null && declared.length > MAX_INVITATION_BODY_BYTES) {
     return { ok: false, status: 413 };
   }
-  if (!request.body) return { ok: false, status: 400 };
-  const reader = request.body.getReader();
-  const bytes = new Uint8Array(MAX_INVITATION_BODY_BYTES);
+  if (request.bodyUsed) return { ok: false, status: 400 };
+
+  let bytes: Uint8Array | undefined;
   let length = 0;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   try {
-    for (;;) {
+    reader = request.body?.getReader();
+    while (reader) {
       const { value, done } = await reader.read();
       if (done) break;
+      if (!value?.byteLength) continue;
       if (value.byteLength > MAX_INVITATION_BODY_BYTES - length) {
-        await reader.cancel().catch(() => { /* The rejected body is no longer used. */ });
+        // Stop reading now. Sending the 413 must not wait for the source to finish cleanup.
+        void reader.cancel().catch(() => {
+          console.warn('[GameRoom] Failed to cancel oversized invitation body');
+        });
         return { ok: false, status: 413 };
       }
+      bytes ??= new Uint8Array(MAX_INVITATION_BODY_BYTES);
       bytes.set(value, length);
       length += value.byteLength;
     }
-    const raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes.subarray(0, length));
-    return { ok: true, data: JSON.parse(raw) };
   } catch {
+    console.warn('[GameRoom] Failed to read invitation body');
     return { ok: false, status: 400 };
   } finally {
-    reader.releaseLock();
+    reader?.releaseLock();
+  }
+
+  if ((declared.length !== null && length !== declared.length) || !bytes) {
+    return { ok: false, status: 400 };
+  }
+  try {
+    return { ok: true, data: JSON.parse(INVITATION_DECODER.decode(bytes.subarray(0, length))) };
+  } catch {
+    console.warn('[GameRoom] Invalid UTF-8 or JSON in invitation body');
+    return { ok: false, status: 400 };
   }
 }
 
