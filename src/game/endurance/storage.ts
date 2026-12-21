@@ -65,7 +65,7 @@ export interface CollectionRow {
 export interface EnduranceStorage {
   capturePage?(sessionId: string, upper: number, after: number): Promise<Array<{ key: number; record: ArchiveRecord }>>;
   readTerrain?(id: string): Promise<TerrainRecord>;
-  collectionPage?(name: "blocks" | "rounds" | "incidents", sessionId: string, after?: IDBValidKey): Promise<CollectionRow[]>;
+  collectionPage?(name: "blocks" | "rounds" | "incidents", sessionId: string, after?: IDBValidKey, signal?: AbortSignal): Promise<CollectionRow[]>;
   readArchive?(sessionId: string, upper: number, filter?: ArchiveFilter): Promise<ArchiveWrite[]>;
   listShots?(sessionId: string, upper: number, query: string, page: number): Promise<ShotListPage>;
   appendJournal?: JournalStorage["appendJournal"];
@@ -310,14 +310,18 @@ export class IndexedEnduranceStorage implements EnduranceStorage {
       };
     });
   }
-  async collectionPage(name: "blocks" | "rounds" | "incidents", sessionId: string, after?: IDBValidKey): Promise<CollectionRow[]> {
+  async collectionPage(name: "blocks" | "rounds" | "incidents", sessionId: string, after?: IDBValidKey, signal?: AbortSignal): Promise<CollectionRow[]> {
+    signal?.throwIfAborted();
     const db = await this.db();
+    signal?.throwIfAborted();
     return new Promise((resolve, reject) => {
       const tx = db.transaction(name), page: CollectionRow[] = [];
       let bytes = 0;
       const request = tx.objectStore(name).index("sessionId").openCursor(IDBKeyRange.only(sessionId));
       request.onerror = () => reject(request.error);
       request.onsuccess = () => {
+        // Let the readonly transaction complete without requesting another cursor result.
+        if (signal?.aborted) return;
         const cursor = request.result;
         if (!cursor || page.length >= 128 || bytes >= 1024 * 1024) return;
         if (after === undefined || indexedDB.cmp(cursor.primaryKey, after) > 0) {
@@ -340,7 +344,7 @@ export class IndexedEnduranceStorage implements EnduranceStorage {
         }
         cursor.continue();
       };
-      tx.oncomplete = () => resolve(page);
+      tx.oncomplete = () => signal?.aborted ? reject(signal.reason) : resolve(page);
       tx.onabort = () => reject(tx.error ?? new Error("COLLECTION_READ_FAILED"));
     });
   }

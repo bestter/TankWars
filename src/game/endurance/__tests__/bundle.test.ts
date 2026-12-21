@@ -16,7 +16,7 @@ import { APEX_GUST_V2_RULES_ID, APEX_GUST_V3_RULES_ID, emptyArchive, fingerprint
 import { replayShot } from "../../diagnostics/replay";
 import { validateArchive } from "../../diagnostics/validate";
 import type { ArchiveRecord } from "../../diagnostics/types";
-import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { IDBCursor, IDBFactory, IDBIndex, IDBKeyRange } from "fake-indexeddb";
 import { IndexedEnduranceStorage } from "../storage";
 import { EnduranceSession } from "../session";
 
@@ -217,6 +217,59 @@ describe("progressive endurance bundle", () => {
     expect(html).toContain("Recorded state"); expect(html).toContain("Configuration"); expect(html).toContain("running");
     expect(new TextDecoder().decode(await readBytes(disk, "journal/part-000001.jsonl"))).not.toContain('"kind":"session-stop"');
     storage.close();
+  });
+  it("stops on the first physical page even when the frozen block hides every row", async () => {
+    vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    const storage = new IndexedEnduranceStorage(), f = fixture(), run = new EnduranceSession(f.config, storage, f.clock);
+    try {
+      await run.start();
+      await run.stop();
+      const input = await run.bundleSource(), controller = new AbortController(), disk = new MemoryDisk();
+      const read = storage.collectionPage.bind(storage);
+      const pages = vi.spyOn(storage, "collectionPage").mockImplementationOnce(async (...args) => {
+        const rows = await read(...args);
+        expect(args[0]).toBe("blocks");
+        expect(rows).toMatchObject([{ key: run.block?.id }]);
+        controller.abort();
+        return rows;
+      });
+      const result = await buildBundle(input, disk, {}, controller.signal).catch((error: unknown) => error);
+      expect(result).toBe(controller.signal.reason);
+      expect(pages).toHaveBeenCalledTimes(1);
+      expect(disk.files.has("manifest.json")).toBe(false);
+
+      const retry = new MemoryDisk(), manifest = await buildBundle(input, retry, {}, new AbortController().signal);
+      expect(manifest).toMatchObject({ complete: true, reportComplete: true });
+      expect(await validateBundle(retry)).toEqual(manifest);
+      expect(retry.files.get("session/blocks/part-000001.jsonl")).toEqual(jsonBytes({
+        capturedAtSequence: input.status.persisted, exportedAtSequence: input.status.persisted, record: run.block,
+      }));
+    } finally { await run.stop(); storage.close(); }
+  });
+  it("lets the collection transaction finish without advancing the IndexedDB cursor after cancellation", async () => {
+    vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    const storage = new IndexedEnduranceStorage(), f = fixture(), run = new EnduranceSession(f.config, storage, f.clock);
+    const controller = new AbortController(), complete = vi.fn(), aborted = vi.fn();
+    const open = IDBIndex.prototype.openCursor;
+    const cursor = vi.spyOn(IDBIndex.prototype, "openCursor").mockImplementationOnce(function (this: IDBIndex, ...args) {
+      const request = open.apply(this, args);
+      this.objectStore.transaction.addEventListener("complete", complete);
+      this.objectStore.transaction.addEventListener("abort", aborted);
+      controller.abort();
+      return request;
+    });
+    const advance = vi.spyOn(IDBCursor.prototype, "continue");
+    try {
+      await run.start();
+      await run.stop();
+      const input = storedBundleSource(storage, run.session, run.journalStatus!);
+      const result = await buildBundle(input, new MemoryDisk(), {}, controller.signal).catch((error: unknown) => error);
+      expect(result).toBe(controller.signal.reason);
+      expect(advance).not.toHaveBeenCalled();
+      expect(complete).toHaveBeenCalledTimes(1);
+      expect(aborted).not.toHaveBeenCalled();
+      expect(await buildBundle(input, new MemoryDisk())).toMatchObject({ reportComplete: true });
+    } finally { advance.mockRestore(); cursor.mockRestore(); await run.stop(); storage.close(); }
   });
   it.each(["live", "recovered"] as const)("keeps a saved incident beyond the confirmed journal exactly once in the %s ZIP", async mode => {
     vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange);

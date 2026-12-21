@@ -39,6 +39,76 @@ afterEach(() => {
 });
 
 describe("BrowserDisk temporary storage", () => {
+  it.each(["release", "timeout", "reject"])("shares the cleanup deadline with a locked OPFS writer (%s)", async outcome => {
+    vi.useFakeTimers();
+    const storage = mockStorage(), failure = new Error("source unavailable");
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let release!: () => void, reject!: (reason: Error) => void;
+    const aborting = new Promise<void>((done, fail) => { release = done; reject = fail; });
+    const writer = { write: vi.fn().mockRejectedValue(failure), abort: vi.fn(() => aborting) };
+    storage.getDirectoryHandle.mockResolvedValueOnce({
+      getFileHandle: async () => ({ createWritable: async () => writer }),
+    });
+    storage.removeEntry.mockRejectedValueOnce(new DOMException("file open", "NoModificationAllowedError"));
+    const disk = await storage.create();
+    const failed = vi.fn();
+    void disk.write("bundle.zip", one(new Uint8Array([1]))).catch(failed);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(failed).toHaveBeenCalledExactlyOnceWith(failure);
+    expect(writer.abort).toHaveBeenCalledTimes(1);
+    // Time spent propagating the failure to the owner is already part of cleanup.
+    await vi.advanceTimersByTimeAsync(1000);
+    const cleanup = disk.dispose(), settled = vi.fn();
+    void cleanup.then(settled, settled);
+    expect(storage.connection.close).toHaveBeenCalledTimes(1);
+    storage.deleting.onsuccess?.();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(storage.removeEntry).toHaveBeenCalledTimes(1);
+    expect(settled).not.toHaveBeenCalled();
+    if (outcome === "timeout") {
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(settled).toHaveBeenCalledWith(expect.any(AggregateError));
+      reject(new Error("late abort"));
+    } else if (outcome === "reject") {
+      reject(new Error("abort failed"));
+    } else release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(storage.removeEntry).toHaveBeenCalledTimes(2);
+    expect(settled).toHaveBeenCalledTimes(1);
+    expect(disk.dispose()).toBe(cleanup);
+    if (outcome === "release") {
+      await expect(cleanup).resolves.toBeUndefined();
+      expect(warning).not.toHaveBeenCalled();
+    } else {
+      await expect(cleanup).rejects.toMatchObject({
+        errors: expect.arrayContaining([expect.objectContaining({ message: expect.stringContaining("OPFS") })]),
+      });
+      expect(warning).toHaveBeenCalledTimes(1);
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("preserves the write error if abort throws and keeps a recoverable report disk usable", async () => {
+    const storage = mockStorage(), failure = new Error("report failed"), abortError = new Error("abort failed");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const writer = { write: vi.fn().mockRejectedValueOnce(failure).mockResolvedValue(undefined),
+      abort: vi.fn(() => { throw abortError; }), close: vi.fn() };
+    storage.getDirectoryHandle.mockResolvedValueOnce({
+      getFileHandle: async () => ({ createWritable: async () => writer }),
+    });
+    const disk = await storage.create();
+    vi.spyOn(disk, "put").mockResolvedValue(undefined);
+    await expect(disk.write("index.html", one(new Uint8Array([1])))).rejects.toBe(failure);
+    await disk.write("index.html", one(new Uint8Array([2])));
+    expect(warn).toHaveBeenCalledWith("[Endurance] Temporary writer abort failed", expect.objectContaining({ cause: abortError }));
+    expect(storage.deleteDatabase).not.toHaveBeenCalled();
+    expect(writer.close).toHaveBeenCalledTimes(1);
+    const cleanup = disk.dispose();
+    storage.deleting.onsuccess?.();
+    await expect(cleanup).rejects.toMatchObject({ errors: [expect.objectContaining({ message: expect.stringContaining("OPFS") })] });
+    expect(storage.removeEntry).toHaveBeenCalledTimes(1);
+  });
+
   it("aborts an open OPFS writer without requesting another ZIP block", async () => {
     const storage = mockStorage(), controller = new AbortController();
     const writer = { write: vi.fn(async () => controller.abort()), close: vi.fn(), abort: vi.fn(async () => {}) };

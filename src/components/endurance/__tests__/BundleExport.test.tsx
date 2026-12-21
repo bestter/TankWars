@@ -52,6 +52,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   delete window.__tankwarsEnduranceBundle;
   vi.unstubAllGlobals();
@@ -245,6 +246,44 @@ const cancelButton = () => screen.getByRole<HTMLButtonElement>("button", { name:
 const status = () => screen.getByRole("status").textContent;
 const zipReportError = "rapport incomplet / report incomplete: Error: index indisponible";
 const zipAlert = `ZIP JSONL / tirs — ${zipReportError}`;
+
+const actualBrowserDisk = () => vi.importActual<typeof import("../../../game/endurance/bundle/browserDisk")>(
+  "../../../game/endurance/bundle/browserDisk",
+);
+
+/** Stage the report in memory, but write bundle.zip and dispose through BrowserDisk. */
+async function startOpfsZip(blockedIndex = false) {
+  const { BrowserDisk } = await actualBrowserDisk();
+  const writing = deferred<void>(), aborting = deferred<void>();
+  const writer = { write: vi.fn(() => writing.promise), abort: vi.fn(() => aborting.promise), close: vi.fn() };
+  const directory = { getFileHandle: async () => ({ createWritable: async () => writer }) };
+  const removeEntry = vi.fn(async () => {});
+  const root = { getDirectoryHandle: async () => directory, removeEntry };
+  vi.stubGlobal("navigator", { storage: { getDirectory: async () => root } });
+  const deleting: { onsuccess?: () => void } = {};
+  const deleteDatabase = vi.fn(() => {
+    if (!blockedIndex) queueMicrotask(() => deleting.onsuccess?.());
+    return deleting;
+  });
+  const open = () => {
+    const request = { result: { close: vi.fn() }, onsuccess: null as (() => void) | null };
+    queueMicrotask(() => request.onsuccess?.());
+    return request;
+  };
+  vi.stubGlobal("indexedDB", { open, deleteDatabase });
+  const disk = new TestDisk();
+  create.mockImplementationOnce(async (...args) => {
+    const browser = await BrowserDisk.create(...args);
+    vi.spyOn(disk, "write").mockImplementation((path, data, signal?: AbortSignal) => path === "bundle.zip"
+      ? browser.write(path, data, signal) : MemoryDisk.prototype.write.call(disk, path, data));
+    disk.dispose.mockImplementation(() => browser.dispose());
+    return disk;
+  });
+  render(<BundleExport source={async () => fakeSource()} />);
+  fireEvent.click(exportButton());
+  await waitFor(() => expect(writer.write).toHaveBeenCalledTimes(1));
+  return { disk, writer, writing, aborting, deleteDatabase, deleting, removeEntry };
+}
 
 /** Marks the next prepared manifests as incomplete while keeping the real staged files. */
 function withReports(bridge: NonNullable<typeof window.__tankwarsEnduranceBundle>, reports: Array<string | null>) {
@@ -535,6 +574,63 @@ describe("manual ZIP export", () => {
     expect(retry.download).toHaveBeenCalledTimes(1);
   });
 
+  it("shares five seconds between ZIP writer abort and blocked index cleanup, then retries", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { disk, writer, writing, aborting, deleteDatabase, deleting, removeEntry } = await startOpfsZip(true);
+    vi.useFakeTimers();
+    fireEvent.click(cancelButton());
+    // The in-flight write may finish. Cleanup starts when the writer is aborted.
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); writing.resolve(); });
+    expect(writer.abort).toHaveBeenCalledTimes(1);
+    const id = create.mock.calls[0][0];
+    expect.soft(deleteDatabase).toHaveBeenCalledExactlyOnceWith(`tankwars-export-${id}`);
+    expect.soft(removeEntry).toHaveBeenCalledExactlyOnceWith(id, { recursive: true });
+    await act(async () => { await vi.advanceTimersByTimeAsync(4999); });
+    expect(exportButton().disabled).toBe(true);
+    expect(status()).toBe("Annulation en cours…");
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(exportButton().disabled).toBe(false);
+    expect(status()).toBe("Export annulé");
+    expect(screen.getByRole("alert").textContent).toContain("ressources temporaires");
+    expect(log).toHaveBeenCalledExactlyOnceWith("[Endurance] Export cleanup failed", expect.any(AggregateError));
+    expect(disk.download).not.toHaveBeenCalled();
+
+    vi.useRealTimers();
+    const retry = new TestDisk(), opening = deferred<TestDisk>();
+    create.mockReturnValueOnce(opening.promise);
+    fireEvent.click(exportButton());
+    await act(async () => { aborting.resolve(); deleting.onsuccess?.(); });
+    expect(cancelButton().disabled).toBe(false);
+    expect(screen.queryByRole("alert")).toBeNull();
+    await act(async () => { opening.resolve(retry); });
+    await waitFor(() => expect(status()).toBe("Export terminé"));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(retry.download).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])("locks cancellation while aborting a failed ZIP writer (cancelled first: %s)", async cancelled => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { disk, writer, writing, aborting } = await startOpfsZip();
+    const failure = new Error("écriture ZIP refusée");
+    if (cancelled) fireEvent.click(cancelButton());
+    await act(async () => { writing.reject(failure); });
+    expect(writer.abort).toHaveBeenCalledTimes(1);
+    expect.soft(cancelButton().disabled).toBe(true);
+    expect(exportButton().disabled).toBe(true);
+    fireEvent.click(cancelButton());
+    await act(async () => { aborting.resolve(); });
+    expect(disk.download).not.toHaveBeenCalled();
+    expect(status()).toBe(cancelled ? "Export annulé" : "");
+    if (cancelled) {
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(log).not.toHaveBeenCalled();
+    } else {
+      expect(screen.getByRole("alert").textContent).toContain(failure.message);
+      expect(log).toHaveBeenCalledExactlyOnceWith("[Endurance] Bundle export failed", failure);
+    }
+  });
+
   it("stops before download when cancelled as ZIP writing finishes and locks cancellation at handoff", async () => {
     const disk = new TestDisk(), nextDisk = new TestDisk();
     const zip = deferred<void>(), browser = deferred<void>();
@@ -618,9 +714,7 @@ describe("manual ZIP export", () => {
 
   it.each(["success", "failure", "early cancel"])("locks cancellation during an index opening rollback (%s)", async outcome => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
-    const { BrowserDisk } = await vi.importActual<typeof import("../../../game/endurance/bundle/browserDisk")>(
-      "../../../game/endurance/bundle/browserDisk",
-    );
+    const { BrowserDisk } = await actualBrowserDisk();
     const opening = deferred<void>(), rollback = deferred<void>();
     const removeEntry = vi.fn(() => rollback.promise);
     const root = { getDirectoryHandle: () => opening.promise, removeEntry };

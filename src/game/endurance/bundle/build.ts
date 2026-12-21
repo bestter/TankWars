@@ -14,14 +14,15 @@ export interface BundleSource {
   session: SessionRecord; status: JournalStatus;
   journal(after: number): Promise<JournalEntry[]>;
   terrain(id: string): Promise<TerrainRecord>;
-  collection(name: "blocks" | "rounds" | "incidents", after?: IDBValidKey): Promise<CollectionRow[]>;
+  collection(name: "blocks" | "rounds" | "incidents", after?: IDBValidKey, signal?: AbortSignal): Promise<CollectionRow[]>;
   pending?: readonly JournalEntry[];
 }
 export function storedBundleSource(storage: EnduranceStorage, session: SessionRecord, status: JournalStatus): BundleSource {
   if (!storage.readJournal || !storage.readTerrain || !storage.collectionPage) throw new Error("BUNDLE_PAGINATION_UNAVAILABLE");
   return { session: structuredClone(session), status: { ...status },
     journal: after => storage.readJournal!(session.id, after, 256),
-    terrain: id => storage.readTerrain!(id), collection: (name, after) => storage.collectionPage!(name, session.id, after) };
+    terrain: id => storage.readTerrain!(id),
+    collection: (name, after, signal) => storage.collectionPage!(name, session.id, after, signal) };
 }
 export interface BundleProgress { stage: string; sequence: number; upper: number }
 async function rememberUnconfirmedTerrain(disk: BundleDisk, terrain: TerrainRecord): Promise<void> {
@@ -164,7 +165,7 @@ export async function buildBundle(source: BundleSource, target: BundleDisk, inpu
     try {
       for (;;) {
         signal?.throwIfAborted();
-        const rows = await source.collection(name, cursor);
+        const rows = await source.collection(name, cursor, signal);
         signal?.throwIfAborted();
         if (!rows.length) break;
         seen += rows.length;

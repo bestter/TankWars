@@ -226,14 +226,17 @@ export class EnduranceSession implements CombatObserver {
       if (mutable.blocks) addMetrics(mutable.blocks.partialMetrics, this.collector.data);
     }
     const readCollection = source.collection;
-    source.collection = async (name, after) => {
+    source.collection = async (name, after, signal) => {
       const frozen = mutable[name];
       const marker = "__bundle_frozen_current__";
       // An in-memory snapshot after a write failure has no confirmed checkpoint sequence.
       if (after === undefined && frozen) return [{ key: marker, value: frozen, capturedAtSequence: status.error === null ? status.persisted : null }];
       let cursor = after === marker ? undefined : after;
       for (;;) {
-        const rows = await readCollection(name, cursor);
+        // A page can be entirely hidden by the frozen snapshot or its journal boundary.
+        signal?.throwIfAborted();
+        const rows = await readCollection(name, cursor, signal);
+        signal?.throwIfAborted();
         if (!rows.length) return [];
         const filtered = rows.filter(row => {
           if (row.capturedAtSequence !== undefined && row.capturedAtSequence !== null && row.capturedAtSequence > status.persisted) return false;

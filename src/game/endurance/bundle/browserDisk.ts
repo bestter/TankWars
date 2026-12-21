@@ -2,7 +2,7 @@ import { safePath, type BundleDisk } from "./io";
 
 const CLEANUP_TIMEOUT_MS = 5000;
 
-async function cleanExport(tasks: Record<string, () => Promise<void>>): Promise<void> {
+async function cleanExport(tasks: Record<string, () => Promise<void>>, startedAt = performance.now()): Promise<void> {
   const pending = new Set(Object.keys(tasks));
   const failures: Error[] = [];
   let expired = false;
@@ -11,7 +11,7 @@ async function cleanExport(tasks: Record<string, () => Promise<void>>): Promise<
     timeout = setTimeout(() => {
       expired = true;
       resolve();
-    }, CLEANUP_TIMEOUT_MS);
+    }, Math.max(0, Math.ceil(CLEANUP_TIMEOUT_MS - (performance.now() - startedAt))));
   });
   const deletions = Object.entries(tasks).map(async ([resource, remove]) => {
     try {
@@ -47,6 +47,8 @@ export class BrowserDisk implements BundleDisk {
   private readonly directory: FileSystemDirectoryHandle;
   private readonly db: IDBDatabase;
   private readonly id: string;
+  private readonly writerAborts = new Map<Promise<void>, number>();
+  private writerFailure: Error | undefined;
   private disposal: Promise<void> | undefined;
 
   private constructor(root: FileSystemDirectoryHandle, directory: FileSystemDirectoryHandle, db: IDBDatabase, id: string) {
@@ -91,6 +93,17 @@ export class BrowserDisk implements BundleDisk {
     }
     return dir.getFileHandle(parts[parts.length - 1], { create });
   }
+  private abortWriter(path: string, writable: FileSystemWritableFileStream): void {
+    // Report the original failure immediately. A derived view may be recoverable,
+    // so only the owner decides when to dispose of the whole disk.
+    const pending = Promise.resolve().then(() => writable.abort()).catch(cause => {
+      const error = new Error(`OPFS ${this.id}/${path}`, { cause });
+      this.writerFailure ??= error;
+      console.warn("[Endurance] Temporary writer abort failed", error);
+    });
+    this.writerAborts.set(pending, performance.now());
+    void pending.then(() => this.writerAborts.delete(pending));
+  }
   async write(path: string, data: AsyncIterable<Uint8Array>, signal?: AbortSignal): Promise<void> {
     const file = await this.file(path, true, signal);
     signal?.throwIfAborted();
@@ -104,7 +117,10 @@ export class BrowserDisk implements BundleDisk {
       }
       signal?.throwIfAborted();
       await writable.close();
-    } catch (error) { await writable.abort().catch(cleanup => console.warn("[Endurance] Temporary writer abort failed", cleanup)); throw error; }
+    } catch (error) {
+      this.abortWriter(path, writable);
+      throw error;
+    }
     signal?.throwIfAborted();
     await this.put("files", path, { path });
   }
@@ -181,7 +197,11 @@ export class BrowserDisk implements BundleDisk {
     } finally { URL.revokeObjectURL(url); }
   }
   dispose(): Promise<void> {
-    return this.disposal ??= cleanExport({
+    if (this.disposal) return this.disposal;
+    // The oldest outstanding abort and both deletions share a single budget.
+    const startedAt = this.writerAborts.values().next().value;
+    const released = Promise.all(this.writerAborts.keys());
+    this.disposal = cleanExport({
       [`IndexedDB tankwars-export-${this.id}`]: () => new Promise<void>((resolve, reject) => {
         this.db.close();
         const request = indexedDB.deleteDatabase(`tankwars-export-${this.id}`);
@@ -189,7 +209,21 @@ export class BrowserDisk implements BundleDisk {
         request.onsuccess = () => resolve();
         request.onerror = () => reject(request.error);
       }),
-      [`OPFS ${this.id}`]: () => removeDirectory(this.root, this.id),
-    });
+      [`OPFS writer ${this.id}`]: async () => {
+        await released;
+        if (this.writerFailure) throw this.writerFailure;
+      },
+      [`OPFS ${this.id}`]: async () => {
+        try { await removeDirectory(this.root, this.id); }
+        catch (error) {
+          // An open writer can temporarily lock the directory. Retry on release,
+          // even if the shared deadline has already returned control to the UI.
+          if (startedAt === undefined || !(error instanceof DOMException && error.name === "NoModificationAllowedError")) throw error;
+          await released;
+          await removeDirectory(this.root, this.id);
+        }
+      },
+    }, startedAt);
+    return this.disposal;
   }
 }

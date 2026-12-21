@@ -241,6 +241,8 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
       await disk.download("bundle.zip", `${manifest.session.id}-endurance.zip`);
       result = manifest.reportError ?? (french ? "Export terminé" : "Export complete");
     } catch (cause) {
+      // The in-flight operation has settled. Later clicks during cleanup cannot change its outcome.
+      lockCancellation();
       if (signal.aborted) {
         result = french ? "Export annulé" : "Export cancelled";
       } else {
@@ -248,7 +250,6 @@ export function BundleExport({ source, revision = 0 }: { source: () => Promise<B
         console.error("[Endurance] Bundle export failed", cause);
       }
     }
-    lockCancellation();
     try { await disk?.dispose(); }
     catch (cleanup) {
       cleanupIncomplete = true;
