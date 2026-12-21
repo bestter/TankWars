@@ -76,7 +76,12 @@ export class EnduranceJournal {
     if (this.timer !== undefined) clearTimeout(this.timer);
     this.timer = undefined;
     if (this.work) return this.work;
-    this.work = this.drain().finally(() => { this.work = null; });
+    this.work = this.drain().finally(() => {
+      this.work = null;
+      // Another flush may have joined after drain's last queue check. Keep its
+      // callers waiting for the new entries, but never retry a rejected batch.
+      if (this.writable && this.queue.length) return this.flush();
+    });
     return this.work;
   }
   private async drain(): Promise<void> {

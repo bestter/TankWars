@@ -233,9 +233,15 @@ describe("session journal lifecycle and reconciliation", () => {
     run.close();
     expect(close).toHaveBeenCalledTimes(1);
   });
-  it.each([false, true])("exports queued entries when stop fails before its checkpoint (quota: %s)", async quota => {
+  it.each([
+    { concurrent: false, quota: false },
+    { concurrent: false, quota: true },
+    { concurrent: true, quota: false },
+    { concurrent: true, quota: true },
+  ])("exports queued entries after a failed stop (concurrent read: $concurrent, quota: $quota)", async ({ concurrent, quota }) => {
     const f = fixture(), storage = new JournalMemory(), run = new EnduranceSession(f.config, storage);
     await run.start(); run.attach(f.host);
+    if (concurrent) await run.bundleSource(); // Confirm round-start so the next read finds an empty queue.
     const confirmed = storage.entries.length;
     const append = storage.appendJournal.bind(storage);
     let release!: () => void;
@@ -250,8 +256,10 @@ describe("session journal lifecycle and reconciliation", () => {
       unsubscribe();
       throw new Error("block notification failed");
     });
+    const reading = concurrent ? run.bundleSource() : undefined;
+    if (reading) await Promise.resolve(); // Let the reader start its flush before stop queues block-end.
     const stopped = expect(run.stop()).rejects.toThrow("block notification failed");
-    const requested = run.bundleSource();
+    const requested = reading ?? run.bundleSource();
     await settled();
     run.close();
     expect.soft(close).not.toHaveBeenCalled();
@@ -265,11 +273,17 @@ describe("session journal lifecycle and reconciliation", () => {
       error: quota ? expect.stringContaining("journal quota") : null });
     expect(write).toHaveBeenCalledTimes(1);
     const batch = write.mock.calls[0][0];
-    expect(batch.map(row => row.event.kind)).toEqual(expect.arrayContaining(["round-start", "block-end"]));
-    expect(batch.some(row => row.event.kind === "session-stop")).toBe(false);
+    const kinds = batch.map(row => row.event.kind);
+    if (concurrent) expect(kinds).toEqual(["archive", "block-end"]);
+    else expect(kinds).toEqual(expect.arrayContaining(["round-start", "block-end"]));
+    expect(kinds).not.toContain("session-stop");
     expect(source.status.emitted).toBe(confirmed + batch.length);
     expect(source.pending).toEqual(quota ? batch : undefined);
-    const disk = new MemoryDisk(), manifest = await buildBundle(source, disk);
+    const retry = await run.bundleSource();
+    expect(retry.status).toEqual(source.status);
+    expect(retry.pending).toEqual(source.pending);
+    expect(write).toHaveBeenCalledTimes(1);
+    const disk = new MemoryDisk(), manifest = await buildBundle(retry, disk);
     expect(manifest).toMatchObject({ complete: !quota, unconfirmed: quota, journal: source.status });
     const jsonl = (rows: readonly JournalEntry[]) => rows.map(row => JSON.stringify(row) + "\n").join("");
     expect(new TextDecoder().decode(disk.files.get("journal/part-000001.jsonl"))).toBe(jsonl(storage.entries));
