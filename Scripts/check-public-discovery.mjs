@@ -9,6 +9,10 @@ import {
 
 const mirror = 'https://bestter.github.io/TankWars';
 const sitemapNamespace = 'http://www.sitemaps.org/schemas/sitemap/0.9';
+const xhtmlNamespace = 'http://www.w3.org/1999/xhtml';
+const schemaContext = 'https://schema.org';
+const gameId = officialOrigin + '/#game';
+const repositoryUrl = 'https://github.com/bestter/TankWars';
 const officialUrls = new Set(officialPaths.map((path) => officialOrigin + path));
 const redirects = new Set([301, 302, 303, 307, 308]);
 const retryable = new Set([429, 500, 502, 503, 504]);
@@ -29,7 +33,11 @@ const robotsConflicts = {
 };
 // Consume only complete values. A missing value may be followed by another rule or agent.
 // Capture a colon after the value: in "max-snippet: 008: noindex", "008:" may be a prefix.
-const valueRobotsParameter = /(?<=^|[\s:])(?:(?:max-snippet|max-video-preview)\s*:\s*[+-]?\d+|max-image-preview\s*:\s*(?:none|standard|large))(?:(\s*:)|(?=$|\s))/g;
+const valueRobotsParameter = /(?<=^|[\s:])(?:max-snippet\s*:\s*(?<snippet>[+-]?\d+)|max-video-preview\s*:\s*[+-]?\d+|max-image-preview\s*:\s*(?:none|standard|large))(?:(?<colon>\s*:)|(?=$|\s))/g;
+// Only a zero snippet length matters to a verdict. Uppercase markers keep it in its scope
+// without colliding with a directive, since robotsParts returns lowercase text.
+const zeroSnippet = 'ZERO-SNIPPET';
+const zeroSnippetOrPrefix = 'ZERO-SNIPPET-OR-PREFIX';
 // Missing a prefix, even a malformed one, can make later rules look global.
 const robotsAgentPrefix = /^([^\s,:]+)\s*:/;
 const standaloneRobotsRules = new Set([
@@ -39,6 +47,11 @@ const standaloneRobotsRules = new Set([
 
 function requireCheck(condition, message) {
   if (!condition) throw new Error(message);
+}
+
+// Report every independent problem at once, so that fixing one does not reveal the next.
+function requireNone(problems) {
+  requireCheck(!problems.length, problems.join(' / '));
 }
 
 function errorMessage(error) {
@@ -373,6 +386,8 @@ function* robotsParts(value) {
 function robotsRules() {
   return {
     global: [], uncertain: new Map(), targeted: [],
+    // Rules that forbid a Google snippet, or might depending on their scope.
+    forbiddenSnippets: new Set(), uncertainSnippets: new Set(),
     ambiguous: false, expiresAt: Infinity, ambiguousExpiry: Infinity,
   };
 }
@@ -442,7 +457,12 @@ function addRobotsRules(result, value, { agent, ambiguous = false, inlineAgents 
     // Read each prefix as a separate token so the last one scopes the next rule.
     // A value that may itself be a prefix leaves the scope unknown, like "*:". Keeping the previous
     // crawler could hide a noindex, and switching to the new one could hide an expired Googlebot date.
-    const cleaned = rules.replace(valueRobotsParameter, (match, colon) => colon ? ' *: ' : ' ').replace(/\s*:\s*/g, ': ');
+    const cleaned = rules.replace(valueRobotsParameter, (...match) => {
+      const { snippet, colon } = match.at(-1);
+      // In "max-snippet: 0:", the zero is either the length or the name of the next crawler.
+      const marker = Number(snippet) === 0 ? ` ${colon ? zeroSnippetOrPrefix : zeroSnippet}` : '';
+      return marker + (colon ? ' *: ' : ' ');
+    }).replace(/\s*:\s*/g, ': ');
     let invalidPrefix = false;
     for (const token of cleaned.split(/\s+/)) {
       if (!token) continue;
@@ -457,6 +477,15 @@ function addRobotsRules(result, value, { agent, ambiguous = false, inlineAgents 
         } else if (!agent) invalidPrefix = true;
         continue;
       }
+      const isZeroSnippet = token === zeroSnippet || token === zeroSnippetOrPrefix;
+      if (isZeroSnippet || token === 'nosnippet') {
+        // As for a deadline, a continuation of the Googlebot list applies to Google even if it is global.
+        const appliesToGoogle = !agent || agent === 'googlebot';
+        const rule = isZeroSnippet ? 'max-snippet:0' : token;
+        if (appliesToGoogle && !invalidPrefix && token !== zeroSnippetOrPrefix) result.forbiddenSnippets.add(rule);
+        else if (appliesToGoogle || ambiguous) result.uncertainSnippets.add(rule);
+      }
+      if (isZeroSnippet) continue;
       if (ambiguous || invalidPrefix) {
         const reason = invalidPrefix ? 'après un paramètre ou un préfixe invalide' : 'après un robot nommé ou *:';
         if (!result.uncertain.has(reason)) result.uncertain.set(reason, new Set());
@@ -559,48 +588,194 @@ function splitLinkParts(value, separator) {
   return parts;
 }
 
-function requireCanonical(document, headers, url, responseUrl = url) {
-  const links = [...document.head.querySelectorAll('link[rel~="canonical" i]')];
-  requireCheck(links.length === 1 && links[0].getAttribute('href') === url, `canonique absente ou divergente (attendu ${url})`);
-  for (const attribute of ['hreflang', 'lang', 'media', 'type']) {
-    requireCheck(!links[0].hasAttribute(attribute), 'canonique HTML ignorée à cause de l’attribut ' + attribute);
-  }
-
-  const header = headers.get('link');
-  if (!header) return;
-  for (const link of splitLinkParts(header, ',')) {
+// Keep the links that describe the response itself. An anchor can name another context.
+function httpLinks(headers, responseUrl) {
+  const links = [];
+  for (const link of splitLinkParts(headers.get('link') ?? '', ',')) {
     const [target, ...parameters] = splitLinkParts(link, ';');
     let rel;
     let anchor;
+    // Only hreflang can be repeated, for a target available in several languages.
+    const hreflangs = [];
     for (const parameter of parameters) {
-      const match = parameter.match(/^(rel|anchor)\s*=\s*(?:"(.*)"|(\S+))$/i);
+      const match = parameter.match(/^(rel|anchor|hreflang)\s*=\s*(?:"(.*)"|(\S+))$/i);
       if (!match) continue;
       const value = match[2]?.replace(/\\(.)/g, '$1') ?? match[3];
-      if (match[1].toLowerCase() === 'rel') rel ??= value;
-      else anchor ??= value;
+      const name = match[1].toLowerCase();
+      if (name === 'rel') rel ??= value;
+      else if (name === 'anchor') anchor ??= value;
+      else hreflangs.push(value);
     }
-    if (!rel?.toLowerCase().split(/\s+/).includes('canonical')) continue;
     if (anchor !== undefined && URL.parse(anchor, responseUrl)?.href !== responseUrl) continue;
     const href = target.match(/^<([^>]*)>$/)?.[1];
-    requireCheck(href !== undefined && URL.parse(href, responseUrl)?.href === url,
-      `canonique HTTP divergente (attendu ${url})`);
+    links.push({
+      relations: rel?.toLowerCase().split(/\s+/) ?? [], hreflangs,
+      href: href === undefined ? undefined : URL.parse(href, responseUrl)?.href,
+    });
   }
+  return links;
 }
 
-function requireIndexable(document, headers, now) {
-  const excludes = (rule) => rule === 'noindex' || rule === 'none';
-  function verify({ global, uncertain, targeted, expiresAt, ambiguousExpiry }, source) {
-    // The eight public pages must not exclude even a crawler already denied by robots.txt.
-    const excluded = global.some(excludes) || targeted.some(({ rule }) => excludes(rule));
-    requireCheck(!excluded, `noindex ou none présent dans ${source}`);
-    requireCheck(expiresAt > now, `unavailable_after échu pour Googlebot dans ${source}`);
-    // A rule of uncertain scope may be global, even after a denied crawler.
-    const doubtful = [...uncertain.values()].some((rules) => [...rules].some(excludes));
-    requireCheck(!doubtful, `indexabilité invérifiable (noindex ou none présent dans ${source} avec une portée incertaine)`);
-    requireCheck(ambiguousExpiry > now, `indexabilité invérifiable pour Googlebot (portée incertaine de la directive unavailable_after échue dans ${source})`);
+function canonicalProblems(document, headers, url, responseUrl = url) {
+  const problems = [];
+  const links = [...document.head.querySelectorAll('link[rel~="canonical" i]')];
+  if (links.length !== 1 || links[0].getAttribute('href') !== url) problems.push(`canonique absente ou divergente (attendu ${url})`);
+  if (links.length === 1) {
+    for (const attribute of ['hreflang', 'lang', 'media', 'type']) {
+      if (links[0].hasAttribute(attribute)) problems.push('canonique HTML ignorée à cause de l’attribut ' + attribute);
+    }
   }
-  verify(pageRobots(document), 'le HTML');
-  verify(robotsHeaders(headers), 'X-Robots-Tag');
+  if (httpLinks(headers, responseUrl).some(({ relations, href }) => relations.includes('canonical') && href !== url)) {
+    problems.push(`canonique HTTP divergente (attendu ${url})`);
+  }
+  return problems;
+}
+
+// The reference comes from the official paths, never from the response being checked.
+function officialAlternates(url) {
+  const path = url.slice(officialOrigin.length).replace(/^\/fr\//, '/');
+  const english = officialOrigin + path;
+  return new Map([['en', english], ['fr', officialOrigin + '/fr' + path], ['x-default', english]]);
+}
+
+// Each source has the same reference, so agreeing with it also proves that both pages of a
+// pair are reciprocal and that the sitemap agrees with the HTML.
+function alternateProblems(source, url, observed, { partial = false } = {}) {
+  const expected = officialAlternates(url);
+  const seen = new Set();
+  const duplicates = new Set();
+  const extras = new Set();
+  const misdirected = new Set();
+  for (const { hreflang, href } of observed) {
+    const language = hreflang.trim().toLowerCase();
+    const target = expected.get(language);
+    if (!target) {
+      extras.add(JSON.stringify(language));
+      continue;
+    }
+    if (seen.has(language)) duplicates.add(language);
+    seen.add(language);
+    if (href !== target) misdirected.add(`${language} → ${href ? JSON.stringify(href) : 'sans URL'} au lieu de ${target}`);
+  }
+  const details = [
+    ['manquantes', partial ? [] : [...expected.keys()].filter((language) => !seen.has(language))],
+    ['en double', partial ? [] : [...duplicates]],
+    ['inattendues', [...extras]],
+    ['mal ciblées', [...misdirected]],
+  ].filter(([, variants]) => variants.length).map(([label, variants]) => `${label} : ${variants.join(', ')}`);
+  return details.length ? [`variantes ${source} divergentes pour ${url} (${details.join(' ; ')})`] : [];
+}
+
+function pageAlternateProblems(document, headers, url) {
+  const html = [...document.head.querySelectorAll('link[rel~="alternate" i][hreflang]')]
+    .map((link) => ({ hreflang: link.getAttribute('hreflang'), href: link.getAttribute('href') }));
+  const http = httpLinks(headers, url).filter(({ relations }) => relations.includes('alternate'))
+    .flatMap(({ hreflangs, href }) => hreflangs.map((hreflang) => ({ hreflang, href })));
+  return [...alternateProblems('HTML', url, html), ...alternateProblems('HTTP Link', url, http, { partial: true })];
+}
+
+const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+const asList = (value) => Array.isArray(value) ? value : [value];
+// JSON-LD can write a reference as a URL or as a node that only holds its identity.
+const reference = (value) => isObject(value) ? value['@id'] : value;
+
+// The expected nodes and the properties that identify them. Texts, quantities and the
+// version stay out: the published site can legitimately differ from this checkout.
+function expectedNodes(url) {
+  const path = url.slice(officialOrigin.length);
+  const home = officialOrigin + (path.startsWith('/fr/') ? '/fr/' : '/');
+  if (url === home) {
+    return [
+      { types: ['VideoGame', 'WebApplication'], id: gameId, references: { url } },
+      { types: ['SoftwareSourceCode'], references: { codeRepository: repositoryUrl, targetProduct: gameId } },
+    ];
+  }
+  const [type, fragment] = {
+    guide: ['HowTo', '#howto'], weapons: ['ItemList', '#weapons'], faq: ['FAQPage', '#faq'],
+  }[path.split('/').at(-2)];
+  return [
+    { types: [type], id: url + fragment, references: { url } },
+    { types: ['BreadcrumbList'], trail: [home, url] },
+  ];
+}
+
+// Order the entries by position, as search engines do, whatever their order in the array.
+function leadsTo(entries, [home, url]) {
+  const trail = asList(entries).filter(isObject);
+  if (trail.length < 2 || !trail.every(({ position }) => Number.isInteger(position))) return false;
+  trail.sort((a, b) => a.position - b.position);
+  return trail.every(({ position }, index) => position === index + 1)
+    && reference(trail[0].item) === home && reference(trail.at(-1).item) === url;
+}
+
+function structuredDataProblems(document, url) {
+  const problems = [];
+  const nodes = [];
+  for (const script of document.querySelectorAll('script[type]')) {
+    if (script.getAttribute('type').split(';')[0].trim().toLowerCase() !== 'application/ld+json') continue;
+    let data;
+    try {
+      data = JSON.parse(script.textContent);
+    } catch (error) {
+      problems.push(`JSON-LD illisible (${errorMessage(error)})`);
+      continue;
+    }
+    for (const root of asList(data).filter(isObject)) {
+      for (const node of [root, ...asList(root['@graph'])].filter(isObject)) {
+        if ('@type' in node) nodes.push({ node, types: asList(node['@type']), context: ('@context' in node ? node : root)['@context'] });
+      }
+    }
+  }
+  const unreadable = problems.length > 0;
+  const expected = expectedNodes(url).map((entry) => ({ ...entry, name: entry.types.join(' et ') }));
+  if (!nodes.length) return unreadable ? problems : [`JSON-LD absent (attendu ${expected.map(({ name }) => name).join(', ')})`];
+
+  for (const { types, name, id, references = {}, trail } of expected) {
+    const found = nodes.filter((entry) => types.every((type) => entry.types.includes(type)));
+    if (found.length !== 1) {
+      if (found.length) problems.push(`JSON-LD avec ${found.length} nœuds ${name} (attendu un seul)`);
+      // An unreadable block may hold the missing node.
+      else if (!unreadable) problems.push(`JSON-LD sans nœud ${name}`);
+      continue;
+    }
+    const [{ node, context }] = found;
+    const compare = (property, target, observed) => {
+      if (observed === target) return;
+      const value = typeof observed === 'string' ? JSON.stringify(observed) : 'absent ou illisible';
+      problems.push(`JSON-LD ${name} : ${property} divergent (attendu ${target}, observé ${value})`);
+    };
+    compare('@context', schemaContext, context === schemaContext + '/' ? schemaContext : context);
+    if (id) compare('@id', id, node['@id']);
+    for (const [property, target] of Object.entries(references)) compare(property, target, reference(node[property]));
+    if (trail && !leadsTo(node.itemListElement, trail)) {
+      problems.push(`JSON-LD ${name} : parcours divergent (attendu de ${trail[0]} à ${trail[1]})`);
+    }
+  }
+  return problems;
+}
+
+function searchProblems(document, headers, now) {
+  const problems = [];
+  const excludes = (rule) => rule === 'noindex' || rule === 'none';
+  for (const [rules, source] of [[pageRobots(document), 'le HTML'], [robotsHeaders(headers), 'X-Robots-Tag']]) {
+    const { global, uncertain, targeted, expiresAt, ambiguousExpiry, forbiddenSnippets, uncertainSnippets } = rules;
+    // The eight public pages must not exclude even a crawler already denied by robots.txt.
+    if (global.some(excludes) || targeted.some(({ rule }) => excludes(rule))) problems.push(`noindex ou none présent dans ${source}`);
+    if (expiresAt <= now) problems.push(`unavailable_after échu pour Googlebot dans ${source}`);
+    // A rule of uncertain scope may be global, even after a denied crawler.
+    if ([...uncertain.values()].some((tokens) => [...tokens].some(excludes))) {
+      problems.push(`indexabilité invérifiable (noindex ou none présent dans ${source} avec une portée incertaine)`);
+    }
+    if (ambiguousExpiry <= now) {
+      problems.push(`indexabilité invérifiable pour Googlebot (portée incertaine de la directive unavailable_after échue dans ${source})`);
+    }
+    // Google combines the global and Googlebot rules, so a permission never lifts a restriction.
+    if (forbiddenSnippets.size) problems.push(`extrait interdit pour Google (${[...forbiddenSnippets].join(', ')} dans ${source})`);
+    if (uncertainSnippets.size) {
+      problems.push(`extrait invérifiable pour Google (${[...uncertainSnippets].join(', ')} présent dans ${source} avec une portée incertaine)`);
+    }
+  }
+  return problems;
 }
 
 // Fetch joins repeated fields with ", ", so the comparison covers every received value.
@@ -609,11 +784,6 @@ function signalHeaderProblem(headers, required) {
   if (value === null) return required ? `en-tête HTTP Content-Signal absent (attendu ${contentSignal})` : undefined;
   if (signalMatches(value)) return undefined;
   return `en-tête HTTP Content-Signal divergent (attendu ${contentSignal}, observé ${JSON.stringify(value)})`;
-}
-
-function requireSignal(headers) {
-  const problem = signalHeaderProblem(headers, true);
-  requireCheck(!problem, problem);
 }
 
 // The global /* rule of public/_headers also covers the discovery documents, Contact
@@ -635,21 +805,59 @@ function withSignalHeader(verify) {
   };
 }
 
-function requireSitemap(document) {
+// Compare whole days: midnight UTC of a valid date is after now only from the next UTC day.
+function lastmodProblems(url, values, now) {
+  if (!values.length) return [`lastmod absent pour ${url}`];
+  const problems = values.length > 1 ? [`lastmod en double pour ${url}`] : [];
+  for (const value of new Set(values)) {
+    const time = /^\d{4}-\d{2}-\d{2}$/.test(value) ? Date.parse(value) : NaN;
+    // Date.parse may roll February 31 into March.
+    if (Number.isNaN(time) || !new Date(time).toISOString().startsWith(value)) {
+      problems.push(`lastmod invalide pour ${url} (attendu une vraie date AAAA-MM-JJ, observé ${JSON.stringify(value)})`);
+    } else if (time > now) {
+      const today = new Date(now).toISOString().split('T')[0];
+      problems.push(`lastmod dans le futur pour ${url} (observé ${value}, contrôle du ${today} UTC)`);
+    }
+  }
+  return problems;
+}
+
+function sitemapProblems(document, now) {
   const root = document.documentElement;
-  requireCheck(root?.localName === 'urlset' && root.namespaceURI === sitemapNamespace, 'XML sitemap urlset invalide');
-  const urls = [...root.children].map((entry) => {
-    requireCheck(entry.localName === 'url' && entry.namespaceURI === sitemapNamespace, 'entrée sitemap invalide');
-    const locations = [...entry.children].filter((element) => element.localName === 'loc' && element.namespaceURI === sitemapNamespace);
-    requireCheck(locations.length === 1 && locations[0].children.length === 0, 'entrée sitemap sans loc texte unique');
-    return locations[0].textContent.trim();
-  });
+  if (root?.localName !== 'urlset' || root.namespaceURI !== sitemapNamespace) return ['XML sitemap urlset invalide'];
+  const invalidEntries = [];
+  const details = [];
+  const urls = [];
+  for (const entry of root.children) {
+    if (entry.localName !== 'url' || entry.namespaceURI !== sitemapNamespace) {
+      invalidEntries.push('entrée sitemap invalide');
+      continue;
+    }
+    const named = (name, namespace) => [...entry.children]
+      .filter((element) => element.localName === name && element.namespaceURI === namespace);
+    const locations = named('loc', sitemapNamespace);
+    if (locations.length !== 1 || locations[0].children.length) {
+      invalidEntries.push('entrée sitemap sans loc texte unique');
+      continue;
+    }
+    const url = locations[0].textContent.trim();
+    urls.push(url);
+    // An unexpected URL is already a problem and has no official reference.
+    if (!officialUrls.has(url)) continue;
+    const alternates = named('link', xhtmlNamespace)
+      .filter((link) => link.hasAttribute('hreflang') && link.getAttribute('rel')?.toLowerCase().split(/\s+/).includes('alternate'))
+      .map((link) => ({ hreflang: link.getAttribute('hreflang'), href: link.getAttribute('href') }));
+    details.push(...alternateProblems('du sitemap', url, alternates));
+    details.push(...lastmodProblems(url, named('lastmod', sitemapNamespace).map((element) => element.textContent.trim()), now));
+  }
   const observed = new Set(urls);
   const missing = [...officialUrls].filter((url) => !observed.has(url));
   const extras = urls.filter((url) => !officialUrls.has(url)).length;
   const duplicates = urls.length - observed.size;
-  requireCheck(!missing.length && !extras && !duplicates,
-    `sitemap divergent (URL manquantes : ${missing.join(', ') || 'aucune'}, inattendues : ${extras}, doublons : ${duplicates})`);
+  const divergence = missing.length || extras || duplicates
+    ? [`sitemap divergent (URL manquantes : ${missing.join(', ') || 'aucune'}, inattendues : ${extras}, doublons : ${duplicates})`] : [];
+  // Duplicate entries can share the same problem.
+  return [...new Set([...invalidEntries, ...divergence, ...details])];
 }
 
 // CommonMark decides which nodes are headings and links. Check the original
@@ -710,8 +918,7 @@ function requireContact(document) {
 }
 
 function requireRules(text, problems) {
-  const failures = problems(parseRobots(text));
-  requireCheck(!failures.length, failures.join(' / '));
+  requireNone(problems(parseRobots(text)));
 }
 
 function checks(worker, versions, now, documents) {
@@ -724,6 +931,22 @@ function checks(worker, versions, now, documents) {
   const signalHeader = 'en-tête Content-Signal absent ou conforme';
   const page = (url, expectation, verify, options = {}) =>
     ({ url, expectation, types: htmlType, verify, ...options });
+  // The HTML fallback for Markdown must meet the same contract as the English home page.
+  const requireOfficialPage = (text, headers, path) => {
+    const document = html(text);
+    const url = officialOrigin + path;
+    const lang = path.startsWith('/fr/') ? 'fr' : 'en';
+    const observed = document.documentElement.lang;
+    const signal = signalHeaderProblem(headers, true);
+    requireNone([
+      ...(observed === lang ? [] : [`langue attendue ${lang}, observée ${JSON.stringify(observed)}`]),
+      ...canonicalProblems(document, headers, url),
+      ...searchProblems(document, headers, now),
+      ...pageAlternateProblems(document, headers, url),
+      ...structuredDataProblems(document, url),
+      ...(signal ? [signal] : []),
+    ]);
+  };
   const contact = [...contactUrls].map((url) => page(url,
     `200 HTML Contact, noindex, nofollow HTML et HTTP, ${signalHeader}`,
     withSignalHeader((text, headers) => {
@@ -735,7 +958,8 @@ function checks(worker, versions, now, documents) {
     const document = html(text);
     if (path === '/contact/') requireContact(document);
     requirePageRobots(document, headers, 'follow');
-    requireCanonical(document, headers, canonical, mirror + path);
+    // The mirror deliberately omits the language variants and structured data. Keep its first problem only.
+    requireNone(canonicalProblems(document, headers, canonical, mirror + path).slice(0, 1));
   }, { warning: true });
   const redirect = (url) => ({
     url, expectation: `301 → ${officialRobots}`, status: 301, target: officialRobots, warning: true,
@@ -746,8 +970,8 @@ function checks(worker, versions, now, documents) {
       types: plain, limit: robotsLimit, verify: withSignalHeader((text) => requireRules(text, officialRobotsProblems)),
     },
     {
-      url: officialOrigin + '/sitemap.xml', expectation: `200 XML, huit URL officielles uniques, ${signalHeader}`,
-      types: xml, verify: withSignalHeader((text) => requireSitemap(documents.parseFromString(text, 'application/xml'))),
+      url: officialOrigin + '/sitemap.xml', expectation: `200 XML, huit URL officielles uniques, variantes et dates valides, ${signalHeader}`,
+      types: xml, verify: withSignalHeader((text) => requireNone(sitemapProblems(documents.parseFromString(text, 'application/xml'), now))),
     },
     {
       url: officialOrigin + '/llms.txt', expectation: `200 texte, titre TankWars et huit liens, ${signalHeader}`,
@@ -755,23 +979,13 @@ function checks(worker, versions, now, documents) {
     },
     ...officialPaths.map((path) => {
       const lang = path.startsWith('/fr/') ? 'fr' : 'en';
-      const url = officialOrigin + path;
-      return page(url, `200 HTML ${lang}, canonique officielle, indexable, Content-Signal`, (text, headers) => {
-        const document = html(text);
-        const observed = document.documentElement.lang;
-        requireCheck(observed === lang, `langue attendue ${lang}, observée ${JSON.stringify(observed)}`);
-        requireCanonical(document, headers, url);
-        requireIndexable(document, headers, now);
-        requireSignal(headers);
-      });
+      return page(officialOrigin + path,
+        `200 HTML ${lang}, canonique officielle, indexable, extraits permis, variantes, JSON-LD, Content-Signal`,
+        (text, headers) => requireOfficialPage(text, headers, path));
     }),
     page(officialOrigin + '/', '200 HTML habituel ou Markdown avec ai-train=no', (text, headers) => {
       if (mediaType(headers) === 'text/html') {
-        const document = html(text);
-        requireCheck(document.documentElement.lang === 'en', 'langue du retour HTML différente de en');
-        requireCanonical(document, headers, officialOrigin + '/');
-        requireIndexable(document, headers, now);
-        requireSignal(headers);
+        requireOfficialPage(text, headers, '/');
         return;
       }
       const training = signalTokens(headers.get('content-signal') ?? '').filter((token) => token.startsWith('ai-train='));

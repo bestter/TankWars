@@ -27,7 +27,9 @@ const workerRobots = 'User-agent: *\nDisallow: /\n';
 const script = fileURLToPath(new URL('./check-public-discovery.mjs', import.meta.url));
 const repoFile = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 const robots = repoFile('../public/robots.txt');
-const sitemap = repoFile('../public/sitemap.xml');
+const publishedSitemap = repoFile('../public/sitemap.xml');
+// Some tests run with a clock in 2019 or 2020. Keep every simulated date in their past.
+const sitemap = publishedSitemap.replace(/(<lastmod>)[^<]*/g, '$12019-12-01');
 const llms = repoFile('../public/llms.txt');
 const protocol = repoFile('../src/game/online/protocol.ts');
 const protocolVersion = Number(protocol.match(/ONLINE_PROTOCOL_VERSION = (\d+)/)?.[1]);
@@ -63,10 +65,46 @@ function redirect(location, status = 301) {
   return new Response(null, { status, headers: { Location: location } });
 }
 
-function html({ path = '/', robotsTag, robotsName = 'robots', bodyRobots, canonical = site + path } = {}) {
+const game = site + '/#game';
+const repository = 'https://github.com/bestter/TankWars';
+
+function structuredData(path) {
+  const url = site + path;
+  const home = site + (path.startsWith('/fr/') ? '/fr/' : '/');
+  const [type, fragment] = { guide: ['HowTo', '#howto'], weapons: ['ItemList', '#weapons'], faq: ['FAQPage', '#faq'] }[path.split('/').at(-2)] ?? [];
+  return {
+    '@context': 'https://schema.org',
+    '@graph': type ? [
+      { '@type': type, '@id': url + fragment, url },
+      {
+        '@type': 'BreadcrumbList',
+        itemListElement: [home, url].map((item, index) => ({ '@type': 'ListItem', position: index + 1, item })),
+      },
+    ] : [
+      { '@type': ['VideoGame', 'WebApplication'], '@id': game, url },
+      { '@type': 'SoftwareSourceCode', codeRepository: { '@id': repository }, targetProduct: { '@id': game } },
+    ],
+  };
+}
+
+function jsonLd(data) {
+  return `<script type="application/ld+json">${JSON.stringify(data)}</script>`;
+}
+
+function alternateLinks(path) {
+  const english = path.replace(/^\/fr\//, '/');
+  return [['en', english], ['fr', '/fr' + english], ['x-default', english]]
+    .map(([lang, target]) => `<link rel="alternate" hreflang="${lang}" href="${site + target}">`).join('');
+}
+
+// Only the eight official pages publish language variants and structured data.
+function html({
+  path = '/', robotsTag, robotsName = 'robots', bodyRobots, canonical = site + path, discovery = pages.includes(path),
+} = {}) {
   const lang = path.startsWith('/fr/') ? 'fr' : 'en';
   const title = path === '/contact/' ? 'Contact us | TankWars' : 'Bestter’s TankWars';
   return `<!DOCTYPE html><html lang="${lang}"><head><title>${title}</title><link rel="canonical" href="${canonical}">` +
+    (discovery ? alternateLinks(path) + jsonLd(structuredData(path)) : '') +
     (robotsTag ? `<meta content="${robotsTag}" name="${robotsName}">` : '') + '</head><body>TankWars' +
     (bodyRobots ? `<meta name="robots" content="${bodyRobots}">` : '') + '</body></html>';
 }
@@ -96,7 +134,7 @@ function fixture(url) {
   if (url === 'https://bestter.github.io/robots.txt') return reply('404', 'text/html', { status: 404 });
   if (url.startsWith(mirror + '/')) {
     const path = url.slice(mirror.length);
-    return reply(html({ path, canonical: path === '/contact/' ? site + '/' : site + path, robotsTag: 'noindex, follow' }), 'text/html');
+    return reply(html({ path, canonical: path === '/contact/' ? site + '/' : site + path, robotsTag: 'noindex, follow', discovery: false }), 'text/html');
   }
   return reply(html({ path: url.slice(site.length) }), 'text/html', { headers: { 'Content-Signal': signal } });
 }
@@ -605,7 +643,8 @@ for (const [name, meta, header, failure, checkedAt = now] of [
     [`${agent} HTML ${rule}`, { robotsName: agent, robotsTag: rule }, '', htmlExclusion],
     [`${agent} HTTP ${rule}`, {}, `${agent}: ${rule}`, httpExclusion],
   ])),
-  ['Google-Extended noindex after an inline Googlebot rule', {}, 'Googlebot: nosnippet Google-Extended: noindex', httpExclusion],
+  ['Google-Extended noindex after an inline Googlebot rule', {}, 'Googlebot: nosnippet Google-Extended: noindex',
+    /· noindex ou none présent dans X-Robots-Tag \/ extrait interdit pour Google \(nosnippet dans X-Robots-Tag\)$/],
   ['Googlebot HTML noindex', { robotsName: 'Googlebot', robotsTag: 'noindex' }, '', /noindex ou none présent dans le HTML/],
   ['Googlebot HTML none', { robotsName: 'Googlebot', robotsTag: 'none' }, '', /noindex ou none présent dans le HTML/],
   ['global HTML noindex alongside Google-Extended', { robotsName: 'Google-Extended', robotsTag: 'nosnippet', bodyRobots: 'noindex' }, '',
@@ -670,7 +709,7 @@ for (const [name, meta, header, failure, checkedAt = now] of [
   ['noindex after an explicitly positive HTML snippet length', { robotsTag: 'max-snippet: +8 noindex' }, '', htmlExclusion],
   ['noindex after a sign without digits', {}, 'max-snippet: + noindex', uncertainExclusion],
   ['global noindex before a snippet length that may be a prefix', {}, 'noindex max-snippet: 8: nosnippet',
-    /· noindex ou none présent dans X-Robots-Tag$/],
+    /· noindex ou none présent dans X-Robots-Tag \/ extrait invérifiable pour Google \(nosnippet présent dans X-Robots-Tag avec une portée incertaine\)$/],
   ['noindex for a denied crawler after a snippet length that may be a prefix', {},
     'Google-Extended: max-snippet: 008: Bytespider: noindex', httpExclusion],
   ['noindex for a numeric crawler after a snippet length', {}, 'Google-Extended: max-snippet: 8 008: noindex',
@@ -707,7 +746,7 @@ for (const [name, meta, header, failure, checkedAt = now] of [
   ['expired ISO date with weekday before an encoded line break', { robotsTag: 'unavailable_after: Mon, 2020-09-21&#10;' }, '',
     /unavailable_after échu pour Googlebot dans le HTML$/],
   ['expired ISO date with weekday before a line break and a rule', { robotsTag: 'unavailable_after: Mon, 2020-09-21&#10;, nosnippet' }, '',
-    /unavailable_after échu pour Googlebot dans le HTML$/],
+    /· unavailable_after échu pour Googlebot dans le HTML \/ extrait interdit pour Google \(nosnippet dans le HTML\)$/],
   ['expired Googlebot date before a line break', { robotsName: 'Googlebot', robotsTag: 'unavailable_after: Sep 21, 2020\n' }, '',
     /unavailable_after échu pour Googlebot dans le HTML/],
   ['expired Bingbot date before a line break', { robotsName: 'Bingbot', robotsTag: 'unavailable_after: Sep 21, 2020\n' }],
@@ -1756,6 +1795,415 @@ test('keeps the real llms.txt entry after a fenced copy and ignores markers insi
 
 test('does not open a fence for inline code, short markers or four spaces of indentation in llms.txt', async () => {
   await checkLlms(llms.replace(guideEntry, '\n    ~~~\n\n~~\n```inline```\n\n$&'));
+});
+
+const guideUrl = site + '/guide/';
+const frenchGuideUrl = site + '/fr/guide/';
+const sitemapUrl = site + '/sitemap.xml';
+
+// Change one thing in a conforming response. A change without effect would prove nothing.
+function changed(url, change, headers = {}) {
+  return async () => {
+    const response = fixture(url);
+    const text = await response.text();
+    const body = change(text);
+    assert.notEqual(body, text);
+    for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
+    return new Response(body, response);
+  };
+}
+
+// The probe ends a failed line with its causes, joined by " / ".
+function causes(report, url) {
+  return reportLine(report, 'ERREUR', url).split(' · ').at(-1).split(' / ');
+}
+
+async function expectCauses(url, response, expected, options) {
+  const { code, report } = await observe({ [url]: response }, options);
+  assert.equal(code, 1, report);
+  assert.deepEqual(causes(report, url), expected, report);
+  assert.ok(report.endsWith('Bilan – 29 contrôles, 1 erreur(s), 0 avertissement(s)'), report);
+}
+
+async function expectAccepted(url, response, options) {
+  const { code, report } = await observe({ [url]: response }, options);
+  assert.equal(code, 0, report);
+  assert.ok(report.endsWith('Bilan – 29 contrôles, 0 erreur(s), 0 avertissement(s)'), report);
+}
+
+const allAlternates = /\s*<(?:xhtml:)?link rel="alternate"[^>]*>/g;
+const alternate = (lang) => new RegExp(`<(?:xhtml:)?link rel="alternate" hreflang="${lang}"[^>]*>`);
+const allJsonLd = /<script type="application\/ld\+json">.*?<\/script>/g;
+const withoutAlternates = (text) => text.replace(allAlternates, '');
+const withoutJsonLd = (text) => text.replace(allJsonLd, '');
+const missingAlternates = (source, url) => `variantes ${source} divergentes pour ${url} (manquantes : en, fr, x-default)`;
+const forbiddenSnippet = (rules, source) => `extrait interdit pour Google (${rules} dans ${source})`;
+const uncertainSnippet = (rules, source) =>
+  `extrait invérifiable pour Google (${rules} présent dans ${source} avec une portée incertaine)`;
+
+function sitemapEntry(url, change) {
+  return (xml) => xml.replace(/<url>[\s\S]*?<\/url>/g, (entry) => entry.includes(`<loc>${url}</loc>`) ? change(entry) : entry);
+}
+
+const lastmod = (value) => (entry) => entry.replace(/(<lastmod>)[^<]*/, '$1' + value);
+const december21 = Date.parse('2026-12-21T12:00:00Z');
+
+for (const [name, url, response, expected] of [
+  ['nosnippet in HTTP', guideUrl, withRobotsHeader(guideUrl, 'nosnippet'), [forbiddenSnippet('nosnippet', 'X-Robots-Tag')]],
+  ['a zero snippet length in HTTP', guideUrl, withRobotsHeader(guideUrl, 'max-snippet:0'),
+    [forbiddenSnippet('max-snippet:0', 'X-Robots-Tag')]],
+  ['missing HTML variants', guideUrl, changed(guideUrl, withoutAlternates), [missingAlternates('HTML', guideUrl)]],
+  ['missing structured data', guideUrl, changed(guideUrl, withoutJsonLd), ['JSON-LD absent (attendu HowTo, BreadcrumbList)']],
+  ['missing sitemap variants', sitemapUrl, changed(sitemapUrl, withoutAlternates),
+    pages.map((path) => missingAlternates('du sitemap', site + path))],
+  ['a sitemap date in 2099', sitemapUrl, changed(sitemapUrl, sitemapEntry(guideUrl, lastmod('2099-01-01'))),
+    [`lastmod dans le futur pour ${guideUrl} (observé 2099-01-01, contrôle du 2026-12-21 UTC)`]],
+]) {
+  test('rejects a published page or sitemap with ' + name, async () => {
+    await expectCauses(url, response, expected, { now: december21 });
+  });
+}
+
+for (const [name, response, expected] of [
+  ['robots meta', withRobotsMeta(guideUrl, 'robots', 'nosnippet'), forbiddenSnippet('nosnippet', 'le HTML')],
+  ['robots meta in the body', withRobotsMeta(guideUrl, 'robots', 'nosnippet', 'body'), forbiddenSnippet('nosnippet', 'le HTML')],
+  ['Googlebot meta', withRobotsMeta(guideUrl, 'Googlebot', 'max-snippet:0'), forbiddenSnippet('max-snippet:0', 'le HTML')],
+  ['Googlebot header', withRobotsHeader(guideUrl, 'Googlebot: nosnippet'), forbiddenSnippet('nosnippet', 'X-Robots-Tag')],
+  ['case and spaces', withRobotsHeader(guideUrl, ' GOOGLEBOT : MAX-Snippet : 0 , NoSnippet '),
+    forbiddenSnippet('max-snippet:0, nosnippet', 'X-Robots-Tag')],
+  ['an explicit sign and leading zeros', withRobotsMeta(guideUrl, 'robots', 'max-snippet: +00'), forbiddenSnippet('max-snippet:0', 'le HTML')],
+  ['a rule after a date', withRobotsHeader(guideUrl, 'unavailable_after: 2099-01-01 max-snippet:0'),
+    forbiddenSnippet('max-snippet:0', 'X-Robots-Tag')],
+  // Whether it continues the Googlebot list or starts a global field, the rule applies to Google.
+  ['a continuation of the Googlebot list', withRobotsHeader(guideUrl, 'Googlebot: noarchive, nosnippet'),
+    forbiddenSnippet('nosnippet', 'X-Robots-Tag')],
+  ['a global rule before a Googlebot permission', withRobotsHeader(guideUrl, 'nosnippet, googlebot: max-snippet:-1'),
+    forbiddenSnippet('nosnippet', 'X-Robots-Tag')],
+  ['a global meta with a Googlebot permission', changed(guideUrl, (body) => body.replace('</head>',
+    '<meta name="robots" content="max-snippet:0"><meta name="googlebot" content="max-snippet:-1"></head>')),
+  forbiddenSnippet('max-snippet:0', 'le HTML')],
+  ['two contradictory lengths', withRobotsHeader(guideUrl, 'max-snippet:0, max-snippet:160'),
+    forbiddenSnippet('max-snippet:0', 'X-Robots-Tag')],
+  ['a merged field after Bingbot', withRobotsHeader(guideUrl, 'Bingbot: noarchive, nosnippet'), uncertainSnippet('nosnippet', 'X-Robots-Tag')],
+  ['a zero length after Bingbot', withRobotsHeader(guideUrl, 'Bingbot: noarchive, max-snippet:0'),
+    uncertainSnippet('max-snippet:0', 'X-Robots-Tag')],
+  ['the unsupported wildcard prefix', withRobotsHeader(guideUrl, '*: nosnippet'), uncertainSnippet('nosnippet', 'X-Robots-Tag')],
+  ['a malformed crawler name', withRobotsHeader(guideUrl, 'Googlebot/2.1: max-snippet:0'), uncertainSnippet('max-snippet:0', 'X-Robots-Tag')],
+  ['a zero that may be a crawler prefix', withRobotsHeader(guideUrl, 'max-snippet: 0: noarchive'),
+    uncertainSnippet('max-snippet:0', 'X-Robots-Tag')],
+  ['a Googlebot zero that may be a crawler prefix', withRobotsHeader(guideUrl, 'Googlebot: max-snippet: 0 : noarchive'),
+    uncertainSnippet('max-snippet:0', 'X-Robots-Tag')],
+  ['an HTML zero followed by a colon', withRobotsMeta(guideUrl, 'robots', 'max-snippet: 0: noarchive'),
+    uncertainSnippet('max-snippet:0', 'le HTML')],
+  ['a rule instead of a snippet length', withRobotsHeader(guideUrl, 'max-snippet: nosnippet'), uncertainSnippet('nosnippet', 'X-Robots-Tag')],
+]) {
+  test('reports a snippet restriction for Google with ' + name, async () => {
+    await expectCauses(guideUrl, response, [expected]);
+  });
+}
+
+test('reports a snippet rule of uncertain scope in fields that Fetch merges', async (t) => {
+  const response = await separateRobotsFields(t, ['Bingbot: noarchive', 'nosnippet'], 'text/html', html({ path: '/guide/' }),
+    ['Content-Signal', signal]);
+  await expectCauses(guideUrl, response, [uncertainSnippet('nosnippet', 'X-Robots-Tag')]);
+});
+
+test('reports a certain and an uncertain snippet restriction separately', async () => {
+  await expectCauses(guideUrl, withRobotsHeader(guideUrl, 'nosnippet, Bingbot: noarchive, max-snippet:0'),
+    [forbiddenSnippet('nosnippet', 'X-Robots-Tag'), uncertainSnippet('max-snippet:0', 'X-Robots-Tag')]);
+});
+
+test('leaves a zero snippet length out of the exclusions observed on the Worker', async () => {
+  await expectCauses(worker + '/api/health', withRobotsHeader(worker + '/api/health', 'max-snippet:0, noindex, max-snippet: 0: all'), [
+    'X-Robots-Tag attendu noindex, nofollow; observé noindex (portée globale invérifiable après un préfixe)',
+  ]);
+});
+
+for (const [agent, rule] of [
+  ['Bingbot', 'nosnippet'], ['Bingbot', 'max-snippet:0'], ['Googlebot-News', 'nosnippet'], ['GPTBot', 'max-snippet: 0'],
+  // Whatever the zero means here, neither reading concerns Google.
+  ['Bingbot', 'max-snippet: 0: noarchive'],
+  ['robots', 'max-snippet:-1'], ['robots', 'max-snippet: 160'], ['robots', 'max-snippet: 08'], ['Googlebot', 'max-snippet:-1'],
+  ['robots', 'max-snippet:'], ['robots', 'max-snippet: aucun'], ['robots', 'max-snippet: 0px'],
+  ['robots', 'max-image-preview: none, max-video-preview: 0'],
+]) {
+  test(`accepts ${rule} for ${agent} in HTML and HTTP`, async () => {
+    await expectAccepted(guideUrl, withRobotsMeta(guideUrl, agent, rule));
+    await expectAccepted(guideUrl, withRobotsHeader(guideUrl, agent === 'robots' ? rule : `${agent}: ${rule}`));
+  });
+}
+
+for (const [source, url, edit] of [
+  ['HTML', guideUrl, (change) => change],
+  ['du sitemap', sitemapUrl, (change) => sitemapEntry(guideUrl, change)],
+]) {
+  const link = (lang, href) => (tag) => tag.replace(/hreflang="[^"]*" href="[^"]*"/, `hreflang="${lang}" href="${href}"`);
+  for (const [name, change, details] of [
+    ['a missing variant', (text) => text.replace(alternate('fr'), ''), 'manquantes : fr'],
+    ['a duplicate variant', (text) => text.replace(alternate('fr'), '$&$&'), 'en double : fr'],
+    ['an unexpected language', (text) => text.replace(alternate('fr'), (tag) => tag + link('de', site + '/de/guide/')(tag)),
+      'inattendues : "de"'],
+    ['a variant of another page', (text) => text.replace(alternate('fr'), link('fr', site + '/fr/faq/')),
+      `mal ciblées : fr → "${site}/fr/faq/" au lieu de ${frenchGuideUrl}`],
+    ['x-default in French', (text) => text.replace(alternate('x-default'), link('x-default', frenchGuideUrl)),
+      `mal ciblées : x-default → "${frenchGuideUrl}" au lieu de ${guideUrl}`],
+    ['a relative target', (text) => text.replace(alternate('fr'), link('fr', '/fr/guide/')),
+      `mal ciblées : fr → "/fr/guide/" au lieu de ${frenchGuideUrl}`],
+    ['no target', (text) => text.replace(alternate('en'), (tag) => tag.replace(/ href="[^"]*"/, '')),
+      `mal ciblées : en → sans URL au lieu de ${guideUrl}`],
+    ['several defects', (text) => text.replace(alternate('fr'), '').replace(alternate('en'), (tag) => tag + link('en', site + '/')(tag)),
+      `manquantes : fr ; en double : en ; mal ciblées : en → "${site}/" au lieu de ${guideUrl}`],
+  ]) {
+    test(`reports ${name} among the language variants (${source})`, async () => {
+      await expectCauses(url, changed(url, edit(change)), [`variantes ${source} divergentes pour ${guideUrl} (${details})`]);
+    });
+  }
+
+  test(`accepts another order and case for the language variants (${source})`, async () => {
+    await expectAccepted(url, changed(url, edit((text) => text.replace(alternate('en'), '')
+      .replace(alternate('x-default'), (tag) => link('X-Default', guideUrl)(tag) + link('EN', guideUrl)(tag)))));
+  });
+}
+
+test('reads HTML variants from the head only and ignores navigation links', async () => {
+  await expectAccepted(guideUrl, changed(guideUrl, (body) => body.replace('</body>',
+    '<a rel="alternate" hreflang="de" href="/de/">Deutsch</a><link rel="alternate" hreflang="de" href="/de/"></body>')));
+  await expectCauses(guideUrl, changed(guideUrl, (body) => withoutAlternates(body).replace('</body>', alternateLinks('/guide/') + '</body>')),
+    [missingAlternates('HTML', guideUrl)]);
+});
+
+test('counts only alternate links among the sitemap variants', async () => {
+  const change = sitemapEntry(guideUrl, (entry) => entry.replace(alternate('fr'), (tag) => tag.replace('alternate', 'canonical')));
+  await expectCauses(sitemapUrl, changed(sitemapUrl, change), [`variantes du sitemap divergentes pour ${guideUrl} (manquantes : fr)`]);
+});
+
+test('requires the XHTML namespace on sitemap variants', async () => {
+  await expectCauses(sitemapUrl, changed(sitemapUrl, (xml) => xml.replace('http://www.w3.org/1999/xhtml', 'http://www.w3.org/1999/html')),
+    pages.map((path) => missingAlternates('du sitemap', site + path)));
+});
+
+for (const [name, link, details] of [
+  ['a contradictory target', '</guide/>; rel="alternate"; hreflang="fr"', `mal ciblées : fr → "${guideUrl}" au lieu de ${frenchGuideUrl}`],
+  ['an unexpected language', '</icon>; rel=preload, </de/>; hreflang=de; rel=Alternate', 'inattendues : "de"'],
+  ['one wrong language among several on a link', '</guide/>; rel=alternate; hreflang=en; hreflang=fr',
+    `mal ciblées : fr → "${guideUrl}" au lieu de ${frenchGuideUrl}`],
+  ['a malformed target', '/fr/guide/; rel=alternate; hreflang=fr', `mal ciblées : fr → sans URL au lieu de ${frenchGuideUrl}`],
+]) {
+  test('reports HTTP Link variants with ' + name, async () => {
+    await expectCauses(guideUrl, () => withLink(guideUrl, link), [`variantes HTTP Link divergentes pour ${guideUrl} (${details})`]);
+  });
+}
+
+test('accepts compatible HTTP Link variants, even partial, relative, quoted or for another context', async () => {
+  for (const link of [
+    '</fr/guide/>; rel=alternate; hreflang=fr',
+    `<${guideUrl}>; title="a, b; hreflang=de"; REL="alternate"; HREFLANG="X-Default", <../fr/guide/>; rel="alternate"; hreflang="fr"`,
+    '</de/>; rel=alternate; hreflang=de; anchor="/other/"',
+    '</guide.md>; rel=alternate; type="text/markdown"',
+  ]) await expectAccepted(guideUrl, () => withLink(guideUrl, link));
+});
+
+const editGraph = (path, change) => (body) => {
+  const data = structuredData(path);
+  return withoutJsonLd(body).replace('</head>', () => jsonLd(change(data) ?? data) + '</head>');
+};
+const divergentTrail = (home, url) => `JSON-LD BreadcrumbList : parcours divergent (attendu de ${home} à ${url})`;
+
+for (const [name, path, change, expected] of [
+  ['a wrong type', '/guide/', (data) => { data['@graph'][0]['@type'] = 'Article'; }, ['JSON-LD sans nœud HowTo']],
+  ['a duplicate node', '/weapons/', (data) => { data['@graph'].push(data['@graph'][0]); }, ['JSON-LD avec 2 nœuds ItemList (attendu un seul)']],
+  ['the English graph in French', '/fr/faq/', () => structuredData('/faq/'), [
+    `JSON-LD FAQPage : @id divergent (attendu ${site}/fr/faq/#faq, observé "${site}/faq/#faq")`,
+    `JSON-LD FAQPage : url divergent (attendu ${site}/fr/faq/, observé "${site}/faq/")`,
+    divergentTrail(site + '/fr/', site + '/fr/faq/'),
+  ]],
+  ['the French home graph in English', '/weapons/', (data) => { data['@graph'][1].itemListElement[0].item = site + '/fr/'; },
+    [divergentTrail(site + '/', site + '/weapons/')]],
+  ['no breadcrumb', '/guide/', (data) => { data['@graph'].pop(); }, ['JSON-LD sans nœud BreadcrumbList']],
+  ['a reversed breadcrumb', '/guide/', (data) => { data['@graph'][1].itemListElement.forEach((entry, i) => { entry.position = 2 - i; }); },
+    [divergentTrail(site + '/', guideUrl)]],
+  ['a breadcrumb without positions', '/guide/', (data) => { for (const entry of data['@graph'][1].itemListElement) delete entry.position; },
+    [divergentTrail(site + '/', guideUrl)]],
+  ['a gap between breadcrumb positions', '/guide/', (data) => { data['@graph'][1].itemListElement[1].position = 3; },
+    [divergentTrail(site + '/', guideUrl)]],
+  ['an empty breadcrumb', '/guide/', (data) => { delete data['@graph'][1].itemListElement; }, [divergentTrail(site + '/', guideUrl)]],
+  ['no identity', '/guide/', (data) => { delete data['@graph'][0]['@id']; data['@graph'][0].url = 1; }, [
+    `JSON-LD HowTo : @id divergent (attendu ${guideUrl}#howto, observé absent ou illisible)`,
+    `JSON-LD HowTo : url divergent (attendu ${guideUrl}, observé absent ou illisible)`,
+  ]],
+  ['another context', '/guide/', (data) => { data['@context'] = 'https://example.test'; }, ['HowTo', 'BreadcrumbList'].map((type) =>
+    `JSON-LD ${type} : @context divergent (attendu https://schema.org, observé "https://example.test")`)],
+  ['another context on one node', '/guide/', (data) => { data['@graph'][0]['@context'] = 'http://schema.org'; },
+    ['JSON-LD HowTo : @context divergent (attendu https://schema.org, observé "http://schema.org")']],
+  ['no context', '/guide/', (data) => { delete data['@context']; }, ['HowTo', 'BreadcrumbList'].map((type) =>
+    `JSON-LD ${type} : @context divergent (attendu https://schema.org, observé absent ou illisible)`)],
+  ['an empty graph', '/guide/', (data) => { data['@graph'] = []; }, ['JSON-LD absent (attendu HowTo, BreadcrumbList)']],
+  ['no object', '/guide/', () => [null, 1, 'HowTo'], ['JSON-LD absent (attendu HowTo, BreadcrumbList)']],
+  ['no source code on the French home', '/fr/', (data) => { data['@graph'].pop(); }, ['JSON-LD sans nœud SoftwareSourceCode']],
+  ['a game with only one of its types on the French home', '/fr/', (data) => { data['@graph'][0]['@type'] = 'VideoGame'; },
+    ['JSON-LD sans nœud VideoGame et WebApplication']],
+  ['the English home graph in French', '/fr/', () => structuredData('/'),
+    [`JSON-LD VideoGame et WebApplication : url divergent (attendu ${site}/fr/, observé "${site}/")`]],
+  ['another repository and product on the French home', '/fr/', (data) => {
+    data['@graph'][1].codeRepository = 'https://github.com/bestter/Other';
+    data['@graph'][1].targetProduct = { '@id': site + '/fr/#game' };
+  }, [
+    `JSON-LD SoftwareSourceCode : codeRepository divergent (attendu ${repository}, observé "https://github.com/bestter/Other")`,
+    `JSON-LD SoftwareSourceCode : targetProduct divergent (attendu ${game}, observé "${site}/fr/#game")`,
+  ]],
+]) {
+  test(`rejects structured data with ${name}`, async () => {
+    await expectCauses(site + path, changed(site + path, editGraph(path, change)), expected);
+  });
+}
+
+test('rejects invalid JSON-LD without claiming that its nodes are missing', async () => {
+  const url = site + '/faq/';
+  const invalid = '<script type="application/ld+json">{</script></head>';
+  for (const change of [
+    (body) => body.replace('{"@context"', '{@context"'),
+    // The unreadable block may hold the breadcrumb.
+    (body) => editGraph('/faq/', (data) => { data['@graph'].pop(); })(body).replace('</head>', invalid),
+  ]) {
+    const { code, report } = await observe({ [url]: changed(url, change) });
+    assert.equal(code, 1, report);
+    const observed = causes(report, url);
+    assert.equal(observed.length, 1, report);
+    assert.match(observed[0], /^JSON-LD illisible \(.*JSON.*\)$/);
+  }
+});
+
+test('still verifies the readable JSON-LD blocks after an invalid one', async () => {
+  const { report } = await observe({ [guideUrl]: changed(guideUrl, (body) => body
+    .replace('#howto', '#other').replace('</head>', '<script type="application/ld+json">{</script></head>')) });
+  const [unreadable, ...others] = causes(report, guideUrl);
+  assert.match(unreadable, /^JSON-LD illisible/);
+  assert.deepEqual(others, [`JSON-LD HowTo : @id divergent (attendu ${guideUrl}#howto, observé "${guideUrl}#other")`]);
+});
+
+for (const [name, path, change] of [
+  ['types in arrays', '/guide/', (data) => { for (const node of data['@graph']) node['@type'] = [node['@type'], 'Thing']; }],
+  ['another node order', '/fr/', (data) => { data['@graph'].reverse(); }],
+  ['an additional node and property', '/faq/', (data) => {
+    data['@graph'].unshift({ '@type': 'Organization', '@id': site + '/#team' });
+    data['@graph'][1].dateModified = '2026-12-01';
+  }],
+  ['nodes without a graph', '/weapons/', (data) => data['@graph'].map((node) => ({ '@context': 'https://schema.org/', ...node }))],
+  ['string references', '/fr/', (data) => { Object.assign(data['@graph'][1], { codeRepository: repository, targetProduct: game }); }],
+  ['breadcrumb entries in another order and an intermediate page', '/guide/', (data) => {
+    const trail = data['@graph'][1].itemListElement;
+    trail[1].position = 3;
+    trail.push({ '@type': 'ListItem', position: 2, item: { '@id': site + '/docs/' } });
+  }],
+]) {
+  test(`accepts structured data with ${name}`, async () => {
+    await expectAccepted(site + path, changed(site + path, editGraph(path, change)));
+  });
+}
+
+test('accepts nodes split across JSON-LD blocks in the head and body, whatever the case of the media type', async () => {
+  const { '@context': context, '@graph': [howTo, trail] } = structuredData('/guide/');
+  await expectAccepted(guideUrl, changed(guideUrl, (body) => withoutJsonLd(body)
+    .replace('</head>', jsonLd({ '@context': context, ...howTo }).replace('ld+json', 'LD+JSON; charset=utf-8') + '</head>')
+    .replace('</body>', jsonLd({ '@context': context, '@graph': trail }) + '</body>')));
+});
+
+for (const [name, change, expected] of [
+  ['no date', (entry) => entry.replace(/<lastmod>.*<\/lastmod>/, ''), `lastmod absent pour ${guideUrl}`],
+  ['two dates', (entry) => entry.replace(/<lastmod>.*<\/lastmod>/, '$&$&'), `lastmod en double pour ${guideUrl}`],
+  ...['2026-02-31', '2026-13-01', '2026-12', '2026-12-20T00:00:00Z', '20 Dec 2026', ''].map((value) => [
+    'the invalid date ' + JSON.stringify(value), lastmod(value),
+    `lastmod invalide pour ${guideUrl} (attendu une vraie date AAAA-MM-JJ, observé ${JSON.stringify(value)})`,
+  ]),
+  ['the next UTC day', lastmod('2026-12-22'), `lastmod dans le futur pour ${guideUrl} (observé 2026-12-22, contrôle du 2026-12-21 UTC)`],
+]) {
+  test('rejects a sitemap entry with ' + name, async () => {
+    await expectCauses(sitemapUrl, changed(sitemapUrl, sitemapEntry(guideUrl, change)), [expected], { now: december21 });
+  });
+}
+
+test('accepts the UTC day of the run from its first to its last millisecond', async () => {
+  const response = changed(sitemapUrl, sitemapEntry(guideUrl, lastmod('\n 2026-12-21 ')));
+  for (const time of ['00:00:00.000', '23:59:59.999']) {
+    await expectAccepted(sitemapUrl, response, { now: Date.parse(`2026-12-21T${time}Z`) });
+  }
+});
+
+test('accepts the variants and dates of the repository sitemap from its latest date', async () => {
+  const latest = [...publishedSitemap.matchAll(/<lastmod>([^<]*)/g)].map(([, date]) => date).sort().at(-1);
+  await expectAccepted(sitemapUrl, () => siteDocument(publishedSitemap, 'application/xml'), { now: Date.parse(latest) });
+});
+
+test('reports every independent cause on a single line for a page', async () => {
+  await expectCauses(guideUrl, changed(guideUrl, withoutAlternates, { 'X-Robots-Tag': 'nosnippet' }),
+    [forbiddenSnippet('nosnippet', 'X-Robots-Tag'), missingAlternates('HTML', guideUrl)]);
+  await expectCauses(guideUrl, () => reply(html({ path: '/guide/', robotsTag: 'noindex, nosnippet', canonical: site + '/', discovery: false })
+    .replace('lang="en"', 'lang="fr"'), 'text/html', {
+    headers: { 'X-Robots-Tag': 'none', Link: '</>; rel=canonical, </>; rel=alternate; hreflang=fr' },
+  }), [
+    'langue attendue en, observée "fr"',
+    `canonique absente ou divergente (attendu ${guideUrl})`,
+    `canonique HTTP divergente (attendu ${guideUrl})`,
+    'noindex ou none présent dans le HTML',
+    forbiddenSnippet('nosnippet', 'le HTML'),
+    'noindex ou none présent dans X-Robots-Tag',
+    missingAlternates('HTML', guideUrl),
+    `variantes HTTP Link divergentes pour ${guideUrl} (mal ciblées : fr → "${site}/" au lieu de ${frenchGuideUrl})`,
+    'JSON-LD absent (attendu HowTo, BreadcrumbList)',
+    `en-tête HTTP Content-Signal absent (attendu ${signal})`,
+  ]);
+});
+
+test('reports every independent cause on a single line for the sitemap', async () => {
+  const faq = site + '/faq/';
+  await expectCauses(sitemapUrl, changed(sitemapUrl, (xml) => [
+    sitemapEntry(site + '/', () => ''),
+    sitemapEntry(faq, (entry) => entry.replace(/<loc>.*<\/loc>/, '')),
+    sitemapEntry(guideUrl, (entry) => lastmod('2026-02-31')(entry.replace(alternate('fr'), ''))),
+  ].reduce((text, change) => change(text), xml), { 'Content-Signal': 'ai-train=yes' }), [
+    'entrée sitemap sans loc texte unique',
+    `sitemap divergent (URL manquantes : ${site}/, ${faq}, inattendues : 0, doublons : 0)`,
+    `variantes du sitemap divergentes pour ${guideUrl} (manquantes : fr)`,
+    `lastmod invalide pour ${guideUrl} (attendu une vraie date AAAA-MM-JJ, observé "2026-02-31")`,
+    headerSignal('ai-train=yes'),
+  ]);
+});
+
+test('reports a problem shared by duplicate sitemap entries or HTTP links once', async () => {
+  await expectCauses(sitemapUrl, changed(sitemapUrl, sitemapEntry(guideUrl, (entry) => lastmod('2026-02-31')(entry).repeat(2))), [
+    'sitemap divergent (URL manquantes : aucune, inattendues : 0, doublons : 1)',
+    `lastmod invalide pour ${guideUrl} (attendu une vraie date AAAA-MM-JJ, observé "2026-02-31")`,
+  ]);
+  const link = '</>; rel=alternate; hreflang=fr';
+  await expectCauses(guideUrl, () => withLink(guideUrl, link + ', ' + link),
+    [`variantes HTTP Link divergentes pour ${guideUrl} (mal ciblées : fr → "${site}/" au lieu de ${frenchGuideUrl})`]);
+});
+
+test('applies the new checks to the eight official pages and the HTML fallback for Markdown', async () => {
+  const strip = (body) => withoutJsonLd(withoutAlternates(body));
+  const { code, report } = await observe(Object.fromEntries(pages.map((path) => [site + path, changed(site + path, strip)])));
+  assert.equal(code, 1, report);
+  assert.ok(report.endsWith('Bilan – 29 contrôles, 9 erreur(s), 0 avertissement(s)'), report);
+  for (const path of pages) {
+    const types = structuredData(path)['@graph'].map((node) => [node['@type']].flat().join(' et ')).join(', ');
+    const expected = [missingAlternates('HTML', site + path), `JSON-LD absent (attendu ${types})`];
+    assert.deepEqual(causes(report, site + path), expected, report);
+    if (path === '/') assert.deepEqual(causes(report, site + '/ (Accept: text/markdown)'), expected, report);
+  }
+});
+
+test('does not require variants or structured data on the mirror, nor judge its snippets', async () => {
+  const body = await fixture(mirrorGuide).text();
+  assert.doesNotMatch(body, /hreflang|ld\+json/);
+  await expectAccepted(mirrorGuide, withRobotsHeader(mirrorGuide, 'nosnippet, max-snippet:0'));
+});
+
+test('keeps a single cause for each mirror warning', async () => {
+  const { code, report } = await observe({
+    [mirrorGuide]: changed(mirrorGuide, (body) => body.replace(/ href="[^"]*"/, ' media="print" href="/"'), { Link: '</>; rel=canonical' }),
+  });
+  assert.equal(code, 0, report);
+  assert.ok(reportLine(report, 'AVERTISSEMENT', mirrorGuide).endsWith(` · canonique absente ou divergente (attendu ${guideUrl})`), report);
 });
 
 const requiredFailures = [
