@@ -1246,6 +1246,26 @@ test('reports conflicting HTTP canonicals, resolving relative URLs on the respon
   assert.match(report, /1 erreur\(s\), 1 avertissement\(s\)/);
 });
 
+for (const link of [
+  '</faq/>; rel="canonical" title="x"', '</faq/>; rel="canonical"title="x"', '</faq/>; rel=canonical title="x"', '</faq/>; rel="canonical',
+  // An anchor that names the page itself keeps the link.
+  '</faq/>; rel=canonical; anchor="" title="x"',
+  // An escaped quote does not end the value.
+  '</faq/>; rel="a\\" canonical" title="x"',
+]) {
+  test('reports a conflicting HTTP canonical despite the malformed parameter in ' + link, async () => {
+    await expectCauses(guideUrl, () => withLink(guideUrl, link), [`canonique HTTP divergente (attendu ${guideUrl})`]);
+  });
+}
+
+test('keeps the first relation and the context of an HTTP link with a malformed parameter', async () => {
+  for (const link of [
+    '<./>; rel="canonical" title="x"',
+    '</faq/>; rel="preload" rel="canonical"',
+    '</faq/>; rel=canonical; anchor="/other/" title="x"',
+  ]) await expectAccepted(guideUrl, () => withLink(guideUrl, link));
+});
+
 function withRobotsHeader(url, value) {
   return () => {
     const response = fixture(url);
@@ -1943,6 +1963,8 @@ for (const [source, url, edit] of [
     ['a duplicate variant', (text) => text.replace(alternate('fr'), '$&$&'), 'en double : fr'],
     ['an unexpected language', (text) => text.replace(alternate('fr'), (tag) => tag + link('de', site + '/de/guide/')(tag)),
       'inattendues : "de"'],
+    ['spaces around a language', (text) => text.replace(alternate('fr'), link(' fr ', frenchGuideUrl)),
+      'manquantes : fr ; inattendues : " fr "'],
     ['a variant of another page', (text) => text.replace(alternate('fr'), link('fr', site + '/fr/faq/')),
       `mal ciblées : fr → "${site}/fr/faq/" au lieu de ${frenchGuideUrl}`],
     ['x-default in French', (text) => text.replace(alternate('x-default'), link('x-default', frenchGuideUrl)),
@@ -1987,6 +2009,8 @@ for (const [name, link, details] of [
   ['an unexpected language', '</icon>; rel=preload, </de/>; hreflang=de; rel=Alternate', 'inattendues : "de"'],
   ['one wrong language among several on a link', '</guide/>; rel=alternate; hreflang=en; hreflang=fr',
     `mal ciblées : fr → "${guideUrl}" au lieu de ${frenchGuideUrl}`],
+  ['parameters without a separator', '</de/>; rel="alternate" title="x"; hreflang="de" title="x"', 'inattendues : "de"'],
+  ['a space before a language', '</fr/guide/>; rel=alternate; hreflang=" fr"', 'inattendues : " fr"'],
   ['a malformed target', '/fr/guide/; rel=alternate; hreflang=fr', `mal ciblées : fr → sans URL au lieu de ${frenchGuideUrl}`],
 ]) {
   test('reports HTTP Link variants with ' + name, async () => {
@@ -2033,6 +2057,8 @@ for (const [name, path, change, expected] of [
     { '@type': 'Person', position: 2, item: site + '/docs/' },
     site + '/docs/',
     ...[undefined, null, 'invalid URL', 'https://invalid host/', '/docs/', 'https:docs/', 'mailto:docs@example.test',
+      // The URL parser would silently repair these.
+      'https:///docs/', 'https://\\docs/', site + '\\docs/', site + '/docs /', site + '/do\tcs/', site + '/docs/\n', site + '/docs/\0',
       [site + '/docs/'], { name: 'Docs' }, { '@id': 'invalid URL' }].map((item) => ({ '@type': 'ListItem', position: 2, item })),
   ].map((step) => [
     'the intermediate breadcrumb entry ' + JSON.stringify(step), '/guide/', (data) => {
@@ -2104,6 +2130,20 @@ test('still verifies the readable JSON-LD blocks after an invalid one', async ()
   assert.deepEqual(others, [`JSON-LD HowTo : @id divergent (attendu ${guideUrl}#howto, observé "${guideUrl}#other")`]);
 });
 
+for (const [name, change] of [
+  ['as the only graph', (body) => body.replace('ld+json"', 'ld+json" src="/graph.json"')],
+  ['empty beside the expected graph', (body) => body.replace('</head>', '<script type="application/ld+json" src="/graph.json"></script></head>')],
+  ['repeating the expected graph', (body) => body.replace(allJsonLd, (block) => block + block.replace('ld+json"', 'ld+json" src=""'))],
+]) {
+  test('rejects a JSON-LD block with a src attribute ' + name, async () => {
+    await expectCauses(guideUrl, changed(guideUrl, change), ['JSON-LD avec un attribut src (attendu un bloc en ligne)']);
+  });
+}
+
+test('accepts other scripts with a src attribute', async () => {
+  await expectAccepted(guideUrl, changed(guideUrl, (body) => body.replace('</head>', '<script type="module" src="/main.js"></script></head>')));
+});
+
 for (const [name, path, change] of [
   ['types in arrays', '/guide/', (data) => { for (const node of data['@graph']) node['@type'] = [node['@type'], 'Thing']; }],
   ['another node order', '/fr/', (data) => { data['@graph'].reverse(); }],
@@ -2118,7 +2158,7 @@ for (const [name, path, change] of [
     trail[1].position = 3;
     trail.push({ '@type': 'ListItem', position: 2, item: { '@id': site + '/docs/' } });
   }],
-  ...[site + '/docs/', 'http://example.test', { '@id': site + '/docs/#top', name: 'Docs' }].map((item) => [
+  ...[site + '/docs/', 'http://example.test', 'HTTPS://example.test/é/a%20b?c=/d', { '@id': site + '/docs/#top', name: 'Docs' }].map((item) => [
     'the intermediate breadcrumb item ' + JSON.stringify(item), '/guide/', (data) => {
       const trail = data['@graph'][1].itemListElement;
       trail[1].position = 3;

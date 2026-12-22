@@ -589,7 +589,7 @@ function splitLinkParts(value, separator) {
 }
 
 // Keep the links that describe the response itself. An anchor can name another context.
-function httpLinks(headers, responseUrl) {
+function parseHttpLinks(headers, responseUrl) {
   const links = [];
   for (const link of splitLinkParts(headers.get('link') ?? '', ',')) {
     const [target, ...parameters] = splitLinkParts(link, ';');
@@ -598,7 +598,9 @@ function httpLinks(headers, responseUrl) {
     // Only hreflang can be repeated, for a target available in several languages.
     const hreflangs = [];
     for (const parameter of parameters) {
-      const match = parameter.match(/^(rel|anchor|hreflang)\s*=\s*(?:"(.*)"|(\S+))$/i);
+      // As in RFC 8288, appendix B.3, a quoted value ends at its closing quote whatever follows.
+      // Rejecting a parameter that lacks its ";" would hide the relation it declares.
+      const match = parameter.match(/^(rel|anchor|hreflang)\s*=\s*(?:"((?:[^"\\]|\\.)*)|(.+))/i);
       if (!match) continue;
       const value = match[2]?.replace(/\\(.)/g, '$1') ?? match[3];
       const name = match[1].toLowerCase();
@@ -616,7 +618,7 @@ function httpLinks(headers, responseUrl) {
   return links;
 }
 
-function canonicalProblems(document, headers, url, responseUrl = url) {
+function canonicalProblems(document, httpLinks, url) {
   const problems = [];
   const links = [...document.head.querySelectorAll('link[rel~="canonical" i]')];
   if (links.length !== 1 || links[0].getAttribute('href') !== url) problems.push(`canonique absente ou divergente (attendu ${url})`);
@@ -625,7 +627,7 @@ function canonicalProblems(document, headers, url, responseUrl = url) {
       if (links[0].hasAttribute(attribute)) problems.push('canonique HTML ignorée à cause de l’attribut ' + attribute);
     }
   }
-  if (httpLinks(headers, responseUrl).some(({ relations, href }) => relations.includes('canonical') && href !== url)) {
+  if (httpLinks.some(({ relations, href }) => relations.includes('canonical') && href !== url)) {
     problems.push(`canonique HTTP divergente (attendu ${url})`);
   }
   return problems;
@@ -647,7 +649,7 @@ function alternateProblems(source, url, observed, { partial = false } = {}) {
   const extras = new Set();
   const misdirected = new Set();
   for (const { hreflang, href } of observed) {
-    const language = hreflang.trim().toLowerCase();
+    const language = hreflang.toLowerCase();
     const target = expected.get(language);
     if (!target) {
       extras.add(JSON.stringify(language));
@@ -666,10 +668,10 @@ function alternateProblems(source, url, observed, { partial = false } = {}) {
   return details.length ? [`variantes ${source} divergentes pour ${url} (${details.join(' ; ')})`] : [];
 }
 
-function pageAlternateProblems(document, headers, url) {
+function pageAlternateProblems(document, httpLinks, url) {
   const html = [...document.head.querySelectorAll('link[rel~="alternate" i][hreflang]')]
     .map((link) => ({ hreflang: link.getAttribute('hreflang'), href: link.getAttribute('href') }));
-  const http = httpLinks(headers, url).filter(({ relations }) => relations.includes('alternate'))
+  const http = httpLinks.filter(({ relations }) => relations.includes('alternate'))
     .flatMap(({ hreflangs, href }) => hreflangs.map((hreflang) => ({ hreflang, href })));
   return [...alternateProblems('HTML', url, html), ...alternateProblems('HTTP Link', url, http, { partial: true })];
 }
@@ -700,8 +702,9 @@ function expectedNodes(url) {
 }
 
 const isListItem = (entry) => isObject(entry) && asList(entry['@type']).includes('ListItem') && Number.isInteger(entry.position);
-// URL.canParse alone would also accept "https:docs/" or a list that holds one URL.
-const isWebUrl = (value) => typeof value === 'string' && /^https?:\/\//i.test(value) && URL.canParse(value);
+// URL.canParse alone would also accept a list that holds one URL, or repair "https:docs/",
+// "https:///docs/", backslashes, spaces and control characters.
+const isWebUrl = (value) => typeof value === 'string' && /^https?:\/\/(?!\/)[^\s\\\p{Cc}]+$/iu.test(value) && URL.canParse(value);
 
 // Order the entries by position, as search engines do, whatever their order in the array.
 function leadsTo(entries, [home, url]) {
@@ -720,6 +723,11 @@ function structuredDataProblems(document, url) {
   const nodes = [];
   for (const script of document.querySelectorAll('script[type]')) {
     if (script.getAttribute('type').split(';')[0].trim().toLowerCase() !== 'application/ld+json') continue;
+    // HTML requires inline data. Readers may still use this content, so do not certify or ignore it.
+    if (script.hasAttribute('src')) {
+      problems.push('JSON-LD avec un attribut src (attendu un bloc en ligne)');
+      continue;
+    }
     let data;
     try {
       data = JSON.parse(script.textContent);
@@ -948,11 +956,12 @@ function checks(worker, versions, now, documents) {
     const lang = path.startsWith('/fr/') ? 'fr' : 'en';
     const observed = document.documentElement.lang;
     const signal = signalHeaderProblem(headers, true);
+    const httpLinks = parseHttpLinks(headers, url);
     requireNone([
       ...(observed === lang ? [] : [`langue attendue ${lang}, observée ${JSON.stringify(observed)}`]),
-      ...canonicalProblems(document, headers, url),
+      ...canonicalProblems(document, httpLinks, url),
       ...searchProblems(document, headers, now),
-      ...pageAlternateProblems(document, headers, url),
+      ...pageAlternateProblems(document, httpLinks, url),
       ...structuredDataProblems(document, url),
       ...(signal ? [signal] : []),
     ]);
@@ -969,7 +978,7 @@ function checks(worker, versions, now, documents) {
     if (path === '/contact/') requireContact(document);
     requirePageRobots(document, headers, 'follow');
     // The mirror deliberately omits the language variants and structured data. Keep its first problem only.
-    requireNone(canonicalProblems(document, headers, canonical, mirror + path).slice(0, 1));
+    requireNone(canonicalProblems(document, parseHttpLinks(headers, mirror + path), canonical).slice(0, 1));
   }, { warning: true });
   const redirect = (url) => ({
     url, expectation: `301 → ${officialRobots}`, status: 301, target: officialRobots, warning: true,
