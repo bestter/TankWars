@@ -1247,7 +1247,7 @@ test('reports conflicting HTTP canonicals, resolving relative URLs on the respon
 });
 
 for (const link of [
-  '</faq/>; rel="canonical" title="x"', '</faq/>; rel="canonical"title="x"', '</faq/>; rel=canonical title="x"', '</faq/>; rel="canonical',
+  '</faq/>; rel="canonical" title="x"', '</faq/>; rel="canonical"title="x"', '</faq/>; rel=canonical title="x"',
   // An anchor that names the page itself keeps the link.
   '</faq/>; rel=canonical; anchor="" title="x"',
   // An escaped quote does not end the value.
@@ -1257,6 +1257,54 @@ for (const link of [
     await expectCauses(guideUrl, () => withLink(guideUrl, link), [`canonique HTTP divergente (attendu ${guideUrl})`]);
   });
 }
+
+const misquotedLink = (link) => `en-tête HTTP Link invérifiable (guillemet manquant ou mal placé dans ${JSON.stringify(link)})`;
+
+// Readers disagree on these values, and an unclosed one can hide the links that follow it.
+for (const link of [
+  '</fr/guide/>; rel=alternate; hreflang="fr', '</icon>; title="x',
+  '</icon>; rel=preload; title="x, </faq/>; rel=canonical', '</icon>; rel=preload; title="x, </faq/>; rel="canonical"',
+  '</icon>; rel=preload; title=x", </faq/>; rel=canonical', '</other>; anchor="/other/; rel=canonical, </faq/>; rel=canonical',
+  // Without its quotes, this "<" hides them too.
+  '</icon>; rel=preload; title=<x, </faq/>; rel=canonical',
+  // Another quote then closes the value, so the count alone would not reveal the error.
+  '</icon>; rel=preload; title="x, </faq/>; rel=canonical; title="y',
+  '</icon>; rel=preload; title="x, </faq/>; rel=canonical; title="a\\"b"',
+  '</icon>; rel=preload; title="x, </faq/>; rel=canonical; title="; \\"b"',
+  '</faq/>; rel=canonical"; title="',
+]) {
+  test('does not certify the HTTP Link header with a misplaced quote in ' + link, async () => {
+    await expectCauses(guideUrl, () => withLink(guideUrl, '<./>; rel="canonical", ' + link), [misquotedLink(link)]);
+  });
+}
+
+test('reports a misplaced quote alongside the conflicting HTTP canonical that remains readable', async () => {
+  const link = '</faq/>; rel="canonical';
+  await expectCauses(guideUrl, () => withLink(guideUrl, link), [`canonique HTTP divergente (attendu ${guideUrl})`, misquotedLink(link)]);
+});
+
+test('does not take an escaped quote for the end of an HTTP Link value', async () => {
+  const link = '</fr/guide/>; rel=alternate; hreflang="fr\\"';
+  await expectCauses(guideUrl, () => withLink(guideUrl, link),
+    [misquotedLink(link), `variantes HTTP Link divergentes pour ${guideUrl} (inattendues : "fr\\"")`]);
+});
+
+test('warns when an unclosed quote can hide an HTTP canonical on the mirror', async () => {
+  const link = '</icon>; rel=preload; title="x, </faq/>; rel=canonical';
+  const { code, report } = await observe({ [mirrorGuide]: () => withLink(mirrorGuide, link) });
+  assert.equal(code, 0, report);
+  assert.ok(reportLine(report, 'AVERTISSEMENT', mirrorGuide).endsWith(' · ' + misquotedLink(link)), report);
+});
+
+test('accepts commas, targets and escaped quotes inside closed HTTP Link values', async () => {
+  for (const link of [
+    '</icon>; rel=preload; title="x, </faq/>; rel=canonical"', '</icon>; title="a \\"b\\", </faq/>; rel=\\"canonical\\"" ; rel="preload"',
+    `</icon>; title="\\\\"; rel=preload, <${guideUrl}>; rel="canonical"`, '</a"b>; rel=preload', '</icon>; title=""; rel="preload" as="image"',
+  ]) {
+    await expectAccepted(guideUrl, () => withLink(guideUrl, link));
+    await expectAccepted(mirrorGuide, () => withLink(mirrorGuide, link));
+  }
+});
 
 test('keeps the first relation and the context of an HTTP link with a malformed parameter', async () => {
   for (const link of [
@@ -2130,6 +2178,8 @@ const invalidIndex = (value) => invalidKeyword('@index', 'une chaîne', value);
 const invalidReverse = (value) => invalidKeyword('@reverse', 'un objet de propriétés inverses qui désignent des nœuds', value);
 const invalidIncluded = (value) => invalidKeyword('@included', 'un nœud ou un tableau de nœuds', value);
 const secondHowTo = { '@type': 'HowTo', '@id': guideUrl + '#second', url: guideUrl };
+// Expansion validates these nodes too, even though the probe does not count them.
+const linked = (owner, problem) => problem.replace('JSON-LD', `JSON-LD ${owner} (nœud lié)`);
 const twoHowTos = ['JSON-LD avec 2 nœuds HowTo (attendu un seul)'];
 const invalidContainerContext = (keyword, context) => invalidGraphContext(context).replace('@graph', keyword);
 
@@ -2289,10 +2339,49 @@ for (const [name, path, change, expected] of [
     (data) => { data['@graph'][0]['@index'] = value; }, [invalidIndex(value)]]),
   ...[
     [], null, 'about', { '@type': 'Person' }, { about: 42 }, { about: { '@value': 'Guide' } }, { about: [{ '@id': guideUrl }, { '@list': [] }] },
-    { '@context': { '@version': 2 }, about: { '@id': guideUrl } },
+    { '@context': { '@version': 2 }, about: { '@id': guideUrl } }, { about: { '@set': [{ '@id': guideUrl }, 42] } },
   ].map((value) => [`the @reverse ${JSON.stringify(value)} on an expected node`, '/guide/',
     (data) => { data['@graph'][0]['@reverse'] = value; }, [invalidReverse(value)]]),
-  ...[null, 'Guide', 42, { '@value': 'Guide' }, { '@list': [] }].map((value) => [`the @included ${JSON.stringify(value)} on an expected node`, '/guide/',
+  ...[
+    [{ '@id': 42 }, `JSON-LD avec un ${invalidId(42)}`],
+    [{ '@id': guideUrl, '@context': { '@version': 2 } }, invalidLocalContext('cible de @reverse', { '@version': 2 })],
+    [{ '@id': guideUrl, '@type': ['WebPage', 42] }, invalidType(['WebPage', 42])],
+    [{ '@id': guideUrl, '@index': 42 }, invalidIndex(42)],
+    [{ '@id': guideUrl, '@set': [] }, 'JSON-LD avec un nœud invalide (@set incompatible avec @id)'],
+    [[{ '@id': guideUrl }, [{ '@id': 42 }]], `JSON-LD avec un ${invalidId(42)}`],
+    [{ '@set': [{ '@id': 42 }] }, `JSON-LD avec un ${invalidId(42)}`],
+    [{ '@id': guideUrl, '@reverse': { about: { '@id': 42 } } }, `JSON-LD avec un ${invalidId(42)}`],
+    [{ '@id': guideUrl, '@reverse': [] }, invalidReverse([])],
+    [{ '@id': guideUrl, '@included': [{ '@id': 42 }] }, `JSON-LD avec un ${invalidId(42)}`],
+  ].flatMap(([target, problem]) => {
+    const reverse = { 'https://schema.org/subjectOf': target };
+    const text = JSON.stringify(target);
+    return [
+      [`the @reverse target ${text} on an expected node`, '/guide/', (data) => { data['@graph'][0]['@reverse'] = reverse; }, [problem]],
+      [`the @reverse target ${text} on a breadcrumb entry`, '/guide/', (data) => { data['@graph'][1].itemListElement[1]['@reverse'] = reverse; },
+        [linked('BreadcrumbList : ListItem à la position 2', problem)]],
+      [`the @reverse target ${text} on the home targetProduct reference`, '/fr/', (data) => { data['@graph'][1].targetProduct['@reverse'] = reverse; },
+        [linked('SoftwareSourceCode : targetProduct', problem)]],
+    ];
+  }),
+  ...[
+    null, 'Guide', 42, { '@value': 'Guide' }, { '@list': [] }, [42], ['Guide'], [null], [{ '@value': 'Guide' }], [{ '@list': [] }],
+    [{ '@id': guideUrl, name: 'Guide' }, 42], [[42]], { '@set': [42] }, [{ '@set': [{ '@set': 'Guide' }] }],
+  ].flatMap((value) => [
+    [`the @included ${JSON.stringify(value)} in the url reference of an expected node`, '/guide/',
+      (data) => { data['@graph'][0].url = { '@id': guideUrl, '@included': value }; }, [invalidIncluded(value).replace('JSON-LD', 'JSON-LD HowTo : url')]],
+    [`the @included ${JSON.stringify(value)} at the graph root`, '/guide/', (data) => { data['@included'] = value; }, [invalidIncluded(value)]],
+  ]),
+  ...[
+    [{ '@id': 42 }, `JSON-LD avec un ${invalidId(42)}`],
+    [{ '@type': 42 }, invalidType(42)],
+    [{ '@context': { '@version': 2 }, name: 'Guide' }, invalidLocalContext('membre de @included', { '@version': 2 })],
+    [{ '@context': { '@version': 2 }, '@graph': [] }, invalidGraphContext({ '@version': 2 })],
+  ].map(([member, problem]) => [`the @included member ${JSON.stringify(member)} in the url reference of an expected node`, '/guide/',
+    (data) => { data['@graph'][0].url = { '@id': guideUrl, '@included': [member] }; }, [linked('HowTo : url', problem)]]),
+  ...[
+    null, 'Guide', 42, { '@value': 'Guide' }, { '@list': [] }, [42], [null], [{ '@id': guideUrl, name: 'Guide' }, 42], { '@set': [42] },
+  ].map((value) => [`the @included ${JSON.stringify(value)} on an expected node`, '/guide/',
     (data) => { data['@graph'][0]['@included'] = value; }, [invalidIncluded(value)]]),
   ['a numeric @index at the graph root', '/guide/', (data) => { data['@index'] = 42; }, [invalidIndex(42)]],
   ['an array as @reverse at the graph root', '/guide/', (data) => { data['@reverse'] = []; }, [invalidReverse([])]],
@@ -2383,6 +2472,22 @@ test('still verifies the readable JSON-LD blocks after an invalid one', async ()
   const [unreadable, ...others] = causes(report, guideUrl);
   assert.match(unreadable, /^JSON-LD illisible/);
   assert.deepEqual(others, [`JSON-LD HowTo : @id divergent (attendu ${guideUrl}#howto, observé "${guideUrl}#other")`]);
+});
+
+// JSON-LD readers look for the HTML script element, not for its SVG or MathML namesakes.
+for (const parent of ['svg', 'math']) {
+  test(`does not count the JSON-LD graph of a script in the ${parent} namespace`, async () => {
+    const wrap = (block) => `<${parent}>${block}</${parent}>`;
+    await expectCauses(guideUrl, changed(guideUrl, (body) => withoutJsonLd(body).replace('</body>', wrap(jsonLd(structuredData('/guide/'))) + '</body>')),
+      ['JSON-LD absent (attendu HowTo, BreadcrumbList)']);
+    // The HTML graph still counts, once, beside a copy that readers ignore.
+    await expectAccepted(guideUrl, changed(guideUrl, (body) => body.replace('</body>', wrap(body.match(allJsonLd)[0]) + '</body>')));
+  });
+}
+
+test('accepts the JSON-LD graph of an HTML script inside an SVG foreignObject', async () => {
+  await expectAccepted(guideUrl, changed(guideUrl, (body) => withoutJsonLd(body)
+    .replace('</body>', `<svg><foreignObject>${body.match(allJsonLd)[0]}</foreignObject></svg></body>`)));
 });
 
 for (const [name, change] of [
@@ -2477,8 +2582,15 @@ for (const [name, path, change] of [
     [`all nodes in a ${keyword} that declares the context missing at the root`, '/guide/', (data) => ({
       '@graph': { '@context': 'https://schema.org/', [keyword]: data['@graph'] },
     })],
-    [`a ${keyword} without nodes`, '/guide/', (data) => { data['@graph'].push({ [keyword]: [] }, { [keyword]: ['Guide', null, { '@value': 'Guide' }] }); }],
+    [`a ${keyword} without nodes`, '/guide/', (data) => { data['@graph'].push({ [keyword]: [] }, { [keyword]: { '@set': [] } }); }],
   ]),
+  ['a @set that only holds values', '/guide/', (data) => { data['@graph'].push({ '@set': ['Guide', null, { '@value': 'Guide' }] }); }],
+  ['a valid @included on an expected node, its url and a breadcrumb entry', '/guide/', (data) => {
+    const page = { '@type': 'WebPage', '@id': guideUrl, name: 'Guide' };
+    data['@graph'][0]['@included'] = [page];
+    data['@graph'][0].url = { '@id': guideUrl, '@included': [page, { '@set': [page] }] };
+    data['@graph'][1].itemListElement[0]['@included'] = page;
+  }],
   ['the only HowTo in the @included of the breadcrumb', '/guide/', (data) => {
     data['@graph'][1]['@included'] = data['@graph'].shift();
   }],
@@ -2486,6 +2598,10 @@ for (const [name, path, change] of [
   ['a second HowTo in a list object of the graph', '/guide/', (data) => { data['@graph'].push({ '@list': [secondHowTo] }); }],
   // An ordinary property describes its own node: the page can mention other guides.
   ['a second HowTo in an ordinary property', '/guide/', (data) => { data['@graph'][0].isPartOf = { '@type': 'HowTo', hasPart: [secondHowTo] }; }],
+  ['a second HowTo in the @included of a reference', '/guide/', (data) => { data['@graph'][0].url = { '@id': guideUrl, '@included': [secondHowTo] }; }],
+  ['a second HowTo as a @reverse target', '/guide/', (data) => {
+    data['@graph'][0]['@reverse'] = { about: [secondHowTo, { '@type': 'WebPage', '@included': [secondHowTo] }] };
+  }],
   ['@index strings on every kind of object', '/guide/', (data) => {
     data['@index'] = '';
     data['@graph'][0]['@index'] = 'guide';
@@ -2495,6 +2611,7 @@ for (const [name, path, change] of [
   ...[
     {}, { about: { '@id': guideUrl } }, { about: [{ '@type': 'WebPage', name: 'Guide' }, null], hasPart: { '@set': [{ '@id': guideUrl }] } },
     { '@context': 'https://schema.org', about: { '@id': guideUrl } },
+    { 'https://schema.org/subjectOf': { '@type': 'WebPage', '@id': guideUrl, '@context': 'https://schema.org/', '@index': 'page' } },
     // Whether text is a reference depends on the context.
     { about: guideUrl },
   ].map((value) => ['the @reverse ' + JSON.stringify(value), '/guide/', (data) => {

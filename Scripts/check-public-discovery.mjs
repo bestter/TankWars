@@ -588,6 +588,22 @@ function splitLinks(value) {
   return links;
 }
 
+// RFC 8288, section 3: a quoted value stands between "=" and the next ";" or the end of the link.
+const quotedValue = /=\s*"(?:[^"\\]|\\.)*"/g;
+const delimitedValue = new RegExp(quotedValue.source + '(?=\\s*(?:;|$))', 'g');
+
+// A missing quote moves the limits of the next values, and one of them can then hide whole links. It leaves
+// a quote or a "<" outside the quoted values, unless the quote of another value closes this one. Text then
+// follows it, as when a ";" is missing, so only suspect that text when a value holds a "<".
+function quotingProblems(headers) {
+  const misquoted = splitLinks(headers.get('link') ?? '').filter((link) => {
+    const parameters = link.replace(/^<[^>]*>/, '');
+    return /["<]/.test(parameters.replace(quotedValue, ''))
+      || (parameters.includes('<') && parameters.replace(delimitedValue, '').includes('"'));
+  });
+  return [...new Set(misquoted.map((link) => `en-tête HTTP Link invérifiable (guillemet manquant ou mal placé dans ${JSON.stringify(link)})`))];
+}
+
 // A quoted value ends at its closing quote. An unquoted one can hold spaces, as in RFC 8288,
 // appendix B.3, but ends here before the next "name=" so that a missing ";" does not hide it.
 // It also ends before a bare hreflang, the only parameter that the probe judges without a value.
@@ -714,17 +730,20 @@ const asList = (value) => Array.isArray(value) ? value : [value];
 const hasValidType = (node) => !('@type' in node) || asList(node['@type']).every((type) => typeof type === 'string');
 
 const isText = (value) => typeof value === 'string';
-const isNodeOrSet = (value) => isObject(value) && !('@value' in value) && !('@list' in value);
+// Expansion also unwraps nested arrays and sets.
+const unwrap = (value) => asList(value).flat(Infinity)
+  .flatMap((member) => isObject(member) && '@set' in member ? unwrap(member['@set']) : [member]);
 // Only @context can stand beside the reverse properties. Whether text is a reference depends on the context.
 const isReverseMap = (value) => isObject(value) && hasSupportedLocalContext(value) && Object.entries(value).every(([property, targets]) => property === '@context'
-  || (!property.startsWith('@') && asList(targets).flat(Infinity).every((target) => target === null || isText(target) || isNodeOrSet(target))));
+  || (!property.startsWith('@') && unwrap(targets).every((target) => target === null || isText(target) || isNode(target))));
 
 // JSON-LD processors also reject the whole document for any other value of these keywords
-// (expansion steps 13.4.3, 13.4.10, 13.4.6 and 13.4.13).
+// (expansion steps 13.4.3, 13.4.10, 13.4.6 and 13.4.13). Some positions only drop the values found in
+// @included, but the grammar (JSON-LD 1.1, section 9.13) allows nothing but nodes there.
 const keywordValues = [
   ['@id', 'une chaîne', isText],
   ['@index', 'une chaîne', isText],
-  ['@included', 'un nœud ou un tableau de nœuds', (value) => Array.isArray(value) || isNodeOrSet(value)],
+  ['@included', 'un nœud ou un tableau de nœuds', (value) => unwrap(value).every(isNode)],
   ['@reverse', 'un objet de propriétés inverses qui désignent des nœuds', isReverseMap],
 ];
 
@@ -779,8 +798,8 @@ function readReference(value) {
   if (!isObject(value)) return { value };
   if (!hasSupportedLocalContext(value)) return { problem: unsupportedContext(value) };
   if (!isNode(value) || !hasValidType(value)) return {};
-  const [problem] = keywordValueProblems(value);
-  return problem ? { problem: 'avec un ' + problem } : { value: value['@id'] };
+  const [problem] = uncountedNodeProblems(value);
+  return problem ? { problem } : { value: value['@id'] };
 }
 
 const isListItem = (entry) => isNode(entry) && hasValidType(entry) && asList(entry['@type']).includes('ListItem')
@@ -799,7 +818,7 @@ function breadcrumbProblems(entries, [home, url]) {
   const problems = [];
   const urls = trail.map((entry) => {
     const { item, position } = entry;
-    problems.push(...keywordValueProblems(entry).map((problem) => `JSON-LD BreadcrumbList : ListItem à la position ${position} avec un ${problem}`));
+    problems.push(...uncountedNodeProblems(entry).map((problem) => `JSON-LD BreadcrumbList : ListItem à la position ${position} ${problem}`));
     const { value, problem } = readReference(item);
     if (problem) problems.push(`JSON-LD BreadcrumbList : item du ListItem à la position ${position} ${problem}`);
     return value;
@@ -819,28 +838,45 @@ function breadcrumbProblems(entries, [home, url]) {
 const nodeContainers = ['@graph', '@included', '@set'];
 
 function collectNodes(value, inheritedContext, place, found) {
-  const { nodes, problems, contextProblems } = found;
+  const { label, nodes, problems, contextProblems } = found;
   for (const node of asList(value).flat(Infinity).filter(isObject)) {
     const containers = nodeContainers.filter((keyword) => keyword in node);
     // Expansion processes every explicit context, even on an extra or untyped member.
     if (!hasSupportedLocalContext(node)) {
       // It processes the container context before any member can declare its own.
       if (containers.length) {
-        problems.push(`JSON-LD : @context du conteneur ${containers[0]} non pris en charge (attendu ${schemaContext} si présent, observé ${JSON.stringify(node['@context'])})`);
+        problems.push(`${label} : @context du conteneur ${containers[0]} non pris en charge (attendu ${schemaContext} si présent, observé ${JSON.stringify(node['@context'])})`);
         continue;
       }
-      contextProblems.set(node, `JSON-LD ${place} ${unsupportedContext(node)}`);
+      contextProblems.set(node, `${label} ${place} ${unsupportedContext(node)}`);
     }
     const context = '@context' in node ? node['@context'] : inheritedContext;
     const keywordProblem = graphKeywordProblem(node);
     const valueProblems = keywordValueProblems(node);
-    if (keywordProblem) problems.push(`JSON-LD avec un nœud invalide (${keywordProblem})`);
-    else if (valueProblems.length) problems.push(...valueProblems.map((problem) => `JSON-LD avec un ${problem}`));
+    if (keywordProblem) problems.push(`${label} avec un nœud invalide (${keywordProblem})`);
+    else if (valueProblems.length) problems.push(...valueProblems.map((problem) => `${label} avec un ${problem}`));
     else if (!hasValidType(node)) {
-      problems.push(`JSON-LD avec un @type invalide (attendu une chaîne ou un tableau de chaînes, observé ${JSON.stringify(node['@type'])})`);
+      problems.push(`${label} avec un @type invalide (attendu une chaîne ou un tableau de chaînes, observé ${JSON.stringify(node['@type'])})`);
     } else if ('@type' in node) nodes.push({ node, types: asList(node['@type']), context });
-    for (const keyword of containers) collectNodes(node[keyword], context, 'membre de ' + keyword, found);
+    collectLinkedNodes(node, context, found);
   }
+}
+
+function collectLinkedNodes(node, context, found) {
+  for (const keyword of nodeContainers) {
+    if (keyword in node) collectNodes(node[keyword], context, 'membre de ' + keyword, found);
+  }
+  // Like the values of ordinary properties, the targets of @reverse do not count. Expansion still rejects
+  // the whole document for an invalid one. The only @context that a valid map can hold is text, not a node.
+  const reverse = node['@reverse'];
+  if (isReverseMap(reverse)) collectNodes(Object.values(reverse), context, 'cible de @reverse', { ...found, nodes: [] });
+}
+
+// The probe reads references and breadcrumb entries without counting them or the nodes in their keywords.
+function uncountedNodeProblems(node) {
+  const found = { label: '(nœud lié)', nodes: [], problems: [], contextProblems: new Map() };
+  collectLinkedNodes(node, undefined, found);
+  return [...keywordValueProblems(node).map((problem) => 'avec un ' + problem), ...found.contextProblems.values(), ...found.problems];
 }
 
 function structuredDataProblems(document, url) {
@@ -848,6 +884,8 @@ function structuredDataProblems(document, url) {
   const contextProblems = new Map();
   const nodes = [];
   for (const script of document.querySelectorAll('script[type]')) {
+    // JSON-LD 1.1, section 7, embeds data in the HTML element, not in the SVG one of the same name.
+    if (script.namespaceURI !== xhtmlNamespace) continue;
     if (script.getAttribute('type').split(';')[0].trim().toLowerCase() !== 'application/ld+json') continue;
     // HTML requires inline data. Readers may still use this content, so do not certify or ignore it.
     if (script.hasAttribute('src')) {
@@ -861,7 +899,7 @@ function structuredDataProblems(document, url) {
       problems.push(`JSON-LD illisible (${errorMessage(error)})`);
       continue;
     }
-    collectNodes(data, undefined, 'racine', { nodes, problems, contextProblems });
+    collectNodes(data, undefined, 'racine', { label: 'JSON-LD', nodes, problems, contextProblems });
   }
   // A bad local context does not prevent counting the declared types.
   const unreadable = problems.length > 0;
@@ -1090,6 +1128,7 @@ function checks(worker, versions, now, documents) {
     requireNone([
       ...(observed === lang ? [] : [`langue attendue ${lang}, observée ${JSON.stringify(observed)}`]),
       ...canonicalProblems(document, httpLinks, url),
+      ...quotingProblems(headers),
       ...malformedLinkProblems(httpLinks),
       ...searchProblems(document, headers, now),
       ...pageAlternateProblems(document, httpLinks, url),
@@ -1109,7 +1148,7 @@ function checks(worker, versions, now, documents) {
     if (path === '/contact/') requireContact(document);
     requirePageRobots(document, headers, 'follow');
     // The mirror deliberately omits the language variants and structured data. Keep its first problem only.
-    requireNone(canonicalProblems(document, parseHttpLinks(headers, mirror + path), canonical).slice(0, 1));
+    requireNone([...canonicalProblems(document, parseHttpLinks(headers, mirror + path), canonical), ...quotingProblems(headers)].slice(0, 1));
   }, { warning: true });
   const redirect = (url) => ({
     url, expectation: `301 → ${officialRobots}`, status: 301, target: officialRobots, warning: true,
