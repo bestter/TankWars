@@ -2125,6 +2125,13 @@ const invalidGraphContext = (context) =>
   `JSON-LD : @context du conteneur @graph non pris en charge (attendu https://schema.org si présent, observé ${JSON.stringify(context)})`;
 const invalidLocalContext = (property, context) =>
   `JSON-LD ${property} avec un @context local non pris en charge (attendu le contexte hérité ou https://schema.org, observé ${JSON.stringify(context)})`;
+const invalidKeyword = (keyword, expected, value) => `JSON-LD avec un ${keyword} invalide (attendu ${expected}, observé ${JSON.stringify(value)})`;
+const invalidIndex = (value) => invalidKeyword('@index', 'une chaîne', value);
+const invalidReverse = (value) => invalidKeyword('@reverse', 'un objet de propriétés inverses qui désignent des nœuds', value);
+const invalidIncluded = (value) => invalidKeyword('@included', 'un nœud ou un tableau de nœuds', value);
+const secondHowTo = { '@type': 'HowTo', '@id': guideUrl + '#second', url: guideUrl };
+const twoHowTos = ['JSON-LD avec 2 nœuds HowTo (attendu un seul)'];
+const invalidContainerContext = (keyword, context) => invalidGraphContext(context).replace('@graph', keyword);
 
 for (const [name, path, change, expected] of [
   ['a wrong type', '/guide/', (data) => { data['@graph'][0]['@type'] = 'Article'; }, ['JSON-LD sans nœud HowTo']],
@@ -2277,6 +2284,69 @@ for (const [name, path, change, expected] of [
     `JSON-LD SoftwareSourceCode : codeRepository divergent (attendu ${repository}, observé "https://github.com/bestter/Other")`,
     `JSON-LD SoftwareSourceCode : targetProduct divergent (attendu ${game}, observé "${site}/fr/#game")`,
   ]],
+  // Expansion rejects the whole document for these keyword values, whatever the object that holds them.
+  ...[42, null, ['step']].map((value) => [`the @index ${JSON.stringify(value)} on an expected node`, '/guide/',
+    (data) => { data['@graph'][0]['@index'] = value; }, [invalidIndex(value)]]),
+  ...[
+    [], null, 'about', { '@type': 'Person' }, { about: 42 }, { about: { '@value': 'Guide' } }, { about: [{ '@id': guideUrl }, { '@list': [] }] },
+    { '@context': { '@version': 2 }, about: { '@id': guideUrl } },
+  ].map((value) => [`the @reverse ${JSON.stringify(value)} on an expected node`, '/guide/',
+    (data) => { data['@graph'][0]['@reverse'] = value; }, [invalidReverse(value)]]),
+  ...[null, 'Guide', 42, { '@value': 'Guide' }, { '@list': [] }].map((value) => [`the @included ${JSON.stringify(value)} on an expected node`, '/guide/',
+    (data) => { data['@graph'][0]['@included'] = value; }, [invalidIncluded(value)]]),
+  ['a numeric @index at the graph root', '/guide/', (data) => { data['@index'] = 42; }, [invalidIndex(42)]],
+  ['an array as @reverse at the graph root', '/guide/', (data) => { data['@reverse'] = []; }, [invalidReverse([])]],
+  ...[{ '@id': guideUrl + '#extra', name: 'Guide' }, { '@value': 'Guide' }, { '@list': [] }, { '@set': [] }].map((member) => [
+    'a numeric @index on the graph member without a type ' + JSON.stringify(member), '/guide/',
+    (data) => { data['@graph'].push({ ...member, '@index': 42 }); }, [invalidIndex(42)],
+  ]),
+  ['several invalid keyword values on one node', '/guide/', (data) => {
+    Object.assign(data['@graph'][0], { '@id': 42, '@index': 42, '@included': 42, '@reverse': [] });
+  }, [`JSON-LD avec un ${invalidId(42)}`, invalidIndex(42), invalidIncluded(42), invalidReverse([])]],
+  ...[['@index', 42, invalidIndex(42)], ['@reverse', [], invalidReverse([])]].flatMap(([keyword, value, problem]) => {
+    const detail = problem.slice('JSON-LD '.length);
+    return [
+      [`an invalid ${keyword} on a breadcrumb entry`, '/guide/', (data) => { data['@graph'][1].itemListElement[0][keyword] = value; },
+        [`JSON-LD BreadcrumbList : ListItem à la position 1 ${detail}`]],
+      [`an invalid ${keyword} on a breadcrumb item reference`, '/guide/', (data) => {
+        const entry = data['@graph'][1].itemListElement[0];
+        entry.item = { '@id': entry.item, [keyword]: value };
+      }, [`JSON-LD BreadcrumbList : item du ListItem à la position 1 ${detail}`]],
+      [`an invalid ${keyword} on the home targetProduct reference`, '/fr/', (data) => { data['@graph'][1].targetProduct[keyword] = value; },
+        [`JSON-LD SoftwareSourceCode : targetProduct ${detail}`]],
+    ];
+  }),
+  ...['@value', '@list', '@set'].flatMap((form) => [['@included', []], ['@reverse', {}]].map(([keyword, value]) => [
+    `${form} beside ${keyword} in a graph member without a type`, '/guide/', (data) => { data['@graph'].push({ [form]: [], [keyword]: value }); },
+    [`JSON-LD avec un nœud invalide (${form} incompatible avec ${keyword})`],
+  ])),
+  // Every place where expansion finds nodes, apart from the values of ordinary properties.
+  ...[
+    ['an array in the root @included', (data) => { data['@included'] = [secondHowTo]; }],
+    ['an object in the root @included', (data) => { data['@included'] = secondHowTo; }],
+    ['the @included of the expected node', (data) => { data['@graph'][0]['@included'] = [secondHowTo]; }],
+    ['a graph member that only has @included', (data) => { data['@graph'].push({ '@included': [secondHowTo] }); }],
+    ['an array in @set', (data) => { data['@graph'].push({ '@set': ['Guide', secondHowTo], '@index': 'extra' }); }],
+    ['an object in @set', (data) => { data['@graph'].push({ '@set': secondHowTo }); }],
+    ['a root @set', (data) => [data, { '@context': data['@context'], '@set': [secondHowTo] }]],
+    ['a @set in @included', (data) => { data['@included'] = { '@set': [{ '@set': [secondHowTo] }] }; }],
+    ['an @included in @set', (data) => { data['@graph'].push({ '@set': [{ '@type': 'Organization', '@included': [secondHowTo] }] }); }],
+    ['a nested array', (data) => { data['@graph'].push([[secondHowTo]]); }],
+    ['a nested graph', (data) => { data['@graph'].push({ '@id': guideUrl + '#graph', '@graph': [secondHowTo] }); }],
+  ].map(([place, change]) => ['a second HowTo in ' + place, '/guide/', change, twoHowTos]),
+  ...['@included', '@set'].flatMap((keyword) => [
+    [`a numeric @index in ${keyword}`, '/guide/', (data) => { data['@graph'].push({ [keyword]: [{ '@type': 'Organization', '@index': 42 }] }); }, [invalidIndex(42)]],
+    [`an invalid type in ${keyword}`, '/guide/', (data) => { data['@graph'].push({ [keyword]: [{ '@type': 42 }] }); }, [invalidType(42)]],
+    [`an invalid context on a member of ${keyword}`, '/guide/', (data) => {
+      data['@graph'].push({ [keyword]: [{ '@context': { '@version': 2 }, name: 'Guide' }] });
+    }, [invalidLocalContext('membre de ' + keyword, { '@version': 2 })]],
+    // The members inherit it: their types could mean anything.
+    [`an invalid context on the container ${keyword} of the only HowTo`, '/guide/', (data) => {
+      data['@graph'][0] = { '@context': 'http://schema.org', [keyword]: [data['@graph'][0]] };
+    }, [invalidContainerContext(keyword, 'http://schema.org')]],
+    [`no context around ${keyword}`, '/guide/', (data) => { delete data['@context']; data['@graph'] = [{ [keyword]: data['@graph'] }]; },
+      ['HowTo', 'BreadcrumbList'].map((type) => `JSON-LD ${type} : @context divergent (attendu https://schema.org, observé absent ou illisible)`)],
+  ]),
 ]) {
   test(`rejects structured data with ${name}`, async () => {
     await expectCauses(site + path, changed(site + path, editGraph(path, change)), expected);
@@ -2400,6 +2470,37 @@ for (const [name, path, change] of [
       data['@graph'][1].itemListElement[1]['@context'] = context;
     },
   ]),
+  ...['@included', '@set'].flatMap((keyword) => [
+    [`the only HowTo in ${keyword}`, '/guide/', (data) => { data['@graph'][0] = { [keyword]: [data['@graph'][0]] }; }],
+    [`the only HowTo as an object in ${keyword}`, '/guide/', (data) => { data['@graph'][0] = { [keyword]: data['@graph'][0] }; }],
+    [`all nodes in a root ${keyword} instead of a graph`, '/fr/', (data) => ({ '@context': data['@context'], [keyword]: data['@graph'] })],
+    [`all nodes in a ${keyword} that declares the context missing at the root`, '/guide/', (data) => ({
+      '@graph': { '@context': 'https://schema.org/', [keyword]: data['@graph'] },
+    })],
+    [`a ${keyword} without nodes`, '/guide/', (data) => { data['@graph'].push({ [keyword]: [] }, { [keyword]: ['Guide', null, { '@value': 'Guide' }] }); }],
+  ]),
+  ['the only HowTo in the @included of the breadcrumb', '/guide/', (data) => {
+    data['@graph'][1]['@included'] = data['@graph'].shift();
+  }],
+  // Expansion drops these nodes with the list.
+  ['a second HowTo in a list object of the graph', '/guide/', (data) => { data['@graph'].push({ '@list': [secondHowTo] }); }],
+  // An ordinary property describes its own node: the page can mention other guides.
+  ['a second HowTo in an ordinary property', '/guide/', (data) => { data['@graph'][0].isPartOf = { '@type': 'HowTo', hasPart: [secondHowTo] }; }],
+  ['@index strings on every kind of object', '/guide/', (data) => {
+    data['@index'] = '';
+    data['@graph'][0]['@index'] = 'guide';
+    data['@graph'][1].itemListElement[0]['@index'] = 'home';
+    data['@graph'].push({ '@value': 'Guide', '@index': 'text' }, { '@set': [], '@index': 'set' });
+  }],
+  ...[
+    {}, { about: { '@id': guideUrl } }, { about: [{ '@type': 'WebPage', name: 'Guide' }, null], hasPart: { '@set': [{ '@id': guideUrl }] } },
+    { '@context': 'https://schema.org', about: { '@id': guideUrl } },
+    // Whether text is a reference depends on the context.
+    { about: guideUrl },
+  ].map((value) => ['the @reverse ' + JSON.stringify(value), '/guide/', (data) => {
+    data['@graph'][0]['@reverse'] = value;
+    data['@graph'][1].itemListElement[0]['@reverse'] = value;
+  }]),
 ]) {
   test(`accepts structured data with ${name}`, async () => {
     await expectAccepted(site + path, changed(site + path, editGraph(path, change)));

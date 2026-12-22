@@ -713,11 +713,24 @@ const asList = (value) => Array.isArray(value) ? value : [value];
 // JSON-LD processors reject the whole document when @type holds anything but strings.
 const hasValidType = (node) => !('@type' in node) || asList(node['@type']).every((type) => typeof type === 'string');
 
-function invalidIdProblem(node) {
-  const id = node['@id'];
-  if ('@id' in node && typeof id !== 'string') {
-    return `@id invalide (attendu une chaîne, observé ${JSON.stringify(id)})`;
-  }
+const isText = (value) => typeof value === 'string';
+const isNodeOrSet = (value) => isObject(value) && !('@value' in value) && !('@list' in value);
+// Only @context can stand beside the reverse properties. Whether text is a reference depends on the context.
+const isReverseMap = (value) => isObject(value) && hasSupportedLocalContext(value) && Object.entries(value).every(([property, targets]) => property === '@context'
+  || (!property.startsWith('@') && asList(targets).flat(Infinity).every((target) => target === null || isText(target) || isNodeOrSet(target))));
+
+// JSON-LD processors also reject the whole document for any other value of these keywords
+// (expansion steps 13.4.3, 13.4.10, 13.4.6 and 13.4.13).
+const keywordValues = [
+  ['@id', 'une chaîne', isText],
+  ['@index', 'une chaîne', isText],
+  ['@included', 'un nœud ou un tableau de nœuds', (value) => Array.isArray(value) || isNodeOrSet(value)],
+  ['@reverse', 'un objet de propriétés inverses qui désignent des nœuds', isReverseMap],
+];
+
+function keywordValueProblems(node) {
+  return keywordValues.filter(([keyword, , isValid]) => keyword in node && !isValid(node[keyword]))
+    .map(([keyword, expected]) => `${keyword} invalide (attendu ${expected}, observé ${JSON.stringify(node[keyword])})`);
 }
 
 function graphKeywordProblem(node) {
@@ -727,10 +740,11 @@ function graphKeywordProblem(node) {
   }
   // Expansion steps 15 and 17 reject these combinations even on objects with no @type. Step 13.4.11
   // would drop an @list found here first, but the grammar (JSON-LD 1.1, section 9.7) forbids them
-  // and processors such as jsonld.js and PyLD reject the whole document.
+  // and processors such as jsonld.js and PyLD reject the whole document. They only let an empty
+  // @reverse through, which the grammar forbids too.
   // Standalone value, set and list objects can be valid and do not represent the nodes we seek.
   const form = foreignKeyword(node);
-  const conflict = form && ['@set', '@list', '@graph', '@id'].find((keyword) => keyword !== form && keyword in node);
+  const conflict = form && ['@set', '@list', '@graph', '@id', '@included', '@reverse'].find((keyword) => keyword !== form && keyword in node);
   return conflict ? `${form} incompatible avec ${conflict}` : undefined;
 }
 
@@ -764,7 +778,9 @@ const unsupportedContext = (node) =>
 function readReference(value) {
   if (!isObject(value)) return { value };
   if (!hasSupportedLocalContext(value)) return { problem: unsupportedContext(value) };
-  return { value: isNode(value) && hasValidType(value) ? value['@id'] : undefined };
+  if (!isNode(value) || !hasValidType(value)) return {};
+  const [problem] = keywordValueProblems(value);
+  return problem ? { problem: 'avec un ' + problem } : { value: value['@id'] };
 }
 
 const isListItem = (entry) => isNode(entry) && hasValidType(entry) && asList(entry['@type']).includes('ListItem')
@@ -783,8 +799,7 @@ function breadcrumbProblems(entries, [home, url]) {
   const problems = [];
   const urls = trail.map((entry) => {
     const { item, position } = entry;
-    const idProblem = invalidIdProblem(entry);
-    if (idProblem) problems.push(`JSON-LD BreadcrumbList : ListItem à la position ${position} avec un ${idProblem}`);
+    problems.push(...keywordValueProblems(entry).map((problem) => `JSON-LD BreadcrumbList : ListItem à la position ${position} avec un ${problem}`));
     const { value, problem } = readReference(item);
     if (problem) problems.push(`JSON-LD BreadcrumbList : item du ListItem à la position ${position} ${problem}`);
     return value;
@@ -796,6 +811,36 @@ function breadcrumbProblems(entries, [home, url]) {
   const validItems = urls.slice(0, -1).every(isWebUrl);
   const reachesPage = urls[0] === home && (trail.at(-1).item === undefined || urls.at(-1) === url);
   return consecutive && validItems && reachesPage ? [] : [divergent];
+}
+
+// Expansion finds the nodes of a document in these containers and in arrays, at any depth. It drops
+// those of an @list found there. Ordinary properties describe their own node, so the page can
+// mention other guides or lists in them.
+const nodeContainers = ['@graph', '@included', '@set'];
+
+function collectNodes(value, inheritedContext, place, found) {
+  const { nodes, problems, contextProblems } = found;
+  for (const node of asList(value).flat(Infinity).filter(isObject)) {
+    const containers = nodeContainers.filter((keyword) => keyword in node);
+    // Expansion processes every explicit context, even on an extra or untyped member.
+    if (!hasSupportedLocalContext(node)) {
+      // It processes the container context before any member can declare its own.
+      if (containers.length) {
+        problems.push(`JSON-LD : @context du conteneur ${containers[0]} non pris en charge (attendu ${schemaContext} si présent, observé ${JSON.stringify(node['@context'])})`);
+        continue;
+      }
+      contextProblems.set(node, `JSON-LD ${place} ${unsupportedContext(node)}`);
+    }
+    const context = '@context' in node ? node['@context'] : inheritedContext;
+    const keywordProblem = graphKeywordProblem(node);
+    const valueProblems = keywordValueProblems(node);
+    if (keywordProblem) problems.push(`JSON-LD avec un nœud invalide (${keywordProblem})`);
+    else if (valueProblems.length) problems.push(...valueProblems.map((problem) => `JSON-LD avec un ${problem}`));
+    else if (!hasValidType(node)) {
+      problems.push(`JSON-LD avec un @type invalide (attendu une chaîne ou un tableau de chaînes, observé ${JSON.stringify(node['@type'])})`);
+    } else if ('@type' in node) nodes.push({ node, types: asList(node['@type']), context });
+    for (const keyword of containers) collectNodes(node[keyword], context, 'membre de ' + keyword, found);
+  }
 }
 
 function structuredDataProblems(document, url) {
@@ -816,32 +861,7 @@ function structuredDataProblems(document, url) {
       problems.push(`JSON-LD illisible (${errorMessage(error)})`);
       continue;
     }
-    for (const root of asList(data).filter(isObject)) {
-      // Expansion processes the container context before any member can declare its own.
-      if ('@graph' in root && !hasSupportedLocalContext(root)) {
-        problems.push(`JSON-LD : @context du conteneur @graph non pris en charge (attendu ${schemaContext} si présent, observé ${JSON.stringify(root['@context'])})`);
-        continue;
-      }
-      for (const node of [root, ...asList(root['@graph'])].filter(isObject)) {
-        // Expansion processes every explicit context, even on an extra or untyped member.
-        if (!hasSupportedLocalContext(node)) {
-          contextProblems.set(node, `JSON-LD ${node === root ? 'racine' : 'membre de @graph'} ${unsupportedContext(node)}`);
-        }
-        const keywordProblem = graphKeywordProblem(node);
-        if (keywordProblem) {
-          problems.push(`JSON-LD avec un nœud invalide (${keywordProblem})`);
-          continue;
-        }
-        const idProblem = invalidIdProblem(node);
-        if (idProblem) {
-          problems.push(`JSON-LD avec un ${idProblem}`);
-          continue;
-        }
-        if (!('@type' in node)) continue;
-        if (hasValidType(node)) nodes.push({ node, types: asList(node['@type']), context: ('@context' in node ? node : root)['@context'] });
-        else problems.push(`JSON-LD avec un @type invalide (attendu une chaîne ou un tableau de chaînes, observé ${JSON.stringify(node['@type'])})`);
-      }
-    }
+    collectNodes(data, undefined, 'racine', { nodes, problems, contextProblems });
   }
   // A bad local context does not prevent counting the declared types.
   const unreadable = problems.length > 0;
