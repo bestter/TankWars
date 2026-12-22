@@ -567,9 +567,9 @@ function requirePageRobots(document, headers, follow) {
   requireRobots(robotsHeaders(headers), follow, 'X-Robots-Tag', { optional: follow === 'follow' });
 }
 
-// RFC 8288: commas and semicolons inside a target or quoted parameter are data.
-function splitLinkParts(value, separator) {
-  const parts = [];
+// RFC 8288: commas inside a target or quoted parameter are data.
+function splitLinks(value) {
+  const links = [];
   let start = 0;
   let closing;
   for (let i = 0; i < value.length; i++) {
@@ -579,43 +579,63 @@ function splitLinkParts(value, separator) {
       if (char === closing) closing = undefined;
     } else if (char === '<') closing = '>';
     else if (char === '"') closing = '"';
-    else if (char === separator) {
-      parts.push(value.slice(start, i).trim());
+    else if (char === ',') {
+      links.push(value.slice(start, i).trim());
       start = i + 1;
     }
   }
-  parts.push(value.slice(start).trim());
-  return parts;
+  links.push(value.slice(start).trim());
+  return links;
 }
+
+// A quoted value ends at its closing quote. An unquoted one can hold spaces, as in RFC 8288,
+// appendix B.3, but ends here before the next "name=" so that a missing ";" does not hide it.
+const linkParameter = /(;?)\s*([^\s=;"]+)(?:\s*=\s*(?:"((?:[^"\\]|\\.)*)|([^;]+?)(?=\s+[^\s=;"]+\s*=|\s*(?:;|$))))?/g;
 
 // Keep the links that describe the response itself. An anchor can name another context.
 function parseHttpLinks(headers, responseUrl) {
   const links = [];
-  for (const link of splitLinkParts(headers.get('link') ?? '', ',')) {
-    const [target, ...parameters] = splitLinkParts(link, ';');
+  for (const link of splitLinks(headers.get('link') ?? '')) {
+    const [target, href] = link.match(/^(?:<([^>]*)>|[^\s;]*)/);
+    // Only hreflang can be repeated, for a target available in several languages.
     let rel;
     let anchor;
-    // Only hreflang can be repeated, for a target available in several languages.
     const hreflangs = [];
-    for (const parameter of parameters) {
-      // As in RFC 8288, appendix B.3, a quoted value ends at its closing quote whatever follows.
-      // Rejecting a parameter that lacks its ";" would hide the relation it declares.
-      const match = parameter.match(/^(rel|anchor|hreflang)\s*=\s*(?:"((?:[^"\\]|\\.)*)|(.+))/i);
-      if (!match) continue;
-      const value = match[2]?.replace(/\\(.)/g, '$1') ?? match[3];
-      const name = match[1].toLowerCase();
-      if (name === 'rel') rel ??= value;
-      else if (name === 'anchor') anchor ??= value;
-      else hreflangs.push(value);
+    const lostRelations = [];
+    // The algorithm of appendix B.3 stops at the first missing ";". Read on to report what the
+    // link declares, but remember that other readers may lose it.
+    let separated = true;
+    let malformed = false;
+    for (const [, separator, parameter, quoted, unquoted] of link.slice(target.length).matchAll(linkParameter)) {
+      separated &&= separator !== '';
+      const value = quoted?.replace(/\\(.)/g, '$1') ?? unquoted;
+      const name = parameter.toLowerCase();
+      if (value === undefined) continue;
+      if (name === 'rel') {
+        if (separated) rel ??= value;
+        else lostRelations.push(value);
+      } else if (name === 'hreflang') hreflangs.push(value);
+      else if (name !== 'anchor') continue;
+      // Losing the anchor leaves the link on the page itself.
+      else if (separated) anchor ??= value;
+      malformed ||= !separated;
     }
     if (anchor !== undefined && URL.parse(anchor, responseUrl)?.href !== responseUrl) continue;
-    const href = target.match(/^<([^>]*)>$/)?.[1];
     links.push({
-      relations: rel?.toLowerCase().split(/\s+/) ?? [], hreflangs,
+      relations: (rel ?? lostRelations.join(' ')).toLowerCase().split(/\s+/), hreflangs,
       href: href === undefined ? undefined : URL.parse(href, responseUrl)?.href,
+      malformed: malformed ? link : undefined,
     });
   }
   return links;
+}
+
+const declaresVariants = ({ relations, hreflangs }) => relations.includes('alternate') && hreflangs.length > 0;
+
+// Only the links that the probe judges matter: a missing ";" elsewhere hides no canonical or variant.
+function malformedLinkProblems(httpLinks) {
+  const malformed = httpLinks.filter((link) => link.malformed && (link.relations.includes('canonical') || declaresVariants(link)));
+  return [...new Set(malformed.map((link) => `en-tête HTTP Link mal formé (point-virgule manquant dans ${JSON.stringify(link.malformed)})`))];
 }
 
 function canonicalProblems(document, httpLinks, url) {
@@ -648,9 +668,15 @@ function alternateProblems(source, url, observed, { partial = false } = {}) {
   const duplicates = new Set();
   const extras = new Set();
   const misdirected = new Set();
-  for (const { hreflang, href } of observed) {
+  const conditional = new Set();
+  for (const { hreflang, href, media } of observed) {
     const language = hreflang.toLowerCase();
     const target = expected.get(language);
+    // Google asks not to combine hreflang with media, so such a link cannot stand for a variant.
+    if (media) {
+      conditional.add(target ? language : JSON.stringify(language));
+      continue;
+    }
     if (!target) {
       extras.add(JSON.stringify(language));
       continue;
@@ -664,22 +690,29 @@ function alternateProblems(source, url, observed, { partial = false } = {}) {
     ['en double', partial ? [] : [...duplicates]],
     ['inattendues', [...extras]],
     ['mal ciblées', [...misdirected]],
+    ['avec un attribut media', [...conditional]],
   ].filter(([, variants]) => variants.length).map(([label, variants]) => `${label} : ${variants.join(', ')}`);
   return details.length ? [`variantes ${source} divergentes pour ${url} (${details.join(' ; ')})`] : [];
 }
 
 function pageAlternateProblems(document, httpLinks, url) {
   const html = [...document.head.querySelectorAll('link[rel~="alternate" i][hreflang]')]
-    .map((link) => ({ hreflang: link.getAttribute('hreflang'), href: link.getAttribute('href') }));
-  const http = httpLinks.filter(({ relations }) => relations.includes('alternate'))
+    .map((link) => ({ hreflang: link.getAttribute('hreflang'), href: link.getAttribute('href'), media: link.hasAttribute('media') }));
+  const http = httpLinks.filter(declaresVariants)
     .flatMap(({ hreflangs, href }) => hreflangs.map((hreflang) => ({ hreflang, href })));
   return [...alternateProblems('HTML', url, html), ...alternateProblems('HTTP Link', url, http, { partial: true })];
 }
 
 const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+// JSON-LD 1.1, section 9.2: a node never holds these keywords. Processors reject the whole document
+// when one of them stands beside an @id.
+const foreignKeyword = (object) => ['@value', '@list', '@set'].find((keyword) => keyword in object);
+const isNode = (value) => isObject(value) && !foreignKeyword(value);
 const asList = (value) => Array.isArray(value) ? value : [value];
-// JSON-LD can write a reference as a URL or as a node that only holds its identity.
-const reference = (value) => isObject(value) ? value['@id'] : value;
+// JSON-LD processors reject the whole document when @type holds anything but strings.
+const hasValidType = (node) => !('@type' in node) || asList(node['@type']).every((type) => typeof type === 'string');
+// JSON-LD can write a reference as a URL or as a node with its identity. An invalid object has none, even with an @id.
+const reference = (value) => isNode(value) && hasValidType(value) ? value['@id'] : value;
 
 // The expected nodes and the properties that identify them. Texts, quantities and the
 // version stay out: the published site can legitimately differ from this checkout.
@@ -701,12 +734,10 @@ function expectedNodes(url) {
   ];
 }
 
-// JSON-LD processors reject the whole document when @type holds anything but strings.
-const hasValidType = (node) => asList(node['@type']).every((type) => typeof type === 'string');
 // The probe does not resolve contexts: any other one could give the types another meaning.
 const isSchemaContext = (context) => context === schemaContext || context === schemaContext + '/';
 // An entry without a context inherits the one of its breadcrumb, which is checked separately.
-const isListItem = (entry) => isObject(entry) && hasValidType(entry) && asList(entry['@type']).includes('ListItem')
+const isListItem = (entry) => isNode(entry) && hasValidType(entry) && asList(entry['@type']).includes('ListItem')
   && (!('@context' in entry) || isSchemaContext(entry['@context'])) && Number.isInteger(entry.position);
 // URL.canParse alone would also accept a list that holds one URL, or repair "https:docs/",
 // "https:///docs/", backslashes, spaces and control characters.
@@ -744,7 +775,8 @@ function structuredDataProblems(document, url) {
     for (const root of asList(data).filter(isObject)) {
       for (const node of [root, ...asList(root['@graph'])].filter(isObject)) {
         if (!('@type' in node)) continue;
-        if (hasValidType(node)) nodes.push({ node, types: asList(node['@type']), context: ('@context' in node ? node : root)['@context'] });
+        if (!isNode(node)) problems.push(`JSON-LD avec un nœud invalide (${foreignKeyword(node)} inattendu)`);
+        else if (hasValidType(node)) nodes.push({ node, types: asList(node['@type']), context: ('@context' in node ? node : root)['@context'] });
         else problems.push(`JSON-LD avec un @type invalide (attendu une chaîne ou un tableau de chaînes, observé ${JSON.stringify(node['@type'])})`);
       }
     }
@@ -771,7 +803,7 @@ function structuredDataProblems(document, url) {
     if (id) compare('@id', id, node['@id']);
     for (const [property, target] of Object.entries(references)) compare(property, target, reference(node[property]));
     if (trail && !leadsTo(node.itemListElement, trail)) {
-      problems.push(`JSON-LD ${name} : parcours divergent (attendu des ListItem consécutifs dans le contexte ${schemaContext}, avec des URL absolues, de ${trail[0]} à ${trail[1]})`);
+      problems.push(`JSON-LD ${name} : parcours divergent (attendu des ListItem consécutifs dans le contexte ${schemaContext}, avec des URL absolues ou des références @id valides, de ${trail[0]} à ${trail[1]})`);
     }
   }
   return problems;
@@ -968,6 +1000,7 @@ function checks(worker, versions, now, documents) {
     requireNone([
       ...(observed === lang ? [] : [`langue attendue ${lang}, observée ${JSON.stringify(observed)}`]),
       ...canonicalProblems(document, httpLinks, url),
+      ...malformedLinkProblems(httpLinks),
       ...searchProblems(document, headers, now),
       ...pageAlternateProblems(document, httpLinks, url),
       ...structuredDataProblems(document, url),

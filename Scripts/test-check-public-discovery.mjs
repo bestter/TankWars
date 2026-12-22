@@ -1994,6 +1994,23 @@ test('reads HTML variants from the head only and ignores navigation links', asyn
     [missingAlternates('HTML', guideUrl)]);
 });
 
+for (const [name, change, details] of [
+  ['on the only link of a language', (tag) => tag.replace('<link', '<link media="print"'), 'manquantes : fr ; avec un attribut media : fr'],
+  ['without a value', (tag) => tag.replace('<link', '<link MEDIA'), 'manquantes : fr ; avec un attribut media : fr'],
+  ['beside a valid link', (tag) => tag + tag.replace('<link', '<link media="print"'), 'avec un attribut media : fr'],
+  ['on an unexpected language', (tag) => tag + tag.replace('hreflang="fr"', 'hreflang="de" media="print"'), 'avec un attribut media : "de"'],
+]) {
+  test('rejects a media attribute on HTML language variants ' + name, async () => {
+    await expectCauses(guideUrl, changed(guideUrl, (body) => body.replace(alternate('fr'), change)),
+      [`variantes HTML divergentes pour ${guideUrl} (${details})`]);
+  });
+}
+
+test('accepts a media attribute on an alternate link without a language', async () => {
+  await expectAccepted(guideUrl, changed(guideUrl, (body) => body.replace('</head>',
+    '<link rel="alternate" media="print" href="/guide/print/"></head>')));
+});
+
 test('counts only alternate links among the sitemap variants', async () => {
   const change = sitemapEntry(guideUrl, (entry) => entry.replace(alternate('fr'), (tag) => tag.replace('alternate', 'canonical')));
   await expectCauses(sitemapUrl, changed(sitemapUrl, change), [`variantes du sitemap divergentes pour ${guideUrl} (manquantes : fr)`]);
@@ -2009,7 +2026,6 @@ for (const [name, link, details] of [
   ['an unexpected language', '</icon>; rel=preload, </de/>; hreflang=de; rel=Alternate', 'inattendues : "de"'],
   ['one wrong language among several on a link', '</guide/>; rel=alternate; hreflang=en; hreflang=fr',
     `mal ciblées : fr → "${guideUrl}" au lieu de ${frenchGuideUrl}`],
-  ['parameters without a separator', '</de/>; rel="alternate" title="x"; hreflang="de" title="x"', 'inattendues : "de"'],
   ['a space before a language', '</fr/guide/>; rel=alternate; hreflang=" fr"', 'inattendues : " fr"'],
   ['a malformed target', '/fr/guide/; rel=alternate; hreflang=fr', `mal ciblées : fr → sans URL au lieu de ${frenchGuideUrl}`],
 ]) {
@@ -2027,11 +2043,58 @@ test('accepts compatible HTTP Link variants, even partial, relative, quoted or f
   ]) await expectAccepted(guideUrl, () => withLink(guideUrl, link));
 });
 
+const malformedLink = (link) => `en-tête HTTP Link mal formé (point-virgule manquant dans ${JSON.stringify(link)})`;
+
+// RFC 8288, appendix B.3, stops reading a link at its first missing ";". The probe reads on to name the hidden variant.
+for (const link of [
+  '</de/>; rel="alternate" hreflang="de"', '</de/>; hreflang="de" rel="alternate"', '</de/>; rel="alternate"hreflang="de"',
+  '</de/>; rel=alternate hreflang=de', '</de/>; hreflang=de rel=alternate', '</de/>; anchor=./ rel=alternate; hreflang=de',
+  '</de/>; title="x" rel="alternate"; hreflang="de"', '</de/>; crossorigin rel="alternate"; hreflang="de"',
+  '</de/>; rel="alternate" title="x"; hreflang="de" title="x"', '</de/> rel="alternate"; hreflang="de"', '/de/ rel="alternate"; hreflang="de"',
+  // A lost anchor leaves the link on the page itself.
+  '</de/>; rel="alternate"; hreflang="de"; title="x" anchor="/other/"',
+]) {
+  test('reports the HTTP Link variant hidden by the missing semicolon in ' + link, async () => {
+    await expectCauses(guideUrl, () => withLink(guideUrl, '</icon>; rel=preload, ' + link),
+      [malformedLink(link), `variantes HTTP Link divergentes pour ${guideUrl} (inattendues : "de")`]);
+  });
+}
+
+test('does not accept an HTTP Link variant with a missing semicolon, even if its target is right', async () => {
+  for (const link of ['</fr/guide/>; rel="alternate" hreflang="fr"', '</fr/guide/>; hreflang="fr" rel="alternate"']) {
+    await expectCauses(guideUrl, () => withLink(guideUrl, link + ', ' + link), [malformedLink(link)]);
+  }
+});
+
+test('reports the HTTP canonical hidden by a missing semicolon', async () => {
+  // Readers can disagree on the first relation when it lacks its ";".
+  for (const link of ['</faq/>; title="x" rel="canonical"', '</faq/> rel="canonical"', '</faq/> rel="preload"; rel="canonical"']) {
+    await expectCauses(guideUrl, () => withLink(guideUrl, link), [`canonique HTTP divergente (attendu ${guideUrl})`, malformedLink(link)]);
+  }
+});
+
+test('accepts well-formed HTTP Link variants whose quoted values look like parameters', async () => {
+  for (const link of [
+    '</fr/guide/>; rel="alternate"; hreflang="fr"', '</fr/guide/>; hreflang="fr"; rel="alternate"',
+    '</fr/guide/>; title="rel=alternate hreflang=de"; rel="alternate"; hreflang="fr"',
+    '</fr/guide/>; rel="alternate"; hreflang="fr"; title="x\\" hreflang=\\"de\\"; rel=\\"canonical"',
+    '</fr/guide/> ;REL = alternate ;; crossorigin; HrefLang\t=\t"fr";',
+  ]) await expectAccepted(guideUrl, () => withLink(guideUrl, link));
+});
+
+test('ignores a missing semicolon in HTTP links that declare neither a variant nor a canonical of the page', async () => {
+  for (const link of [
+    '</icon>; rel="preload" as="image"', '</feed>; type="application/rss+xml" rel="alternate"',
+    '</de/>; anchor="/other/" rel="alternate"; hreflang="de"',
+  ]) await expectAccepted(guideUrl, () => withLink(guideUrl, link));
+});
+
 const editGraph = (path, change) => (body) => {
   const data = structuredData(path);
   return withoutJsonLd(body).replace('</head>', () => jsonLd(change(data) ?? data) + '</head>');
 };
-const divergentTrail = (home, url) => `JSON-LD BreadcrumbList : parcours divergent (attendu des ListItem consécutifs dans le contexte https://schema.org, avec des URL absolues, de ${home} à ${url})`;
+const divergentTrail = (home, url) => `JSON-LD BreadcrumbList : parcours divergent (attendu des ListItem consécutifs dans le contexte https://schema.org, avec des URL absolues ou des références @id valides, de ${home} à ${url})`;
+const invalidNode = (keyword) => `JSON-LD avec un nœud invalide (${keyword} inattendu)`;
 const invalidType = (type) => `JSON-LD avec un @type invalide (attendu une chaîne ou un tableau de chaînes, observé ${JSON.stringify(type)})`;
 
 for (const [name, path, change, expected] of [
@@ -2065,6 +2128,7 @@ for (const [name, path, change, expected] of [
     { '@context': { ListItem: 'https://example.test/ListItem' } },
     { '@context': [null, { '@vocab': 'https://example.test/' }] },
     { '@context': 'https://example.test' },
+    { '@value': 'Guide' },
     // Schema.org defines ListItem itself, so this one keeps its meaning. The probe resolves
     // no context: it refuses any other than Schema.org's, as it does on the main nodes.
     { '@context': { '@vocab': 'https://example.test/' } },
@@ -2079,7 +2143,7 @@ for (const [name, path, change, expected] of [
     ...[undefined, null, 'invalid URL', 'https://invalid host/', '/docs/', 'https:docs/', 'mailto:docs@example.test',
       // The URL parser would silently repair these.
       'https:///docs/', 'https://\\docs/', site + '\\docs/', site + '/docs /', site + '/do\tcs/', site + '/docs/\n', site + '/docs/\0',
-      [site + '/docs/'], { name: 'Docs' }, { '@id': 'invalid URL' }].map((item) => ({ '@type': 'ListItem', position: 2, item })),
+      [site + '/docs/'], { name: 'Docs' }, { '@id': 'invalid URL' }, { '@id': site + '/docs/', '@value': 'Docs' }].map((item) => ({ '@type': 'ListItem', position: 2, item })),
   ].map((step) => [
     'the intermediate breadcrumb entry ' + JSON.stringify(step), '/guide/', (data) => {
       const trail = data['@graph'][1].itemListElement;
@@ -2088,6 +2152,17 @@ for (const [name, path, change, expected] of [
       trail.splice(1, 0, step);
     }, [divergentTrail(site + '/', guideUrl)],
   ]),
+  // A JSON-LD processor rejects the whole document for these objects, even if their @id is right.
+  ...[{ '@value': 'Accueil' }, { '@list': [] }, { '@set': [] }, { '@type': 42 }, { '@type': ['WebPage', null] }].flatMap((extra) => [0, 1].map((index) => [
+    `${JSON.stringify(extra)} beside the @id of breadcrumb item ${index + 1}`, '/guide/', (data) => {
+      const entry = data['@graph'][1].itemListElement[index];
+      entry.item = { '@id': entry.item, ...extra };
+    }, [divergentTrail(site + '/', guideUrl)],
+  ])),
+  ...['@value', '@list', '@set'].map((keyword) => [`${keyword} on an expected node`, '/guide/', (data) => { data['@graph'][0][keyword] = []; }, [invalidNode(keyword)]]),
+  ['@value on a duplicate node', '/guide/', (data) => { data['@graph'].push({ ...data['@graph'][0], '@value': 'Guide' }); }, [invalidNode('@value')]],
+  ['a value object as the repository', '/fr/', (data) => { data['@graph'][1].codeRepository['@value'] = 'GitHub'; },
+    [`JSON-LD SoftwareSourceCode : codeRepository divergent (attendu ${repository}, observé absent ou illisible)`]],
   ['no reference to the home page in the breadcrumb', '/guide/', (data) => { delete data['@graph'][1].itemListElement[0].item; },
     [divergentTrail(site + '/', guideUrl)]],
   // Only a missing item stands for the containing page, not an unreadable one.
@@ -2185,6 +2260,9 @@ for (const [name, path, change] of [
       trail.splice(1, 0, { '@type': 'ListItem', position: 2, item });
     },
   ]),
+  ['breadcrumb items as typed references', '/guide/', (data) => {
+    for (const entry of data['@graph'][1].itemListElement) entry.item = { '@id': entry.item, '@type': ['WebPage'], '@index': 'page', name: 'Page' };
+  }],
   // Google then uses the URL of the containing page.
   ['no item on the last of two breadcrumb entries', '/guide/', (data) => { delete data['@graph'][1].itemListElement[1].item; }],
   ['no item on the last of three breadcrumb entries', '/guide/', (data) => {
