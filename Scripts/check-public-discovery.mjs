@@ -567,7 +567,8 @@ function requirePageRobots(document, headers, follow) {
   requireRobots(robotsHeaders(headers), follow, 'X-Robots-Tag', { optional: follow === 'follow' });
 }
 
-// RFC 8288: commas inside a target or quoted parameter are data.
+// Commas inside a target or quoted parameter are data. Group suspect quoted spans
+// for diagnostics too, since a misplaced quote makes the link boundary unreliable.
 function splitLinks(value) {
   const links = [];
   let start = 0;
@@ -588,26 +589,35 @@ function splitLinks(value) {
   return links;
 }
 
-// RFC 8288, section 3: a quoted value stands between "=" and the next ";" or the end of the link.
-const quotedValue = /=\s*"(?:[^"\\]|\\.)*"/g;
-const delimitedValue = new RegExp(quotedValue.source + '(?=\\s*(?:;|$))', 'g');
-
-// A missing quote moves the limits of the next values, and one of them can then hide whole links. It leaves
-// a quote or a "<" outside the quoted values, unless the quote of another value closes this one. Text then
-// follows it, as when a ";" is missing, so only suspect that text when a value holds a "<".
-function quotingProblems(headers) {
-  const misquoted = splitLinks(headers.get('link') ?? '').filter((link) => {
-    const parameters = link.replace(/^<[^>]*>/, '');
-    return /["<]/.test(parameters.replace(quotedValue, ''))
-      || (parameters.includes('<') && parameters.replace(delimitedValue, '').includes('"'));
-  });
-  return [...new Set(misquoted.map((link) => `en-tête HTTP Link invérifiable (guillemet manquant ou mal placé dans ${JSON.stringify(link)})`))];
-}
-
-// A quoted value ends at its closing quote. An unquoted one can hold spaces, as in RFC 8288,
+// Remember whether a quoted value ends at a closing quote so an incomplete value
+// can still inform the other diagnostics. An unquoted one can hold spaces, as in RFC 8288,
 // appendix B.3, but ends here before the next "name=" so that a missing ";" does not hide it.
 // It also ends before a bare hreflang, the only parameter that the probe judges without a value.
-const linkParameter = /(;?)\s*([^\s=;"]+)(?:\s*=\s*(?:"((?:[^"\\]|\\.)*)|([^;]+?)(?=\s+(?:[^\s=;"]+\s*=|hreflang(?![^\s;]))|\s*(?:;|$))))?/gi;
+const linkParameter = /(;?)\s*([^\s=;"]+)(?:\s*=\s*(?:"((?:[^"\\]|\\.)*)("?)|([^;]+?)(?=\s+(?:[^\s=;"]+\s*=|hreflang(?![^\s;]))|\s*(?:;|$))))?/gi;
+
+function hasMisplacedQuote(parameters) {
+  let end = 0;
+  let containsTarget = false;
+  let missingSeparator = false;
+  for (const match of parameters.matchAll(linkParameter)) {
+    const [raw, , name, quoted, closingQuote, unquoted] = match;
+    // A quote can open only at the start of a parameter's value (RFC 8288, appendix B.3).
+    if (/["<]/.test(parameters.slice(end, match.index)) || name.includes('<') || /["<]/.test(unquoted ?? '')) return true;
+    end = match.index + raw.length;
+    if (quoted === undefined) continue;
+    if (!closingQuote) return true;
+    containsTarget ||= quoted.includes('<');
+    missingSeparator ||= !/^\s*(?:;|$)/.test(parameters.slice(end));
+  }
+  // A later parameter's opening quote can close a value that has swallowed a link target.
+  return (containsTarget && missingSeparator) || /["<]/.test(parameters.slice(end));
+}
+
+function quotingProblems(headers) {
+  const misquoted = splitLinks(headers.get('link') ?? '')
+    .filter((link) => hasMisplacedQuote(link.replace(/^<[^>]*>/, '')));
+  return [...new Set(misquoted.map((link) => `en-tête HTTP Link invérifiable (guillemet manquant ou mal placé dans ${JSON.stringify(link)})`))];
+}
 
 // Keep the links that describe the response itself. An anchor can name another context.
 function parseHttpLinks(headers, responseUrl) {
@@ -623,7 +633,7 @@ function parseHttpLinks(headers, responseUrl) {
     // link declares, but remember that other readers may lose it.
     let separated = true;
     let malformed = false;
-    for (const [, separator, parameter, quoted, unquoted] of link.slice(target.length).matchAll(linkParameter)) {
+    for (const [, separator, parameter, quoted, , unquoted] of link.slice(target.length).matchAll(linkParameter)) {
       separated &&= separator !== '';
       const value = quoted?.replace(/\\(.)/g, '$1') ?? unquoted;
       const name = parameter.toLowerCase();
@@ -793,13 +803,47 @@ const hasSupportedLocalContext = (node) => !('@context' in node) || isSchemaCont
 const unsupportedContext = (node) =>
   `avec un @context local non pris en charge (attendu le contexte hérité ou ${schemaContext}, observé ${JSON.stringify(node['@context'])})`;
 
+const singleValueKeywords = new Set(['@id', '@index', '@graph', '@reverse', '@list', '@set', '@language', '@direction']);
+
+// JSON-LD expansion step 14 folds these properties into the enclosing node. Only
+// the context on that node applies, since step 13 skips @context in nested maps.
+function unfoldNest(node) {
+  if (!('@nest' in node)) return { node };
+  const unfolded = { __proto__: null, ...node };
+  delete unfolded['@nest'];
+
+  function mergeNest(nest) {
+    for (const member of asList(nest)) {
+      if (!isObject(member) || '@value' in member) {
+        return `avec un @nest invalide (attendu un objet ou un tableau d’objets sans @value, observé ${JSON.stringify(member)})`;
+      }
+      for (const [property, value] of Object.entries(member)) {
+        if (property === '@context' || property === '@nest') continue;
+        if (!(property in unfolded)) unfolded[property] = value;
+        else if (singleValueKeywords.has(property)) return `avec un @nest invalide (${property} répété dans le même nœud)`;
+        else unfolded[property] = [...asList(unfolded[property]), ...asList(value)];
+      }
+      if ('@nest' in member) {
+        const problem = mergeNest(member['@nest']);
+        if (problem) return problem;
+      }
+    }
+  }
+
+  const problem = mergeNest(node['@nest']);
+  return problem ? { problem } : { node: unfolded };
+}
+
 // References can be URLs or nodes with an identity. Process their local context before reading @id.
 function readReference(value) {
   if (!isObject(value)) return { value };
-  if (!hasSupportedLocalContext(value)) return { problem: unsupportedContext(value) };
-  if (!isNode(value) || !hasValidType(value)) return {};
-  const [problem] = uncountedNodeProblems(value);
-  return problem ? { problem } : { value: value['@id'] };
+  const unfolded = unfoldNest(value);
+  if (unfolded.problem) return { problem: unfolded.problem };
+  const { node } = unfolded;
+  if (!hasSupportedLocalContext(node)) return { problem: unsupportedContext(node) };
+  if (!isNode(node) || !hasValidType(node)) return {};
+  const [problem] = uncountedNodeProblems(node);
+  return problem ? { problem } : { value: node['@id'] };
 }
 
 const isListItem = (entry) => isNode(entry) && hasValidType(entry) && asList(entry['@type']).includes('ListItem')
@@ -811,9 +855,16 @@ const isWebUrl = (value) => typeof value === 'string' && /^https?:\/\/(?!\/)[^\s
 // Order the entries by position, as search engines do, whatever their order in the array.
 function breadcrumbProblems(entries, [home, url]) {
   const divergent = `JSON-LD BreadcrumbList : parcours divergent (attendu des ListItem consécutifs dans le contexte ${schemaContext}, avec des URL absolues ou des références @id valides, de ${home} à ${url})`;
-  const steps = asList(entries);
-  // Skipping an unreadable step would hide it between two valid ones.
-  if (steps.length < 2 || !steps.every(isListItem)) return [divergent];
+  const steps = [];
+  for (const entry of asList(entries)) {
+    // Skipping an unreadable step would hide it between two valid ones.
+    if (!isObject(entry)) return [divergent];
+    const { node, problem } = unfoldNest(entry);
+    if (problem) return [`JSON-LD BreadcrumbList : ListItem ${problem}`];
+    if (!isListItem(node)) return [divergent];
+    steps.push(node);
+  }
+  if (steps.length < 2) return [divergent];
   const trail = steps.toSorted((a, b) => a.position - b.position);
   const problems = [];
   const urls = trail.map((entry) => {
@@ -839,7 +890,12 @@ const nodeContainers = ['@graph', '@included', '@set'];
 
 function collectNodes(value, inheritedContext, place, found) {
   const { label, nodes, problems, contextProblems } = found;
-  for (const node of asList(value).flat(Infinity).filter(isObject)) {
+  for (const member of asList(value).flat(Infinity).filter(isObject)) {
+    const { node, problem } = unfoldNest(member);
+    if (problem) {
+      problems.push(`${label} ${problem}`);
+      continue;
+    }
     const containers = nodeContainers.filter((keyword) => keyword in node);
     // Expansion processes every explicit context, even on an extra or untyped member.
     if (!hasSupportedLocalContext(node)) {

@@ -1278,6 +1278,11 @@ for (const link of [
   });
 }
 
+test('rejects a quote after a second equals sign even if it appears to close after a canonical', async () => {
+  const link = '</asset.css>; rel=preload; title=broken="X, </>; rel=canonical; title="';
+  await expectCauses(guideUrl, () => withLink(guideUrl, link), [misquotedLink(link)]);
+});
+
 test('reports a misplaced quote alongside the conflicting HTTP canonical that remains readable', async () => {
   const link = '</faq/>; rel="canonical';
   await expectCauses(guideUrl, () => withLink(guideUrl, link), [`canonique HTTP divergente (attendu ${guideUrl})`, misquotedLink(link)]);
@@ -1299,6 +1304,7 @@ test('warns when an unclosed quote can hide an HTTP canonical on the mirror', as
 test('accepts commas, targets and escaped quotes inside closed HTTP Link values', async () => {
   for (const link of [
     '</icon>; rel=preload; title="x, </faq/>; rel=canonical"', '</icon>; title="a \\"b\\", </faq/>; rel=\\"canonical\\"" ; rel="preload"',
+    '</asset.css>; rel=preload; title="a=\\"X, </>; rel=canonical", <' + guideUrl + '>; rel="canonical"',
     `</icon>; title="\\\\"; rel=preload, <${guideUrl}>; rel="canonical"`, '</a"b>; rel=preload', '</icon>; title=""; rel="preload" as="image"',
   ]) {
     await expectAccepted(guideUrl, () => withLink(guideUrl, link));
@@ -2182,6 +2188,57 @@ const secondHowTo = { '@type': 'HowTo', '@id': guideUrl + '#second', url: guideU
 const linked = (owner, problem) => problem.replace('JSON-LD', `JSON-LD ${owner} (nœud lié)`);
 const twoHowTos = ['JSON-LD avec 2 nœuds HowTo (attendu un seul)'];
 const invalidContainerContext = (keyword, context) => invalidGraphContext(context).replace('@graph', keyword);
+
+for (const [name, nest, invalidMember] of [
+  ['a scalar', 42, 42],
+  ['an array within an array', [[{}]], [{}]],
+  ['a member with @value', [{ '@value': 'Guide' }], { '@value': 'Guide' }],
+]) {
+  test('rejects @nest with ' + name + ' on the expected HowTo', async () => {
+    await expectCauses(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => {
+      data['@graph'][0]['@nest'] = nest;
+    })), [invalidKeyword('@nest', 'un objet ou un tableau d’objets sans @value', invalidMember)]);
+  });
+}
+
+test('counts a second HowTo declared through @nest', async () => {
+  await expectCauses(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => {
+    data['@graph'].push({ '@nest': secondHowTo });
+  })), twoHowTos);
+});
+
+test('accepts the only HowTo with its properties under @nest and an inherited context', async () => {
+  await expectAccepted(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => {
+    data['@graph'][0] = { '@nest': data['@graph'][0] };
+  })));
+});
+
+test('merges multiple layers of @nest into one HowTo and keeps the containing context', async () => {
+  await expectAccepted(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => {
+    data['@graph'][0] = {
+      '@type': 'Thing',
+      '@nest': [
+        { '@context': null, '@type': 'HowTo', '@id': guideUrl + '#howto' },
+        { '@nest': { url: { '@nest': { '@id': guideUrl } } } },
+      ],
+    };
+    const trail = data['@graph'][1].itemListElement;
+    trail[0] = { '@nest': trail[0] };
+  })));
+});
+
+test('rejects a colliding @id introduced through @nest', async () => {
+  await expectCauses(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => {
+    data['@graph'][0]['@nest'] = { '@id': guideUrl + '#other' };
+  })), ['JSON-LD avec un @nest invalide (@id répété dans le même nœud)']);
+});
+
+test('keeps conflicting URL values introduced through @nest', async () => {
+  await expectCauses(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => {
+    data['@graph'][0].url = site + '/';
+    data['@graph'][0]['@nest'] = { url: guideUrl };
+  })), [`JSON-LD HowTo : url divergent (attendu ${guideUrl}, observé absent ou illisible)`]);
+});
 
 for (const [name, path, change, expected] of [
   ['a wrong type', '/guide/', (data) => { data['@graph'][0]['@type'] = 'Article'; }, ['JSON-LD sans nœud HowTo']],
