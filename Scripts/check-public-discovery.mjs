@@ -590,7 +590,8 @@ function splitLinks(value) {
 
 // A quoted value ends at its closing quote. An unquoted one can hold spaces, as in RFC 8288,
 // appendix B.3, but ends here before the next "name=" so that a missing ";" does not hide it.
-const linkParameter = /(;?)\s*([^\s=;"]+)(?:\s*=\s*(?:"((?:[^"\\]|\\.)*)|([^;]+?)(?=\s+[^\s=;"]+\s*=|\s*(?:;|$))))?/g;
+// It also ends before a bare hreflang, the only parameter that the probe judges without a value.
+const linkParameter = /(;?)\s*([^\s=;"]+)(?:\s*=\s*(?:"((?:[^"\\]|\\.)*)|([^;]+?)(?=\s+(?:[^\s=;"]+\s*=|hreflang(?![^\s;]))|\s*(?:;|$))))?/gi;
 
 // Keep the links that describe the response itself. An anchor can name another context.
 function parseHttpLinks(headers, responseUrl) {
@@ -724,11 +725,12 @@ function graphKeywordProblem(node) {
     const keyword = foreignKeyword(node);
     return keyword ? `${keyword} inattendu` : undefined;
   }
-  // Expansion steps 15 and 17 reject these combinations even on objects with no @type.
-  // Standalone value and set objects can be valid and do not represent the nodes we seek.
-  if ('@value' in node && '@set' in node) return '@value incompatible avec @set';
-  const form = ['@value', '@set'].find((keyword) => keyword in node);
-  const conflict = form && ['@graph', '@id'].find((keyword) => keyword in node);
+  // Expansion steps 15 and 17 reject these combinations even on objects with no @type. Step 13.4.11
+  // would drop an @list found here first, but the grammar (JSON-LD 1.1, section 9.7) forbids them
+  // and processors such as jsonld.js and PyLD reject the whole document.
+  // Standalone value, set and list objects can be valid and do not represent the nodes we seek.
+  const form = foreignKeyword(node);
+  const conflict = form && ['@set', '@list', '@graph', '@id'].find((keyword) => keyword !== form && keyword in node);
   return conflict ? `${form} incompatible avec ${conflict}` : undefined;
 }
 

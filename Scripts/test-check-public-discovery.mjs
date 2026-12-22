@@ -2072,6 +2072,21 @@ test('does not accept an HTTP Link variant with a missing semicolon, even if its
   }
 });
 
+// Without "=", only its name tells the parameter from the words of the unquoted value before it.
+for (const link of [
+  '</fr/guide/>; rel=alternate hreflang', '</fr/guide/>; rel="alternate"; title=foo hreflang',
+  '</fr/guide/>; title=foo hreflang; rel=alternate', '</fr/guide/>; rel=alternate\tHREFLANG crossorigin',
+]) {
+  test('reports the bare hreflang hidden by the missing semicolon in ' + link, async () => {
+    await expectCauses(guideUrl, () => withLink(guideUrl, link),
+      [malformedLink(link), `variantes HTTP Link divergentes pour ${guideUrl} (inattendues : "")`]);
+  });
+}
+
+test('keeps an unquoted value whose words only start like hreflang', async () => {
+  await expectAccepted(guideUrl, () => withLink(guideUrl, '</fr/guide/>; title=about hreflangs; rel=alternate; hreflang=fr'));
+});
+
 test('reports the HTTP canonical hidden by a missing semicolon', async () => {
   // Readers can disagree on the first relation when it lacks its ";".
   for (const link of ['</faq/>; title="x" rel="canonical"', '</faq/> rel="canonical"', '</faq/> rel="preload"; rel="canonical"']) {
@@ -2083,6 +2098,8 @@ test('accepts well-formed HTTP Link variants whose quoted values look like param
   for (const link of [
     '</fr/guide/>; rel="alternate"; hreflang="fr"', '</fr/guide/>; hreflang="fr"; rel="alternate"',
     '</fr/guide/>; title="rel=alternate hreflang=de"; rel="alternate"; hreflang="fr"',
+    '</fr/guide/>; title="foo hreflang"; rel="alternate"; hreflang="fr"', '</fr/guide/>; rel=alternate; hreflang=fr; title="hreflang"',
+    '</fr/guide/>; title=hreflang; rel=alternate; hreflang=fr', '</guide.md>; rel="alternate"; title="foo hreflang"',
     '</fr/guide/>; rel="alternate"; hreflang="fr"; title="x\\" hreflang=\\"de\\"; rel=\\"canonical"',
     '</fr/guide/> ;REL = alternate ;; crossorigin; HrefLang\t=\t"fr";',
   ]) await expectAccepted(guideUrl, () => withLink(guideUrl, link));
@@ -2091,6 +2108,7 @@ test('accepts well-formed HTTP Link variants whose quoted values look like param
 test('ignores a missing semicolon in HTTP links that declare neither a variant nor a canonical of the page', async () => {
   for (const link of [
     '</icon>; rel="preload" as="image"', '</feed>; type="application/rss+xml" rel="alternate"',
+    '</icon>; rel=preload; title=foo hreflang', '</de/>; anchor="/other/"; rel=alternate hreflang',
     '</de/>; anchor="/other/" rel="alternate"; hreflang="de"',
   ]) await expectAccepted(guideUrl, () => withLink(guideUrl, link));
 });
@@ -2190,6 +2208,16 @@ for (const [name, path, change, expected] of [
   ['@value beside @set in a graph member without a type', '/guide/', (data) => {
     data['@graph'].push({ '@value': 'Guide', '@set': [] });
   }, ['JSON-LD avec un nœud invalide (@value incompatible avec @set)']],
+  ...[
+    [{ '@list': [], '@id': 'https://example.org/list' }, '@list incompatible avec @id'],
+    [{ '@set': [], '@list': [] }, '@list incompatible avec @set'],
+    [{ '@value': 'Guide', '@list': [] }, '@value incompatible avec @list'],
+  ].map(([member, conflict]) => [
+    'the graph member without a type ' + JSON.stringify(member), '/guide/', (data) => { data['@graph'].push(member); },
+    [`JSON-LD avec un nœud invalide (${conflict})`],
+  ]),
+  ['@list beside @graph at the root without a type', '/guide/', (data) => { data['@list'] = []; },
+    ['JSON-LD avec un nœud invalide (@list incompatible avec @graph)']],
   ['an invalid local context on the first breadcrumb item reference', '/guide/', (data) => {
     const entry = data['@graph'][1].itemListElement[0];
     entry.item = { '@id': entry.item, '@context': { '@version': 2 } };
@@ -2314,6 +2342,9 @@ for (const [name, path, change] of [
   }],
   ['valid graph members without a type', '/guide/', (data) => {
     data['@graph'].push({ '@id': guideUrl + '#extra', name: 'Guide' }, { '@value': 'Guide', '@language': 'en' }, { '@set': [] });
+  }],
+  ['valid list objects in the graph', '/guide/', (data) => {
+    data['@graph'].push({ '@list': [] }, { '@list': ['Guide', { '@id': guideUrl }], '@index': 'extra' });
   }],
   ['nodes without a graph', '/weapons/', (data) => data['@graph'].map((node) => ({ '@context': 'https://schema.org/', ...node }))],
   ['string references', '/fr/', (data) => { Object.assign(data['@graph'][1], { codeRepository: repository, targetProduct: game }); }],
