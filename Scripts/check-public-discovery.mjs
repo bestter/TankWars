@@ -701,7 +701,13 @@ function expectedNodes(url) {
   ];
 }
 
-const isListItem = (entry) => isObject(entry) && asList(entry['@type']).includes('ListItem') && Number.isInteger(entry.position);
+// JSON-LD processors reject the whole document when @type holds anything but strings.
+const hasValidType = (node) => asList(node['@type']).every((type) => typeof type === 'string');
+// The probe does not resolve contexts: any other one could give the types another meaning.
+const isSchemaContext = (context) => context === schemaContext || context === schemaContext + '/';
+// An entry without a context inherits the one of its breadcrumb, which is checked separately.
+const isListItem = (entry) => isObject(entry) && hasValidType(entry) && asList(entry['@type']).includes('ListItem')
+  && (!('@context' in entry) || isSchemaContext(entry['@context'])) && Number.isInteger(entry.position);
 // URL.canParse alone would also accept a list that holds one URL, or repair "https:docs/",
 // "https:///docs/", backslashes, spaces and control characters.
 const isWebUrl = (value) => typeof value === 'string' && /^https?:\/\/(?!\/)[^\s\\\p{Cc}]+$/iu.test(value) && URL.canParse(value);
@@ -737,7 +743,9 @@ function structuredDataProblems(document, url) {
     }
     for (const root of asList(data).filter(isObject)) {
       for (const node of [root, ...asList(root['@graph'])].filter(isObject)) {
-        if ('@type' in node) nodes.push({ node, types: asList(node['@type']), context: ('@context' in node ? node : root)['@context'] });
+        if (!('@type' in node)) continue;
+        if (hasValidType(node)) nodes.push({ node, types: asList(node['@type']), context: ('@context' in node ? node : root)['@context'] });
+        else problems.push(`JSON-LD avec un @type invalide (attendu une chaîne ou un tableau de chaînes, observé ${JSON.stringify(node['@type'])})`);
       }
     }
   }
@@ -749,7 +757,7 @@ function structuredDataProblems(document, url) {
     const found = nodes.filter((entry) => types.every((type) => entry.types.includes(type)));
     if (found.length !== 1) {
       if (found.length) problems.push(`JSON-LD avec ${found.length} nœuds ${name} (attendu un seul)`);
-      // An unreadable block may hold the missing node.
+      // An unreadable block or type may hold the missing node.
       else if (!unreadable) problems.push(`JSON-LD sans nœud ${name}`);
       continue;
     }
@@ -759,11 +767,11 @@ function structuredDataProblems(document, url) {
       const value = typeof observed === 'string' ? JSON.stringify(observed) : 'absent ou illisible';
       problems.push(`JSON-LD ${name} : ${property} divergent (attendu ${target}, observé ${value})`);
     };
-    compare('@context', schemaContext, context === schemaContext + '/' ? schemaContext : context);
+    compare('@context', schemaContext, isSchemaContext(context) ? schemaContext : context);
     if (id) compare('@id', id, node['@id']);
     for (const [property, target] of Object.entries(references)) compare(property, target, reference(node[property]));
     if (trail && !leadsTo(node.itemListElement, trail)) {
-      problems.push(`JSON-LD ${name} : parcours divergent (attendu des ListItem consécutifs avec des URL absolues, de ${trail[0]} à ${trail[1]})`);
+      problems.push(`JSON-LD ${name} : parcours divergent (attendu des ListItem consécutifs dans le contexte ${schemaContext}, avec des URL absolues, de ${trail[0]} à ${trail[1]})`);
     }
   }
   return problems;

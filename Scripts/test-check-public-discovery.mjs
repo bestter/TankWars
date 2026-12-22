@@ -2031,10 +2031,16 @@ const editGraph = (path, change) => (body) => {
   const data = structuredData(path);
   return withoutJsonLd(body).replace('</head>', () => jsonLd(change(data) ?? data) + '</head>');
 };
-const divergentTrail = (home, url) => `JSON-LD BreadcrumbList : parcours divergent (attendu des ListItem consécutifs avec des URL absolues, de ${home} à ${url})`;
+const divergentTrail = (home, url) => `JSON-LD BreadcrumbList : parcours divergent (attendu des ListItem consécutifs dans le contexte https://schema.org, avec des URL absolues, de ${home} à ${url})`;
+const invalidType = (type) => `JSON-LD avec un @type invalide (attendu une chaîne ou un tableau de chaînes, observé ${JSON.stringify(type)})`;
 
 for (const [name, path, change, expected] of [
   ['a wrong type', '/guide/', (data) => { data['@graph'][0]['@type'] = 'Article'; }, ['JSON-LD sans nœud HowTo']],
+  // A JSON-LD processor rejects the whole document for these types, even beside valid ones.
+  ['a number beside the expected type', '/guide/', (data) => { data['@graph'][0]['@type'] = ['HowTo', 42]; }, [invalidType(['HowTo', 42])]],
+  ...[null, ['Organization', 42], ['HowTo', { '@id': 'Thing' }]].map((type) => [
+    'an additional node of type ' + JSON.stringify(type), '/guide/', (data) => { data['@graph'].push({ '@type': type }); }, [invalidType(type)],
+  ]),
   ['a duplicate node', '/weapons/', (data) => { data['@graph'].push(data['@graph'][0]); }, ['JSON-LD avec 2 nœuds ItemList (attendu un seul)']],
   ['the English graph in French', '/fr/faq/', () => structuredData('/faq/'), [
     `JSON-LD FAQPage : @id divergent (attendu ${site}/fr/faq/#faq, observé "${site}/faq/#faq")`,
@@ -2053,6 +2059,20 @@ for (const [name, path, change, expected] of [
   ['breadcrumb entries of another type', '/guide/', (data) => {
     for (const entry of data['@graph'][1].itemListElement) entry['@type'] = 'Person';
   }, [divergentTrail(site + '/', guideUrl)]],
+  ...[
+    { '@type': ['ListItem', 42] },
+    { '@context': null },
+    { '@context': { ListItem: 'https://example.test/ListItem' } },
+    { '@context': [null, { '@vocab': 'https://example.test/' }] },
+    { '@context': 'https://example.test' },
+    // Schema.org defines ListItem itself, so this one keeps its meaning. The probe resolves
+    // no context: it refuses any other than Schema.org's, as it does on the main nodes.
+    { '@context': { '@vocab': 'https://example.test/' } },
+  ].map((change) => [
+    'a breadcrumb entry changed by ' + JSON.stringify(change), '/guide/', (data) => {
+      Object.assign(data['@graph'][1].itemListElement[1], change);
+    }, [divergentTrail(site + '/', guideUrl)],
+  ]),
   ...[
     { '@type': 'Person', position: 2, item: site + '/docs/' },
     site + '/docs/',
@@ -2175,6 +2195,15 @@ for (const [name, path, change] of [
   ['breadcrumb entry types in arrays', '/guide/', (data) => {
     for (const entry of data['@graph'][1].itemListElement) entry['@type'] = ['Thing', 'ListItem'];
   }],
+  ['breadcrumb entries that inherit the context of the breadcrumb itself', '/guide/', (data) => {
+    for (const node of data['@graph']) node['@context'] = data['@context'];
+    delete data['@context'];
+  }],
+  ...['https://schema.org', 'https://schema.org/'].map((context) => [
+    `a breadcrumb entry that repeats the context ${context} after one that inherits it`, '/guide/', (data) => {
+      data['@graph'][1].itemListElement[1]['@context'] = context;
+    },
+  ]),
 ]) {
   test(`accepts structured data with ${name}`, async () => {
     await expectAccepted(site + path, changed(site + path, editGraph(path, change)));
