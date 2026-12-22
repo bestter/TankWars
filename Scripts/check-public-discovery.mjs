@@ -700,6 +700,8 @@ function expectedNodes(url) {
 }
 
 const isListItem = (entry) => isObject(entry) && asList(entry['@type']).includes('ListItem') && Number.isInteger(entry.position);
+// URL.canParse alone would also accept "https:docs/" or a list that holds one URL.
+const isWebUrl = (value) => typeof value === 'string' && /^https?:\/\//i.test(value) && URL.canParse(value);
 
 // Order the entries by position, as search engines do, whatever their order in the array.
 function leadsTo(entries, [home, url]) {
@@ -707,8 +709,10 @@ function leadsTo(entries, [home, url]) {
   // Skipping an unreadable step would hide it between two valid ones.
   if (steps.length < 2 || !steps.every(isListItem)) return false;
   const trail = steps.toSorted((a, b) => a.position - b.position);
-  return trail.every(({ position }, index) => position === index + 1)
-    && reference(trail[0].item) === home && reference(trail.at(-1).item) === url;
+  const last = trail.at(-1);
+  // Google requires an item on every entry but the last, which then stands for the containing page.
+  return trail.every((entry, index) => entry.position === index + 1 && (entry === last || isWebUrl(reference(entry.item))))
+    && reference(trail[0].item) === home && (last.item === undefined || reference(last.item) === url);
 }
 
 function structuredDataProblems(document, url) {
@@ -751,7 +755,7 @@ function structuredDataProblems(document, url) {
     if (id) compare('@id', id, node['@id']);
     for (const [property, target] of Object.entries(references)) compare(property, target, reference(node[property]));
     if (trail && !leadsTo(node.itemListElement, trail)) {
-      problems.push(`JSON-LD ${name} : parcours divergent (attendu des ListItem consécutifs de ${trail[0]} à ${trail[1]})`);
+      problems.push(`JSON-LD ${name} : parcours divergent (attendu des ListItem consécutifs avec des URL absolues, de ${trail[0]} à ${trail[1]})`);
     }
   }
   return problems;

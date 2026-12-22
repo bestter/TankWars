@@ -2007,7 +2007,7 @@ const editGraph = (path, change) => (body) => {
   const data = structuredData(path);
   return withoutJsonLd(body).replace('</head>', () => jsonLd(change(data) ?? data) + '</head>');
 };
-const divergentTrail = (home, url) => `JSON-LD BreadcrumbList : parcours divergent (attendu des ListItem consécutifs de ${home} à ${url})`;
+const divergentTrail = (home, url) => `JSON-LD BreadcrumbList : parcours divergent (attendu des ListItem consécutifs avec des URL absolues, de ${home} à ${url})`;
 
 for (const [name, path, change, expected] of [
   ['a wrong type', '/guide/', (data) => { data['@graph'][0]['@type'] = 'Article'; }, ['JSON-LD sans nœud HowTo']],
@@ -2029,13 +2029,25 @@ for (const [name, path, change, expected] of [
   ['breadcrumb entries of another type', '/guide/', (data) => {
     for (const entry of data['@graph'][1].itemListElement) entry['@type'] = 'Person';
   }, [divergentTrail(site + '/', guideUrl)]],
-  ...[{ '@type': 'Person', position: 2, item: site + '/docs/' }, site + '/docs/'].map((step) => [
+  ...[
+    { '@type': 'Person', position: 2, item: site + '/docs/' },
+    site + '/docs/',
+    ...[undefined, null, 'invalid URL', 'https://invalid host/', '/docs/', 'https:docs/', 'mailto:docs@example.test',
+      [site + '/docs/'], { name: 'Docs' }, { '@id': 'invalid URL' }].map((item) => ({ '@type': 'ListItem', position: 2, item })),
+  ].map((step) => [
     'the intermediate breadcrumb entry ' + JSON.stringify(step), '/guide/', (data) => {
       const trail = data['@graph'][1].itemListElement;
       // Text has no position: the two valid entries around it stay consecutive.
       if (typeof step === 'object') trail[1].position = 3;
       trail.splice(1, 0, step);
     }, [divergentTrail(site + '/', guideUrl)],
+  ]),
+  ['no reference to the home page in the breadcrumb', '/guide/', (data) => { delete data['@graph'][1].itemListElement[0].item; },
+    [divergentTrail(site + '/', guideUrl)]],
+  // Only a missing item stands for the containing page, not an unreadable one.
+  ...[null, 'invalid URL', { name: 'Guide' }].map((item) => [
+    'the last breadcrumb item ' + JSON.stringify(item), '/guide/', (data) => { data['@graph'][1].itemListElement[1].item = item; },
+    [divergentTrail(site + '/', guideUrl)],
   ]),
   ['an empty breadcrumb', '/guide/', (data) => { delete data['@graph'][1].itemListElement; }, [divergentTrail(site + '/', guideUrl)]],
   ['no identity', '/guide/', (data) => { delete data['@graph'][0]['@id']; data['@graph'][0].url = 1; }, [
@@ -2105,6 +2117,20 @@ for (const [name, path, change] of [
     const trail = data['@graph'][1].itemListElement;
     trail[1].position = 3;
     trail.push({ '@type': 'ListItem', position: 2, item: { '@id': site + '/docs/' } });
+  }],
+  ...[site + '/docs/', 'http://example.test', { '@id': site + '/docs/#top', name: 'Docs' }].map((item) => [
+    'the intermediate breadcrumb item ' + JSON.stringify(item), '/guide/', (data) => {
+      const trail = data['@graph'][1].itemListElement;
+      trail[1].position = 3;
+      trail.splice(1, 0, { '@type': 'ListItem', position: 2, item });
+    },
+  ]),
+  // Google then uses the URL of the containing page.
+  ['no item on the last of two breadcrumb entries', '/guide/', (data) => { delete data['@graph'][1].itemListElement[1].item; }],
+  ['no item on the last of three breadcrumb entries', '/guide/', (data) => {
+    const trail = data['@graph'][1].itemListElement;
+    trail[1] = { '@type': 'ListItem', position: 3 };
+    trail.splice(1, 0, { '@type': 'ListItem', position: 2, item: site + '/docs/' });
   }],
   ['breadcrumb entry types in arrays', '/guide/', (data) => {
     for (const entry of data['@graph'][1].itemListElement) entry['@type'] = ['Thing', 'ListItem'];
