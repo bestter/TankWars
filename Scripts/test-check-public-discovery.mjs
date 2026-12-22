@@ -2096,6 +2096,9 @@ const editGraph = (path, change) => (body) => {
 const divergentTrail = (home, url) => `JSON-LD BreadcrumbList : parcours divergent (attendu des ListItem consécutifs dans le contexte https://schema.org, avec des URL absolues ou des références @id valides, de ${home} à ${url})`;
 const invalidNode = (keyword) => `JSON-LD avec un nœud invalide (${keyword} inattendu)`;
 const invalidType = (type) => `JSON-LD avec un @type invalide (attendu une chaîne ou un tableau de chaînes, observé ${JSON.stringify(type)})`;
+const invalidId = (value) => `@id invalide (attendu une chaîne, observé ${JSON.stringify(value)})`;
+const invalidGraphContext = (context) =>
+  `JSON-LD : @context du conteneur @graph non pris en charge (attendu https://schema.org si présent, observé ${JSON.stringify(context)})`;
 const invalidReferenceContext = (property, context) =>
   `JSON-LD ${property} avec un @context local non pris en charge (attendu le contexte hérité ou https://schema.org, observé ${JSON.stringify(context)})`;
 
@@ -2115,6 +2118,14 @@ for (const [name, path, change, expected] of [
   ['the French home graph in English', '/weapons/', (data) => { data['@graph'][1].itemListElement[0].item = site + '/fr/'; },
     [divergentTrail(site + '/', site + '/weapons/')]],
   ['no breadcrumb', '/guide/', (data) => { data['@graph'].pop(); }, ['JSON-LD sans nœud BreadcrumbList']],
+  ['a numeric @id on BreadcrumbList', '/guide/', (data) => { data['@graph'][1]['@id'] = 42; },
+    [`JSON-LD avec un ${invalidId(42)}`]],
+  ['a numeric @id on a ListItem', '/guide/', (data) => {
+    data['@graph'][1].itemListElement[0]['@id'] = 42;
+  }, [`JSON-LD BreadcrumbList : ListItem à la position 1 avec un ${invalidId(42)}`]],
+  ['a numeric @id on a graph member without a type', '/guide/', (data) => {
+    data['@graph'].push({ '@id': 42, name: 'Guide' });
+  }, [`JSON-LD avec un ${invalidId(42)}`]],
   ['a reversed breadcrumb', '/guide/', (data) => { data['@graph'][1].itemListElement.forEach((entry, i) => { entry.position = 2 - i; }); },
     [divergentTrail(site + '/', guideUrl)]],
   ['a breadcrumb without positions', '/guide/', (data) => { for (const entry of data['@graph'][1].itemListElement) delete entry.position; },
@@ -2194,8 +2205,12 @@ for (const [name, path, change, expected] of [
     `JSON-LD HowTo : @id divergent (attendu ${guideUrl}#howto, observé absent ou illisible)`,
     `JSON-LD HowTo : url divergent (attendu ${guideUrl}, observé absent ou illisible)`,
   ]],
-  ['another context', '/guide/', (data) => { data['@context'] = 'https://example.test'; }, ['HowTo', 'BreadcrumbList'].map((type) =>
-    `JSON-LD ${type} : @context divergent (attendu https://schema.org, observé "https://example.test")`)],
+  ['another context at the graph root', '/guide/', (data) => { data['@context'] = 'https://example.test'; },
+    [invalidGraphContext('https://example.test')]],
+  ['an invalid graph root context despite valid member contexts', '/guide/', (data) => {
+    for (const node of data['@graph']) node['@context'] = data['@context'];
+    data['@context'] = { '@version': 2 };
+  }, [invalidGraphContext({ '@version': 2 })]],
   ['another context on one node', '/guide/', (data) => { data['@graph'][0]['@context'] = 'http://schema.org'; },
     ['JSON-LD HowTo : @context divergent (attendu https://schema.org, observé "http://schema.org")']],
   ['no context', '/guide/', (data) => { delete data['@context']; }, ['HowTo', 'BreadcrumbList'].map((type) =>
@@ -2304,6 +2319,14 @@ for (const [name, path, change] of [
   }],
   ['breadcrumb entry types in arrays', '/guide/', (data) => {
     for (const entry of data['@graph'][1].itemListElement) entry['@type'] = ['Thing', 'ListItem'];
+  }],
+  ['relative @id strings on the breadcrumb and its entries', '/guide/', (data) => {
+    const breadcrumb = data['@graph'][1];
+    breadcrumb['@id'] = '#breadcrumb';
+    for (const entry of breadcrumb.itemListElement) entry['@id'] = `#step-${entry.position}`;
+  }],
+  ['the Schema.org context with a trailing slash at the graph root', '/guide/', (data) => {
+    data['@context'] = 'https://schema.org/';
   }],
   ['breadcrumb entries that inherit the context of the breadcrumb itself', '/guide/', (data) => {
     for (const node of data['@graph']) node['@context'] = data['@context'];

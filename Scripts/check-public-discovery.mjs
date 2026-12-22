@@ -711,6 +711,13 @@ const asList = (value) => Array.isArray(value) ? value : [value];
 // JSON-LD processors reject the whole document when @type holds anything but strings.
 const hasValidType = (node) => !('@type' in node) || asList(node['@type']).every((type) => typeof type === 'string');
 
+function invalidIdProblem(node) {
+  const id = node['@id'];
+  if ('@id' in node && typeof id !== 'string') {
+    return `@id invalide (attendu une chaîne, observé ${JSON.stringify(id)})`;
+  }
+}
+
 function graphKeywordProblem(node) {
   if ('@type' in node) {
     const keyword = foreignKeyword(node);
@@ -771,7 +778,10 @@ function breadcrumbProblems(entries, [home, url]) {
   if (steps.length < 2 || !steps.every(isListItem)) return [divergent];
   const trail = steps.toSorted((a, b) => a.position - b.position);
   const problems = [];
-  const urls = trail.map(({ item, position }) => {
+  const urls = trail.map((entry) => {
+    const { item, position } = entry;
+    const idProblem = invalidIdProblem(entry);
+    if (idProblem) problems.push(`JSON-LD BreadcrumbList : ListItem à la position ${position} avec un ${idProblem}`);
     const { value, problem } = readReference(item);
     if (problem) problems.push(`JSON-LD BreadcrumbList : item du ListItem à la position ${position} ${problem}`);
     return value;
@@ -803,10 +813,20 @@ function structuredDataProblems(document, url) {
       continue;
     }
     for (const root of asList(data).filter(isObject)) {
+      // Expansion processes the container context before any member can declare its own.
+      if ('@graph' in root && !hasSupportedLocalContext(root)) {
+        problems.push(`JSON-LD : @context du conteneur @graph non pris en charge (attendu ${schemaContext} si présent, observé ${JSON.stringify(root['@context'])})`);
+        continue;
+      }
       for (const node of [root, ...asList(root['@graph'])].filter(isObject)) {
         const keywordProblem = graphKeywordProblem(node);
         if (keywordProblem) {
           problems.push(`JSON-LD avec un nœud invalide (${keywordProblem})`);
+          continue;
+        }
+        const idProblem = invalidIdProblem(node);
+        if (idProblem) {
+          problems.push(`JSON-LD avec un ${idProblem}`);
           continue;
         }
         if (!('@type' in node)) continue;
