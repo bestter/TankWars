@@ -699,11 +699,14 @@ function expectedNodes(url) {
   ];
 }
 
+const isListItem = (entry) => isObject(entry) && asList(entry['@type']).includes('ListItem') && Number.isInteger(entry.position);
+
 // Order the entries by position, as search engines do, whatever their order in the array.
 function leadsTo(entries, [home, url]) {
-  const trail = asList(entries).filter(isObject);
-  if (trail.length < 2 || !trail.every(({ position }) => Number.isInteger(position))) return false;
-  trail.sort((a, b) => a.position - b.position);
+  const steps = asList(entries);
+  // Skipping an unreadable step would hide it between two valid ones.
+  if (steps.length < 2 || !steps.every(isListItem)) return false;
+  const trail = steps.toSorted((a, b) => a.position - b.position);
   return trail.every(({ position }, index) => position === index + 1)
     && reference(trail[0].item) === home && reference(trail.at(-1).item) === url;
 }
@@ -748,7 +751,7 @@ function structuredDataProblems(document, url) {
     if (id) compare('@id', id, node['@id']);
     for (const [property, target] of Object.entries(references)) compare(property, target, reference(node[property]));
     if (trail && !leadsTo(node.itemListElement, trail)) {
-      problems.push(`JSON-LD ${name} : parcours divergent (attendu de ${trail[0]} à ${trail[1]})`);
+      problems.push(`JSON-LD ${name} : parcours divergent (attendu des ListItem consécutifs de ${trail[0]} à ${trail[1]})`);
     }
   }
   return problems;
@@ -806,10 +809,13 @@ function withSignalHeader(verify) {
 }
 
 // Compare whole days: midnight UTC of a valid date is after now only from the next UTC day.
-function lastmodProblems(url, values, now) {
-  if (!values.length) return [`lastmod absent pour ${url}`];
-  const problems = values.length > 1 ? [`lastmod en double pour ${url}`] : [];
-  for (const value of new Set(values)) {
+function lastmodProblems(url, elements, now) {
+  if (!elements.length) return [`lastmod absent pour ${url}`];
+  const problems = elements.length > 1 ? [`lastmod en double pour ${url}`] : [];
+  // textContent would also read a date nested in a child element.
+  const texts = elements.filter((element) => !element.children.length);
+  if (texts.length < elements.length) problems.push(`lastmod avec un élément enfant pour ${url} (attendu une date en texte seul)`);
+  for (const value of new Set(texts.map((element) => element.textContent.trim()))) {
     const time = /^\d{4}-\d{2}-\d{2}$/.test(value) ? Date.parse(value) : NaN;
     // Date.parse may roll February 31 into March.
     if (Number.isNaN(time) || !new Date(time).toISOString().startsWith(value)) {
@@ -848,7 +854,7 @@ function sitemapProblems(document, now) {
       .filter((link) => link.hasAttribute('hreflang') && link.getAttribute('rel')?.toLowerCase().split(/\s+/).includes('alternate'))
       .map((link) => ({ hreflang: link.getAttribute('hreflang'), href: link.getAttribute('href') }));
     details.push(...alternateProblems('du sitemap', url, alternates));
-    details.push(...lastmodProblems(url, named('lastmod', sitemapNamespace).map((element) => element.textContent.trim()), now));
+    details.push(...lastmodProblems(url, named('lastmod', sitemapNamespace), now));
   }
   const observed = new Set(urls);
   const missing = [...officialUrls].filter((url) => !observed.has(url));

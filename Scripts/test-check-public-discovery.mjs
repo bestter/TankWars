@@ -2007,7 +2007,7 @@ const editGraph = (path, change) => (body) => {
   const data = structuredData(path);
   return withoutJsonLd(body).replace('</head>', () => jsonLd(change(data) ?? data) + '</head>');
 };
-const divergentTrail = (home, url) => `JSON-LD BreadcrumbList : parcours divergent (attendu de ${home} à ${url})`;
+const divergentTrail = (home, url) => `JSON-LD BreadcrumbList : parcours divergent (attendu des ListItem consécutifs de ${home} à ${url})`;
 
 for (const [name, path, change, expected] of [
   ['a wrong type', '/guide/', (data) => { data['@graph'][0]['@type'] = 'Article'; }, ['JSON-LD sans nœud HowTo']],
@@ -2026,6 +2026,17 @@ for (const [name, path, change, expected] of [
     [divergentTrail(site + '/', guideUrl)]],
   ['a gap between breadcrumb positions', '/guide/', (data) => { data['@graph'][1].itemListElement[1].position = 3; },
     [divergentTrail(site + '/', guideUrl)]],
+  ['breadcrumb entries of another type', '/guide/', (data) => {
+    for (const entry of data['@graph'][1].itemListElement) entry['@type'] = 'Person';
+  }, [divergentTrail(site + '/', guideUrl)]],
+  ...[{ '@type': 'Person', position: 2, item: site + '/docs/' }, site + '/docs/'].map((step) => [
+    'the intermediate breadcrumb entry ' + JSON.stringify(step), '/guide/', (data) => {
+      const trail = data['@graph'][1].itemListElement;
+      // Text has no position: the two valid entries around it stay consecutive.
+      if (typeof step === 'object') trail[1].position = 3;
+      trail.splice(1, 0, step);
+    }, [divergentTrail(site + '/', guideUrl)],
+  ]),
   ['an empty breadcrumb', '/guide/', (data) => { delete data['@graph'][1].itemListElement; }, [divergentTrail(site + '/', guideUrl)]],
   ['no identity', '/guide/', (data) => { delete data['@graph'][0]['@id']; data['@graph'][0].url = 1; }, [
     `JSON-LD HowTo : @id divergent (attendu ${guideUrl}#howto, observé absent ou illisible)`,
@@ -2095,6 +2106,9 @@ for (const [name, path, change] of [
     trail[1].position = 3;
     trail.push({ '@type': 'ListItem', position: 2, item: { '@id': site + '/docs/' } });
   }],
+  ['breadcrumb entry types in arrays', '/guide/', (data) => {
+    for (const entry of data['@graph'][1].itemListElement) entry['@type'] = ['Thing', 'ListItem'];
+  }],
 ]) {
   test(`accepts structured data with ${name}`, async () => {
     await expectAccepted(site + path, changed(site + path, editGraph(path, change)));
@@ -2115,6 +2129,8 @@ for (const [name, change, expected] of [
     'the invalid date ' + JSON.stringify(value), lastmod(value),
     `lastmod invalide pour ${guideUrl} (attendu une vraie date AAAA-MM-JJ, observé ${JSON.stringify(value)})`,
   ]),
+  ['a date in a child element', lastmod('<date>2019-12-01</date>'),
+    `lastmod avec un élément enfant pour ${guideUrl} (attendu une date en texte seul)`],
   ['the next UTC day', lastmod('2026-12-22'), `lastmod dans le futur pour ${guideUrl} (observé 2026-12-22, contrôle du 2026-12-21 UTC)`],
 ]) {
   test('rejects a sitemap entry with ' + name, async () => {
@@ -2127,6 +2143,10 @@ test('accepts the UTC day of the run from its first to its last millisecond', as
   for (const time of ['00:00:00.000', '23:59:59.999']) {
     await expectAccepted(sitemapUrl, response, { now: Date.parse(`2026-12-21T${time}Z`) });
   }
+});
+
+test('accepts a text date beside an XML comment', async () => {
+  await expectAccepted(sitemapUrl, changed(sitemapUrl, sitemapEntry(guideUrl, lastmod('<!-- note -->2026-12-21'))), { now: december21 });
 });
 
 test('accepts the variants and dates of the repository sitemap from its latest date', async () => {
