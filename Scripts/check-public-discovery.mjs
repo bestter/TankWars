@@ -704,15 +704,25 @@ function pageAlternateProblems(document, httpLinks, url) {
 }
 
 const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
-// JSON-LD 1.1, section 9.2: a node never holds these keywords. Processors reject the whole document
-// when one of them stands beside an @id.
+// These keywords denote value, list or set objects, which the probe cannot use as nodes.
 const foreignKeyword = (object) => ['@value', '@list', '@set'].find((keyword) => keyword in object);
 const isNode = (value) => isObject(value) && !foreignKeyword(value);
 const asList = (value) => Array.isArray(value) ? value : [value];
 // JSON-LD processors reject the whole document when @type holds anything but strings.
 const hasValidType = (node) => !('@type' in node) || asList(node['@type']).every((type) => typeof type === 'string');
-// JSON-LD can write a reference as a URL or as a node with its identity. An invalid object has none, even with an @id.
-const reference = (value) => isNode(value) && hasValidType(value) ? value['@id'] : value;
+
+function graphKeywordProblem(node) {
+  if ('@type' in node) {
+    const keyword = foreignKeyword(node);
+    return keyword ? `${keyword} inattendu` : undefined;
+  }
+  // Expansion steps 15 and 17 reject these combinations even on objects with no @type.
+  // Standalone value and set objects can be valid and do not represent the nodes we seek.
+  if ('@value' in node && '@set' in node) return '@value incompatible avec @set';
+  const form = ['@value', '@set'].find((keyword) => keyword in node);
+  const conflict = form && ['@graph', '@id'].find((keyword) => keyword in node);
+  return conflict ? `${form} incompatible avec ${conflict}` : undefined;
+}
 
 // The expected nodes and the properties that identify them. Texts, quantities and the
 // version stay out: the published site can legitimately differ from this checkout.
@@ -736,23 +746,43 @@ function expectedNodes(url) {
 
 // The probe does not resolve contexts: any other one could give the types another meaning.
 const isSchemaContext = (context) => context === schemaContext || context === schemaContext + '/';
-// An entry without a context inherits the one of its breadcrumb, which is checked separately.
+const hasSupportedLocalContext = (node) => !('@context' in node) || isSchemaContext(node['@context']);
+
+// References can be URLs or nodes with an identity. Process their local context before reading @id.
+function readReference(value) {
+  if (!isObject(value)) return { value };
+  if (!hasSupportedLocalContext(value)) {
+    return { problem: `avec un @context local non pris en charge (attendu le contexte hérité ou ${schemaContext}, observé ${JSON.stringify(value['@context'])})` };
+  }
+  return { value: isNode(value) && hasValidType(value) ? value['@id'] : undefined };
+}
+
 const isListItem = (entry) => isNode(entry) && hasValidType(entry) && asList(entry['@type']).includes('ListItem')
-  && (!('@context' in entry) || isSchemaContext(entry['@context'])) && Number.isInteger(entry.position);
+  && hasSupportedLocalContext(entry) && Number.isInteger(entry.position);
 // URL.canParse alone would also accept a list that holds one URL, or repair "https:docs/",
 // "https:///docs/", backslashes, spaces and control characters.
 const isWebUrl = (value) => typeof value === 'string' && /^https?:\/\/(?!\/)[^\s\\\p{Cc}]+$/iu.test(value) && URL.canParse(value);
 
 // Order the entries by position, as search engines do, whatever their order in the array.
-function leadsTo(entries, [home, url]) {
+function breadcrumbProblems(entries, [home, url]) {
+  const divergent = `JSON-LD BreadcrumbList : parcours divergent (attendu des ListItem consécutifs dans le contexte ${schemaContext}, avec des URL absolues ou des références @id valides, de ${home} à ${url})`;
   const steps = asList(entries);
   // Skipping an unreadable step would hide it between two valid ones.
-  if (steps.length < 2 || !steps.every(isListItem)) return false;
+  if (steps.length < 2 || !steps.every(isListItem)) return [divergent];
   const trail = steps.toSorted((a, b) => a.position - b.position);
-  const last = trail.at(-1);
+  const problems = [];
+  const urls = trail.map(({ item, position }) => {
+    const { value, problem } = readReference(item);
+    if (problem) problems.push(`JSON-LD BreadcrumbList : item du ListItem à la position ${position} ${problem}`);
+    return value;
+  });
+  if (problems.length) return problems;
+
   // Google requires an item on every entry but the last, which then stands for the containing page.
-  return trail.every((entry, index) => entry.position === index + 1 && (entry === last || isWebUrl(reference(entry.item))))
-    && reference(trail[0].item) === home && (last.item === undefined || reference(last.item) === url);
+  const consecutive = trail.every((entry, index) => entry.position === index + 1);
+  const validItems = urls.slice(0, -1).every(isWebUrl);
+  const reachesPage = urls[0] === home && (trail.at(-1).item === undefined || urls.at(-1) === url);
+  return consecutive && validItems && reachesPage ? [] : [divergent];
 }
 
 function structuredDataProblems(document, url) {
@@ -774,9 +804,13 @@ function structuredDataProblems(document, url) {
     }
     for (const root of asList(data).filter(isObject)) {
       for (const node of [root, ...asList(root['@graph'])].filter(isObject)) {
+        const keywordProblem = graphKeywordProblem(node);
+        if (keywordProblem) {
+          problems.push(`JSON-LD avec un nœud invalide (${keywordProblem})`);
+          continue;
+        }
         if (!('@type' in node)) continue;
-        if (!isNode(node)) problems.push(`JSON-LD avec un nœud invalide (${foreignKeyword(node)} inattendu)`);
-        else if (hasValidType(node)) nodes.push({ node, types: asList(node['@type']), context: ('@context' in node ? node : root)['@context'] });
+        if (hasValidType(node)) nodes.push({ node, types: asList(node['@type']), context: ('@context' in node ? node : root)['@context'] });
         else problems.push(`JSON-LD avec un @type invalide (attendu une chaîne ou un tableau de chaînes, observé ${JSON.stringify(node['@type'])})`);
       }
     }
@@ -801,10 +835,12 @@ function structuredDataProblems(document, url) {
     };
     compare('@context', schemaContext, isSchemaContext(context) ? schemaContext : context);
     if (id) compare('@id', id, node['@id']);
-    for (const [property, target] of Object.entries(references)) compare(property, target, reference(node[property]));
-    if (trail && !leadsTo(node.itemListElement, trail)) {
-      problems.push(`JSON-LD ${name} : parcours divergent (attendu des ListItem consécutifs dans le contexte ${schemaContext}, avec des URL absolues ou des références @id valides, de ${trail[0]} à ${trail[1]})`);
+    for (const [property, target] of Object.entries(references)) {
+      const { value, problem } = readReference(node[property]);
+      if (problem) problems.push(`JSON-LD ${name} : ${property} ${problem}`);
+      else compare(property, target, value);
     }
+    if (trail) problems.push(...breadcrumbProblems(node.itemListElement, trail));
   }
   return problems;
 }

@@ -2096,6 +2096,8 @@ const editGraph = (path, change) => (body) => {
 const divergentTrail = (home, url) => `JSON-LD BreadcrumbList : parcours divergent (attendu des ListItem consécutifs dans le contexte https://schema.org, avec des URL absolues ou des références @id valides, de ${home} à ${url})`;
 const invalidNode = (keyword) => `JSON-LD avec un nœud invalide (${keyword} inattendu)`;
 const invalidType = (type) => `JSON-LD avec un @type invalide (attendu une chaîne ou un tableau de chaînes, observé ${JSON.stringify(type)})`;
+const invalidReferenceContext = (property, context) =>
+  `JSON-LD ${property} avec un @context local non pris en charge (attendu le contexte hérité ou https://schema.org, observé ${JSON.stringify(context)})`;
 
 for (const [name, path, change, expected] of [
   ['a wrong type', '/guide/', (data) => { data['@graph'][0]['@type'] = 'Article'; }, ['JSON-LD sans nœud HowTo']],
@@ -2161,6 +2163,23 @@ for (const [name, path, change, expected] of [
   ])),
   ...['@value', '@list', '@set'].map((keyword) => [`${keyword} on an expected node`, '/guide/', (data) => { data['@graph'][0][keyword] = []; }, [invalidNode(keyword)]]),
   ['@value on a duplicate node', '/guide/', (data) => { data['@graph'].push({ ...data['@graph'][0], '@value': 'Guide' }); }, [invalidNode('@value')]],
+  ['@value beside @graph at the root without a type', '/guide/', (data) => { data['@value'] = 'Guide'; },
+    ['JSON-LD avec un nœud invalide (@value incompatible avec @graph)']],
+  ['@value beside @id in a graph member without a type', '/guide/', (data) => {
+    data['@graph'].push({ '@id': guideUrl + '#extra', '@value': 'Guide' });
+  }, ['JSON-LD avec un nœud invalide (@value incompatible avec @id)']],
+  ['@set beside @graph at the root without a type', '/guide/', (data) => { data['@set'] = []; },
+    ['JSON-LD avec un nœud invalide (@set incompatible avec @graph)']],
+  ['@value beside @set in a graph member without a type', '/guide/', (data) => {
+    data['@graph'].push({ '@value': 'Guide', '@set': [] });
+  }, ['JSON-LD avec un nœud invalide (@value incompatible avec @set)']],
+  ['an invalid local context on the first breadcrumb item reference', '/guide/', (data) => {
+    const entry = data['@graph'][1].itemListElement[0];
+    entry.item = { '@id': entry.item, '@context': { '@version': 2 } };
+  }, [invalidReferenceContext('BreadcrumbList : item du ListItem à la position 1', { '@version': 2 })]],
+  ['an invalid local context on the home targetProduct reference', '/fr/', (data) => {
+    data['@graph'][1].targetProduct['@context'] = { '@version': 2 };
+  }, [invalidReferenceContext('SoftwareSourceCode : targetProduct', { '@version': 2 })]],
   ['a value object as the repository', '/fr/', (data) => { data['@graph'][1].codeRepository['@value'] = 'GitHub'; },
     [`JSON-LD SoftwareSourceCode : codeRepository divergent (attendu ${repository}, observé absent ou illisible)`]],
   ['no reference to the home page in the breadcrumb', '/guide/', (data) => { delete data['@graph'][1].itemListElement[0].item; },
@@ -2246,8 +2265,16 @@ for (const [name, path, change] of [
     data['@graph'].unshift({ '@type': 'Organization', '@id': site + '/#team' });
     data['@graph'][1].dateModified = '2026-12-01';
   }],
+  ['valid graph members without a type', '/guide/', (data) => {
+    data['@graph'].push({ '@id': guideUrl + '#extra', name: 'Guide' }, { '@value': 'Guide', '@language': 'en' }, { '@set': [] });
+  }],
   ['nodes without a graph', '/weapons/', (data) => data['@graph'].map((node) => ({ '@context': 'https://schema.org/', ...node }))],
   ['string references', '/fr/', (data) => { Object.assign(data['@graph'][1], { codeRepository: repository, targetProduct: game }); }],
+  ['home references that repeat the Schema.org context', '/fr/', (data) => {
+    const source = data['@graph'][1];
+    source.codeRepository['@context'] = 'https://schema.org';
+    source.targetProduct['@context'] = 'https://schema.org/';
+  }],
   ['breadcrumb entries in another order and an intermediate page', '/guide/', (data) => {
     const trail = data['@graph'][1].itemListElement;
     trail[1].position = 3;
@@ -2262,6 +2289,11 @@ for (const [name, path, change] of [
   ]),
   ['breadcrumb items as typed references', '/guide/', (data) => {
     for (const entry of data['@graph'][1].itemListElement) entry.item = { '@id': entry.item, '@type': ['WebPage'], '@index': 'page', name: 'Page' };
+  }],
+  ['breadcrumb item references that repeat the Schema.org context', '/guide/', (data) => {
+    const [first, last] = data['@graph'][1].itemListElement;
+    first.item = { '@id': first.item, '@context': 'https://schema.org' };
+    last.item = { '@id': last.item, '@context': 'https://schema.org/' };
   }],
   // Google then uses the URL of the containing page.
   ['no item on the last of two breadcrumb entries', '/guide/', (data) => { delete data['@graph'][1].itemListElement[1].item; }],
