@@ -2027,6 +2027,10 @@ for (const [name, link, details] of [
   ['one wrong language among several on a link', '</guide/>; rel=alternate; hreflang=en; hreflang=fr',
     `mal ciblées : fr → "${guideUrl}" au lieu de ${frenchGuideUrl}`],
   ['a space before a language', '</fr/guide/>; rel=alternate; hreflang=" fr"', 'inattendues : " fr"'],
+  ['an empty quoted hreflang', '</fr/guide/>; rel=alternate; hreflang=""', 'inattendues : ""'],
+  ['an empty unquoted hreflang', '</fr/guide/>; rel=alternate; hreflang=', 'inattendues : ""'],
+  ['a bare hreflang', '</fr/guide/>; rel=alternate; hreflang', 'inattendues : ""'],
+  ['a bare hreflang beside a valid one', '</fr/guide/>; HREFLANG; rel=alternate; hreflang=fr', 'inattendues : ""'],
   ['a malformed target', '/fr/guide/; rel=alternate; hreflang=fr', `mal ciblées : fr → sans URL au lieu de ${frenchGuideUrl}`],
 ]) {
   test('reports HTTP Link variants with ' + name, async () => {
@@ -2039,6 +2043,8 @@ test('accepts compatible HTTP Link variants, even partial, relative, quoted or f
     '</fr/guide/>; rel=alternate; hreflang=fr',
     `<${guideUrl}>; title="a, b; hreflang=de"; REL="alternate"; HREFLANG="X-Default", <../fr/guide/>; rel="alternate"; hreflang="fr"`,
     '</de/>; rel=alternate; hreflang=de; anchor="/other/"',
+    '</de/>; rel=alternate; hreflang=; anchor="/other/"',
+    '</guide/>; rel=canonical; hreflang',
     '</guide.md>; rel=alternate; type="text/markdown"',
   ]) await expectAccepted(guideUrl, () => withLink(guideUrl, link));
 });
@@ -2099,7 +2105,7 @@ const invalidType = (type) => `JSON-LD avec un @type invalide (attendu une chaî
 const invalidId = (value) => `@id invalide (attendu une chaîne, observé ${JSON.stringify(value)})`;
 const invalidGraphContext = (context) =>
   `JSON-LD : @context du conteneur @graph non pris en charge (attendu https://schema.org si présent, observé ${JSON.stringify(context)})`;
-const invalidReferenceContext = (property, context) =>
+const invalidLocalContext = (property, context) =>
   `JSON-LD ${property} avec un @context local non pris en charge (attendu le contexte hérité ou https://schema.org, observé ${JSON.stringify(context)})`;
 
 for (const [name, path, change, expected] of [
@@ -2187,10 +2193,10 @@ for (const [name, path, change, expected] of [
   ['an invalid local context on the first breadcrumb item reference', '/guide/', (data) => {
     const entry = data['@graph'][1].itemListElement[0];
     entry.item = { '@id': entry.item, '@context': { '@version': 2 } };
-  }, [invalidReferenceContext('BreadcrumbList : item du ListItem à la position 1', { '@version': 2 })]],
+  }, [invalidLocalContext('BreadcrumbList : item du ListItem à la position 1', { '@version': 2 })]],
   ['an invalid local context on the home targetProduct reference', '/fr/', (data) => {
     data['@graph'][1].targetProduct['@context'] = { '@version': 2 };
-  }, [invalidReferenceContext('SoftwareSourceCode : targetProduct', { '@version': 2 })]],
+  }, [invalidLocalContext('SoftwareSourceCode : targetProduct', { '@version': 2 })]],
   ['a value object as the repository', '/fr/', (data) => { data['@graph'][1].codeRepository['@value'] = 'GitHub'; },
     [`JSON-LD SoftwareSourceCode : codeRepository divergent (attendu ${repository}, observé absent ou illisible)`]],
   ['no reference to the home page in the breadcrumb', '/guide/', (data) => { delete data['@graph'][1].itemListElement[0].item; },
@@ -2211,6 +2217,20 @@ for (const [name, path, change, expected] of [
     for (const node of data['@graph']) node['@context'] = data['@context'];
     data['@context'] = { '@version': 2 };
   }, [invalidGraphContext({ '@version': 2 })]],
+  ['an invalid context on an additional graph member', '/guide/', (data) => {
+    data['@graph'].push({ '@type': 'Organization', '@context': { '@version': 2 } });
+  }, [invalidLocalContext('membre de @graph', { '@version': 2 })]],
+  ['an invalid context on a graph member without a type', '/guide/', (data) => {
+    data['@graph'].push({ '@context': { '@version': 2 }, name: 'Guide' });
+  }, [invalidLocalContext('membre de @graph', { '@version': 2 })]],
+  ['an invalid context in a graph with no typed nodes', '/guide/', (data) => {
+    data['@graph'] = [{ '@context': { '@version': 2 }, name: 'Guide' }];
+  }, [invalidLocalContext('membre de @graph', { '@version': 2 }), 'JSON-LD absent (attendu HowTo, BreadcrumbList)']],
+  ['an invalid member context alongside a missing breadcrumb', '/guide/', (data) => {
+    data['@graph'][1] = { '@type': 'Organization', '@context': { '@version': 2 } };
+  }, [invalidLocalContext('membre de @graph', { '@version': 2 }), 'JSON-LD sans nœud BreadcrumbList']],
+  ['an invalid context on an additional root without a graph', '/guide/',
+    (data) => [data, { '@type': 'Organization', '@context': { '@version': 2 } }], [invalidLocalContext('racine', { '@version': 2 })]],
   ['another context on one node', '/guide/', (data) => { data['@graph'][0]['@context'] = 'http://schema.org'; },
     ['JSON-LD HowTo : @context divergent (attendu https://schema.org, observé "http://schema.org")']],
   ['no context', '/guide/', (data) => { delete data['@context']; }, ['HowTo', 'BreadcrumbList'].map((type) =>
@@ -2234,6 +2254,14 @@ for (const [name, path, change, expected] of [
     await expectCauses(site + path, changed(site + path, editGraph(path, change)), expected);
   });
 }
+
+test('reports an empty graph and an unsupported context in separate JSON-LD blocks', async () => {
+  const blocks = jsonLd({ '@context': 'https://schema.org', '@graph': [] }) + jsonLd({ '@context': {} });
+  await expectCauses(guideUrl, changed(guideUrl, (body) => body.replace(allJsonLd, blocks)), [
+    invalidLocalContext('racine', {}),
+    'JSON-LD absent (attendu HowTo, BreadcrumbList)',
+  ]);
+});
 
 test('rejects invalid JSON-LD without claiming that its nodes are missing', async () => {
   const url = site + '/faq/';
@@ -2279,6 +2307,10 @@ for (const [name, path, change] of [
   ['an additional node and property', '/faq/', (data) => {
     data['@graph'].unshift({ '@type': 'Organization', '@id': site + '/#team' });
     data['@graph'][1].dateModified = '2026-12-01';
+  }],
+  ['additional graph members that inherit or repeat the Schema.org context', '/guide/', (data) => {
+    data['@graph'].push({ '@type': 'Organization' }, { '@type': 'Organization', '@context': 'https://schema.org' },
+      { '@context': 'https://schema.org/', name: 'Guide' });
   }],
   ['valid graph members without a type', '/guide/', (data) => {
     data['@graph'].push({ '@id': guideUrl + '#extra', name: 'Guide' }, { '@value': 'Guide', '@language': 'en' }, { '@set': [] });

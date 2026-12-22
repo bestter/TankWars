@@ -610,12 +610,13 @@ function parseHttpLinks(headers, responseUrl) {
       separated &&= separator !== '';
       const value = quoted?.replace(/\\(.)/g, '$1') ?? unquoted;
       const name = parameter.toLowerCase();
-      if (value === undefined) continue;
-      if (name === 'rel') {
+      // RFC 8288 B.3 gives a bare parameter an empty value. Keep it for variant validation.
+      if (name === 'hreflang') hreflangs.push(value ?? '');
+      else if (value === undefined) continue;
+      else if (name === 'rel') {
         if (separated) rel ??= value;
         else lostRelations.push(value);
-      } else if (name === 'hreflang') hreflangs.push(value);
-      else if (name !== 'anchor') continue;
+      } else if (name !== 'anchor') continue;
       // Losing the anchor leaves the link on the page itself.
       else if (separated) anchor ??= value;
       malformed ||= !separated;
@@ -754,13 +755,13 @@ function expectedNodes(url) {
 // The probe does not resolve contexts: any other one could give the types another meaning.
 const isSchemaContext = (context) => context === schemaContext || context === schemaContext + '/';
 const hasSupportedLocalContext = (node) => !('@context' in node) || isSchemaContext(node['@context']);
+const unsupportedContext = (node) =>
+  `avec un @context local non pris en charge (attendu le contexte hérité ou ${schemaContext}, observé ${JSON.stringify(node['@context'])})`;
 
 // References can be URLs or nodes with an identity. Process their local context before reading @id.
 function readReference(value) {
   if (!isObject(value)) return { value };
-  if (!hasSupportedLocalContext(value)) {
-    return { problem: `avec un @context local non pris en charge (attendu le contexte hérité ou ${schemaContext}, observé ${JSON.stringify(value['@context'])})` };
-  }
+  if (!hasSupportedLocalContext(value)) return { problem: unsupportedContext(value) };
   return { value: isNode(value) && hasValidType(value) ? value['@id'] : undefined };
 }
 
@@ -797,6 +798,7 @@ function breadcrumbProblems(entries, [home, url]) {
 
 function structuredDataProblems(document, url) {
   const problems = [];
+  const contextProblems = new Map();
   const nodes = [];
   for (const script of document.querySelectorAll('script[type]')) {
     if (script.getAttribute('type').split(';')[0].trim().toLowerCase() !== 'application/ld+json') continue;
@@ -819,6 +821,10 @@ function structuredDataProblems(document, url) {
         continue;
       }
       for (const node of [root, ...asList(root['@graph'])].filter(isObject)) {
+        // Expansion processes every explicit context, even on an extra or untyped member.
+        if (!hasSupportedLocalContext(node)) {
+          contextProblems.set(node, `JSON-LD ${node === root ? 'racine' : 'membre de @graph'} ${unsupportedContext(node)}`);
+        }
         const keywordProblem = graphKeywordProblem(node);
         if (keywordProblem) {
           problems.push(`JSON-LD avec un nœud invalide (${keywordProblem})`);
@@ -835,9 +841,13 @@ function structuredDataProblems(document, url) {
       }
     }
   }
+  // A bad local context does not prevent counting the declared types.
   const unreadable = problems.length > 0;
   const expected = expectedNodes(url).map((entry) => ({ ...entry, name: entry.types.join(' et ') }));
-  if (!nodes.length) return unreadable ? problems : [`JSON-LD absent (attendu ${expected.map(({ name }) => name).join(', ')})`];
+  if (!nodes.length) {
+    if (!unreadable) problems.push(`JSON-LD absent (attendu ${expected.map(({ name }) => name).join(', ')})`);
+    return [...contextProblems.values(), ...problems];
+  }
 
   for (const { types, name, id, references = {}, trail } of expected) {
     const found = nodes.filter((entry) => types.every((type) => entry.types.includes(type)));
@@ -853,6 +863,8 @@ function structuredDataProblems(document, url) {
       const value = typeof observed === 'string' ? JSON.stringify(observed) : 'absent ou illisible';
       problems.push(`JSON-LD ${name} : ${property} divergent (attendu ${target}, observé ${value})`);
     };
+    // Prefer the diagnostic naming the expected node over the generic one for this member.
+    contextProblems.delete(node);
     compare('@context', schemaContext, isSchemaContext(context) ? schemaContext : context);
     if (id) compare('@id', id, node['@id']);
     for (const [property, target] of Object.entries(references)) {
@@ -862,7 +874,7 @@ function structuredDataProblems(document, url) {
     }
     if (trail) problems.push(...breadcrumbProblems(node.itemListElement, trail));
   }
-  return problems;
+  return [...contextProblems.values(), ...problems];
 }
 
 function searchProblems(document, headers, now) {
