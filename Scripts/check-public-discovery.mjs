@@ -567,6 +567,9 @@ function requirePageRobots(document, headers, follow) {
   requireRobots(robotsHeaders(headers), follow, 'X-Robots-Tag', { optional: follow === 'follow' });
 }
 
+// HTTP only allows SP and HTAB as optional whitespace (RFC 9110, section 5.6.3).
+const trimHttpWhitespace = (value) => value.replace(/^[ \t]+|[ \t]+$/g, '');
+
 // Commas inside a target or quoted parameter are data. Group suspect quoted spans
 // for diagnostics too, since a misplaced quote makes the link boundary unreliable.
 function splitLinks(value) {
@@ -581,19 +584,20 @@ function splitLinks(value) {
     } else if (char === '<') closing = '>';
     else if (char === '"') closing = '"';
     else if (char === ',') {
-      links.push(value.slice(start, i).trim());
+      links.push(trimHttpWhitespace(value.slice(start, i)));
       start = i + 1;
     }
   }
-  links.push(value.slice(start).trim());
+  links.push(trimHttpWhitespace(value.slice(start)));
   return links;
 }
 
 // Remember whether a quoted value ends at a closing quote so an incomplete value
 // can still inform the other diagnostics. An unquoted one can hold spaces, as in RFC 8288,
 // appendix B.3, but ends here before the next "name=" so that a missing ";" does not hide it.
-// It also ends before a bare hreflang, the only parameter that the probe judges without a value.
-const linkParameter = /(;?)\s*([^\s=;"]+)(?:\s*=\s*(?:"((?:[^"\\]|\\.)*)("?)|([^;]+?)(?=\s+(?:[^\s=;"]+\s*=|hreflang(?![^\s;]))|\s*(?:;|$))))?/gi;
+// It also ends before a bare hreflang so its empty value can be reported.
+// Keep name recovery permissive, but consume only HTTP whitespace around values.
+const linkParameter = /(;?)\s*([^\s=;"]+)(?:\s*=[ \t]*(?:"((?:[^"\\]|\\.)*)("?)|([^;]+?)(?=[ \t]+(?:[^\s=;"]+\s*=|hreflang(?![^\s;]))|[ \t]*(?:;|$))))?/gi;
 const httpToken = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
 function hasMisplacedQuote(parameters) {
@@ -644,15 +648,14 @@ function parseHttpLinks(headers, responseUrl) {
       // Misplaced quotes and target delimiters already have their own diagnostic.
       if ((name === 'hreflang' || (name === 'rel' && rel === undefined))
         && unquoted && !/["<]/.test(unquoted) && !httpToken.test(unquoted)) invalidUnquotedParameters.add(name);
-      // RFC 8288 B.3 gives a bare parameter an empty value. Keep it for variant validation.
+      // RFC 8288 B.2/B.3 use the first anchor even when it is empty and resolves to this page.
       if (name === 'hreflang') hreflangs.push(value ?? '');
-      else if (value === undefined) continue;
-      else if (name === 'rel') {
+      else if (name === 'anchor') {
+        if (separated) anchor ??= value ?? '';
+      } else if (name === 'rel' && value !== undefined) {
         if (separated) rel ??= value;
         else lostRelations.push(value);
-      } else if (name !== 'anchor') continue;
-      // Losing the anchor leaves the link on the page itself.
-      else if (separated) anchor ??= value;
+      } else continue;
       malformed ||= !separated;
     }
     if (anchor !== undefined && URL.parse(anchor, responseUrl)?.href !== responseUrl) continue;
@@ -994,24 +997,43 @@ function uncountedNodeProblems(node, context) {
   return [...keywordValueProblems(node).map((problem) => 'avec un ' + problem), ...found.contextProblems.values(), ...found.problems];
 }
 
+function* htmlScripts(document) {
+  const pending = [document];
+  while (pending.length) {
+    const node = pending.pop();
+    if (node.tagName === 'script' && node.namespaceURI === xhtmlNamespace) {
+      yield node;
+      continue;
+    }
+    // Preserve document order and leave the inert content of templates out of the traversal.
+    const children = node.childNodes ?? [];
+    for (let index = children.length - 1; index >= 0; index--) pending.push(children[index]);
+  }
+}
+
+function schemaReferenceValues(node, property, context) {
+  const values = [node[property], node[`http://schema.org/${property}`], node[`${schemaContext}/${property}`]];
+  if (isSchemaContext(context)) values.push(node[`schema:${property}`]);
+  return values.flat(Infinity).filter((value) => value !== null && value !== undefined);
+}
+
 function structuredDataProblems(document, url) {
   const problems = [];
   const contextProblems = new Map();
   const nodes = [];
   const collected = { label: 'JSON-LD', nodes, problems, contextProblems, incomplete: false };
-  for (const script of document.querySelectorAll('script[type]')) {
-    // JSON-LD 1.1, section 7, embeds data in the HTML element, not in the SVG one of the same name.
-    if (script.namespaceURI !== xhtmlNamespace) continue;
-    if (script.getAttribute('type').split(';')[0].trim().toLowerCase() !== 'application/ld+json') continue;
+  for (const script of htmlScripts(document)) {
+    const attributes = new Map(script.attrs.map(({ name, value }) => [name, value]));
+    if (attributes.get('type')?.split(';')[0].trim().toLowerCase() !== 'application/ld+json') continue;
     // HTML requires inline data. Readers may still use this content, so do not certify or ignore it.
-    if (script.hasAttribute('src')) {
+    if (attributes.has('src')) {
       problems.push('JSON-LD avec un attribut src (attendu un bloc en ligne)');
       collected.incomplete = true;
       continue;
     }
     let data;
     try {
-      data = JSON.parse(script.textContent);
+      data = JSON.parse(script.childNodes.map((child) => child.value).join(''));
     } catch (error) {
       problems.push(`JSON-LD illisible (${errorMessage(error)})`);
       collected.incomplete = true;
@@ -1060,7 +1082,7 @@ function structuredDataProblems(document, url) {
     compareContext(entry);
     if (id) compare('@id', id, node['@id']);
     for (const [property, target] of Object.entries(references)) {
-      const values = asList(node[property]).flat(Infinity).filter((value) => value !== null);
+      const values = schemaReferenceValues(node, property, context);
       const { value, problem } = readReference(values.length === 1 ? values[0] : undefined, context);
       if (problem) problems.push(`JSON-LD ${name} : ${property} ${problem}`);
       else compare(property, target, value);
@@ -1240,7 +1262,7 @@ function requireRules(text, problems) {
   requireNone(problems(parseRobots(text)));
 }
 
-function checks(worker, versions, now, documents) {
+function checks(worker, versions, now, documents, parseHtml) {
   const html = (text) => documents.parseFromString(text, 'text/html');
   const plain = new Set(['text/plain']);
   const htmlType = new Set(['text/html']);
@@ -1253,6 +1275,9 @@ function checks(worker, versions, now, documents) {
   // The HTML fallback for Markdown must meet the same contract as the English home page.
   const requireOfficialPage = (text, headers, path) => {
     const document = html(text);
+    // Match the HTML parsing rules for scripting without running scripts. The inert DOMParser
+    // tree can expose or even reparent markup from noscript that a script-enabled reader sees as text.
+    const structuredDocument = parseHtml(text, { scriptingEnabled: true });
     const url = officialOrigin + path;
     const lang = path.startsWith('/fr/') ? 'fr' : 'en';
     const observed = document.documentElement.lang;
@@ -1265,7 +1290,7 @@ function checks(worker, versions, now, documents) {
       ...malformedLinkProblems(httpLinks),
       ...searchProblems(document, headers, now),
       ...pageAlternateProblems(document, httpLinks, url),
-      ...structuredDataProblems(document, url),
+      ...structuredDataProblems(structuredDocument, url),
       ...(signal ? [signal] : []),
     ]);
   };
@@ -1386,11 +1411,15 @@ export async function runPublicChecks({ worker, fetcher = fetch, deadline = time
   let origin;
   let versions;
   let window;
+  let parseHtml;
   try {
     requireCheck(Number.isFinite(now), 'Horodatage invalide.');
     timestamp = new Date(now).toISOString();
     origin = workerOrigin(worker);
     versions = protocolVersions();
+    // jsdom also loads parse5. Let the ES module finish loading before jsdom requires it.
+    const htmlParser = await import('parse5');
+    parseHtml = htmlParser.parse;
     const { JSDOM } = await import('jsdom');
     window = new JSDOM().window;
   } catch (error) {
@@ -1400,7 +1429,7 @@ export async function runPublicChecks({ worker, fetcher = fetch, deadline = time
   try {
     // DOMParser builds inert documents without requesting page assets. Each
     // run owns the window that holds the queried documents' listeners.
-    const specs = checks(origin, versions, now, new window.DOMParser());
+    const specs = checks(origin, versions, now, new window.DOMParser(), parseHtml);
     return await runChecks(specs, fetcher, deadline, log, timestamp);
   } finally {
     window.close();

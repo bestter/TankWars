@@ -2094,6 +2094,10 @@ for (const [name, link, details] of [
   ['a bare hreflang', '</fr/guide/>; rel=alternate; hreflang', 'inattendues : ""'],
   ['a bare hreflang beside a valid one', '</fr/guide/>; HREFLANG; rel=alternate; hreflang=fr', 'inattendues : ""'],
   ['a malformed target', '/fr/guide/; rel=alternate; hreflang=fr', `mal ciblées : fr → sans URL au lieu de ${frenchGuideUrl}`],
+  ['a bare first anchor', '</not-fr/>; rel=alternate; hreflang=fr; anchor; anchor="/other/"',
+    `mal ciblées : fr → "${site}/not-fr/" au lieu de ${frenchGuideUrl}`],
+  ['an empty unquoted first anchor', '</not-fr/>; rel=alternate; hreflang=fr; anchor=; anchor="/other/"',
+    `mal ciblées : fr → "${site}/not-fr/" au lieu de ${frenchGuideUrl}`],
 ]) {
   test('reports HTTP Link variants with ' + name, async () => {
     await expectCauses(guideUrl, () => withLink(guideUrl, link), [`variantes HTTP Link divergentes pour ${guideUrl} (${details})`]);
@@ -2106,22 +2110,53 @@ test('accepts compatible HTTP Link variants, even partial, relative, quoted or f
     `<${guideUrl}>; title="a, b; hreflang=de"; REL="alternate"; HREFLANG="X-Default", <../fr/guide/>; rel="alternate"; hreflang="fr"`,
     '</de/>; rel=alternate; hreflang=de; anchor="/other/"',
     '</de/>; rel=alternate; hreflang=; anchor="/other/"',
+    '</de/>; rel=alternate; hreflang=de; anchor="/other/"; anchor',
+    '</fr/guide/>; rel=alternate; hreflang=fr; anchor; anchor="/other/"',
     '</guide/>; rel=canonical; hreflang',
     '</guide.md>; rel=alternate; type="text/markdown"',
   ]) await expectAccepted(guideUrl, () => withLink(guideUrl, link));
 });
 
 const malformedLink = (link) => `en-tête HTTP Link mal formé (point-virgule manquant dans ${JSON.stringify(link)})`;
+const invalidLinkToken = (parameter, link) => `en-tête HTTP Link mal formé (valeur non citée invalide pour ${parameter} dans ${JSON.stringify(link)})`;
+
+test('uses a bare first anchor for HTTP canonical validation', async () => {
+  await expectCauses(guideUrl, () => withLink(guideUrl, '</faq/>; rel=canonical; anchor; anchor="/other/"'),
+    [`canonique HTTP divergente (attendu ${guideUrl})`]);
+});
 
 for (const [parameter, link] of [
   ['rel', '<https://example.com/not-fr/>;rel=alternatehreflang=fr'],
   ['hreflang', '<https://example.com/not-fr/>;hreflang=frrel=alternate'],
 ]) {
   test('rejects a fused parameter within an unquoted ' + parameter, async () => {
-    await expectCauses(guideUrl, () => withLink(guideUrl, link),
-      [`en-tête HTTP Link mal formé (valeur non citée invalide pour ${parameter} dans ${JSON.stringify(link)})`]);
+    await expectCauses(guideUrl, () => withLink(guideUrl, link), [invalidLinkToken(parameter, link)]);
   });
 }
+
+for (const [name, parameter, link, extra] of [
+  ['before the semicolon', 'rel', '</fr/guide/>;rel=alternate\u00a0;hreflang=fr'],
+  ['after the equals sign', 'rel', '</fr/guide/>;rel=\u00a0alternate;hreflang=fr'],
+  ['before an extension parameter', 'hreflang', '</fr/guide/>;rel=alternate;hreflang=fr\u00a0;title="Example"', 'fr\u00a0'],
+  ['at the end of the header', 'hreflang', '</fr/guide/>;rel=alternate;hreflang=fr\u00a0', 'fr\u00a0'],
+]) {
+  test(`rejects a non-breaking space in an unquoted ${parameter} ${name}`, async () => {
+    const causes = [invalidLinkToken(parameter, link)];
+    if (extra !== undefined) causes.push(`variantes HTTP Link divergentes pour ${guideUrl} (inattendues : ${JSON.stringify(extra)})`);
+    await expectCauses(guideUrl, () => withLink(guideUrl, link), causes);
+  });
+}
+
+test('accepts HTTP whitespace around Link tokens and non-breaking spaces within quoted titles', async () => {
+  await expectAccepted(guideUrl, () => withLink(guideUrl, '</fr/guide/> \t; rel=\talternate \t; hreflang=fr \t; title="A\u00a0B"'));
+});
+
+test('keeps a divergent HTTP Link variant readable after non-HTTP whitespace before a parameter name', async () => {
+  for (const link of ['</not-fr/>;\u00a0rel=alternate;hreflang=fr', '</not-fr/>;rel=alternate;\u00a0hreflang=fr']) {
+    await expectCauses(guideUrl, () => withLink(guideUrl, link),
+      [`variantes HTTP Link divergentes pour ${guideUrl} (mal ciblées : fr → "${site}/not-fr/" au lieu de ${frenchGuideUrl})`]);
+  }
+});
 
 test('reports a divergent HTTP Link variant with a correctly separated hreflang', async () => {
   const link = '<https://example.com/not-fr/>;rel=alternate;hreflang=fr';
@@ -2277,6 +2312,42 @@ test('compares the non-null URL values of the only declaration under @nest', asy
   await expectAccepted(guideUrl, withNestedUrl([null, guideUrl]));
   await expectCauses(guideUrl, withNestedUrl([null, guideUrl, site + '/']),
     [`JSON-LD HowTo : url divergent (attendu ${guideUrl}, observé absent ou illisible)`]);
+});
+
+for (const property of ['schema:url', 'http://schema.org/url', 'https://schema.org/url']) {
+  test(`recognizes ${property} as the only HowTo URL`, async () => {
+    await expectAccepted(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => {
+      const [howTo] = data['@graph'];
+      delete howTo.url;
+      howTo[property] = { '@id': guideUrl };
+    })));
+  });
+
+  test(`rejects ${property} when it conflicts with the bare HowTo URL`, async () => {
+    await expectCauses(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => {
+      data['@graph'][0][property] = { '@id': site + '/not-fr/' };
+    })), [`JSON-LD HowTo : url divergent (attendu ${guideUrl}, observé absent ou illisible)`]);
+  });
+}
+
+test('recognizes a HowTo URL in @nest and ignores null and foreign property values', async () => {
+  await expectAccepted(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => {
+    const [howTo] = data['@graph'];
+    howTo.url = [null, []];
+    howTo['https://example.test/url'] = site + '/other/';
+    howTo['@nest'] = { 'schema:url': [null, [{ '@id': guideUrl }]] };
+  })));
+});
+
+test('recognizes equivalent URL reference keys on the French home page', async () => {
+  const url = site + '/fr/';
+  await expectAccepted(url, changed(url, editGraph('/fr/', (data) => {
+    const [, source] = data['@graph'];
+    source['schema:codeRepository'] = source.codeRepository;
+    source['https://schema.org/targetProduct'] = source.targetProduct;
+    delete source.codeRepository;
+    delete source.targetProduct;
+  })));
 });
 
 for (const empty of [[], null, [null, [[], null]]]) {
@@ -2733,6 +2804,26 @@ for (const parent of ['svg', 'math']) {
 test('accepts the JSON-LD graph of an HTML script inside an SVG foreignObject', async () => {
   await expectAccepted(guideUrl, changed(guideUrl, (body) => withoutJsonLd(body)
     .replace('</body>', `<svg><foreignObject>${body.match(allJsonLd)[0]}</foreignObject></svg></body>`)));
+});
+
+for (const parent of ['head', 'body']) {
+  test(`does not count the only JSON-LD graph in a ${parent} noscript`, async () => {
+    const endTag = `</${parent}>`;
+    await expectCauses(guideUrl, changed(guideUrl, (body) => withoutJsonLd(body)
+      .replace(endTag, `<noscript>${body.match(allJsonLd)[0]}</noscript>${endTag}`)),
+    ['JSON-LD absent (attendu HowTo, BreadcrumbList)']);
+  });
+}
+
+test('ignores duplicate and invalid JSON-LD in noscript beside the live graph', async () => {
+  const fallback = '<script type="application/ld+json" src="/fallback.json">{</script>';
+  await expectAccepted(guideUrl, changed(guideUrl, (body) => body
+    .replace('</body>', `<noscript><div>${body.match(allJsonLd)[0]}${fallback}</div></noscript></body>`)));
+});
+
+test('counts a live HTML JSON-LD graph beneath an SVG element named noscript', async () => {
+  await expectAccepted(guideUrl, changed(guideUrl, (body) => withoutJsonLd(body)
+    .replace('</body>', `<svg><noscript><foreignObject>${body.match(allJsonLd)[0]}</foreignObject></noscript></svg></body>`)));
 });
 
 for (const [name, change] of [
