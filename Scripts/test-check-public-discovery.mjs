@@ -2113,6 +2113,26 @@ test('accepts compatible HTTP Link variants, even partial, relative, quoted or f
 
 const malformedLink = (link) => `en-tête HTTP Link mal formé (point-virgule manquant dans ${JSON.stringify(link)})`;
 
+for (const [parameter, link] of [
+  ['rel', '<https://example.com/not-fr/>;rel=alternatehreflang=fr'],
+  ['hreflang', '<https://example.com/not-fr/>;hreflang=frrel=alternate'],
+]) {
+  test('rejects a fused parameter within an unquoted ' + parameter, async () => {
+    await expectCauses(guideUrl, () => withLink(guideUrl, link),
+      [`en-tête HTTP Link mal formé (valeur non citée invalide pour ${parameter} dans ${JSON.stringify(link)})`]);
+  });
+}
+
+test('reports a divergent HTTP Link variant with a correctly separated hreflang', async () => {
+  const link = '<https://example.com/not-fr/>;rel=alternate;hreflang=fr';
+  await expectCauses(guideUrl, () => withLink(guideUrl, link),
+    [`variantes HTTP Link divergentes pour ${guideUrl} (mal ciblées : fr → "https://example.com/not-fr/" au lieu de ${frenchGuideUrl})`]);
+});
+
+test('accepts an equals sign within a quoted Link title', async () => {
+  await expectAccepted(guideUrl, () => withLink(guideUrl, '</fr/guide/>;rel=alternate;hreflang=fr;title="A=B"'));
+});
+
 // RFC 8288, appendix B.3, stops reading a link at its first missing ";". The probe reads on to name the hidden variant.
 for (const link of [
   '</de/>; rel="alternate" hreflang="de"', '</de/>; hreflang="de" rel="alternate"', '</de/>; rel="alternate"hreflang="de"',
@@ -2594,6 +2614,77 @@ test('validates a root @set before counting its members', async () => {
   await expectCauses(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => {
     data['@graph'].push({ '@set': [secondHowTo], '@nest': { name: 'Guide' } });
   })), ['JSON-LD avec un nœud invalide (@set incompatible avec name)']);
+});
+
+for (const [owner, withIncludedSet] of [
+  ['HowTo : url', (data, set) => { data['@graph'][0].url = { '@id': guideUrl, '@included': set }; }],
+  ['BreadcrumbList : ListItem à la position 1', (data, set) => {
+    data['@graph'][1].itemListElement[0]['@included'] = set;
+  }],
+  ['BreadcrumbList : item du ListItem à la position 1', (data, set) => {
+    const [entry] = data['@graph'][1].itemListElement;
+    entry.item = { '@id': entry.item, '@included': set };
+  }],
+]) {
+  const withSet = (extra) => changed(guideUrl, editGraph('/guide/', (data) => {
+    withIncludedSet(data, { '@set': [{ '@id': guideUrl + '#related' }], ...extra });
+  }));
+  const expected = [linked(owner, 'JSON-LD avec un nœud invalide (@set incompatible avec name)')];
+  test(`rejects an invalid @set with inherited context in ${owner}`, async () => {
+    await expectCauses(guideUrl, withSet({ name: 'Invalide' }), expected);
+  });
+  test(`rejects an invalid @set with local context in ${owner}`, async () => {
+    await expectCauses(guideUrl, withSet({ '@context': 'https://schema.org/', name: 'Invalide' }), expected);
+  });
+  test(`accepts a valid @set in ${owner}`, async () => {
+    await expectAccepted(guideUrl, withSet({}));
+  });
+}
+
+test('applies a local @reverse context to its targets and their subnodes', async () => {
+  await expectCauses(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => [data, {
+    '@id': guideUrl + '#reverse',
+    '@reverse': {
+      '@context': 'https://schema.org/',
+      about: { '@included': { '@set': [{ '@id': guideUrl + '#related' }], name: 'Invalide' } },
+    },
+  }])), ['JSON-LD avec un nœud invalide (@set incompatible avec name)']);
+});
+
+for (const prefix of ['', 'schema:', 'http://schema.org/', 'https://schema.org/']) {
+  const howTo = prefix + 'HowTo';
+  test(`recognizes ${howTo} as the only HowTo`, async () => {
+    await expectAccepted(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => {
+      data['@graph'][0]['@type'] = howTo;
+      data['@graph'][0]['@context'] = 'https://schema.org/';
+    })));
+  });
+  test(`counts ${howTo} as a second HowTo`, async () => {
+    await expectCauses(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => {
+      data['@graph'].push({ ...secondHowTo, '@type': howTo });
+    })), twoHowTos);
+  });
+  test(`recognizes ${prefix}ListItem in a breadcrumb`, async () => {
+    await expectAccepted(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => {
+      const [first, last] = data['@graph'][1].itemListElement;
+      first['@type'] = ['Thing', prefix + 'ListItem'];
+      first['@context'] = 'https://schema.org/';
+      last['@type'] = prefix + 'ListItem';
+    })));
+  });
+}
+
+test('does not count multiple equivalent types on the same HowTo as duplicates', async () => {
+  await expectAccepted(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => {
+    data['@graph'][0]['@type'] = ['HowTo', 'schema:HowTo', 'http://schema.org/HowTo'];
+  })));
+});
+
+test('does not apply the Schema.org prefix outside its context or match other namespaces', async () => {
+  await expectAccepted(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => {
+    data['@graph'].push({ ...secondHowTo, '@type': 'https://example.test/HowTo' });
+    return [data, { ...secondHowTo, '@type': 'schema:HowTo' }];
+  })));
 });
 
 test('reports a missing BreadcrumbList alongside a local JSON-LD error', async () => {

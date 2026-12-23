@@ -594,6 +594,7 @@ function splitLinks(value) {
 // appendix B.3, but ends here before the next "name=" so that a missing ";" does not hide it.
 // It also ends before a bare hreflang, the only parameter that the probe judges without a value.
 const linkParameter = /(;?)\s*([^\s=;"]+)(?:\s*=\s*(?:"((?:[^"\\]|\\.)*)("?)|([^;]+?)(?=\s+(?:[^\s=;"]+\s*=|hreflang(?![^\s;]))|\s*(?:;|$))))?/gi;
+const httpToken = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
 function hasMisplacedQuote(parameters) {
   let end = 0;
@@ -629,6 +630,7 @@ function parseHttpLinks(headers, responseUrl) {
     let anchor;
     const hreflangs = [];
     const lostRelations = [];
+    const invalidUnquotedParameters = new Set();
     // The algorithm of appendix B.3 stops at the first missing ";". Read on to report what the
     // link declares, but remember that other readers may lose it.
     let separated = true;
@@ -637,6 +639,11 @@ function parseHttpLinks(headers, responseUrl) {
       separated &&= separator !== '';
       const value = quoted?.replace(/\\(.)/g, '$1') ?? unquoted;
       const name = parameter.toLowerCase();
+      // RFC 8288 section 3 requires a token for an unquoted value. The permissive
+      // reader can swallow a fused parameter, leaving no canonical or variant to check.
+      // Misplaced quotes and target delimiters already have their own diagnostic.
+      if ((name === 'hreflang' || (name === 'rel' && rel === undefined))
+        && unquoted && !/["<]/.test(unquoted) && !httpToken.test(unquoted)) invalidUnquotedParameters.add(name);
       // RFC 8288 B.3 gives a bare parameter an empty value. Keep it for variant validation.
       if (name === 'hreflang') hreflangs.push(value ?? '');
       else if (value === undefined) continue;
@@ -652,7 +659,7 @@ function parseHttpLinks(headers, responseUrl) {
     links.push({
       relations: (rel ?? lostRelations.join(' ')).toLowerCase().split(/\s+/), hreflangs,
       href: href === undefined ? undefined : URL.parse(href, responseUrl)?.href,
-      malformed: malformed ? link : undefined,
+      malformed, invalidUnquotedParameters, source: link,
     });
   }
   return links;
@@ -660,10 +667,19 @@ function parseHttpLinks(headers, responseUrl) {
 
 const declaresVariants = ({ relations, hreflangs }) => relations.includes('alternate') && hreflangs.length > 0;
 
-// Only the links that the probe judges matter: a missing ";" elsewhere hides no canonical or variant.
 function malformedLinkProblems(httpLinks) {
-  const malformed = httpLinks.filter((link) => link.malformed && (link.relations.includes('canonical') || declaresVariants(link)));
-  return [...new Set(malformed.map((link) => `en-tête HTTP Link mal formé (point-virgule manquant dans ${JSON.stringify(link.malformed)})`))];
+  const problems = new Set();
+  for (const link of httpLinks) {
+    const source = JSON.stringify(link.source);
+    // A missing separator matters when the link declares a canonical or variant.
+    if (link.malformed && (link.relations.includes('canonical') || declaresVariants(link))) {
+      problems.add(`en-tête HTTP Link mal formé (point-virgule manquant dans ${source})`);
+    }
+    for (const name of link.invalidUnquotedParameters) {
+      problems.add(`en-tête HTTP Link mal formé (valeur non citée invalide pour ${name} dans ${source})`);
+    }
+  }
+  return [...problems];
 }
 
 function canonicalProblems(document, httpLinks, url) {
@@ -814,8 +830,21 @@ function expectedNodes(url) {
 // The probe does not resolve contexts: any other one could give the types another meaning.
 const isSchemaContext = (context) => context === schemaContext || context === schemaContext + '/';
 const hasSupportedLocalContext = (node) => !('@context' in node) || isSchemaContext(node['@context']);
+const effectiveContext = (node, inheritedContext) => '@context' in node ? node['@context'] : inheritedContext;
 const unsupportedContext = (node) =>
   `avec un @context local non pris en charge (attendu le contexte hérité ou ${schemaContext}, observé ${JSON.stringify(node['@context'])})`;
+
+// In the supported context, both bare terms and schema: use the Schema.org vocabulary.
+// Schema.org recommends recognizing the absolute HTTP and HTTPS forms as well.
+function schemaTypes(node, context) {
+  const knownContext = isSchemaContext(context);
+  return asList(node['@type']).flatMap((type) => {
+    if (!isText(type)) return [];
+    const absolute = /^https?:\/\/schema\.org\/(.+)$/.exec(type);
+    if (absolute) return [absolute[1]];
+    return knownContext ? [type.replace(/^schema:/, '')] : [];
+  });
+}
 
 const singleValueKeywords = new Set(['@id', '@index', '@graph', '@reverse', '@list', '@set', '@language', '@direction']);
 const hasNonNullValue = (value) => Array.isArray(value) ? value.flat(Infinity).some((member) => member !== null) : value !== null;
@@ -853,25 +882,25 @@ function unfoldNest(node) {
 }
 
 // References can be URLs or nodes with an identity. Process their local context before reading @id.
-function readReference(value) {
+function readReference(value, inheritedContext) {
   if (!isObject(value)) return { value };
   const unfolded = unfoldNest(value);
   if (unfolded.problem) return { problem: unfolded.problem };
   const { node } = unfolded;
   if (!hasSupportedLocalContext(node)) return { problem: unsupportedContext(node) };
   if (!isNode(node) || !hasValidType(node)) return {};
-  const [problem] = uncountedNodeProblems(node);
+  const [problem] = uncountedNodeProblems(node, effectiveContext(node, inheritedContext));
   return problem ? { problem } : { value: node['@id'] };
 }
 
-const isListItem = (entry) => isNode(entry) && hasValidType(entry) && asList(entry['@type']).includes('ListItem')
+const isListItem = (entry, context) => isNode(entry) && hasValidType(entry) && schemaTypes(entry, context).includes('ListItem')
   && hasSupportedLocalContext(entry) && Number.isInteger(entry.position);
 // URL.canParse alone would also accept a list that holds one URL, or repair "https:docs/",
 // "https:///docs/", backslashes, spaces and control characters.
 const isWebUrl = (value) => typeof value === 'string' && /^https?:\/\/(?!\/)[^\s\\\p{Cc}]+$/iu.test(value) && URL.canParse(value);
 
 // Order the entries by position, as search engines do, whatever their order in the array.
-function breadcrumbProblems(entries, [home, url]) {
+function breadcrumbProblems(entries, [home, url], inheritedContext) {
   const divergent = `JSON-LD BreadcrumbList : parcours divergent (attendu des ListItem consécutifs dans le contexte ${schemaContext}, avec des URL absolues ou des références @id valides, de ${home} à ${url})`;
   const steps = [];
   for (const entry of asList(entries)) {
@@ -879,25 +908,26 @@ function breadcrumbProblems(entries, [home, url]) {
     if (!isObject(entry)) return [divergent];
     const { node, problem } = unfoldNest(entry);
     if (problem) return [`JSON-LD BreadcrumbList : ListItem ${problem}`];
-    if (!isListItem(node)) return [divergent];
-    steps.push(node);
+    const context = effectiveContext(node, inheritedContext);
+    if (!isListItem(node, context)) return [divergent];
+    steps.push({ node, context });
   }
   if (steps.length < 2) return [divergent];
-  const trail = steps.toSorted((a, b) => a.position - b.position);
+  const trail = steps.toSorted((a, b) => a.node.position - b.node.position);
   const problems = [];
-  const urls = trail.map((entry) => {
-    const { item, position } = entry;
-    problems.push(...uncountedNodeProblems(entry).map((problem) => `JSON-LD BreadcrumbList : ListItem à la position ${position} ${problem}`));
-    const { value, problem } = readReference(item);
+  const urls = trail.map(({ node, context }) => {
+    const { item, position } = node;
+    problems.push(...uncountedNodeProblems(node, context).map((problem) => `JSON-LD BreadcrumbList : ListItem à la position ${position} ${problem}`));
+    const { value, problem } = readReference(item, context);
     if (problem) problems.push(`JSON-LD BreadcrumbList : item du ListItem à la position ${position} ${problem}`);
     return value;
   });
   if (problems.length) return problems;
 
   // Google requires an item on every entry but the last, which then stands for the containing page.
-  const consecutive = trail.every((entry, index) => entry.position === index + 1);
+  const consecutive = trail.every(({ node }, index) => node.position === index + 1);
   const validItems = urls.slice(0, -1).every(isWebUrl);
-  const reachesPage = urls[0] === home && (trail.at(-1).item === undefined || urls.at(-1) === url);
+  const reachesPage = urls[0] === home && (trail.at(-1).node.item === undefined || urls.at(-1) === url);
   return consecutive && validItems && reachesPage ? [] : [divergent];
 }
 
@@ -926,7 +956,7 @@ function collectNodes(value, inheritedContext, place, found) {
       }
       contextProblems.set(node, `${label} ${place} ${unsupportedContext(node)}`);
     }
-    const context = '@context' in node ? node['@context'] : inheritedContext;
+    const context = effectiveContext(node, inheritedContext);
     const keywordProblem = graphKeywordProblem(node, context);
     const valueProblems = keywordValueProblems(node);
     const valid = !keywordProblem && !valueProblems.length;
@@ -938,7 +968,7 @@ function collectNodes(value, inheritedContext, place, found) {
     }
     // Keep readable declarations even when a local property prevents using the node.
     if (!validType) found.incomplete = true;
-    else if ('@type' in node) nodes.push({ node, types: asList(node['@type']), context, valid });
+    else if ('@type' in node) nodes.push({ node, types: schemaTypes(node, context), context, valid });
     if (keywordProblem && '@set' in node) {
       found.incomplete = true;
       continue;
@@ -954,13 +984,13 @@ function collectLinkedNodes(node, context, found) {
   // Like the values of ordinary properties, the targets of @reverse do not count. Expansion still rejects
   // the whole document for an invalid one. The only @context that a valid map can hold is text, not a node.
   const reverse = node['@reverse'];
-  if (isReverseMap(reverse)) collectNodes(Object.values(reverse), context, 'cible de @reverse', { ...found, nodes: [] });
+  if (isReverseMap(reverse)) collectNodes(Object.values(reverse), effectiveContext(reverse, context), 'cible de @reverse', { ...found, nodes: [] });
 }
 
 // The probe reads references and breadcrumb entries without counting them or the nodes in their keywords.
-function uncountedNodeProblems(node) {
+function uncountedNodeProblems(node, context) {
   const found = { label: '(nœud lié)', nodes: [], problems: [], contextProblems: new Map() };
-  collectLinkedNodes(node, undefined, found);
+  collectLinkedNodes(node, context, found);
   return [...keywordValueProblems(node).map((problem) => 'avec un ' + problem), ...found.contextProblems.values(), ...found.problems];
 }
 
@@ -998,28 +1028,44 @@ function structuredDataProblems(document, url) {
   for (const { types, name, id, references = {}, trail } of expected) {
     const declared = nodes.filter((entry) => types.every((type) => entry.types.includes(type)));
     const found = declared.filter((entry) => entry.valid);
-    if (found.length !== 1) {
-      if (found.length) problems.push(`JSON-LD avec ${found.length} nœuds ${name} (attendu un seul)`);
-      else if (!declared.length && !collected.incomplete) problems.push(`JSON-LD sans nœud ${name}`);
-      continue;
-    }
-    const [{ node, context }] = found;
     const compare = (property, target, observed) => {
       if (observed === target) return;
-      const value = typeof observed === 'string' ? JSON.stringify(observed) : 'absent ou illisible';
+      const value = isText(observed) ? JSON.stringify(observed) : 'absent ou illisible';
       problems.push(`JSON-LD ${name} : ${property} divergent (attendu ${target}, observé ${value})`);
     };
-    // Prefer the diagnostic naming the expected node over the generic one for this member.
-    contextProblems.delete(node);
-    compare('@context', schemaContext, isSchemaContext(context) ? schemaContext : context);
+    const compareContext = ({ node, context }) => {
+      // Prefer the diagnostic naming the expected node over the generic one for this member.
+      contextProblems.delete(node);
+      if (!isSchemaContext(context)) compare('@context', schemaContext, context);
+    };
+    if (found.length !== 1) {
+      if (found.length) problems.push(`JSON-LD avec ${found.length} nœuds ${name} (attendu un seul)`);
+      else if (!declared.length) {
+        // Bare spellings in other contexts can explain why an expected node is missing.
+        // Use them for the context diagnostic without counting them as Schema.org types.
+        const unresolved = nodes.filter(({ node, context }) => {
+          if (isSchemaContext(context)) return false;
+          const rawTypes = new Set(asList(node['@type']));
+          return types.every((type) => rawTypes.has(type));
+        });
+        for (const entry of unresolved) {
+          if (entry.valid) compareContext(entry);
+        }
+        if (!unresolved.length && !collected.incomplete) problems.push(`JSON-LD sans nœud ${name}`);
+      }
+      continue;
+    }
+    const [entry] = found;
+    const { node, context } = entry;
+    compareContext(entry);
     if (id) compare('@id', id, node['@id']);
     for (const [property, target] of Object.entries(references)) {
       const values = asList(node[property]).flat(Infinity).filter((value) => value !== null);
-      const { value, problem } = readReference(values.length === 1 ? values[0] : undefined);
+      const { value, problem } = readReference(values.length === 1 ? values[0] : undefined, context);
       if (problem) problems.push(`JSON-LD ${name} : ${property} ${problem}`);
       else compare(property, target, value);
     }
-    if (trail) problems.push(...breadcrumbProblems(node.itemListElement, trail));
+    if (trail) problems.push(...breadcrumbProblems(node.itemListElement, trail, context));
   }
   return [...contextProblems.values(), ...problems];
 }
