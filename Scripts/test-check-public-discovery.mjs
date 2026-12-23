@@ -1759,6 +1759,19 @@ test('warns when the mirror serves its home page for Contact', async () => {
   assert.match(report, /1 avertissement\(s\)/);
 });
 
+test('reports a missing Contact title even if a foreign title contains the expected words', async () => {
+  const withoutTitle = (body) => body.replace(/<title>.*?<\/title>/, '')
+    .replace('</body>', '<svg><title>Contact | TankWars</title></svg></body>');
+  const mirrorContact = mirror + '/contact/';
+  const { code, report } = await observe({
+    [contactUrl]: changed(contactUrl, withoutTitle),
+    [mirrorContact]: changed(mirrorContact, withoutTitle),
+  });
+  assert.equal(code, 1, report);
+  assert.match(reportLine(report, 'ERREUR', contactUrl), /titre de la page Contact absent/);
+  assert.match(reportLine(report, 'AVERTISSEMENT', mirrorContact), /titre de la page Contact absent/);
+});
+
 const guideEntry = /^- (\[[^\r\n]+\]\(https:\/\/tankwars-game\.com\/fr\/guide\/\))$/m;
 const missingGuide = 'liens llms.txt manquants : ' + site + '/fr/guide/';
 const missingTitle = 'titre du jeu absent dans llms.txt';
@@ -2132,6 +2145,14 @@ test('counts only alternate links among the sitemap variants', async () => {
   await expectCauses(sitemapUrl, changed(sitemapUrl, change), [`variantes du sitemap divergentes pour ${guideUrl} (manquantes : fr)`]);
 });
 
+test('uses only XML whitespace to separate link relations in the sitemap', async () => {
+  const withRelation = (relation) => changed(sitemapUrl,
+    sitemapEntry(guideUrl, (entry) => entry.replace(alternate('fr'), (tag) => tag.replace('alternate', relation))));
+  await expectAccepted(sitemapUrl, withRelation('canonical&#x9;&#xA;&#xD; alternate'));
+  await expectCauses(sitemapUrl, withRelation('canonical&#xA0;alternate'),
+    [`variantes du sitemap divergentes pour ${guideUrl} (manquantes : fr)`]);
+});
+
 test('requires the XHTML namespace on sitemap variants', async () => {
   await expectCauses(sitemapUrl, changed(sitemapUrl, (xml) => xml.replace('http://www.w3.org/1999/xhtml', 'http://www.w3.org/1999/html')),
     pages.map((path) => missingAlternates('du sitemap', site + path)));
@@ -2157,6 +2178,14 @@ for (const [name, link, details] of [
     await expectCauses(guideUrl, () => withLink(guideUrl, link), [`variantes HTTP Link divergentes pour ${guideUrl} (${details})`]);
   });
 }
+
+test('reports canonicals and variants whose Link target can only resolve after URL repair', async () => {
+  const link = '< /guide/ >; rel=canonical, <https://tankwars-game.com\\fr/guide/>; rel=alternate; hreflang=fr';
+  await expectCauses(guideUrl, () => withLink(guideUrl, link), [
+    `canonique HTTP divergente (attendu ${guideUrl})`,
+    `variantes HTTP Link divergentes pour ${guideUrl} (mal ciblées : fr → sans URL au lieu de ${frenchGuideUrl})`,
+  ]);
+});
 
 test('accepts compatible HTTP Link variants, even partial, relative, quoted or for another context', async () => {
   for (const link of [
@@ -2254,6 +2283,14 @@ for (const [parameter, link] of [
   });
 }
 
+test('reports non-HTTP whitespace before an empty hreflang value', async () => {
+  const link = '</fr/guide/>; rel=alternate; hreflang\u00a0=';
+  await expectCauses(guideUrl, () => withLink(guideUrl, link), [
+    `en-tête HTTP Link mal formé (espacement non HTTP avant = pour hreflang dans ${JSON.stringify(link)})`,
+    `variantes HTTP Link divergentes pour ${guideUrl} (inattendues : "")`,
+  ]);
+});
+
 for (const [name, parameter, link, extra] of [
   ['before the semicolon', 'rel', '</fr/guide/>;rel=alternate\u00a0;hreflang=fr'],
   ['after the equals sign', 'rel', '</fr/guide/>;rel=\u00a0alternate;hreflang=fr'],
@@ -2268,8 +2305,20 @@ for (const [name, parameter, link, extra] of [
 }
 
 test('accepts HTTP whitespace around Link tokens and non-breaking spaces within quoted titles', async () => {
-  await expectAccepted(guideUrl, () => withLink(guideUrl, '</fr/guide/> \t; rel=\talternate \t; hreflang=fr \t; title="A\u00a0B"'));
+  await expectAccepted(guideUrl, () => withLink(guideUrl, '</fr/guide/> \t; rel \t=\talternate \t; hreflang\t=fr \t; title="A\u00a0B"'));
 });
+
+for (const [parameter, link] of [
+  ['rel', '</not-fr/>; REL \u00a0\t="alternate"; hreflang=fr'],
+  ['hreflang', '</not-fr/>; rel=alternate; HREFLANG\u00a0=fr'],
+]) {
+  test(`keeps a divergent HTTP Link target readable despite non-HTTP whitespace before ${parameter}=`, async () => {
+    await expectCauses(guideUrl, () => withLink(guideUrl, link), [
+      `en-tête HTTP Link mal formé (espacement non HTTP avant = pour ${parameter} dans ${JSON.stringify(link)})`,
+      `variantes HTTP Link divergentes pour ${guideUrl} (mal ciblées : fr → "${site}/not-fr/" au lieu de ${frenchGuideUrl})`,
+    ]);
+  });
+}
 
 test('reads a Link parameter after a long run of HTTP whitespace within the probe budget', async () => {
   const spaces = ' \t'.repeat(40_000);
@@ -2546,6 +2595,14 @@ test('accepts scalar and @json literals without counting their content as declar
   }));
 });
 
+for (const [property, value] of [['@language', 'fr'], ['@direction', 'ltr'], ['name', 'Guide'], ['schema:name', []]]) {
+  test('rejects ' + property + ' alongside @list in a graph member', async () => {
+    await expectCauses(guideUrl, changedGuide((graph) => {
+      graph.push({ '@list': [], [property]: value });
+    }), [`JSON-LD avec un nœud invalide (@list incompatible avec ${property})`]);
+  });
+}
+
 test('reports readable identity and URL alongside an invalid @index', async () => {
   await expectCauses(guideUrl, changedGuide(([howTo]) => {
     Object.assign(howTo, { '@id': site + '/faq/#faq', url: site + '/faq/', '@index': 42 });
@@ -2614,6 +2671,22 @@ test('requires one URL across set members, aliases and descriptions', async () =
   await expectCauses(guideUrl, changedGuide((graph) => {
     graph.push({ '@id': '#howto', 'schema:url': { '@set': [{ '@id': site + '/faq/' }] } });
   }), ambiguousGuideUrl);
+});
+
+test('reads an explicit absolute identity from an untyped description of the HowTo', async () => {
+  await expectAccepted(guideUrl, changedGuide((graph) => {
+    const [howTo] = graph;
+    graph.unshift({ '@id': guideUrl + '#howto', url: howTo.url });
+    howTo['@id'] = '#howto';
+    delete howTo.url;
+  }));
+});
+
+test('requires the explicit absolute identity in the same graph as the typed description', async () => {
+  await expectCauses(guideUrl, changedGuide((graph) => {
+    graph[0]['@id'] = '#howto';
+    graph.push({ '@id': '#another-graph', '@graph': [{ '@id': guideUrl + '#howto', name: 'Guide' }] });
+  }), [`JSON-LD HowTo : @id divergent (attendu ${guideUrl}#howto, observé "#howto")`]);
 });
 
 test('reads deeply nested URL sets iteratively', async () => {
@@ -2692,6 +2765,27 @@ test('does not use a breadcrumb step declared only in another graph', async () =
     graph[1].itemListElement[0] = { '@id': '#home' };
     graph.push({ '@id': '#other', '@graph': [{ ...first, '@id': '#home' }] });
   }), wrongTrail);
+});
+
+test('resolves a blank-node breadcrumb step from a second JSON-LD script in the same graph', async () => {
+  await expectAccepted(guideUrl, changed(guideUrl, (body) => {
+    const data = structuredData('/guide/');
+    const steps = data['@graph'][1].itemListElement;
+    const id = { '@id': '_:home' };
+    const description = { '@context': data['@context'], ...steps[0], ...id };
+    steps[0] = id;
+    return withoutJsonLd(body).replace('</head>', jsonLd(data) + jsonLd(description) + '</head>');
+  }));
+});
+
+test('keeps anonymous @graph wrappers in a root array separate from each other and the default graph', async () => {
+  await expectAccepted(guideUrl, changed(guideUrl, (body) => {
+    const data = structuredData('/guide/');
+    const other = { '@id': '#howto', url: site + '/faq/' };
+    const array = [data, { '@context': data['@context'], '@graph': [other] }];
+    return withoutJsonLd(body).replace('</head>',
+      jsonLd(array) + jsonLd({ '@context': data['@context'], ...other }) + '</head>');
+  }));
 });
 
 const guideWithExtraBlock = (root) => changed(guideUrl, (body) => {
@@ -2858,6 +2952,14 @@ test('keeps all independent keyword problems in node and breadcrumb references',
     `JSON-LD ${owner} avec un ${invalidId(42)}`, invalidIndex(7).replace('JSON-LD', 'JSON-LD ' + owner),
     linked(owner, `JSON-LD avec un ${invalidId(23)}`),
   ]));
+});
+
+test('walks only valid reverse maps on counted nodes and their linked references', async () => {
+  const invalid = { about: [{ '@index': 8 }, 42] };
+  await expectCauses(guideUrl, changedGuide(([howTo]) => {
+    howTo['@reverse'] = { about: { '@index': 7 } };
+    howTo.url = { '@id': guideUrl, '@reverse': invalid };
+  }), [invalidIndex(7), invalidReverse(invalid).replace('JSON-LD', 'JSON-LD HowTo : url')]);
 });
 
 test('reports each distinct unresolved context once for the same expected type', async () => {

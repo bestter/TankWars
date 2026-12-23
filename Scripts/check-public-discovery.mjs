@@ -607,15 +607,16 @@ function splitLinks(value) {
 // can still inform the other diagnostics. An unquoted one can hold spaces, as in RFC 8288,
 // appendix B.3, but ends here before the next "name=" so that a missing ";" does not hide it.
 // It also ends before a bare hreflang so its empty value can be reported.
+// Capture whitespace before "=" for diagnostics without losing the declared value.
 // Read whole words separated by HTTP whitespace. Trying the rest of the parameter
 // at every space would rescan long runs of spaces and tabs quadratically.
-const linkParameter = /(?:(;)\s*)?([^\s=;"]+)(?:\s*=[ \t]*(?:"((?:[^"\\]|\\.)*)("?)|([^; \t]+(?:[ \t]+(?![^\s=;"]+\s*=|hreflang(?![^\s;]))[^; \t]+)*)))?/gi;
+const linkParameter = /(?:(;)\s*)?([^\s=;"]+)(?:(\s*)=[ \t]*(?:"((?:[^"\\]|\\.)*)("?)|([^; \t]+(?:[ \t]+(?![^\s=;"]+\s*=|hreflang(?![^\s;]))[^; \t]+)*))?)?/gi;
 const httpToken = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
 function hasMisplacedQuote(parameters, matches) {
   let end = 0;
   for (const match of matches) {
-    const [raw, , name, quoted, closingQuote, unquoted] = match;
+    const [raw, , name, , quoted, closingQuote, unquoted] = match;
     // A quote can open only at the start of a parameter's value (RFC 8288, appendix B.3).
     if (/["<]/.test(parameters.slice(end, match.index)) || name.includes('<') || /["<]/.test(unquoted ?? '')) return true;
     end = match.index + raw.length;
@@ -630,8 +631,8 @@ function hasMisplacedQuote(parameters, matches) {
 const declaresVariants = ({ relations, hreflangs }) => relations.includes('alternate') && hreflangs.length > 0;
 const checkedRelation = (link, variants) => link.relations.includes('canonical') || (variants && declaresVariants(link));
 
-// URL.parse can turn invalid text such as ". crossorigin" into a different URL.
-// An anchor must be a URI reference even when quoted (RFC 8288, section 3.2).
+// URL.parse can repair characters that are invalid in URI references. Check targets
+// and anchors first (RFC 8288, sections 3.1 and 3.2).
 const invalidUriCharacter = /[^A-Za-z0-9!#$%&'()*+,./:;=?@[\]_~-]|%(?![0-9A-Fa-f]{2})/;
 
 function linkAnchorContext(value, unquoted, responseUrl) {
@@ -666,20 +667,24 @@ function parseHttpLinks(headers, responseUrl, { variants = true } = {}) {
     let context;
     const hreflangs = [];
     const lostRelations = [];
-    const invalidUnquotedParameters = new Set();
+    const parameterProblems = [];
     // The algorithm of appendix B.3 stops at the first missing ";". Read on to report what the
     // link declares, but remember that other readers may lose it.
     let separated = true;
     let malformed = false;
-    for (const [, separator, parameter, quoted, , unquoted] of matches) {
+    for (const [, separator, parameter, beforeEquals, quoted, , unquoted] of matches) {
       separated &&= Boolean(separator);
       const value = quoted?.replace(/\\(.)/g, '$1') ?? unquoted;
       const name = parameter.toLowerCase();
       // RFC 8288 section 3 requires a token for an unquoted value. The permissive
       // reader can swallow a fused parameter, leaving no canonical or variant to check.
       // Misplaced quotes and target delimiters already have their own diagnostic.
-      if ((name === 'hreflang' || (name === 'rel' && rel === undefined))
-        && unquoted && !/["<]/.test(unquoted) && !httpToken.test(unquoted)) invalidUnquotedParameters.add(name);
+      if (name === 'hreflang' || (name === 'rel' && rel === undefined)) {
+        if (beforeEquals && /[^ \t]/.test(beforeEquals)) parameterProblems.push([name, 'espacement non HTTP avant =']);
+        if (unquoted && !/["<]/.test(unquoted) && !httpToken.test(unquoted)) {
+          parameterProblems.push([name, 'valeur non citée invalide']);
+        }
+      }
       // RFC 8288 B.2/B.3 use the first anchor even when it is empty and resolves to this page.
       if (name === 'hreflang') hreflangs.push(value ?? '');
       else if (name === 'anchor') {
@@ -698,8 +703,8 @@ function parseHttpLinks(headers, responseUrl, { variants = true } = {}) {
     }
     links.push({
       relations, hreflangs,
-      href: href === undefined ? undefined : URL.parse(href, responseUrl)?.href,
-      malformed, invalidUnquotedParameters, source: link,
+      href: href === undefined || invalidUriCharacter.test(href) ? undefined : URL.parse(href, responseUrl)?.href,
+      malformed, parameterProblems, source: link,
     });
   }
   return { links, boundaryProblems };
@@ -713,9 +718,9 @@ function malformedLinkProblems(httpLinks, { variants = true } = {}) {
     if (link.malformed && checkedRelation(link, variants)) {
       problems.add(`en-tête HTTP Link mal formé (point-virgule manquant dans ${source})`);
     }
-    for (const name of link.invalidUnquotedParameters) {
+    for (const [name, problem] of link.parameterProblems) {
       if (!variants && name === 'hreflang') continue;
-      problems.add(`en-tête HTTP Link mal formé (valeur non citée invalide pour ${name} dans ${source})`);
+      problems.add(`en-tête HTTP Link mal formé (${problem} pour ${name} dans ${source})`);
     }
   }
   return [...problems];
@@ -839,12 +844,17 @@ const keywordValues = [
   ['@value', 'une valeur scalaire ou null, sauf pour @json',
     (value, node) => node['@type'] === '@json' || value === null || typeof value !== 'object'],
   ['@included', 'un nœud ou un tableau de nœuds', (value) => unwrap(value).every(isNode)],
-  ['@reverse', 'un objet de propriétés inverses qui désignent des nœuds', isReverseMap],
 ];
 
-function keywordValueProblems(node) {
-  return keywordValues.filter(([keyword, , isValid]) => keyword in node && !isValid(node[keyword], node))
+function validateKeywordValues(node) {
+  const problems = keywordValues.filter(([keyword, , isValid]) => keyword in node && !isValid(node[keyword], node))
     .map(([keyword, expected]) => `${keyword} invalide (attendu ${expected}, observé ${observedJson(node[keyword])})`);
+  const reverse = node['@reverse'];
+  if (isReverseMap(reverse)) return { problems, reverse };
+  if ('@reverse' in node) {
+    problems.push(`@reverse invalide (attendu un objet de propriétés inverses qui désignent des nœuds, observé ${observedJson(reverse)})`);
+  }
+  return { problems };
 }
 
 // Expansion drops ordinary properties with a null value and unqualified terms
@@ -874,14 +884,12 @@ function graphKeywordProblem(node, context) {
     }
     if ('@language' in node && node['@value'] !== null && !isText(node['@value'])) return '@value incompatible avec @language';
   }
-  if (form === '@set' || form === '@value') {
-    // Without a vocabulary, unqualified terms disappear during expansion.
-    const property = Object.keys(node).find((key) => {
-      if (key === '@language' || key === '@direction') return form === '@set';
-      return !/^@[a-z]+$/i.test(key) && expandsProperty(node, key, context);
-    });
-    if (property !== undefined) return `${form} incompatible avec ${property}`;
-  }
+  // Without a vocabulary, unqualified terms disappear during expansion.
+  const property = Object.keys(node).find((key) => {
+    if (key === '@language' || key === '@direction') return form !== '@value';
+    return !/^@[a-z]+$/i.test(key) && expandsProperty(node, key, context);
+  });
+  if (property !== undefined) return `${form} incompatible avec ${property}`;
 }
 
 // The expected nodes and the properties that identify them. Texts, quantities and the
@@ -984,9 +992,9 @@ function readReference(value, inheritedContext, { allowSet = false } = {}) {
   if (allowSet && '@set' in node) {
     const conflict = graphKeywordProblem(node, context);
     if (conflict) return { problems: [`avec un nœud invalide (${conflict})`] };
-    const problems = keywordValueProblems(node).map((problem) => 'avec un ' + problem);
+    const { problems } = validateKeywordValues(node);
     // An invalid @index leaves the members readable, just as on an @id reference.
-    return { set: node['@set'], context, problems };
+    return { set: node['@set'], context, problems: problems.map((problem) => 'avec un ' + problem) };
   }
   if (!isNode(node) || !hasValidType(node)) return {};
   const problems = uncountedNodeProblems(node, context);
@@ -996,6 +1004,7 @@ function readReference(value, inheritedContext, { allowSet = false } = {}) {
 function resolvedId(node, url) {
   const id = node['@id'];
   if (!isText(id)) return;
+  // JSON-LD 1.1 shares blank node labels across the scripts of an HTML document.
   return id.startsWith('_:') ? id : URL.parse(id, url)?.href ?? id;
 }
 
@@ -1056,8 +1065,8 @@ function breadcrumbProblems({ descriptions, graph }, [home, url]) {
 // mention other guides or lists in them.
 const nodeContainers = ['@graph', '@included', '@set'];
 
-// A document-level @graph wrapper exposes the default graph. Nested graphs
-// are separate, and two descriptions of a named graph share its node map.
+// A root object that expands to only @graph exposes the default graph. Arrays
+// keep their graph objects separate, and descriptions of a named graph share its node map.
 function graphForMembers(found, graph, node, id, root, context) {
   if (root && Object.keys(node).every((key) => key === '@context' || key === '@graph'
     || (!key.startsWith('@') && !expandsProperty(node, key, context)))) return graph;
@@ -1115,7 +1124,7 @@ function collectNodes(pending, found) {
     }
     const context = effectiveContext(node, inheritedContext);
     const keywordProblem = graphKeywordProblem(node, context);
-    const valueProblems = keywordValueProblems(node);
+    const { problems: valueProblems, reverse } = validateKeywordValues(node);
     const validType = hasValidType(node);
     if (keywordProblem) problems.push(`${label} avec un nœud invalide (${keywordProblem})`);
     else if (valueProblems.length) problems.push(...valueProblems.map((problem) => `${label} avec un ${problem}`));
@@ -1133,15 +1142,14 @@ function collectNodes(pending, found) {
       if (validType) collectDescription(nodes, graph, node, context, id, keywordProblem);
       if ('@graph' in node) subgraph = graphForMembers(found, graph, node, id, root, context);
     }
-    queueLinkedNodes(pending, node, context, graph, subgraph);
+    queueLinkedNodes(pending, node, context, { reverse, graph, subgraph });
   }
 }
 
-function queueLinkedNodes(pending, node, context, graph, subgraph) {
+function queueLinkedNodes(pending, node, context, { reverse, graph, subgraph }) {
   // Like the values of ordinary properties, the targets of @reverse do not count. Expansion still rejects
   // the whole document for an invalid one. The only @context that a valid map can hold is text, not a node.
-  const reverse = node['@reverse'];
-  if (isReverseMap(reverse)) {
+  if (reverse) {
     pending.push({ member: Object.values(reverse), context: effectiveContext(reverse, context), place: 'cible de @reverse' });
   }
   // Process the containers in their usual order before inspecting the reverse targets.
@@ -1157,15 +1165,16 @@ function queueLinkedNodes(pending, node, context, graph, subgraph) {
 function uncountedNodeProblems(node, context) {
   const found = { label: '(nœud lié)', nodes: [], problems: [], contextProblems: new Map() };
   const pending = [];
-  queueLinkedNodes(pending, node, context);
+  const { problems, reverse } = validateKeywordValues(node);
+  queueLinkedNodes(pending, node, context, { reverse });
   collectNodes(pending, found);
-  return [...keywordValueProblems(node).map((problem) => 'avec un ' + problem), ...found.contextProblems.values(), ...found.problems];
+  return [...problems.map((problem) => 'avec un ' + problem), ...found.contextProblems.values(), ...found.problems];
 }
 
 // Use the same script-enabled parse for every check, without executing any scripts.
 // In particular, noscript text must neither supply metadata nor close the head.
 function htmlMetadata(document) {
-  const page = { lang: '', canonicals: [], alternates: [], metas: [], headMetas: [], scripts: [] };
+  const page = { lang: '', title: null, canonicals: [], alternates: [], metas: [], headMetas: [], scripts: [] };
   const pending = [document];
   while (pending.length) {
     const node = pending.pop();
@@ -1173,7 +1182,8 @@ function htmlMetadata(document) {
     const children = node.childNodes ?? [];
     pushReversed(pending, children);
     if (node.namespaceURI !== xhtmlNamespace) continue;
-    const inHead = node.parentNode.tagName === 'head';
+    const parent = node.parentNode;
+    const inHead = parent?.namespaceURI === xhtmlNamespace && parent.tagName === 'head';
     if (node.tagName === 'html') page.lang = node.attrs.find(({ name }) => name === 'lang')?.value ?? '';
     else if (node.tagName === 'title') page.title ??= children.map((child) => child.value).join('');
     else if (node.tagName === 'script') page.scripts.push(node);
@@ -1297,11 +1307,14 @@ function structuredDataProblems({ scripts }, url) {
       continue;
     }
     for (const contributor of contributors) compareContext(contributor);
-    // Relative references can supplement the explicit identity in either order.
-    const entry = contributors.find(({ node }) => node['@id'] === id) ?? contributors[0];
+    const entry = contributors[0];
     const { node, descriptions } = entry;
-    // An invalid keyword (e.g. @index) does not make a readable identity or URL disappear.
-    if (id && (!('@id' in node) || isText(node['@id']))) compare('@id', id, node['@id']);
+    if (id) {
+      // Any description in this graph can supply the explicit identity, even without @type.
+      const identity = descriptions.find((description) => description.node['@id'] === id)?.node ?? node;
+      // An invalid keyword (e.g. @index) does not make a readable identity or URL disappear.
+      if (!('@id' in identity) || isText(identity['@id'])) compare('@id', id, identity['@id']);
+    }
     for (const [property, target] of Object.entries(references)) {
       const { values, problems: issues } = schemaReferenceValues(descriptions, property);
       for (const problem of issues) problems.push(`JSON-LD ${name} : ${property} ${problem}`);
@@ -1408,7 +1421,7 @@ function sitemapProblems(document, now) {
     let label = url;
     if (officialUrls.has(url)) {
       const alternates = named('link', xhtmlNamespace)
-        .filter((link) => link.hasAttribute('hreflang') && link.getAttribute('rel')?.toLowerCase().split(/\s+/).includes('alternate'))
+        .filter((link) => link.hasAttribute('hreflang') && link.getAttribute('rel')?.toLowerCase().split(/[ \t\n\r]+/).includes('alternate'))
         .map((link) => ({ hreflang: link.getAttribute('hreflang'), href: link.getAttribute('href') }));
       details.push(...alternateProblems('du sitemap', url, alternates));
     } else {
@@ -1484,7 +1497,8 @@ async function requireLlms(text) {
 }
 
 function requireContact(document) {
-  requireCheck(/contact/i.test(document.title) && /tankwars/i.test(document.title), 'titre de la page Contact absent');
+  const { title } = document;
+  requireCheck(title !== null && /contact/i.test(title) && /tankwars/i.test(title), 'titre de la page Contact absent');
 }
 
 function requireRules(text, problems) {
