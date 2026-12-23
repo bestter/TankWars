@@ -2193,6 +2193,58 @@ test('uses a bare first anchor for HTTP canonical validation', async () => {
     [`canonique HTTP divergente (attendu ${guideUrl})`]);
 });
 
+const invalidLinkAnchor = (link) => `en-tête HTTP Link invérifiable (paramètre anchor invalide dans ${JSON.stringify(link)})`;
+
+for (const link of [
+  '</faq/>; rel=canonical; anchor=. crossorigin',
+  '</faq/>; rel=canonical; anchor=.\u00a0',
+  '</faq/>; rel=alternate; hreflang=fr; anchor=. crossorigin',
+  '</faq/>; ANCHOR=.\u00a0; rel=alternate; hreflang=fr',
+  '</faq/>; anchor=.\tother; anchor="/other/"; rel="canonical alternate"; hreflang=fr',
+  '</faq/>; rel=canonical; anchor=.crossorigin=anonymous',
+  '</faq/>; rel=canonical; anchor="https://["',
+  '</faq/>; rel=canonical; anchor=". crossorigin"',
+  '</faq/>; rel=canonical; anchor=" ."',
+  '</faq/>; rel=canonical; anchor="/other/%GG"',
+]) {
+  test('reports an unverifiable HTTP Link anchor in ' + link, async () => {
+    await expectCauses(guideUrl, () => withLink(guideUrl, link), [invalidLinkAnchor(link)]);
+  });
+}
+
+test('keeps independent HTTP Link diagnostics beside an invalid anchor', async () => {
+  const link = '</faq/>; rel=alternate; hreflang=fr; anchor=. crossorigin';
+  await expectCauses(guideUrl, () => withLink(guideUrl, `${link}, ${link}, </faq/>; rel=canonical`),
+    [`canonique HTTP divergente (attendu ${guideUrl})`, invalidLinkAnchor(link)]);
+});
+
+test('keeps an unreadable relation diagnostic even when the anchor is also invalid', async () => {
+  const link = '</faq/>; rel=canonicalhreflang=fr; anchor=. crossorigin';
+  await expectCauses(guideUrl, () => withLink(guideUrl, link),
+    [`en-tête HTTP Link mal formé (valeur non citée invalide pour rel dans ${JSON.stringify(link)})`]);
+});
+
+test('warns about an invalid HTTP Link anchor only for a canonical on the mirror', async () => {
+  const link = '</faq/>; rel=canonical; anchor=. crossorigin';
+  const { code, report } = await observe({ [mirrorGuide]: () => withLink(mirrorGuide, link) });
+  assert.equal(code, 0, report);
+  assert.ok(reportLine(report, 'AVERTISSEMENT', mirrorGuide).endsWith(' · ' + invalidLinkAnchor(link)), report);
+  await expectAccepted(mirrorGuide, () => withLink(mirrorGuide, '</faq/>; rel=alternate; hreflang=fr; anchor=. crossorigin'));
+});
+
+test('filters HTTP Link anchors only by the first value and the checked relations', async () => {
+  for (const link of [
+    '</faq/>; rel=canonical; anchor=other; anchor=. crossorigin',
+    '</faq/>; rel=alternate; hreflang=fr; anchor="../other/?x=a%20b#section"',
+    '</faq/>; rel=preload; anchor=. crossorigin',
+    '</faq/>; rel=alternate; anchor=. crossorigin',
+  ]) await expectAccepted(guideUrl, () => withLink(guideUrl, link));
+  for (const anchor of ['.\t; crossorigin', '"./"', '""; anchor=. crossorigin']) {
+    await expectCauses(guideUrl, () => withLink(guideUrl, '</faq/>; rel=canonical; anchor=' + anchor),
+      [`canonique HTTP divergente (attendu ${guideUrl})`]);
+  }
+});
+
 for (const [parameter, link] of [
   ['rel', '<https://example.com/not-fr/>;rel=alternatehreflang=fr'],
   ['hreflang', '<https://example.com/not-fr/>;hreflang=frrel=alternate'],
@@ -2328,6 +2380,246 @@ const secondHowTo = { '@type': 'HowTo', '@id': guideUrl + '#second', url: guideU
 const linked = (owner, problem) => problem.replace('JSON-LD', `JSON-LD ${owner} (nœud lié)`);
 const twoHowTos = ['JSON-LD avec 2 nœuds HowTo (attendu un seul)'];
 const invalidContainerContext = (keyword, context) => invalidGraphContext(context).replace('@graph', keyword);
+
+const changedGuide = (edit) => changed(guideUrl, editGraph('/guide/', (data) => {
+  edit(data['@graph']);
+}));
+const wrongTrail = [divergentTrail(site + '/', guideUrl)];
+const ambiguousGuideUrl = [`JSON-LD HowTo : url divergent (attendu ${guideUrl}, observé absent ou illisible)`];
+
+for (const prefix of ['schema:', 'http://schema.org/', 'https://schema.org/']) {
+  test(`reads breadcrumb properties with the ${prefix} prefix`, async () => {
+    await expectAccepted(frenchGuideUrl, changed(frenchGuideUrl, editGraph('/fr/guide/', (data) => {
+      const [, list] = data['@graph'];
+      list[prefix + 'itemListElement'] = list.itemListElement.map(({ position, item }) => ({
+        '@type': 'ListItem', [prefix + 'position']: position, '@nest': { [prefix + 'item']: { '@id': item } },
+      })).reverse();
+      delete list.itemListElement;
+    })));
+  });
+  test(`does not default a wrong final ${prefix}item to the page URL`, async () => {
+    await expectCauses(guideUrl, changedGuide(([, list]) => {
+      const last = list.itemListElement.at(-1);
+      delete last.item;
+      last[prefix + 'item'] = site + '/faq/';
+    }), wrongTrail);
+  });
+}
+
+for (const [key, value] of [['item', site + '/faq/'], ['position', 3], ['itemListElement', { '@type': 'ListItem', position: 2 }]]) {
+  test('rejects conflicting breadcrumb properties for ' + key, async () => {
+    await expectCauses(guideUrl, changedGuide(([, list]) => {
+      const node = key === 'itemListElement' ? list : list.itemListElement.at(-1);
+      node['schema:' + key] = value;
+    }), wrongTrail);
+  });
+}
+
+test('combines breadcrumb properties across keys and ignores foreign terms', async () => {
+  await expectAccepted(guideUrl, changedGuide(([, list]) => {
+    list['schema:itemListElement'] = list.itemListElement.pop();
+    list['schema:itemListElement']['https://example.test/item'] = site + '/faq/';
+  }));
+});
+
+for (const extra of [{}, { '@type': 'WebPage' }]) {
+  test('compares URLs across descriptions of the same @id with ' + JSON.stringify(extra), async () => {
+    await expectCauses(guideUrl, changedGuide((graph) => {
+      graph.push({ '@id': guideUrl + '#howto', url: site + '/faq/', ...extra });
+    }), ambiguousGuideUrl);
+  });
+}
+
+test('compares URLs across descriptions in @included, @set and @nest in the same graph', async () => {
+  await expectCauses(guideUrl, changedGuide((graph) => {
+    graph.unshift({ '@included': { '@set': [{ '@nest': { '@id': '#howto', 'schema:url': site + '/faq/' } }] } });
+  }), ambiguousGuideUrl);
+});
+
+test('reads the only URL from a separate description of the same @id', async () => {
+  await expectAccepted(guideUrl, changedGuide((graph) => {
+    delete graph[0].url;
+    graph.push({ '@id': '#howto', 'http://schema.org/url': { '@id': guideUrl } });
+  }));
+});
+
+test('combines descriptions across scripts in the same default graph', async () => {
+  const extra = jsonLd({ '@context': 'https://schema.org', '@id': '#howto', url: site + '/faq/' });
+  await expectCauses(guideUrl, changed(guideUrl, (body) => body.replace('</body>', extra + '</body>')), ambiguousGuideUrl);
+});
+
+test('compares URLs across descriptions of the same @id in the same named graph', async () => {
+  await expectCauses(guideUrl, changedGuide((graph) => {
+    const howTo = graph.shift();
+    graph.push({ '@id': '#other', '@graph': [howTo] });
+    graph.push({ '@id': guideUrl + '#other', '@graph': [{ '@id': '#howto', url: site + '/faq/' }] });
+  }), ambiguousGuideUrl);
+});
+
+test('keeps descriptions from other graphs, other identities and linked properties separate', async () => {
+  await expectAccepted(guideUrl, changedGuide((graph) => {
+    const extra = { '@id': '#howto', url: site + '/faq/' };
+    graph.push({ '@id': '#other', '@graph': [extra] }, { '@graph': [extra] }, { ...extra, '@id': '#another' });
+    graph[0].about = extra;
+    graph[0]['@reverse'] = { about: extra };
+  }));
+});
+
+test('reads each description of the same @id under its own context', async () => {
+  const withExtra = (key) => changed(guideUrl, (body) => body.replace('</body>',
+    jsonLd({ '@id': '#howto', [key]: site + '/faq/' }) + '</body>'));
+  await expectAccepted(guideUrl, withExtra('url'));
+  await expectAccepted(guideUrl, withExtra('schema:url'));
+  await expectCauses(guideUrl, withExtra('https://schema.org/url'), ambiguousGuideUrl);
+});
+
+test('combines the breadcrumb entries across descriptions of the same @id', async () => {
+  await expectAccepted(guideUrl, changedGuide((graph) => {
+    const list = graph[1];
+    list['@id'] = '#trail';
+    graph.push({ '@id': '#trail', 'schema:itemListElement': list.itemListElement.pop() });
+  }));
+});
+
+test('counts repeated declarations even when they have the same @id', async () => {
+  await expectCauses(guideUrl, changedGuide((graph) => { graph.push(graph[0]); }), twoHowTos);
+});
+
+test('compares targetProduct across descriptions of the same @id on the French home page', async () => {
+  await expectCauses(site + '/fr/', changed(site + '/fr/', editGraph('/fr/', (data) => {
+    data['@graph'][1]['@id'] = '#source';
+    data['@graph'].push({ '@id': '#source', 'schema:targetProduct': { '@id': site + '/other/' } });
+  })), [`JSON-LD SoftwareSourceCode : targetProduct divergent (attendu ${game}, observé absent ou illisible)`]);
+});
+
+const invalidDirection = (value) => invalidKeyword('@direction', '« ltr » ou « rtl »', value);
+const invalidLanguage = (value) => invalidKeyword('@language', 'une chaîne', value);
+
+for (const [key, value, problem] of [
+  ['@language', 42, invalidLanguage(42)], ['@language', null, invalidLanguage(null)],
+  ['@direction', 'foo', invalidDirection('foo')], ['@direction', ['rtl'], invalidDirection(['rtl'])],
+]) {
+  test(`validates ${key} on a HowTo and on linked nodes for ${JSON.stringify(value)}`, async () => {
+    await expectCauses(guideUrl, changedGuide(([howTo, list]) => {
+      howTo[key] = value;
+      howTo.url = { '@id': guideUrl, [key]: value };
+      list.itemListElement[0]['@nest'] = { [key]: value };
+    }), [problem, problem.replace('JSON-LD', 'JSON-LD HowTo : url'),
+      problem.replace('JSON-LD', 'JSON-LD BreadcrumbList : ListItem à la position 1')]);
+  });
+}
+
+test('validates the direction inside a reverse target of a URL reference', async () => {
+  await expectCauses(guideUrl, changedGuide(([howTo]) => {
+    howTo.url = { '@id': guideUrl, '@reverse': { about: { '@id': '#about', '@direction': null } } };
+  }), [linked('HowTo : url', invalidDirection(null))]);
+});
+
+for (const value of [{}, ['Guide']]) {
+  test('rejects a non-scalar @value without @json for ' + JSON.stringify(value), async () => {
+    await expectCauses(guideUrl, changedGuide((graph) => {
+      graph.push({ '@value': value });
+    }), [invalidKeyword('@value', 'une valeur scalaire ou null, sauf pour @json', value)]);
+  });
+}
+
+for (const [extra, problem] of [
+  [{ '@value': 42, '@language': 'fr' }, '@value incompatible avec @language'],
+  [{ '@value': 'texte', name: 'Guide' }, '@value incompatible avec name'],
+  [{ '@value': 'texte', '@type': '_:blank' }, '@type invalide pour @value'],
+  [{ '@value': 'texte', '@type': ['Text', 'Thing'] }, '@type invalide pour @value'],
+  [{ '@type': '@json', '@value': {}, '@direction': 'rtl' }, '@type incompatible avec @direction'],
+  [{ '@type': 'https://example.test/text', '@value': 'texte', '@language': 'fr' }, '@type incompatible avec @language'],
+]) {
+  test('rejects invalid value object ' + JSON.stringify(extra), async () => {
+    await expectCauses(guideUrl, changedGuide((graph) => {
+      graph.push(extra);
+    }), ['JSON-LD avec un nœud invalide (' + problem + ')']);
+  });
+}
+
+test('accepts scalar and @json literals without counting their content as declarations', async () => {
+  await expectAccepted(guideUrl, changedGuide((graph) => {
+    graph.push({ '@type': '@json', '@value': secondHowTo }, { '@type': '@json', '@value': [secondHowTo], '@index': 'json' },
+      { '@value': 42 }, { '@value': false }, { '@value': 'Guide', '@language': 'fr', '@direction': 'ltr' },
+      { '@value': null, '@language': 'en' }, { '@value': 'Guide', '@type': 'https://schema.org/HowTo' });
+  }));
+});
+
+test('reports readable identity and URL alongside an invalid @index', async () => {
+  await expectCauses(guideUrl, changedGuide(([howTo]) => {
+    Object.assign(howTo, { '@id': site + '/faq/#faq', url: site + '/faq/', '@index': 42 });
+  }), [
+    invalidIndex(42),
+    `JSON-LD HowTo : @id divergent (attendu ${guideUrl}#howto, observé "${site}/faq/#faq")`,
+    `JSON-LD HowTo : url divergent (attendu ${guideUrl}, observé "${site}/faq/")`,
+  ]);
+});
+
+test('reports invalid @type alongside an invalid @index without assuming a missing HowTo', async () => {
+  await expectCauses(guideUrl, changedGuide(([howTo]) => {
+    Object.assign(howTo, { '@type': 42, '@index': 7 });
+  }), [invalidIndex(7), invalidType(42)]);
+});
+
+test('compares the URL despite an unreadable @id without reporting that @id twice', async () => {
+  await expectCauses(guideUrl, changedGuide(([howTo]) => {
+    Object.assign(howTo, { '@id': 42, url: site + '/faq/' });
+  }), [`JSON-LD avec un ${invalidId(42)}`, `JSON-LD HowTo : url divergent (attendu ${guideUrl}, observé "${site}/faq/")`]);
+});
+
+test('compares readable URL references and breadcrumb endpoints despite invalid indexes', async () => {
+  await expectCauses(guideUrl, changedGuide(([howTo, list]) => {
+    howTo.url = { '@id': site + '/faq/', '@index': 7 };
+    Object.assign(list.itemListElement[1], { '@index': 7, item: site + '/faq/' });
+  }), [
+    invalidIndex(7).replace('JSON-LD', 'JSON-LD HowTo : url'),
+    `JSON-LD HowTo : url divergent (attendu ${guideUrl}, observé "${site}/faq/")`,
+    invalidIndex(7).replace('JSON-LD', 'JSON-LD BreadcrumbList : ListItem à la position 2'),
+    ...wrongTrail,
+  ]);
+});
+
+for (const value of [
+  { '@set': [guideUrl] }, [guideUrl, { '@set': [] }], { '@index': 'guide', '@set': [null, { '@nest': { '@set': { '@id': guideUrl } } }] },
+]) {
+  test('unwraps valid URL sets for ' + JSON.stringify(value), async () => {
+    await expectAccepted(guideUrl, changedGuide(([howTo]) => { howTo.url = value; }));
+  });
+}
+
+test('checks sets on both home references with the local context of their wrapper', async () => {
+  await expectAccepted(site + '/', changed(site + '/', editGraph('/', (data) => {
+    const [, source] = data['@graph'];
+    source.codeRepository = { '@set': repository };
+    source.targetProduct = { '@context': 'https://schema.org/', '@set': [null, source.targetProduct] };
+  })));
+});
+
+for (const [extra, problem] of [
+  [{ '@index': 42 }, invalidIndex(42).replace('JSON-LD', 'JSON-LD HowTo : url')],
+  [{ '@context': 'https://example.test/' }, invalidLocalContext('HowTo : url', 'https://example.test/')],
+  [{ '@id': guideUrl }, 'JSON-LD HowTo : url avec un nœud invalide (@set incompatible avec @id)'],
+  [{ name: [] }, 'JSON-LD HowTo : url avec un nœud invalide (@set incompatible avec name)'],
+  [{ '@nest': { name: 'Guide' } }, 'JSON-LD HowTo : url avec un nœud invalide (@set incompatible avec name)'],
+]) {
+  test('validates even an empty URL set with ' + JSON.stringify(extra), async () => {
+    await expectCauses(guideUrl, changedGuide(([howTo]) => {
+      howTo.url = [guideUrl, { '@set': [], ...extra }];
+    }), [problem]);
+  });
+}
+
+test('requires one URL across set members, aliases and descriptions', async () => {
+  await expectCauses(guideUrl, changedGuide((graph) => {
+    graph.push({ '@id': '#howto', 'schema:url': { '@set': [{ '@id': site + '/faq/' }] } });
+  }), ambiguousGuideUrl);
+});
+
+test('reads deeply nested URL sets iteratively', async () => {
+  const nested = '{"@set":'.repeat(12_000) + JSON.stringify(guideUrl) + '}'.repeat(12_000);
+  await expectAccepted(guideUrl, changed(guideUrl, (body) => body.replace(`"url":"${guideUrl}"`, `"url":${nested}`)));
+});
 
 // Build the wrappers as text so the test itself never relies on recursive serialization.
 for (const [name, open, close] of [
