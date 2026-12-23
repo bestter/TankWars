@@ -724,7 +724,8 @@ function alternateProblems(source, url, observed, { partial = false } = {}) {
 }
 
 function pageAlternateProblems(document, httpLinks, url) {
-  const html = [...document.head.querySelectorAll('link[rel~="alternate" i][hreflang]')]
+  // The inert parser exposes links under noscript, which are text when scripting is enabled.
+  const html = [...document.head.querySelectorAll(':scope > link[rel~="alternate" i][hreflang]')]
     .map((link) => ({ hreflang: link.getAttribute('hreflang'), href: link.getAttribute('href'), media: link.hasAttribute('media') }));
   const http = httpLinks.filter(declaresVariants)
     .flatMap(({ hreflangs, href }) => hreflangs.map((hreflang) => ({ hreflang, href })));
@@ -767,7 +768,7 @@ function keywordValueProblems(node) {
     .map(([keyword, expected]) => `${keyword} invalide (attendu ${expected}, observé ${JSON.stringify(node[keyword])})`);
 }
 
-function graphKeywordProblem(node) {
+function graphKeywordProblem(node, context) {
   if ('@type' in node) {
     const keyword = foreignKeyword(node);
     return keyword ? `${keyword} inattendu` : undefined;
@@ -779,7 +780,15 @@ function graphKeywordProblem(node) {
   // Standalone value, set and list objects can be valid and do not represent the nodes we seek.
   const form = foreignKeyword(node);
   const conflict = form && ['@set', '@list', '@graph', '@id', '@included', '@reverse'].find((keyword) => keyword !== form && keyword in node);
-  return conflict ? `${form} incompatible avec ${conflict}` : undefined;
+  if (conflict) return `${form} incompatible avec ${conflict}`;
+  if (form === '@set') {
+    // Only @index can accompany @set after expansion. Without a vocabulary, plain terms are dropped.
+    const property = Object.keys(node).find((key) => {
+      if (key === '@language' || key === '@direction') return true;
+      return node[key] !== null && !/^@[a-z]+$/i.test(key) && (isSchemaContext(context) || key.includes(':'));
+    });
+    if (property !== undefined) return `@set incompatible avec ${property}`;
+  }
 }
 
 // The expected nodes and the properties that identify them. Texts, quantities and the
@@ -903,6 +912,7 @@ function collectNodes(value, inheritedContext, place, found) {
     const { node, problem } = unfoldNest(member);
     if (problem) {
       problems.push(`${label} ${problem}`);
+      found.incomplete = true;
       continue;
     }
     const containers = nodeContainers.filter((keyword) => keyword in node);
@@ -911,18 +921,28 @@ function collectNodes(value, inheritedContext, place, found) {
       // It processes the container context before any member can declare its own.
       if (containers.length) {
         problems.push(`${label} : @context du conteneur ${containers[0]} non pris en charge (attendu ${schemaContext} si présent, observé ${JSON.stringify(node['@context'])})`);
+        found.incomplete = true;
         continue;
       }
       contextProblems.set(node, `${label} ${place} ${unsupportedContext(node)}`);
     }
     const context = '@context' in node ? node['@context'] : inheritedContext;
-    const keywordProblem = graphKeywordProblem(node);
+    const keywordProblem = graphKeywordProblem(node, context);
     const valueProblems = keywordValueProblems(node);
+    const valid = !keywordProblem && !valueProblems.length;
+    const validType = hasValidType(node);
     if (keywordProblem) problems.push(`${label} avec un nœud invalide (${keywordProblem})`);
     else if (valueProblems.length) problems.push(...valueProblems.map((problem) => `${label} avec un ${problem}`));
-    else if (!hasValidType(node)) {
+    else if (!validType) {
       problems.push(`${label} avec un @type invalide (attendu une chaîne ou un tableau de chaînes, observé ${JSON.stringify(node['@type'])})`);
-    } else if ('@type' in node) nodes.push({ node, types: asList(node['@type']), context });
+    }
+    // Keep readable declarations even when a local property prevents using the node.
+    if (!validType) found.incomplete = true;
+    else if ('@type' in node) nodes.push({ node, types: asList(node['@type']), context, valid });
+    if (keywordProblem && '@set' in node) {
+      found.incomplete = true;
+      continue;
+    }
     collectLinkedNodes(node, context, found);
   }
 }
@@ -948,6 +968,7 @@ function structuredDataProblems(document, url) {
   const problems = [];
   const contextProblems = new Map();
   const nodes = [];
+  const collected = { label: 'JSON-LD', nodes, problems, contextProblems, incomplete: false };
   for (const script of document.querySelectorAll('script[type]')) {
     // JSON-LD 1.1, section 7, embeds data in the HTML element, not in the SVG one of the same name.
     if (script.namespaceURI !== xhtmlNamespace) continue;
@@ -955,6 +976,7 @@ function structuredDataProblems(document, url) {
     // HTML requires inline data. Readers may still use this content, so do not certify or ignore it.
     if (script.hasAttribute('src')) {
       problems.push('JSON-LD avec un attribut src (attendu un bloc en ligne)');
+      collected.incomplete = true;
       continue;
     }
     let data;
@@ -962,24 +984,23 @@ function structuredDataProblems(document, url) {
       data = JSON.parse(script.textContent);
     } catch (error) {
       problems.push(`JSON-LD illisible (${errorMessage(error)})`);
+      collected.incomplete = true;
       continue;
     }
-    collectNodes(data, undefined, 'racine', { label: 'JSON-LD', nodes, problems, contextProblems });
+    collectNodes(data, undefined, 'racine', collected);
   }
-  // A bad local context does not prevent counting the declared types.
-  const unreadable = problems.length > 0;
   const expected = expectedNodes(url).map((entry) => ({ ...entry, name: entry.types.join(' et ') }));
   if (!nodes.length) {
-    if (!unreadable) problems.push(`JSON-LD absent (attendu ${expected.map(({ name }) => name).join(', ')})`);
+    if (!collected.incomplete) problems.push(`JSON-LD absent (attendu ${expected.map(({ name }) => name).join(', ')})`);
     return [...contextProblems.values(), ...problems];
   }
 
   for (const { types, name, id, references = {}, trail } of expected) {
-    const found = nodes.filter((entry) => types.every((type) => entry.types.includes(type)));
+    const declared = nodes.filter((entry) => types.every((type) => entry.types.includes(type)));
+    const found = declared.filter((entry) => entry.valid);
     if (found.length !== 1) {
       if (found.length) problems.push(`JSON-LD avec ${found.length} nœuds ${name} (attendu un seul)`);
-      // An unreadable block or type may hold the missing node.
-      else if (!unreadable) problems.push(`JSON-LD sans nœud ${name}`);
+      else if (!declared.length && !collected.incomplete) problems.push(`JSON-LD sans nœud ${name}`);
       continue;
     }
     const [{ node, context }] = found;
@@ -993,7 +1014,8 @@ function structuredDataProblems(document, url) {
     compare('@context', schemaContext, isSchemaContext(context) ? schemaContext : context);
     if (id) compare('@id', id, node['@id']);
     for (const [property, target] of Object.entries(references)) {
-      const { value, problem } = readReference(node[property]);
+      const values = asList(node[property]).flat(Infinity).filter((value) => value !== null);
+      const { value, problem } = readReference(values.length === 1 ? values[0] : undefined);
       if (problem) problems.push(`JSON-LD ${name} : ${property} ${problem}`);
       else compare(property, target, value);
     }

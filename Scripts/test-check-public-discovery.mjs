@@ -2048,6 +2048,14 @@ test('reads HTML variants from the head only and ignores navigation links', asyn
     [missingAlternates('HTML', guideUrl)]);
 });
 
+test('ignores HTML variants in head noscript while keeping live links', async () => {
+  const links = alternateLinks('/guide/');
+  const fallback = `<noscript>${links}</noscript>`;
+  await expectCauses(guideUrl, changed(guideUrl, (body) => withoutAlternates(body).replace('</head>', fallback + '</head>')),
+    [missingAlternates('HTML', guideUrl)]);
+  await expectAccepted(guideUrl, changed(guideUrl, (body) => body.replace('</head>', fallback + '</head>')));
+});
+
 for (const [name, change, details] of [
   ['on the only link of a language', (tag) => tag.replace('<link', '<link media="print"'), 'manquantes : fr ; avec un attribut media : fr'],
   ['without a value', (tag) => tag.replace('<link', '<link MEDIA'), 'manquantes : fr ; avec un attribut media : fr'],
@@ -2238,6 +2246,17 @@ test('keeps conflicting URL values introduced through @nest', async () => {
     data['@graph'][0].url = site + '/';
     data['@graph'][0]['@nest'] = { url: guideUrl };
   })), [`JSON-LD HowTo : url divergent (attendu ${guideUrl}, observé absent ou illisible)`]);
+});
+
+test('compares the non-null URL values of the only declaration under @nest', async () => {
+  const withNestedUrl = (url) => changed(guideUrl, editGraph('/guide/', (data) => {
+    const howTo = data['@graph'][0];
+    delete howTo.url;
+    howTo['@nest'] = { url };
+  }));
+  await expectAccepted(guideUrl, withNestedUrl([null, guideUrl]));
+  await expectCauses(guideUrl, withNestedUrl([null, guideUrl, site + '/']),
+    [`JSON-LD HowTo : url divergent (attendu ${guideUrl}, observé absent ou illisible)`]);
 });
 
 for (const empty of [[], null, [null, [[], null]]]) {
@@ -2559,6 +2578,30 @@ test('reports an empty graph and an unsupported context in separate JSON-LD bloc
     invalidLocalContext('racine', {}),
     'JSON-LD absent (attendu HowTo, BreadcrumbList)',
   ]);
+});
+
+test('validates a root @set before counting its members', async () => {
+  const withSet = (extra) => changed(guideUrl, editGraph('/guide/', (data) => ({
+    '@context': data['@context'], '@set': data['@graph'], ...extra,
+  })));
+  await expectCauses(guideUrl, withSet({ name: 'Guide' }), ['JSON-LD avec un nœud invalide (@set incompatible avec name)']);
+  await expectAccepted(guideUrl, withSet({}));
+  await expectAccepted(guideUrl, withSet({ '@index': 'guide' }));
+  await expectAccepted(guideUrl, withSet({ name: null }));
+  await expectAccepted(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => ({
+    name: 'Guide', '@set': data['@graph'].map((node) => ({ ...node, '@context': data['@context'] })),
+  }))));
+  await expectCauses(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => {
+    data['@graph'].push({ '@set': [secondHowTo], '@nest': { name: 'Guide' } });
+  })), ['JSON-LD avec un nœud invalide (@set incompatible avec name)']);
+});
+
+test('reports a missing BreadcrumbList alongside a local JSON-LD error', async () => {
+  for (const member of [{ '@index': 42 }, { '@set': [], '@index': 42 }]) {
+    await expectCauses(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => {
+      data['@graph'][1] = member;
+    })), [invalidIndex(42), 'JSON-LD sans nœud BreadcrumbList']);
+  }
 });
 
 test('rejects invalid JSON-LD without claiming that its nodes are missing', async () => {
