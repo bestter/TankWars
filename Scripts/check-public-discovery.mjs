@@ -740,9 +740,14 @@ const asList = (value) => Array.isArray(value) ? value : [value];
 const hasValidType = (node) => !('@type' in node) || asList(node['@type']).every((type) => typeof type === 'string');
 
 const isText = (value) => typeof value === 'string';
-// Expansion also unwraps nested arrays and sets.
+// Unfold the member before deciding whether it is a set or can stand for a node.
 const unwrap = (value) => asList(value).flat(Infinity)
-  .flatMap((member) => isObject(member) && '@set' in member ? unwrap(member['@set']) : [member]);
+  .flatMap((member) => {
+    if (!isObject(member)) return [member];
+    // Keep the raw member on failure so collectNodes can diagnose the invalid @nest.
+    const { node = member } = unfoldNest(member);
+    return '@set' in node ? unwrap(node['@set']) : [node];
+  });
 // Only @context can stand beside the reverse properties. Whether text is a reference depends on the context.
 const isReverseMap = (value) => isObject(value) && hasSupportedLocalContext(value) && Object.entries(value).every(([property, targets]) => property === '@context'
   || (!property.startsWith('@') && unwrap(targets).every((target) => target === null || isText(target) || isNode(target))));
@@ -804,6 +809,7 @@ const unsupportedContext = (node) =>
   `avec un @context local non pris en charge (attendu le contexte hérité ou ${schemaContext}, observé ${JSON.stringify(node['@context'])})`;
 
 const singleValueKeywords = new Set(['@id', '@index', '@graph', '@reverse', '@list', '@set', '@language', '@direction']);
+const hasNonNullValue = (value) => Array.isArray(value) ? value.flat(Infinity).some((member) => member !== null) : value !== null;
 
 // JSON-LD expansion step 14 folds these properties into the enclosing node. Only
 // the context on that node applies, since step 13 skips @context in nested maps.
@@ -819,7 +825,10 @@ function unfoldNest(node) {
       }
       for (const [property, value] of Object.entries(member)) {
         if (property === '@context' || property === '@nest') continue;
-        if (!(property in unfolded)) unfolded[property] = value;
+        // Null and empty arrays contribute no values to ordinary properties during expansion.
+        const ordinary = !property.startsWith('@');
+        if (ordinary && !hasNonNullValue(value)) continue;
+        if (!(property in unfolded) || (ordinary && !hasNonNullValue(unfolded[property]))) unfolded[property] = value;
         else if (singleValueKeywords.has(property)) return `avec un @nest invalide (${property} répété dans le même nœud)`;
         else unfolded[property] = [...asList(unfolded[property]), ...asList(value)];
       }

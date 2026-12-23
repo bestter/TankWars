@@ -2240,6 +2240,60 @@ test('keeps conflicting URL values introduced through @nest', async () => {
   })), [`JSON-LD HowTo : url divergent (attendu ${guideUrl}, observé absent ou illisible)`]);
 });
 
+for (const empty of [[], null, [null, [[], null]]]) {
+  for (const emptyInNest of [true, false]) {
+    test('preserves the URL when ' + JSON.stringify(empty) + ' is supplied ' + (emptyInNest ? 'inside' : 'outside') + ' @nest', async () => {
+      await expectAccepted(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => {
+        const howTo = data['@graph'][0];
+        howTo.url = emptyInNest ? guideUrl : empty;
+        howTo['@nest'] = { url: emptyInNest ? empty : guideUrl };
+      })));
+    });
+  }
+}
+
+test('treats an empty item under @nest as omitted on the last breadcrumb entry', async () => {
+  await expectAccepted(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => {
+    const entry = data['@graph'][1].itemListElement.at(-1);
+    delete entry.item;
+    entry['@nest'] = { item: [] };
+  })));
+});
+
+for (const [form, value] of [
+  ['@list', [{ '@type': 'Thing' }]],
+  ['@set', [42]],
+]) {
+  const member = { '@nest': { [form]: value } };
+  const reverse = { 'https://schema.org/subjectOf': member };
+  test('rejects an invalid @reverse target that unfolds to ' + form, async () => {
+    await expectCauses(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => {
+      data['@graph'][0]['@reverse'] = reverse;
+    })), [invalidReverse(reverse)]);
+  });
+  test('rejects an invalid @included member that unfolds to ' + form, async () => {
+    await expectCauses(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => {
+      data['@graph'][0]['@included'] = member;
+    })), [invalidIncluded(member)]);
+  });
+}
+
+test('validates a @set revealed by @nest and counts the HowTo only in @included', async () => {
+  const member = { '@nest': { '@set': [secondHowTo] } };
+  await expectAccepted(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => {
+    data['@graph'][0]['@reverse'] = { 'https://schema.org/subjectOf': member };
+  })));
+  await expectCauses(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => {
+    data['@graph'][0]['@included'] = member;
+  })), twoHowTos);
+});
+
+test('keeps the @nest diagnostic on an invalid @reverse target', async () => {
+  await expectCauses(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => {
+    data['@graph'][0]['@reverse'] = { 'https://schema.org/subjectOf': { '@nest': 42 } };
+  })), [invalidKeyword('@nest', 'un objet ou un tableau d’objets sans @value', 42)]);
+});
+
 for (const [name, path, change, expected] of [
   ['a wrong type', '/guide/', (data) => { data['@graph'][0]['@type'] = 'Article'; }, ['JSON-LD sans nœud HowTo']],
   // A JSON-LD processor rejects the whole document for these types, even beside valid ones.
