@@ -2621,6 +2621,188 @@ test('reads deeply nested URL sets iteratively', async () => {
   await expectAccepted(guideUrl, changed(guideUrl, (body) => body.replace(`"url":"${guideUrl}"`, `"url":${nested}`)));
 });
 
+test('checks a final breadcrumb destination supplied by a separate description of the step', async () => {
+  await expectCauses(guideUrl, changedGuide((graph) => {
+    const last = graph[1].itemListElement.at(-1);
+    last['@id'] = '#step';
+    delete last.item;
+    graph.push({ '@id': guideUrl + '#step', item: site + '/faq/' });
+  }), wrongTrail);
+});
+
+for (const extra of [{ 'schema:item': site + '/faq/' }, { position: 3 }]) {
+  test('rejects conflicting descriptions of a breadcrumb step with ' + JSON.stringify(extra), async () => {
+    await expectCauses(guideUrl, changedGuide((graph) => {
+      graph[1].itemListElement[1]['@id'] = '#step';
+      graph.unshift({ '@included': { '@id': '#step', '@nest': extra } });
+    }), wrongTrail);
+  });
+}
+
+test('rejects one breadcrumb step used at two positions under equivalent identifiers', async () => {
+  await expectCauses(guideUrl, changedGuide(([, list]) => {
+    list.itemListElement[0]['@id'] = guideUrl + '#step';
+    list.itemListElement[1]['@id'] = '#step';
+  }), wrongTrail);
+});
+
+test('combines complementary descriptions of one breadcrumb step inside the list', async () => {
+  await expectAccepted(guideUrl, changedGuide(([, list]) => {
+    const first = list.itemListElement[0];
+    first['@id'] = '#home';
+    delete first.item;
+    list.itemListElement.push({ '@id': guideUrl + '#home', 'schema:item': site + '/' });
+  }));
+});
+
+test('resolves a breadcrumb step from its identifier and the context of each description', async () => {
+  await expectAccepted(guideUrl, changedGuide((graph) => {
+    const trail = graph[1].itemListElement;
+    trail[0] = { '@id': '#home' };
+    graph.push({ '@id': guideUrl + '#home', '@type': 'schema:ListItem', 'schema:position': 1 },
+      { '@id': '#home', '@context': 'https://schema.org/', 'schema:item': { '@id': site + '/' } });
+    trail[1]['@id'] = '#guide';
+    delete trail[1].item;
+    graph.push({ '@id': '#guide', name: 'Guide' });
+  }));
+});
+
+test('keeps the context of a breadcrumb step property when validating its linked nodes', async () => {
+  await expectCauses(guideUrl, changedGuide((graph) => {
+    const first = graph[1].itemListElement[0];
+    first['@id'] = '#first';
+    delete first.item;
+    graph.push({ '@id': '#first', item: { '@id': site + '/', '@index': 7 } });
+  }), [invalidIndex(7).replace('JSON-LD', 'JSON-LD BreadcrumbList : item du ListItem à la position 1')]);
+});
+
+test('resolves a breadcrumb step only in the graph of its list', async () => {
+  await expectAccepted(guideUrl, changedGuide((graph) => {
+    const list = graph.pop();
+    list.itemListElement[0] = { '@id': '#home' };
+    const item = { '@type': 'ListItem', '@id': '#home', position: 1, item: site + '/' };
+    graph.push({ '@id': '#trail', '@graph': [list] }, { '@id': '#trail', '@graph': [item] },
+      { ...item, item: site + '/faq/' }, { '@id': '#other', '@graph': [{ ...item, position: 5 }] });
+  }));
+});
+
+test('does not use a breadcrumb step declared only in another graph', async () => {
+  await expectCauses(guideUrl, changedGuide((graph) => {
+    const first = graph[1].itemListElement[0];
+    graph[1].itemListElement[0] = { '@id': '#home' };
+    graph.push({ '@id': '#other', '@graph': [{ ...first, '@id': '#home' }] });
+  }), wrongTrail);
+});
+
+const guideWithExtraBlock = (root) => changed(guideUrl, (body) => {
+  const first = jsonLd({ ...structuredData('/guide/'), ...root });
+  const extra = jsonLd({ '@context': 'https://schema.org', '@id': '#howto', url: site + '/faq/' });
+  return withoutJsonLd(body).replace('</head>', first + extra + '</head>');
+});
+
+for (const root of [{ name: null }, { 'schema:name': null }, { 'https://schema.org/name': null }]) {
+  test('keeps the default graph across scripts despite ' + JSON.stringify(root), async () => {
+    await expectCauses(guideUrl, guideWithExtraBlock(root), ambiguousGuideUrl);
+  });
+}
+
+test('keeps a named or described graph separate when another root property is null', async () => {
+  await expectAccepted(guideUrl, guideWithExtraBlock({ '@id': '#other', name: null }));
+  await expectAccepted(guideUrl, guideWithExtraBlock({ name: 'Other graph', description: null }));
+});
+
+const frenchHome = site + '/fr/';
+const changedFrenchHome = (edit) => changed(frenchHome, editGraph('/fr/', (data) => {
+  edit(data['@graph']);
+}));
+const missingGame = ['JSON-LD sans nœud VideoGame et WebApplication'];
+const duplicateGame = ['JSON-LD avec 2 nœuds VideoGame et WebApplication (attendu un seul)'];
+
+for (const reverse of [false, true]) {
+  test('combines game types sharing an identity in ' + (reverse ? 'reverse' : 'document') + ' order', async () => {
+    await expectAccepted(frenchHome, changedFrenchHome((graph) => {
+      graph[0]['@type'] = ['VideoGame', 'schema:VideoGame'];
+      graph.push({ '@id': game, '@type': 'https://schema.org/WebApplication' });
+      if (reverse) graph.reverse();
+    }));
+  });
+}
+
+test('detects a second game with its types split across two descriptions', async () => {
+  const other = site + '/#other';
+  await expectCauses(frenchHome, changedFrenchHome((graph) => {
+    graph.push({ '@id': other, '@type': 'VideoGame', url: frenchHome },
+      { '@included': { '@id': other, '@type': 'schema:WebApplication' } });
+  }), duplicateGame);
+});
+
+test('still counts repeated complete game declarations with the same identity', async () => {
+  await expectCauses(frenchHome, changedFrenchHome((graph) => { graph.push(graph[0]); }), duplicateGame);
+});
+
+test('counts a repeated pair of split game types with the same identity twice', async () => {
+  await expectCauses(frenchHome, changedFrenchHome((graph) => {
+    graph[0]['@type'] = 'VideoGame';
+    const app = { '@id': game, '@type': 'WebApplication' };
+    graph.push(app, { '@id': game, '@type': 'schema:VideoGame' }, app);
+  }), duplicateGame);
+});
+
+test('combines game types across scripts with equivalent identifiers and a single explicit game URL', async () => {
+  const extra = jsonLd({ '@context': 'https://schema.org/', '@id': '/#game', '@type': 'schema:WebApplication' });
+  await expectAccepted(frenchHome, changed(frenchHome, (body) => {
+    const data = structuredData('/fr/');
+    data['@graph'][0]['@type'] = 'VideoGame';
+    return withoutJsonLd(body).replace('</head>', extra + jsonLd(data) + '</head>');
+  }));
+});
+
+test('compares URLs from every description contributing game types', async () => {
+  await expectCauses(frenchHome, changedFrenchHome((graph) => {
+    graph[0]['@type'] = 'VideoGame';
+    graph.push({ '@id': game, '@type': 'WebApplication', url: site + '/' });
+  }), [`JSON-LD VideoGame et WebApplication : url divergent (attendu ${frenchHome}, observé absent ou illisible)`]);
+});
+
+test('does not combine game types from different identities, graphs or anonymous nodes', async () => {
+  const app = { '@id': game, '@type': 'WebApplication' };
+  for (const extra of [{ ...app, '@id': '#other' }, { '@graph': [app], '@id': '#other' }, { '@type': 'WebApplication' }]) {
+    await expectCauses(frenchHome, changedFrenchHome((graph) => {
+      graph[0]['@type'] = 'VideoGame';
+      if (!('@id' in extra)) delete graph[0]['@id'];
+      graph.push(extra);
+    }), missingGame);
+  }
+});
+
+test('checks the context of each declaration contributing game types', async () => {
+  const extra = jsonLd({ '@id': game, '@type': 'https://schema.org/WebApplication' });
+  await expectCauses(frenchHome, changed(frenchHome, (body) => {
+    const data = structuredData('/fr/');
+    data['@graph'][0]['@type'] = 'VideoGame';
+    return withoutJsonLd(body).replace('</head>', jsonLd(data) + extra + '</head>');
+  }), ['JSON-LD VideoGame et WebApplication : @context divergent (attendu https://schema.org, observé absent ou illisible)']);
+});
+
+test('reports a wrong URL in a set alongside its invalid index', async () => {
+  await expectCauses(guideUrl, changedGuide(([howTo]) => {
+    howTo.url = { '@set': [site + '/faq/'], '@index': 42 };
+  }), [invalidIndex(42).replace('JSON-LD', 'JSON-LD HowTo : url'),
+    `JSON-LD HowTo : url divergent (attendu ${guideUrl}, observé "${site}/faq/")`]);
+});
+
+test('reports conflicts in nested URL sets alongside an invalid outer index', async () => {
+  await expectCauses(guideUrl, changedGuide(([howTo]) => {
+    howTo.url = [guideUrl, { '@index': 7, '@set': { '@set': { '@id': site + '/faq/' } } }];
+  }), [invalidIndex(7).replace('JSON-LD', 'JSON-LD HowTo : url'), ...ambiguousGuideUrl]);
+});
+
+test('keeps only the index diagnostic for a set containing the correct URL', async () => {
+  await expectCauses(guideUrl, changedGuide(([howTo]) => {
+    howTo.url = { '@index': 42, '@set': [guideUrl] };
+  }), [invalidIndex(42).replace('JSON-LD', 'JSON-LD HowTo : url')]);
+});
+
 // Build the wrappers as text so the test itself never relies on recursive serialization.
 for (const [name, open, close] of [
   ['@nest', '{"@nest":', '}'],
@@ -3479,6 +3661,27 @@ test('reports every independent cause on a single line for the sitemap', async (
     headerSignal('ai-train=yes'),
   ]);
 });
+
+const extraUrl = site + '/extra/';
+for (const [name, loc, date, label, problems] of [
+  ['an impossible date', extraUrl, '<lastmod>2026-02-31</lastmod>', extraUrl,
+    [`lastmod invalide pour ${extraUrl} (attendu une vraie date AAAA-MM-JJ, observé "2026-02-31")`]],
+  ['a valid date', extraUrl, '<lastmod>2026-12-21</lastmod>', extraUrl, []],
+  ['a future date', extraUrl, '<lastmod>2026-12-22</lastmod>', extraUrl,
+    [`lastmod dans le futur pour ${extraUrl} (observé 2026-12-22, contrôle du 2026-12-21 UTC)`]],
+  ['credentials and an invitation', 'https://user:password@tankwars-game.com/?room=abc&amp;slot=1&amp;token=secret#private',
+    '', `l’entrée 9 (${site}/, loc masqué)`, [`lastmod absent pour l’entrée 9 (${site}/, loc masqué)`]],
+  ['an unreadable URL', 'invalid?token=secret', '', 'l’entrée 9 (loc masqué)', ['lastmod absent pour l’entrée 9 (loc masqué)']],
+]) {
+  test('reports an unexpected sitemap URL and checks only its date with ' + name, async () => {
+    const append = (xml) => xml.replace('</urlset>', `<url><loc>${loc}</loc>${date}</url></urlset>`);
+    await expectCauses(sitemapUrl, changed(sitemapUrl, append), [
+      'sitemap divergent (URL manquantes : aucune, inattendues : 1, doublons : 0)',
+      `URL inattendue dans le sitemap : ${label}`,
+      ...problems,
+    ], { now: december21 });
+  });
+}
 
 test('reports a problem shared by duplicate sitemap entries or HTTP links once', async () => {
   await expectCauses(sitemapUrl, changed(sitemapUrl, sitemapEntry(guideUrl, (entry) => lastmod('2026-02-31')(entry).repeat(2))), [

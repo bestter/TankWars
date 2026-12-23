@@ -847,6 +847,10 @@ function keywordValueProblems(node) {
     .map(([keyword, expected]) => `${keyword} invalide (attendu ${expected}, observé ${observedJson(node[keyword])})`);
 }
 
+// Expansion drops ordinary properties with a null value and unqualified terms
+// without a vocabulary. An empty array can still leave a property in the map.
+const expandsProperty = (node, key, context) => node[key] !== null && (isSchemaContext(context) || key.includes(':'));
+
 function graphKeywordProblem(node, context) {
   const form = foreignKeyword(node);
   if (!form) return;
@@ -874,7 +878,7 @@ function graphKeywordProblem(node, context) {
     // Without a vocabulary, unqualified terms disappear during expansion.
     const property = Object.keys(node).find((key) => {
       if (key === '@language' || key === '@direction') return form === '@set';
-      return node[key] !== null && !/^@[a-z]+$/i.test(key) && (isSchemaContext(context) || key.includes(':'));
+      return !/^@[a-z]+$/i.test(key) && expandsProperty(node, key, context);
     });
     if (property !== undefined) return `${form} incompatible avec ${property}`;
   }
@@ -911,12 +915,14 @@ const unsupportedContext = (node) =>
 // Schema.org recommends recognizing the absolute HTTP and HTTPS forms as well.
 function schemaTypes(node, context) {
   const knownContext = isSchemaContext(context);
-  return asList(node['@type']).flatMap((type) => {
-    if (!isText(type)) return [];
+  const types = new Set();
+  for (const type of asList(node['@type'])) {
+    if (!isText(type)) continue;
     const absolute = /^https?:\/\/schema\.org\/(.+)$/.exec(type);
-    if (absolute) return [absolute[1]];
-    return knownContext ? [type.replace(/^schema:/, '')] : [];
-  });
+    if (absolute) types.add(absolute[1]);
+    else if (knownContext) types.add(type.replace(/^schema:/, ''));
+  }
+  return types;
 }
 
 // Keep raw values here. An explicit null item, an omitted item and an array of
@@ -979,49 +985,65 @@ function readReference(value, inheritedContext, { allowSet = false } = {}) {
     const conflict = graphKeywordProblem(node, context);
     if (conflict) return { problems: [`avec un nœud invalide (${conflict})`] };
     const problems = keywordValueProblems(node).map((problem) => 'avec un ' + problem);
-    return problems.length ? { problems } : { set: node['@set'], context };
+    // An invalid @index leaves the members readable, just as on an @id reference.
+    return { set: node['@set'], context, problems };
   }
   if (!isNode(node) || !hasValidType(node)) return {};
   const problems = uncountedNodeProblems(node, context);
   return { value: node['@id'], problems };
 }
 
-const isListItem = (entry, context) => isNode(entry) && hasValidType(entry) && schemaTypes(entry, context).includes('ListItem')
-  && hasSupportedLocalContext(entry);
+function resolvedId(node, url) {
+  const id = node['@id'];
+  if (!isText(id)) return;
+  return id.startsWith('_:') ? id : URL.parse(id, url)?.href ?? id;
+}
+
 // URL.canParse alone would also accept a list that holds one URL, or repair "https:docs/",
 // "https:///docs/", backslashes, spaces and control characters.
 const isWebUrl = (value) => typeof value === 'string' && /^https?:\/\/(?!\/)[^\s\\\p{Cc}]+$/iu.test(value) && URL.canParse(value);
 
 // Order the entries by position, as search engines do, whatever their order in the array.
-function breadcrumbProblems(descriptions, [home, url]) {
+function breadcrumbProblems({ descriptions, graph }, [home, url]) {
   const divergent = `JSON-LD BreadcrumbList : parcours divergent (attendu des ListItem consécutifs dans le contexte ${schemaContext}, avec des URL absolues ou des références @id valides, de ${home} à ${url})`;
   const entries = descriptions.flatMap(({ node, context }) => schemaProperties(node, 'itemListElement', context)
     .flatMap((value) => asList(value).map((entry) => ({ entry, inheritedContext: context }))));
-  const steps = [];
+  const inline = [];
   for (const { entry, inheritedContext } of entries) {
     // Skipping an unreadable step would hide it between two valid ones.
     if (!isObject(entry)) return [divergent];
     const { node, problem } = unfoldNest(entry);
     if (problem) return [`JSON-LD BreadcrumbList : ListItem ${problem}`];
     const context = effectiveContext(node, inheritedContext);
-    if (!isListItem(node, context)) return [divergent];
-    const positions = schemaProperties(node, 'position', context);
-    const items = schemaProperties(node, 'item', context);
+    if (!isNode(node) || !hasValidType(node) || !hasSupportedLocalContext(node)) return [divergent];
+    inline.push({ node, context, types: schemaTypes(node, context) });
+  }
+  // A step can have several descriptions in the list and in its own graph.
+  // Keep anonymous steps distinct and leave the counted graph unchanged.
+  const steps = [];
+  for (const [id, local] of Map.groupBy(inline, ({ node }) => resolvedId(node, url) ?? node)) {
+    const parts = local.concat(graph.get(id) ?? []);
+    if (!parts.some((part) => part.types?.has('ListItem'))) return [divergent];
+    const positions = parts.flatMap((part) => schemaProperties(part.node, 'position', part.context));
+    const items = parts.flatMap((part) => schemaProperties(part.node, 'item', part.context)
+      .map((value) => ({ value, context: part.context })));
     if (positions.length !== 1 || !Number.isInteger(positions[0]) || items.length > 1) return [divergent];
-    steps.push({ node, context, position: positions[0], item: items[0] });
+    steps.push({ local, position: positions[0], item: items[0] });
   }
   if (steps.length < 2) return [divergent];
   const trail = steps.toSorted((a, b) => a.position - b.position);
   const problems = [];
-  for (const [index, { node, context, item, position }] of trail.entries()) {
-    for (const problem of uncountedNodeProblems(node, context)) {
-      problems.push(`JSON-LD BreadcrumbList : ListItem à la position ${position} ${problem}`);
+  for (const [index, { local, item, position }] of trail.entries()) {
+    for (const { node, context } of local) {
+      for (const problem of uncountedNodeProblems(node, context)) {
+        problems.push(`JSON-LD BreadcrumbList : ListItem à la position ${position} ${problem}`);
+      }
     }
     if (position !== index + 1) problems.push(divergent);
     // Only the final entry can omit item and stand for the containing page.
     const last = index === trail.length - 1;
     if (last && item === undefined) continue;
-    const { value, problems: issues = [] } = readReference(item, context);
+    const { value, problems: issues = [] } = readReference(item?.value, item?.context);
     for (const problem of issues) problems.push(`JSON-LD BreadcrumbList : item du ListItem à la position ${position} ${problem}`);
     if (issues.length && !isText(value)) continue;
     if (!isWebUrl(value) || (index === 0 && value !== home) || (last && value !== url)) problems.push(divergent);
@@ -1036,8 +1058,9 @@ const nodeContainers = ['@graph', '@included', '@set'];
 
 // A document-level @graph wrapper exposes the default graph. Nested graphs
 // are separate, and two descriptions of a named graph share its node map.
-function graphForMembers(found, graph, node, id, root) {
-  if (root && Object.keys(node).every((key) => key === '@context' || key === '@graph')) return graph;
+function graphForMembers(found, graph, node, id, root, context) {
+  if (root && Object.keys(node).every((key) => key === '@context' || key === '@graph'
+    || (!key.startsWith('@') && !expandsProperty(node, key, context)))) return graph;
   if (id === undefined) return new Map();
   if (!found.namedGraphs.has(id)) found.namedGraphs.set(id, new Map());
   return found.namedGraphs.get(id);
@@ -1047,16 +1070,17 @@ function graphForMembers(found, graph, node, id, root) {
 // order. Keep the declarations distinct for the duplicate-type check.
 function collectDescription(nodes, graph, node, context, id, keywordProblem) {
   const descriptions = graph.get(id) ?? [];
+  const types = '@type' in node ? schemaTypes(node, context) : undefined;
   if (isNode(node)) {
-    descriptions.push({ node, context });
+    descriptions.push({ node, context, types });
     if (id !== undefined) graph.set(id, descriptions);
   } else if (!keywordProblem) {
     // A valid typed literal does not declare a node.
     return;
   }
-  if ('@type' in node) {
+  if (types) {
     // Retain a malformed declaration for diagnostics without reporting it as missing.
-    nodes.push({ node, types: schemaTypes(node, context), context, descriptions, valid: !keywordProblem });
+    nodes.push({ node, types, context, descriptions, graph, valid: !keywordProblem });
   }
 }
 
@@ -1105,11 +1129,9 @@ function collectNodes(pending, found) {
     }
     let subgraph;
     if (graph) {
-      const rawId = node['@id'];
-      let id;
-      if (isText(rawId)) id = rawId.startsWith('_:') ? rawId : URL.parse(rawId, found.url)?.href ?? rawId;
+      const id = resolvedId(node, found.url);
       if (validType) collectDescription(nodes, graph, node, context, id, keywordProblem);
-      if ('@graph' in node) subgraph = graphForMembers(found, graph, node, id, root);
+      if ('@graph' in node) subgraph = graphForMembers(found, graph, node, id, root, context);
     }
     queueLinkedNodes(pending, node, context, graph, subgraph);
   }
@@ -1186,15 +1208,31 @@ function schemaReferenceValues(descriptions, property) {
         // Unlike unwrap(), validate every wrapper, including empty sets, before
         // letting its members contribute URLs under its own effective context.
         const reference = readReference(member, inherited, { allowSet: true });
+        for (const problem of reference.problems ?? []) problems.push(problem);
         if ('set' in reference) pending.push({ members: reference.set, context: reference.context });
-        else {
-          for (const problem of reference.problems ?? []) problems.push(problem);
-          if (!reference.problems?.length || isText(reference.value)) values.push(reference.value);
-        }
+        else if (!reference.problems?.length || isText(reference.value)) values.push(reference.value);
       }
     }
   }
   return { values, problems };
+}
+
+function matchNodeTypes(nodes, types) {
+  // collectDescription shares this array only within one graph and one
+  // resolved identity. Every anonymous node has its own array.
+  const candidates = nodes.filter((entry) => entry.valid && types.some((type) => entry.types.has(type)));
+  const groups = Map.groupBy(candidates, (entry) => entry.descriptions);
+  let count = 0;
+  let contributors;
+  for (const group of groups.values()) {
+    // Count complete sets of required types. Equivalent spellings in one
+    // declaration count once, but repeating the complete set is a duplicate.
+    const copies = Math.min(...types.map((type) => group.filter((entry) => entry.types.has(type)).length));
+    if (!copies) continue;
+    count += copies;
+    contributors = group;
+  }
+  return { count, contributors };
 }
 
 function structuredDataProblems({ scripts }, url) {
@@ -1230,8 +1268,7 @@ function structuredDataProblems({ scripts }, url) {
   }
 
   for (const { types, name, id, references = {}, trail } of expected) {
-    const declared = nodes.filter((entry) => types.every((type) => entry.types.includes(type)));
-    const found = declared.filter((entry) => entry.valid);
+    const { count, contributors } = matchNodeTypes(nodes, types);
     const compare = (property, target, observed) => {
       if (observed === target) return;
       const value = isText(observed) ? JSON.stringify(observed) : 'absent ou illisible';
@@ -1242,9 +1279,9 @@ function structuredDataProblems({ scripts }, url) {
       contextProblems.delete(node);
       if (!isSchemaContext(context)) compare('@context', schemaContext, context);
     };
-    if (found.length !== 1) {
-      if (found.length) problems.push(`JSON-LD avec ${found.length} nœuds ${name} (attendu un seul)`);
-      else if (!declared.length) {
+    if (count !== 1) {
+      if (count) problems.push(`JSON-LD avec ${count} nœuds ${name} (attendu un seul)`);
+      else if (!nodes.some((entry) => types.every((type) => entry.types.has(type)))) {
         // Bare spellings in other contexts can explain why an expected node is missing.
         // Use them for the context diagnostic without counting them as Schema.org types.
         const unresolved = nodes.filter(({ node, context }) => {
@@ -1259,9 +1296,10 @@ function structuredDataProblems({ scripts }, url) {
       }
       continue;
     }
-    const [entry] = found;
+    for (const contributor of contributors) compareContext(contributor);
+    // Relative references can supplement the explicit identity in either order.
+    const entry = contributors.find(({ node }) => node['@id'] === id) ?? contributors[0];
     const { node, descriptions } = entry;
-    compareContext(entry);
     // An invalid keyword (e.g. @index) does not make a readable identity or URL disappear.
     if (id && (!('@id' in node) || isText(node['@id']))) compare('@id', id, node['@id']);
     for (const [property, target] of Object.entries(references)) {
@@ -1270,7 +1308,7 @@ function structuredDataProblems({ scripts }, url) {
       if (!issues.length || values.length) compare(property, target, values.length === 1 ? values[0] : undefined);
     }
     if (trail) {
-      for (const problem of breadcrumbProblems(descriptions, trail)) problems.push(problem);
+      for (const problem of breadcrumbProblems(entry, trail)) problems.push(problem);
     }
   }
   return diagnostics();
@@ -1353,7 +1391,7 @@ function sitemapProblems(document, now) {
   const invalidEntries = [];
   const details = [];
   const urls = [];
-  for (const entry of root.children) {
+  for (const [index, entry] of [...root.children].entries()) {
     if (entry.localName !== 'url' || entry.namespaceURI !== sitemapNamespace) {
       invalidEntries.push('entrée sitemap invalide');
       continue;
@@ -1367,13 +1405,20 @@ function sitemapProblems(document, now) {
     }
     const url = locations[0].textContent.trim();
     urls.push(url);
-    // An unexpected URL is already a problem and has no official reference.
-    if (!officialUrls.has(url)) continue;
-    const alternates = named('link', xhtmlNamespace)
-      .filter((link) => link.hasAttribute('hreflang') && link.getAttribute('rel')?.toLowerCase().split(/\s+/).includes('alternate'))
-      .map((link) => ({ hreflang: link.getAttribute('hreflang'), href: link.getAttribute('href') }));
-    details.push(...alternateProblems('du sitemap', url, alternates));
-    details.push(...lastmodProblems(url, named('lastmod', sitemapNamespace), now));
+    let label = url;
+    if (officialUrls.has(url)) {
+      const alternates = named('link', xhtmlNamespace)
+        .filter((link) => link.hasAttribute('hreflang') && link.getAttribute('rel')?.toLowerCase().split(/\s+/).includes('alternate'))
+        .map((link) => ({ hreflang: link.getAttribute('hreflang'), href: link.getAttribute('href') }));
+      details.push(...alternateProblems('du sitemap', url, alternates));
+    } else {
+      // Preserve the original loc for counting, but never print credentials, invitation parameters or fragments.
+      const parsed = isWebUrl(url) ? new URL(url) : null;
+      const path = parsed && parsed.origin + parsed.pathname;
+      if (path !== url) label = `l’entrée ${index + 1} (${path ? path + ', ' : ''}loc masqué)`;
+      details.push(`URL inattendue dans le sitemap : ${label}`);
+    }
+    details.push(...lastmodProblems(label, named('lastmod', sitemapNamespace), now));
   }
   const observed = new Set(urls);
   const missing = [...officialUrls].filter((url) => !observed.has(url));
