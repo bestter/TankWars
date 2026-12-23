@@ -170,7 +170,7 @@ test('checks all published URLs over GET, accepts the HTML fallback and treats t
   assert.match(report, /0 erreur\(s\), 0 avertissement\(s\)/);
 });
 
-test('keeps HTML and XML parsing local to each concurrent run', async (t) => {
+test('keeps XML parsing local to each concurrent run and never reparses HTML with DOMParser', async (t) => {
   const { JSDOM } = await import('jsdom');
   const windows = t.mock.getter(JSDOM.prototype, 'window');
   let firstParser;
@@ -193,8 +193,7 @@ test('keeps HTML and XML parsing local to each concurrent run', async (t) => {
   const other = await second;
   assert.equal(other.code, 0, other.report);
   const types = firstParser.mock.calls.map((call) => call.arguments[1]);
-  assert.equal(types.filter((type) => type === 'application/xml').length, 1);
-  assert.ok(types.includes('text/html'));
+  assert.deepEqual(types, ['application/xml']);
   assert.equal(firstClose.mock.callCount(), 1);
 });
 
@@ -483,6 +482,7 @@ for (const [name, fields, failure] of [
   ['a permission after a time and an isolated colon', [exclusions, 'unavailable_after: 2020-09-21 23:30:00 : all'],
     /X-Robots-Tag invérifiable : portée globale possible de all \(après un paramètre ou un préfixe invalide\)/],
   ['all after a named robot', ['noindex, nofollow', 'Bingbot: nosnippet', 'all'], scopeUnverifiable('all')],
+  ['a missing parameter value in an ambiguous continuation', [exclusions, 'Bingbot: noarchive', 'max-snippet: all'], scopeUnverifiable('all')],
   ['index after a named robot', ['noindex, nofollow', 'Bingbot: nosnippet', 'index'], scopeUnverifiable('index')],
   ['follow after a named robot', ['noindex, nofollow', 'Bingbot: nosnippet', 'follow'], scopeUnverifiable('follow')],
   ['all after the unsupported wildcard prefix', ['noindex, nofollow', '*: all'], scopeUnverifiable('all')],
@@ -1260,6 +1260,21 @@ for (const link of [
 
 const misquotedLink = (link) => `en-tête HTTP Link invérifiable (guillemet manquant ou mal placé dans ${JSON.stringify(link)})`;
 
+for (const link of [
+  '</faq/; rel=canonical, </icon>; rel=preload',
+  '</de/; rel=alternate; hreflang=de, </icon>; rel=preload',
+  '</icon; rel=preload, </faq/>; rel=canonical; anchor="/other/"',
+  '</faq/; rel=canonical',
+]) {
+  test('reports an unclosed HTTP Link target in ' + link, async () => {
+    const cause = `en-tête HTTP Link invérifiable (cible non fermée dans ${JSON.stringify(link)})`;
+    await expectCauses(guideUrl, () => withLink(guideUrl, '</icon>; rel=preload, ' + link), [cause]);
+    const { code, report } = await observe({ [mirrorGuide]: () => withLink(mirrorGuide, link) });
+    assert.equal(code, 0, report);
+    assert.ok(reportLine(report, 'AVERTISSEMENT', mirrorGuide).endsWith(' · ' + cause), report);
+  });
+}
+
 // Readers disagree on these values, and an unclosed one can hide the links that follow it.
 for (const link of [
   '</fr/guide/>; rel=alternate; hreflang="fr', '</icon>; title="x',
@@ -1303,6 +1318,7 @@ test('warns when an unclosed quote can hide an HTTP canonical on the mirror', as
 
 test('accepts commas, targets and escaped quotes inside closed HTTP Link values', async () => {
   for (const link of [
+    '</icon>; title="1 < 2"; rel="preload" as="image"', '</icon>; rel="preload" as="image"; title="1 < 2"',
     '</icon>; rel=preload; title="x, </faq/>; rel=canonical"', '</icon>; title="a \\"b\\", </faq/>; rel=\\"canonical\\"" ; rel="preload"',
     '</asset.css>; rel=preload; title="a=\\"X, </>; rel=canonical", <' + guideUrl + '>; rel="canonical"',
     `</icon>; title="\\\\"; rel=preload, <${guideUrl}>; rel="canonical"`, '</a"b>; rel=preload', '</icon>; title=""; rel="preload" as="image"',
@@ -1970,6 +1986,12 @@ for (const [name, response, expected] of [
   ['an HTML zero followed by a colon', withRobotsMeta(guideUrl, 'robots', 'max-snippet: 0: noarchive'),
     uncertainSnippet('max-snippet:0', 'le HTML')],
   ['a rule instead of a snippet length', withRobotsHeader(guideUrl, 'max-snippet: nosnippet'), uncertainSnippet('nosnippet', 'X-Robots-Tag')],
+  ['a rule instead of a Googlebot snippet length in HTTP', withRobotsHeader(guideUrl, 'Googlebot: max-snippet: nosnippet'),
+    uncertainSnippet('nosnippet', 'X-Robots-Tag')],
+  ['a rule instead of a Googlebot snippet length in HTML', withRobotsMeta(guideUrl, 'googlebot', 'max-snippet: nosnippet'),
+    uncertainSnippet('nosnippet', 'le HTML')],
+  ['an explicit Googlebot prefix after a missing length', withRobotsHeader(guideUrl, 'max-snippet: Googlebot: nosnippet'),
+    forbiddenSnippet('nosnippet', 'X-Robots-Tag')],
 ]) {
   test('reports a snippet restriction for Google with ' + name, async () => {
     await expectCauses(guideUrl, response, [expected]);
@@ -2056,6 +2078,38 @@ test('ignores HTML variants in head noscript while keeping live links', async ()
   await expectAccepted(guideUrl, changed(guideUrl, (body) => body.replace('</head>', fallback + '</head>')));
 });
 
+test('keeps live head links after block markup in noscript and ignores fallback robots tags', async () => {
+  const fallback = '<noscript><div>Fallback</div><meta name="robots" content="noindex"></noscript>';
+  await expectAccepted(guideUrl, changed(guideUrl, (body) => body.replace('<head>', '<head>' + fallback)
+    .replace('</body>', '<noscript><meta name="googlebot" content="nosnippet"></noscript></body>')));
+});
+
+test('ignores fallback canonicals but still reads live meta tags in the body', async () => {
+  const fallback = changed(guideUrl, (body) => body.replace(/<link rel="canonical"[^>]*>/, '<noscript>$&</noscript>')
+    .replace('</body>', '<meta name="robots" content="nosnippet"></body>'));
+  await expectCauses(guideUrl, fallback, [`canonique absente ou divergente (attendu ${guideUrl})`, forbiddenSnippet('nosnippet', 'le HTML')]);
+  await expectAccepted(guideUrl, changed(guideUrl, (body) => body.replace('</head>',
+    '<noscript><link rel="canonical" href="/"><meta name="robots" content="noindex"></noscript></head>')));
+});
+
+test('does not certify required robots directives supplied only in noscript', async () => {
+  const fallback = (body) => body.replace(/<meta [^>]+name="robots">/, '<noscript>$&</noscript>');
+  const { code, report } = await observe({
+    [notFound]: changed(notFound, fallback),
+    [mirrorGuide]: changed(mirrorGuide, fallback),
+  });
+  assert.equal(code, 1, report);
+  assert.match(reportLine(report, 'ERREUR', notFound), /robots HTML attendu noindex, follow; observé absent/);
+  assert.match(reportLine(report, 'AVERTISSEMENT', mirrorGuide), /robots HTML attendu noindex, follow; observé absent/);
+});
+
+test('reads HTML rel tokens case-insensitively and skips template contents', async () => {
+  await expectAccepted(guideUrl, changed(guideUrl, (body) => body
+    .replace('rel="canonical"', 'rel="other\tCaNoNiCaL"')
+    .replace('rel="alternate"', 'rel="ALTERNATE other"')
+    .replace('</head>', '<template><link rel="canonical" href="/"><meta name="robots" content="none"></template></head>')));
+});
+
 for (const [name, change, details] of [
   ['on the only link of a language', (tag) => tag.replace('<link', '<link media="print"'), 'manquantes : fr ; avec un attribut media : fr'],
   ['without a value', (tag) => tag.replace('<link', '<link MEDIA'), 'manquantes : fr ; avec un attribut media : fr'],
@@ -2120,6 +2174,20 @@ test('accepts compatible HTTP Link variants, even partial, relative, quoted or f
 const malformedLink = (link) => `en-tête HTTP Link mal formé (point-virgule manquant dans ${JSON.stringify(link)})`;
 const invalidLinkToken = (parameter, link) => `en-tête HTTP Link mal formé (valeur non citée invalide pour ${parameter} dans ${JSON.stringify(link)})`;
 
+test('warns only about malformed relations and canonicals on the mirror', async () => {
+  const fused = '</faq/>; rel=canonicalanchor=/other/';
+  const missing = `<${guideUrl}>; title="Guide" rel=canonical`;
+  for (const [link, cause] of [[fused, invalidLinkToken('rel', fused)], [missing, malformedLink(missing)]]) {
+    const { code, report } = await observe({ [mirrorGuide]: () => withLink(mirrorGuide, link) });
+    assert.equal(code, 0, report);
+    assert.ok(reportLine(report, 'AVERTISSEMENT', mirrorGuide).endsWith(' · ' + cause), report);
+  }
+  for (const link of [
+    '</de/>; rel=alternate hreflang=de', '</de/>; rel=alternate; hreflang=defoo=bar',
+    '</faq/>; rel=canonicalanchor=/other/; anchor="/other/"',
+  ]) await expectAccepted(mirrorGuide, () => withLink(mirrorGuide, link));
+});
+
 test('uses a bare first anchor for HTTP canonical validation', async () => {
   await expectCauses(guideUrl, () => withLink(guideUrl, '</faq/>; rel=canonical; anchor; anchor="/other/"'),
     [`canonique HTTP divergente (attendu ${guideUrl})`]);
@@ -2149,6 +2217,15 @@ for (const [name, parameter, link, extra] of [
 
 test('accepts HTTP whitespace around Link tokens and non-breaking spaces within quoted titles', async () => {
   await expectAccepted(guideUrl, () => withLink(guideUrl, '</fr/guide/> \t; rel=\talternate \t; hreflang=fr \t; title="A\u00a0B"'));
+});
+
+test('reads a Link parameter after a long run of HTTP whitespace within the probe budget', async () => {
+  const spaces = ' \t'.repeat(40_000);
+  const link = `</faq/>; title=a${spaces}b; rel=canonical`;
+  const start = performance.now();
+  await expectCauses(guideUrl, () => withLink(guideUrl, link), [`canonique HTTP divergente (attendu ${guideUrl})`]);
+  const elapsed = performance.now() - start;
+  assert.ok(elapsed < 6_000, 'Parsing Link whitespace took ' + elapsed + ' ms');
 });
 
 test('keeps a divergent HTTP Link variant readable after non-HTTP whitespace before a parameter name', async () => {
@@ -2251,6 +2328,74 @@ const secondHowTo = { '@type': 'HowTo', '@id': guideUrl + '#second', url: guideU
 const linked = (owner, problem) => problem.replace('JSON-LD', `JSON-LD ${owner} (nœud lié)`);
 const twoHowTos = ['JSON-LD avec 2 nœuds HowTo (attendu un seul)'];
 const invalidContainerContext = (keyword, context) => invalidGraphContext(context).replace('@graph', keyword);
+
+// Build the wrappers as text so the test itself never relies on recursive serialization.
+for (const [name, open, close] of [
+  ['@nest', '{"@nest":', '}'],
+  ['@graph', '{"@graph":', '}'],
+  ['@included with @set', '{"@included":{"@set":', '}}'],
+  ['nested arrays', '[', ']'],
+]) {
+  test('finds a deeply nested HowTo through ' + name + ' alongside independent page errors', async () => {
+    const howTo = JSON.stringify(structuredData('/guide/')['@graph'][0]);
+    const depth = 12_000;
+    const nested = open.repeat(depth) + howTo.replace('#howto', '#other') + close.repeat(depth);
+    await expectCauses(guideUrl, changed(guideUrl, (body) => body.replace(howTo, nested).replace('lang="en"', 'lang="fr"'),
+      { 'X-Robots-Tag': 'nosnippet' }), [
+      'langue attendue en, observée "fr"', forbiddenSnippet('nosnippet', 'X-Robots-Tag'),
+      `JSON-LD HowTo : @id divergent (attendu ${guideUrl}#howto, observé "${guideUrl}#other")`,
+    ]);
+  });
+}
+
+test('unwraps a deep chain of sets in an included reference and follows reverse nodes without counting them', async () => {
+  const depth = 5_000;
+  const sets = '{"@set":'.repeat(depth) + '{"@id":42}' + '}'.repeat(depth);
+  const reverse = '{"@reverse":{"about":'.repeat(depth) + JSON.stringify([secondHowTo, { '@index': 7 }]) + '}}'.repeat(depth);
+  const reference = `{"@id":"${guideUrl}","@included":${sets},"@reverse":{"about":${reverse}}}`;
+  await expectCauses(guideUrl, changed(guideUrl, (body) => body.replace(`"url":"${guideUrl}"`, `"url":${reference}`)),
+    [linked('HowTo : url', `JSON-LD avec un ${invalidId(42)}`), linked('HowTo : url', invalidIndex(7))]);
+});
+
+test('keeps independent diagnostics when a deeply nested invalid value is too deep to stringify on Node 24', async () => {
+  const nested = '['.repeat(16_000) + '42' + ']'.repeat(16_000);
+  const response = changed(guideUrl, (body) => body.replace('"@graph":', `"@index":${nested},"@graph":`),
+    { 'X-Robots-Tag': 'nosnippet' });
+  const { code, report } = await observe({ [guideUrl]: response });
+  assert.equal(code, 1, report);
+  const [snippet, issue, ...rest] = causes(report, guideUrl);
+  assert.equal(snippet, forbiddenSnippet('nosnippet', 'X-Robots-Tag'));
+  const prefix = 'JSON-LD avec un @index invalide (attendu une chaîne, observé ';
+  assert.ok([nested, 'valeur trop profonde pour être affichée'].some((value) => issue === prefix + value + ')'), report);
+  assert.deepEqual(rest, []);
+});
+
+test('keeps deeply nested non-null URL values during a nest merge', async () => {
+  const nested = '['.repeat(16_000) + JSON.stringify(guideUrl) + ']'.repeat(16_000);
+  await expectAccepted(guideUrl, changed(guideUrl, (body) => body.replace(`"url":"${guideUrl}"`, `"url":null,"@nest":{"url":${nested}}`)));
+});
+
+test('keeps all independent keyword problems in node and breadcrumb references', async () => {
+  const invalid = { '@id': 42, '@index': 7, '@included': { '@id': 23 } };
+  await expectCauses(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => {
+    data['@graph'][0].url = invalid;
+    data['@graph'][1].itemListElement[0].item = invalid;
+  })), ['HowTo : url', 'BreadcrumbList : item du ListItem à la position 1'].flatMap((owner) => [
+    `JSON-LD ${owner} avec un ${invalidId(42)}`, invalidIndex(7).replace('JSON-LD', 'JSON-LD ' + owner),
+    linked(owner, `JSON-LD avec un ${invalidId(23)}`),
+  ]));
+});
+
+test('reports each distinct unresolved context once for the same expected type', async () => {
+  await expectCauses(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => {
+    delete data['@context'];
+    data['@graph'][1]['@context'] = 'https://schema.org';
+    data['@graph'].push(secondHowTo, { ...secondHowTo, '@context': 'https://example.test' });
+  })), [
+    'JSON-LD HowTo : @context divergent (attendu https://schema.org, observé absent ou illisible)',
+    'JSON-LD HowTo : @context divergent (attendu https://schema.org, observé "https://example.test")',
+  ]);
+});
 
 for (const [name, nest, invalidMember] of [
   ['a scalar', 42, 42],
@@ -2362,13 +2507,15 @@ for (const empty of [[], null, [null, [[], null]]]) {
   }
 }
 
-test('treats an empty item under @nest as omitted on the last breadcrumb entry', async () => {
-  await expectAccepted(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => {
-    const entry = data['@graph'][1].itemListElement.at(-1);
-    delete entry.item;
-    entry['@nest'] = { item: [] };
-  })));
-});
+for (const item of [[], null, [null, []]]) {
+  test('ignores a contribution of ' + JSON.stringify(item) + ' under @nest on the last breadcrumb entry', async () => {
+    await expectAccepted(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => {
+      const entry = data['@graph'][1].itemListElement.at(-1);
+      delete entry.item;
+      entry['@nest'] = { item };
+    })));
+  });
+}
 
 for (const [form, value] of [
   ['@list', [{ '@type': 'Thing' }]],
@@ -2508,7 +2655,7 @@ for (const [name, path, change, expected] of [
   ['no reference to the home page in the breadcrumb', '/guide/', (data) => { delete data['@graph'][1].itemListElement[0].item; },
     [divergentTrail(site + '/', guideUrl)]],
   // Only a missing item stands for the containing page, not an unreadable one.
-  ...[null, 'invalid URL', { name: 'Guide' }].map((item) => [
+  ...[null, [], [null, []], 'invalid URL', { name: 'Guide' }].map((item) => [
     'the last breadcrumb item ' + JSON.stringify(item), '/guide/', (data) => { data['@graph'][1].itemListElement[1].item = item; },
     [divergentTrail(site + '/', guideUrl)],
   ]),
@@ -2764,6 +2911,13 @@ test('reports a missing BreadcrumbList alongside a local JSON-LD error', async (
       data['@graph'][1] = member;
     })), [invalidIndex(42), 'JSON-LD sans nœud BreadcrumbList']);
   }
+});
+
+test('an unreadable reverse target cannot hide a missing BreadcrumbList', async () => {
+  await expectCauses(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => {
+    data['@graph'].pop();
+    data['@graph'][0]['@reverse'] = { about: { '@type': 42 } };
+  })), [invalidType(42), 'JSON-LD sans nœud BreadcrumbList']);
 });
 
 test('rejects invalid JSON-LD without claiming that its nodes are missing', async () => {
@@ -3303,7 +3457,7 @@ test('checks local protocol constants before sending any requests', async (t) =>
 const blockParsers = 'data:text/javascript,' + encodeURIComponent(`
   import { registerHooks } from 'node:module';
   registerHooks({ resolve(name, context, next) {
-    if (name === 'jsdom' || name === 'commonmark') throw new Error('Unexpected parser import: ' + name);
+    if (name === 'jsdom' || name === 'parse5' || name === 'commonmark') throw new Error('Unexpected parser import: ' + name);
     return next(name, context);
   } });
 `);

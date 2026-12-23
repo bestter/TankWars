@@ -463,7 +463,8 @@ function addRobotsRules(result, value, { agent, ambiguous = false, inlineAgents 
       const marker = Number(snippet) === 0 ? ` ${colon ? zeroSnippetOrPrefix : zeroSnippet}` : '';
       return marker + (colon ? ' *: ' : ' ');
     }).replace(/\s*:\s*/g, ': ');
-    let invalidPrefix = false;
+    let emptyPrefix = false;
+    let missingValue = false;
     for (const token of cleaned.split(/\s+/)) {
       if (!token) continue;
       if (token.endsWith(':')) {
@@ -473,8 +474,9 @@ function addRobotsRules(result, value, { agent, ambiguous = false, inlineAgents 
           agent = robotsAgent(label);
           ambiguous = agent === '*';
           if (ambiguous) result.ambiguous = true;
-          invalidPrefix = !label;
-        } else if (!agent) invalidPrefix = true;
+          emptyPrefix = !label;
+          missingValue = false;
+        } else missingValue = true;
         continue;
       }
       const isZeroSnippet = token === zeroSnippet || token === zeroSnippetOrPrefix;
@@ -482,10 +484,13 @@ function addRobotsRules(result, value, { agent, ambiguous = false, inlineAgents 
         // As for a deadline, a continuation of the Googlebot list applies to Google even if it is global.
         const appliesToGoogle = !agent || agent === 'googlebot';
         const rule = isZeroSnippet ? 'max-snippet:0' : token;
-        if (appliesToGoogle && !invalidPrefix && token !== zeroSnippetOrPrefix) result.forbiddenSnippets.add(rule);
+        if (appliesToGoogle && !missingValue && token !== zeroSnippetOrPrefix) result.forbiddenSnippets.add(rule);
         else if (appliesToGoogle || ambiguous) result.uncertainSnippets.add(rule);
       }
       if (isZeroSnippet) continue;
+      // A missing parameter value makes the snippet reading uncertain, but does not
+      // turn a named crawler's other permissions or exclusions into global rules.
+      const invalidPrefix = emptyPrefix || (missingValue && !agent);
       if (ambiguous || invalidPrefix) {
         const reason = invalidPrefix ? 'après un paramètre ou un préfixe invalide' : 'après un robot nommé ou *:';
         if (!result.uncertain.has(reason)) result.uncertain.set(reason, new Set());
@@ -519,14 +524,14 @@ function robotsHeaders(headers) {
   return result;
 }
 
-function pageRobots(root) {
+function pageRobots(metas) {
   const result = robotsRules();
-  for (const meta of root.querySelectorAll('meta[name][content]')) {
-    const name = meta.getAttribute('name').trim().toLowerCase();
+  for (const meta of metas) {
+    const name = meta.get('name').trim().toLowerCase();
     // Preserve punctuation in names like archive.org_bot, but keep controls out of diagnostics.
     if (/[\s\p{Cc}\p{Cf}]/u.test(name)) continue;
     if (!robotMetaNames.has(name) && !/(?:bot|^googleother)(?:-.+)?$/.test(name)) continue;
-    for (const part of robotsParts(meta.content)) {
+    for (const part of robotsParts(meta.get('content'))) {
       addRobotsRules(result, part.trim(), { agent: name === 'robots' ? undefined : name });
     }
   }
@@ -560,15 +565,21 @@ function requireRobots({ global, uncertain, targeted, ambiguous }, follow, sourc
     `, en contradiction avec noindex, ${follow}`);
 }
 
-function requirePageRobots(document, headers, follow) {
+function requirePageRobots({ metas, headMetas }, headers, follow) {
   // Google also reads body tags. Reject conflicts anywhere but require a complete head.
-  requireRobots(pageRobots(document), follow, 'robots HTML');
-  requireRobots(pageRobots(document.head), follow, 'robots HTML dans <head>');
+  requireRobots(pageRobots(metas), follow, 'robots HTML');
+  requireRobots(pageRobots(headMetas), follow, 'robots HTML dans <head>');
   requireRobots(robotsHeaders(headers), follow, 'X-Robots-Tag', { optional: follow === 'follow' });
 }
 
 // HTTP only allows SP and HTAB as optional whitespace (RFC 9110, section 5.6.3).
-const trimHttpWhitespace = (value) => value.replace(/^[ \t]+|[ \t]+$/g, '');
+function trimHttpWhitespace(value) {
+  let start = 0;
+  let end = value.length;
+  while (value[start] === ' ' || value[start] === '\t') start++;
+  while (end > start && (value[end - 1] === ' ' || value[end - 1] === '\t')) end--;
+  return value.slice(start, end);
+}
 
 // Commas inside a target or quoted parameter are data. Group suspect quoted spans
 // for diagnostics too, since a misplaced quote makes the link boundary unreliable.
@@ -596,39 +607,43 @@ function splitLinks(value) {
 // can still inform the other diagnostics. An unquoted one can hold spaces, as in RFC 8288,
 // appendix B.3, but ends here before the next "name=" so that a missing ";" does not hide it.
 // It also ends before a bare hreflang so its empty value can be reported.
-// Keep name recovery permissive, but consume only HTTP whitespace around values.
-const linkParameter = /(;?)\s*([^\s=;"]+)(?:\s*=[ \t]*(?:"((?:[^"\\]|\\.)*)("?)|([^;]+?)(?=[ \t]+(?:[^\s=;"]+\s*=|hreflang(?![^\s;]))|[ \t]*(?:;|$))))?/gi;
+// Read whole words separated by HTTP whitespace. Trying the rest of the parameter
+// at every space would rescan long runs of spaces and tabs quadratically.
+const linkParameter = /(?:(;)\s*)?([^\s=;"]+)(?:\s*=[ \t]*(?:"((?:[^"\\]|\\.)*)("?)|([^; \t]+(?:[ \t]+(?![^\s=;"]+\s*=|hreflang(?![^\s;]))[^; \t]+)*)))?/gi;
 const httpToken = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
-function hasMisplacedQuote(parameters) {
+function hasMisplacedQuote(parameters, matches) {
   let end = 0;
-  let containsTarget = false;
-  let missingSeparator = false;
-  for (const match of parameters.matchAll(linkParameter)) {
+  for (const match of matches) {
     const [raw, , name, quoted, closingQuote, unquoted] = match;
     // A quote can open only at the start of a parameter's value (RFC 8288, appendix B.3).
     if (/["<]/.test(parameters.slice(end, match.index)) || name.includes('<') || /["<]/.test(unquoted ?? '')) return true;
     end = match.index + raw.length;
     if (quoted === undefined) continue;
     if (!closingQuote) return true;
-    containsTarget ||= quoted.includes('<');
-    missingSeparator ||= !/^\s*(?:;|$)/.test(parameters.slice(end));
+    // A later opening quote can close a value that has swallowed a link target.
+    if (quoted.includes('<') && !/^\s*(?:;|$)/.test(parameters.slice(end))) return true;
   }
-  // A later parameter's opening quote can close a value that has swallowed a link target.
-  return (containsTarget && missingSeparator) || /["<]/.test(parameters.slice(end));
-}
-
-function quotingProblems(headers) {
-  const misquoted = splitLinks(headers.get('link') ?? '')
-    .filter((link) => hasMisplacedQuote(link.replace(/^<[^>]*>/, '')));
-  return [...new Set(misquoted.map((link) => `en-tête HTTP Link invérifiable (guillemet manquant ou mal placé dans ${JSON.stringify(link)})`))];
+  return /["<]/.test(parameters.slice(end));
 }
 
 // Keep the links that describe the response itself. An anchor can name another context.
 function parseHttpLinks(headers, responseUrl) {
   const links = [];
+  const boundaryProblems = new Set();
   for (const link of splitLinks(headers.get('link') ?? '')) {
-    const [target, href] = link.match(/^(?:<([^>]*)>|[^\s;]*)/);
+    const [target, href] = link.match(/^(?:<([^<>]*)>|[^\s;]*)/);
+    // A second opening bracket can hide another link. Its anchor cannot establish
+    // the context of the damaged segment, so diagnose it before filtering anchors.
+    if (link.startsWith('<') && href === undefined) {
+      boundaryProblems.add(`en-tête HTTP Link invérifiable (cible non fermée dans ${JSON.stringify(link)})`);
+      continue;
+    }
+    const parameters = link.slice(target.length);
+    const matches = [...parameters.matchAll(linkParameter)];
+    if ((href === undefined && /["<]/.test(target)) || hasMisplacedQuote(parameters, matches)) {
+      boundaryProblems.add(`en-tête HTTP Link invérifiable (guillemet manquant ou mal placé dans ${JSON.stringify(link)})`);
+    }
     // Only hreflang can be repeated, for a target available in several languages.
     let rel;
     let anchor;
@@ -639,8 +654,8 @@ function parseHttpLinks(headers, responseUrl) {
     // link declares, but remember that other readers may lose it.
     let separated = true;
     let malformed = false;
-    for (const [, separator, parameter, quoted, , unquoted] of link.slice(target.length).matchAll(linkParameter)) {
-      separated &&= separator !== '';
+    for (const [, separator, parameter, quoted, , unquoted] of matches) {
+      separated &&= Boolean(separator);
       const value = quoted?.replace(/\\(.)/g, '$1') ?? unquoted;
       const name = parameter.toLowerCase();
       // RFC 8288 section 3 requires a token for an unquoted value. The permissive
@@ -665,33 +680,33 @@ function parseHttpLinks(headers, responseUrl) {
       malformed, invalidUnquotedParameters, source: link,
     });
   }
-  return links;
+  return { links, boundaryProblems };
 }
 
 const declaresVariants = ({ relations, hreflangs }) => relations.includes('alternate') && hreflangs.length > 0;
 
-function malformedLinkProblems(httpLinks) {
+function malformedLinkProblems(httpLinks, { variants = true } = {}) {
   const problems = new Set();
   for (const link of httpLinks) {
     const source = JSON.stringify(link.source);
     // A missing separator matters when the link declares a canonical or variant.
-    if (link.malformed && (link.relations.includes('canonical') || declaresVariants(link))) {
+    if (link.malformed && (link.relations.includes('canonical') || (variants && declaresVariants(link)))) {
       problems.add(`en-tête HTTP Link mal formé (point-virgule manquant dans ${source})`);
     }
     for (const name of link.invalidUnquotedParameters) {
+      if (!variants && name === 'hreflang') continue;
       problems.add(`en-tête HTTP Link mal formé (valeur non citée invalide pour ${name} dans ${source})`);
     }
   }
   return [...problems];
 }
 
-function canonicalProblems(document, httpLinks, url) {
+function canonicalProblems({ canonicals }, httpLinks, url) {
   const problems = [];
-  const links = [...document.head.querySelectorAll('link[rel~="canonical" i]')];
-  if (links.length !== 1 || links[0].getAttribute('href') !== url) problems.push(`canonique absente ou divergente (attendu ${url})`);
-  if (links.length === 1) {
+  if (canonicals.length !== 1 || canonicals[0].get('href') !== url) problems.push(`canonique absente ou divergente (attendu ${url})`);
+  if (canonicals.length === 1) {
     for (const attribute of ['hreflang', 'lang', 'media', 'type']) {
-      if (links[0].hasAttribute(attribute)) problems.push('canonique HTML ignorée à cause de l’attribut ' + attribute);
+      if (canonicals[0].has(attribute)) problems.push('canonique HTML ignorée à cause de l’attribut ' + attribute);
     }
   }
   if (httpLinks.some(({ relations, href }) => relations.includes('canonical') && href !== url)) {
@@ -742,13 +757,10 @@ function alternateProblems(source, url, observed, { partial = false } = {}) {
   return details.length ? [`variantes ${source} divergentes pour ${url} (${details.join(' ; ')})`] : [];
 }
 
-function pageAlternateProblems(document, httpLinks, url) {
-  // The inert parser exposes links under noscript, which are text when scripting is enabled.
-  const html = [...document.head.querySelectorAll(':scope > link[rel~="alternate" i][hreflang]')]
-    .map((link) => ({ hreflang: link.getAttribute('hreflang'), href: link.getAttribute('href'), media: link.hasAttribute('media') }));
+function pageAlternateProblems({ alternates }, httpLinks, url) {
   const http = httpLinks.filter(declaresVariants)
     .flatMap(({ hreflangs, href }) => hreflangs.map((hreflang) => ({ hreflang, href })));
-  return [...alternateProblems('HTML', url, html), ...alternateProblems('HTTP Link', url, http, { partial: true })];
+  return [...alternateProblems('HTML', url, alternates), ...alternateProblems('HTTP Link', url, http, { partial: true })];
 }
 
 const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -760,14 +772,39 @@ const asList = (value) => Array.isArray(value) ? value : [value];
 const hasValidType = (node) => !('@type' in node) || asList(node['@type']).every((type) => typeof type === 'string');
 
 const isText = (value) => typeof value === 'string';
-// Unfold the member before deciding whether it is a set or can stand for a node.
-const unwrap = (value) => asList(value).flat(Infinity)
-  .flatMap((member) => {
-    if (!isObject(member)) return [member];
-    // Keep the raw member on failure so collectNodes can diagnose the invalid @nest.
-    const { node = member } = unfoldNest(member);
-    return '@set' in node ? unwrap(node['@set']) : [node];
-  });
+
+// Neither the byte limit nor JSON.parse bounds the depth to what Array.flat or
+// recursive calls can handle. Push siblings in reverse to preserve source order.
+function pushReversed(pending, items) {
+  for (let index = items.length - 1; index >= 0; index--) pending.push(items[index]);
+}
+
+function* jsonValues(value, { unwrapSets = false } = {}) {
+  const pending = [value];
+  while (pending.length) {
+    const member = pending.pop();
+    if (Array.isArray(member)) pushReversed(pending, member);
+    else if (unwrapSets && isObject(member)) {
+      // Unfold before deciding if this is a set. Keep invalid nests for collectNodes to diagnose.
+      const { node = member } = unfoldNest(member);
+      if ('@set' in node) pending.push(node['@set']);
+      else yield node;
+    } else yield member;
+  }
+}
+
+const unwrap = (value) => jsonValues(value, { unwrapSets: true });
+
+// Node 24 can parse deeper JSON than it can stringify. Keep the diagnostic even then.
+function observedJson(value) {
+  try {
+    return JSON.stringify(value);
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    return 'valeur trop profonde pour être affichée';
+  }
+}
+
 // Only @context can stand beside the reverse properties. Whether text is a reference depends on the context.
 const isReverseMap = (value) => isObject(value) && hasSupportedLocalContext(value) && Object.entries(value).every(([property, targets]) => property === '@context'
   || (!property.startsWith('@') && unwrap(targets).every((target) => target === null || isText(target) || isNode(target))));
@@ -784,7 +821,7 @@ const keywordValues = [
 
 function keywordValueProblems(node) {
   return keywordValues.filter(([keyword, , isValid]) => keyword in node && !isValid(node[keyword]))
-    .map(([keyword, expected]) => `${keyword} invalide (attendu ${expected}, observé ${JSON.stringify(node[keyword])})`);
+    .map(([keyword, expected]) => `${keyword} invalide (attendu ${expected}, observé ${observedJson(node[keyword])})`);
 }
 
 function graphKeywordProblem(node, context) {
@@ -835,7 +872,7 @@ const isSchemaContext = (context) => context === schemaContext || context === sc
 const hasSupportedLocalContext = (node) => !('@context' in node) || isSchemaContext(node['@context']);
 const effectiveContext = (node, inheritedContext) => '@context' in node ? node['@context'] : inheritedContext;
 const unsupportedContext = (node) =>
-  `avec un @context local non pris en charge (attendu le contexte hérité ou ${schemaContext}, observé ${JSON.stringify(node['@context'])})`;
+  `avec un @context local non pris en charge (attendu le contexte hérité ou ${schemaContext}, observé ${observedJson(node['@context'])})`;
 
 // In the supported context, both bare terms and schema: use the Schema.org vocabulary.
 // Schema.org recommends recognizing the absolute HTTP and HTTPS forms as well.
@@ -850,7 +887,7 @@ function schemaTypes(node, context) {
 }
 
 const singleValueKeywords = new Set(['@id', '@index', '@graph', '@reverse', '@list', '@set', '@language', '@direction']);
-const hasNonNullValue = (value) => Array.isArray(value) ? value.flat(Infinity).some((member) => member !== null) : value !== null;
+const hasNonNullValue = (value) => jsonValues(value).some((member) => member !== null);
 
 // JSON-LD expansion step 14 folds these properties into the enclosing node. Only
 // the context on that node applies, since step 13 skips @context in nested maps.
@@ -859,41 +896,46 @@ function unfoldNest(node) {
   const unfolded = { __proto__: null, ...node };
   delete unfolded['@nest'];
 
-  function mergeNest(nest) {
-    for (const member of asList(nest)) {
-      if (!isObject(member) || '@value' in member) {
-        return `avec un @nest invalide (attendu un objet ou un tableau d’objets sans @value, observé ${JSON.stringify(member)})`;
-      }
-      for (const [property, value] of Object.entries(member)) {
-        if (property === '@context' || property === '@nest') continue;
-        // Null and empty arrays contribute no values to ordinary properties during expansion.
-        const ordinary = !property.startsWith('@');
-        if (ordinary && !hasNonNullValue(value)) continue;
-        if (!(property in unfolded) || (ordinary && !hasNonNullValue(unfolded[property]))) unfolded[property] = value;
-        else if (singleValueKeywords.has(property)) return `avec un @nest invalide (${property} répété dans le même nœud)`;
-        else unfolded[property] = [...asList(unfolded[property]), ...asList(value)];
-      }
-      if ('@nest' in member) {
-        const problem = mergeNest(member['@nest']);
-        if (problem) return problem;
-      }
+  const pending = [];
+  const merged = new Set();
+  pushReversed(pending, asList(node['@nest']));
+  while (pending.length) {
+    const member = pending.pop();
+    if (!isObject(member) || '@value' in member) {
+      return { problem: `avec un @nest invalide (attendu un objet ou un tableau d’objets sans @value, observé ${observedJson(member)})` };
     }
+    for (const [property, value] of Object.entries(member)) {
+      if (property === '@context' || property === '@nest') continue;
+      // Null and empty arrays contribute no values to ordinary properties during expansion.
+      const ordinary = !property.startsWith('@');
+      if (ordinary && !hasNonNullValue(value)) continue;
+      if (!(property in unfolded) || (ordinary && !merged.has(property) && !hasNonNullValue(unfolded[property]))) {
+        unfolded[property] = value;
+        continue;
+      }
+      if (singleValueKeywords.has(property)) return { problem: `avec un @nest invalide (${property} répété dans le même nœud)` };
+      // Copy the original array only once, even when many nests contribute to the same property.
+      if (!merged.has(property)) {
+        unfolded[property] = [...asList(unfolded[property])];
+        merged.add(property);
+      }
+      for (const item of asList(value)) unfolded[property].push(item);
+    }
+    if ('@nest' in member) pushReversed(pending, asList(member['@nest']));
   }
-
-  const problem = mergeNest(node['@nest']);
-  return problem ? { problem } : { node: unfolded };
+  return { node: unfolded };
 }
 
 // References can be URLs or nodes with an identity. Process their local context before reading @id.
 function readReference(value, inheritedContext) {
   if (!isObject(value)) return { value };
   const unfolded = unfoldNest(value);
-  if (unfolded.problem) return { problem: unfolded.problem };
+  if (unfolded.problem) return { problems: [unfolded.problem] };
   const { node } = unfolded;
-  if (!hasSupportedLocalContext(node)) return { problem: unsupportedContext(node) };
+  if (!hasSupportedLocalContext(node)) return { problems: [unsupportedContext(node)] };
   if (!isNode(node) || !hasValidType(node)) return {};
-  const [problem] = uncountedNodeProblems(node, effectiveContext(node, inheritedContext));
-  return problem ? { problem } : { value: node['@id'] };
+  const problems = uncountedNodeProblems(node, effectiveContext(node, inheritedContext));
+  return problems.length ? { problems } : { value: node['@id'] };
 }
 
 const isListItem = (entry, context) => isNode(entry) && hasValidType(entry) && schemaTypes(entry, context).includes('ListItem')
@@ -920,9 +962,11 @@ function breadcrumbProblems(entries, [home, url], inheritedContext) {
   const problems = [];
   const urls = trail.map(({ node, context }) => {
     const { item, position } = node;
-    problems.push(...uncountedNodeProblems(node, context).map((problem) => `JSON-LD BreadcrumbList : ListItem à la position ${position} ${problem}`));
-    const { value, problem } = readReference(item, context);
-    if (problem) problems.push(`JSON-LD BreadcrumbList : item du ListItem à la position ${position} ${problem}`);
+    for (const problem of uncountedNodeProblems(node, context)) {
+      problems.push(`JSON-LD BreadcrumbList : ListItem à la position ${position} ${problem}`);
+    }
+    const { value, problems: issues = [] } = readReference(item, context);
+    for (const problem of issues) problems.push(`JSON-LD BreadcrumbList : item du ListItem à la position ${position} ${problem}`);
     return value;
   });
   if (problems.length) return problems;
@@ -939,22 +983,30 @@ function breadcrumbProblems(entries, [home, url], inheritedContext) {
 // mention other guides or lists in them.
 const nodeContainers = ['@graph', '@included', '@set'];
 
-function collectNodes(value, inheritedContext, place, found) {
+function collectNodes(pending, found) {
   const { label, nodes, problems, contextProblems } = found;
-  for (const member of asList(value).flat(Infinity).filter(isObject)) {
+  while (pending.length) {
+    const { member, context: inheritedContext, place, counted } = pending.pop();
+    if (Array.isArray(member)) {
+      for (let index = member.length - 1; index >= 0; index--) {
+        pending.push({ member: member[index], context: inheritedContext, place, counted });
+      }
+      continue;
+    }
+    if (!isObject(member)) continue;
     const { node, problem } = unfoldNest(member);
     if (problem) {
       problems.push(`${label} ${problem}`);
-      found.incomplete = true;
+      if (counted) found.incomplete = true;
       continue;
     }
-    const containers = nodeContainers.filter((keyword) => keyword in node);
     // Expansion processes every explicit context, even on an extra or untyped member.
     if (!hasSupportedLocalContext(node)) {
       // It processes the container context before any member can declare its own.
-      if (containers.length) {
-        problems.push(`${label} : @context du conteneur ${containers[0]} non pris en charge (attendu ${schemaContext} si présent, observé ${JSON.stringify(node['@context'])})`);
-        found.incomplete = true;
+      const container = nodeContainers.find((keyword) => keyword in node);
+      if (container) {
+        problems.push(`${label} : @context du conteneur ${container} non pris en charge (attendu ${schemaContext} si présent, observé ${observedJson(node['@context'])})`);
+        if (counted) found.incomplete = true;
         continue;
       }
       contextProblems.set(node, `${label} ${place} ${unsupportedContext(node)}`);
@@ -967,62 +1019,89 @@ function collectNodes(value, inheritedContext, place, found) {
     if (keywordProblem) problems.push(`${label} avec un nœud invalide (${keywordProblem})`);
     else if (valueProblems.length) problems.push(...valueProblems.map((problem) => `${label} avec un ${problem}`));
     else if (!validType) {
-      problems.push(`${label} avec un @type invalide (attendu une chaîne ou un tableau de chaînes, observé ${JSON.stringify(node['@type'])})`);
+      problems.push(`${label} avec un @type invalide (attendu une chaîne ou un tableau de chaînes, observé ${observedJson(node['@type'])})`);
     }
-    // Keep readable declarations even when a local property prevents using the node.
-    if (!validType) found.incomplete = true;
-    else if ('@type' in node) nodes.push({ node, types: schemaTypes(node, context), context, valid });
+    // Unreadable reverse targets cannot hide declarations in the counted graph.
+    if (counted) {
+      if (!validType) found.incomplete = true;
+      else if ('@type' in node) nodes.push({ node, types: schemaTypes(node, context), context, valid });
+    }
     if (keywordProblem && '@set' in node) {
-      found.incomplete = true;
+      if (counted) found.incomplete = true;
       continue;
     }
-    collectLinkedNodes(node, context, found);
+    queueLinkedNodes(pending, node, context, counted);
   }
 }
 
-function collectLinkedNodes(node, context, found) {
-  for (const keyword of nodeContainers) {
-    if (keyword in node) collectNodes(node[keyword], context, 'membre de ' + keyword, found);
-  }
+function queueLinkedNodes(pending, node, context, counted) {
   // Like the values of ordinary properties, the targets of @reverse do not count. Expansion still rejects
   // the whole document for an invalid one. The only @context that a valid map can hold is text, not a node.
   const reverse = node['@reverse'];
-  if (isReverseMap(reverse)) collectNodes(Object.values(reverse), effectiveContext(reverse, context), 'cible de @reverse', { ...found, nodes: [] });
+  if (isReverseMap(reverse)) {
+    pending.push({ member: Object.values(reverse), context: effectiveContext(reverse, context), place: 'cible de @reverse', counted: false });
+  }
+  // Process the containers in their usual order before inspecting the reverse targets.
+  for (let index = nodeContainers.length - 1; index >= 0; index--) {
+    const keyword = nodeContainers[index];
+    if (keyword in node) pending.push({ member: node[keyword], context, place: 'membre de ' + keyword, counted });
+  }
 }
 
 // The probe reads references and breadcrumb entries without counting them or the nodes in their keywords.
 function uncountedNodeProblems(node, context) {
   const found = { label: '(nœud lié)', nodes: [], problems: [], contextProblems: new Map() };
-  collectLinkedNodes(node, context, found);
+  const pending = [];
+  queueLinkedNodes(pending, node, context, false);
+  collectNodes(pending, found);
   return [...keywordValueProblems(node).map((problem) => 'avec un ' + problem), ...found.contextProblems.values(), ...found.problems];
 }
 
-function* htmlScripts(document) {
+// Use the same script-enabled parse for every check, without executing any scripts.
+// In particular, noscript text must neither supply metadata nor close the head.
+function htmlMetadata(document) {
+  const page = { lang: '', canonicals: [], alternates: [], metas: [], headMetas: [], scripts: [] };
   const pending = [document];
   while (pending.length) {
     const node = pending.pop();
-    if (node.tagName === 'script' && node.namespaceURI === xhtmlNamespace) {
-      yield node;
-      continue;
-    }
     // Preserve document order and leave the inert content of templates out of the traversal.
     const children = node.childNodes ?? [];
-    for (let index = children.length - 1; index >= 0; index--) pending.push(children[index]);
+    pushReversed(pending, children);
+    if (node.namespaceURI !== xhtmlNamespace) continue;
+    const inHead = node.parentNode.tagName === 'head';
+    if (node.tagName === 'html') page.lang = node.attrs.find(({ name }) => name === 'lang')?.value ?? '';
+    else if (node.tagName === 'title') page.title ??= children.map((child) => child.value).join('');
+    else if (node.tagName === 'script') page.scripts.push(node);
+    else if (node.tagName === 'meta' || (inHead && node.tagName === 'link')) {
+      const attributes = new Map(node.attrs.map(({ name, value }) => [name, value]));
+      if (node.tagName === 'meta') {
+        if (!attributes.has('name') || !attributes.has('content')) continue;
+        page.metas.push(attributes);
+        if (inHead) page.headMetas.push(attributes);
+        continue;
+      }
+      const relations = attributes.get('rel')?.toLowerCase().split(/[ \t\n\f\r]+/) ?? [];
+      if (relations.includes('canonical')) page.canonicals.push(attributes);
+      if (relations.includes('alternate') && attributes.has('hreflang')) {
+        page.alternates.push({ hreflang: attributes.get('hreflang'), href: attributes.get('href'), media: attributes.has('media') });
+      }
+    }
   }
+  return page;
 }
 
 function schemaReferenceValues(node, property, context) {
   const values = [node[property], node[`http://schema.org/${property}`], node[`${schemaContext}/${property}`]];
   if (isSchemaContext(context)) values.push(node[`schema:${property}`]);
-  return values.flat(Infinity).filter((value) => value !== null && value !== undefined);
+  return [...jsonValues(values)].filter((value) => value !== null && value !== undefined);
 }
 
-function structuredDataProblems(document, url) {
+function structuredDataProblems({ scripts }, url) {
   const problems = [];
   const contextProblems = new Map();
   const nodes = [];
   const collected = { label: 'JSON-LD', nodes, problems, contextProblems, incomplete: false };
-  for (const script of htmlScripts(document)) {
+  for (const script of scripts) {
     const attributes = new Map(script.attrs.map(({ name, value }) => [name, value]));
     if (attributes.get('type')?.split(';')[0].trim().toLowerCase() !== 'application/ld+json') continue;
     // HTML requires inline data. Readers may still use this content, so do not certify or ignore it.
@@ -1039,12 +1118,13 @@ function structuredDataProblems(document, url) {
       collected.incomplete = true;
       continue;
     }
-    collectNodes(data, undefined, 'racine', collected);
+    collectNodes([{ member: data, place: 'racine', counted: true }], collected);
   }
   const expected = expectedNodes(url).map((entry) => ({ ...entry, name: entry.types.join(' et ') }));
+  const diagnostics = () => [...new Set([...contextProblems.values(), ...problems])];
   if (!nodes.length) {
     if (!collected.incomplete) problems.push(`JSON-LD absent (attendu ${expected.map(({ name }) => name).join(', ')})`);
-    return [...contextProblems.values(), ...problems];
+    return diagnostics();
   }
 
   for (const { types, name, id, references = {}, trail } of expected) {
@@ -1083,19 +1163,21 @@ function structuredDataProblems(document, url) {
     if (id) compare('@id', id, node['@id']);
     for (const [property, target] of Object.entries(references)) {
       const values = schemaReferenceValues(node, property, context);
-      const { value, problem } = readReference(values.length === 1 ? values[0] : undefined, context);
-      if (problem) problems.push(`JSON-LD ${name} : ${property} ${problem}`);
-      else compare(property, target, value);
+      const { value, problems: issues = [] } = readReference(values.length === 1 ? values[0] : undefined, context);
+      if (!issues.length) compare(property, target, value);
+      for (const problem of issues) problems.push(`JSON-LD ${name} : ${property} ${problem}`);
     }
-    if (trail) problems.push(...breadcrumbProblems(node.itemListElement, trail, context));
+    if (trail) {
+      for (const problem of breadcrumbProblems(node.itemListElement, trail, context)) problems.push(problem);
+    }
   }
-  return [...contextProblems.values(), ...problems];
+  return diagnostics();
 }
 
-function searchProblems(document, headers, now) {
+function searchProblems({ metas }, headers, now) {
   const problems = [];
   const excludes = (rule) => rule === 'noindex' || rule === 'none';
-  for (const [rules, source] of [[pageRobots(document), 'le HTML'], [robotsHeaders(headers), 'X-Robots-Tag']]) {
+  for (const [rules, source] of [[pageRobots(metas), 'le HTML'], [robotsHeaders(headers), 'X-Robots-Tag']]) {
     const { global, uncertain, targeted, expiresAt, ambiguousExpiry, forbiddenSnippets, uncertainSnippets } = rules;
     // The eight public pages must not exclude even a crawler already denied by robots.txt.
     if (global.some(excludes) || targeted.some(({ rule }) => excludes(rule))) problems.push(`noindex ou none présent dans ${source}`);
@@ -1263,7 +1345,7 @@ function requireRules(text, problems) {
 }
 
 function checks(worker, versions, now, documents, parseHtml) {
-  const html = (text) => documents.parseFromString(text, 'text/html');
+  const html = (text) => htmlMetadata(parseHtml(text, { scriptingEnabled: true }));
   const plain = new Set(['text/plain']);
   const htmlType = new Set(['text/html']);
   const xml = new Set(['application/xml', 'text/xml']);
@@ -1275,22 +1357,19 @@ function checks(worker, versions, now, documents, parseHtml) {
   // The HTML fallback for Markdown must meet the same contract as the English home page.
   const requireOfficialPage = (text, headers, path) => {
     const document = html(text);
-    // Match the HTML parsing rules for scripting without running scripts. The inert DOMParser
-    // tree can expose or even reparent markup from noscript that a script-enabled reader sees as text.
-    const structuredDocument = parseHtml(text, { scriptingEnabled: true });
     const url = officialOrigin + path;
     const lang = path.startsWith('/fr/') ? 'fr' : 'en';
-    const observed = document.documentElement.lang;
+    const observed = document.lang;
     const signal = signalHeaderProblem(headers, true);
-    const httpLinks = parseHttpLinks(headers, url);
+    const { links, boundaryProblems } = parseHttpLinks(headers, url);
     requireNone([
       ...(observed === lang ? [] : [`langue attendue ${lang}, observée ${JSON.stringify(observed)}`]),
-      ...canonicalProblems(document, httpLinks, url),
-      ...quotingProblems(headers),
-      ...malformedLinkProblems(httpLinks),
+      ...canonicalProblems(document, links, url),
+      ...boundaryProblems,
+      ...malformedLinkProblems(links),
       ...searchProblems(document, headers, now),
-      ...pageAlternateProblems(document, httpLinks, url),
-      ...structuredDataProblems(structuredDocument, url),
+      ...pageAlternateProblems(document, links, url),
+      ...structuredDataProblems(document, url),
       ...(signal ? [signal] : []),
     ]);
   };
@@ -1306,7 +1385,10 @@ function checks(worker, versions, now, documents, parseHtml) {
     if (path === '/contact/') requireContact(document);
     requirePageRobots(document, headers, 'follow');
     // The mirror deliberately omits the language variants and structured data. Keep its first problem only.
-    requireNone([...canonicalProblems(document, parseHttpLinks(headers, mirror + path), canonical), ...quotingProblems(headers)].slice(0, 1));
+    const { links, boundaryProblems } = parseHttpLinks(headers, mirror + path);
+    requireNone([
+      ...canonicalProblems(document, links, canonical), ...boundaryProblems, ...malformedLinkProblems(links, { variants: false }),
+    ].slice(0, 1));
   }, { warning: true });
   const redirect = (url) => ({
     url, expectation: `301 → ${officialRobots}`, status: 301, target: officialRobots, warning: true,
@@ -1427,8 +1509,7 @@ export async function runPublicChecks({ worker, fetcher = fetch, deadline = time
     return 1;
   }
   try {
-    // DOMParser builds inert documents without requesting page assets. Each
-    // run owns the window that holds the queried documents' listeners.
+    // Each run owns the window used by DOMParser for the XML sitemap.
     const specs = checks(origin, versions, now, new window.DOMParser(), parseHtml);
     return await runChecks(specs, fetcher, deadline, log, timestamp);
   } finally {
