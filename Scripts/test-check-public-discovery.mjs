@@ -2180,11 +2180,20 @@ for (const [name, link, details] of [
 }
 
 test('reports canonicals and variants whose Link target can only resolve after URL repair', async () => {
-  const link = '< /guide/ >; rel=canonical, <https://tankwars-game.com\\fr/guide/>; rel=alternate; hreflang=fr';
-  await expectCauses(guideUrl, () => withLink(guideUrl, link), [
-    `canonique HTTP divergente (attendu ${guideUrl})`,
-    `variantes HTTP Link divergentes pour ${guideUrl} (mal ciblées : fr → sans URL au lieu de ${frenchGuideUrl})`,
-  ]);
+  for (const link of [
+    '< /guide/ >; rel=canonical, <https://tankwars-game.com\\fr/guide/>; rel=alternate; hreflang=fr',
+    '<https:/guide/>; rel=canonical, <https:///tankwars-game.com/fr/guide/>; rel=alternate; hreflang=fr',
+  ]) {
+    await expectCauses(guideUrl, () => withLink(guideUrl, link), [
+      `canonique HTTP divergente (attendu ${guideUrl})`,
+      `variantes HTTP Link divergentes pour ${guideUrl} (mal ciblées : fr → sans URL au lieu de ${frenchGuideUrl})`,
+    ]);
+  }
+});
+
+test('uses only HTTP whitespace to separate quoted Link relations', async () => {
+  await expectAccepted(guideUrl, () => withLink(guideUrl, '</faq/>; rel="canonical\u00a0other", </not-fr/>; rel="alternate\u00a0other"; hreflang=fr'));
+  await expectCauses(guideUrl, () => withLink(guideUrl, '</faq/>; rel="canonical\tother"'), [`canonique HTTP divergente (attendu ${guideUrl})`]);
 });
 
 test('accepts compatible HTTP Link variants, even partial, relative, quoted or for another context', async () => {
@@ -2235,6 +2244,8 @@ for (const link of [
   '</faq/>; rel=canonical; anchor=". crossorigin"',
   '</faq/>; rel=canonical; anchor=" ."',
   '</faq/>; rel=canonical; anchor="/other/%GG"',
+  '</faq/>; rel=canonical; anchor="https:/other/"',
+  '</faq/>; rel=canonical; anchor="https:///other.example/"',
 ]) {
   test('reports an unverifiable HTTP Link anchor in ' + link, async () => {
     await expectCauses(guideUrl, () => withLink(guideUrl, link), [invalidLinkAnchor(link)]);
@@ -2576,6 +2587,10 @@ for (const [extra, problem] of [
   [{ '@value': 42, '@language': 'fr' }, '@value incompatible avec @language'],
   [{ '@value': 'texte', name: 'Guide' }, '@value incompatible avec name'],
   [{ '@value': 'texte', '@type': '_:blank' }, '@type invalide pour @value'],
+  [{ '@value': 'texte', '@type': '' }, '@type invalide pour @value'],
+  [{ '@value': 'texte', '@type': 'a b' }, '@type invalide pour @value'],
+  [{ '@value': 'texte', '@type': 'https:/example.test/text' }, '@type invalide pour @value'],
+  [{ '@value': 'texte', '@type': 'https://example.test/a b' }, '@type invalide pour @value'],
   [{ '@value': 'texte', '@type': ['Text', 'Thing'] }, '@type invalide pour @value'],
   [{ '@type': '@json', '@value': {}, '@direction': 'rtl' }, '@type incompatible avec @direction'],
   [{ '@type': 'https://example.test/text', '@value': 'texte', '@language': 'fr' }, '@type incompatible avec @language'],
@@ -2602,6 +2617,30 @@ for (const [property, value] of [['@language', 'fr'], ['@direction', 'ltr'], ['n
     }), [`JSON-LD avec un nœud invalide (@list incompatible avec ${property})`]);
   });
 }
+
+for (const [label, extra, problem] of [
+  ['@set with @nest { name: [] }', { '@set': [], '@nest': { name: [] } }, '@set incompatible avec name'],
+  ['@list with @nest { schema:name: [] }', { '@list': [], '@nest': { 'schema:name': [] } }, '@list incompatible avec schema:name'],
+  ['@value with @nest { name: [] }', { '@value': 'Guide', '@nest': { name: [] } }, '@value incompatible avec name'],
+  ['@nest introducing empty array before @set', { '@nest': [{ name: [] }, { '@set': [] }] }, '@set incompatible avec name'],
+]) {
+  test('keeps empty ordinary array properties unfolded by @nest on ' + label, async () => {
+    await expectCauses(guideUrl, changedGuide((graph) => {
+      graph.push(extra);
+    }), [`JSON-LD avec un nœud invalide (${problem})`]);
+  });
+}
+
+test('still ignores null ordinary properties unfolded by @nest on @set and keeps a nested empty-array @graph wrapper separate', async () => {
+  await expectAccepted(guideUrl, changedGuide((graph) => {
+    graph.push({ '@set': [], '@nest': { name: null } });
+  }));
+  await expectAccepted(guideUrl, changed(guideUrl, (body) => {
+    const first = jsonLd({ ...structuredData('/guide/'), '@nest': { name: [] } });
+    const extra = jsonLd({ '@context': 'https://schema.org', '@id': '#howto', url: site + '/faq/' });
+    return withoutJsonLd(body).replace('</head>', first + extra + '</head>');
+  }));
+});
 
 test('reports readable identity and URL alongside an invalid @index', async () => {
   await expectCauses(guideUrl, changedGuide(([howTo]) => {

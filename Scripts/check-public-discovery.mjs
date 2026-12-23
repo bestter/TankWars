@@ -631,12 +631,14 @@ function hasMisplacedQuote(parameters, matches) {
 const declaresVariants = ({ relations, hreflangs }) => relations.includes('alternate') && hreflangs.length > 0;
 const checkedRelation = (link, variants) => link.relations.includes('canonical') || (variants && declaresVariants(link));
 
-// URL.parse can repair characters that are invalid in URI references. Check targets
-// and anchors first (RFC 8288, sections 3.1 and 3.2).
+// URL.parse can repair characters or malformed http(s) schemes that are invalid in URI references.
+// Check targets and anchors first (RFC 8288, sections 3.1 and 3.2).
 const invalidUriCharacter = /[^A-Za-z0-9!#$%&'()*+,./:;=?@[\]_~-]|%(?![0-9A-Fa-f]{2})/;
+const malformedHttpScheme = /^https?:(?!\/\/[^/])/i;
+const isValidUriReference = (value) => !invalidUriCharacter.test(value) && !malformedHttpScheme.test(value);
 
 function linkAnchorContext(value, unquoted, responseUrl) {
-  if (invalidUriCharacter.test(value)) return 'invalid';
+  if (!isValidUriReference(value)) return 'invalid';
   const context = URL.parse(value, responseUrl);
   if (!context) return 'invalid';
   // Keep checking an unquoted ./ that still names this page. Only a valid
@@ -696,14 +698,14 @@ function parseHttpLinks(headers, responseUrl, { variants = true } = {}) {
       malformed ||= !separated;
     }
     if (context === 'other') continue;
-    const relations = (rel ?? lostRelations.join(' ')).toLowerCase().split(/\s+/);
+    const relations = (rel ?? lostRelations.join(' ')).toLowerCase().split(/[ \t]+/);
     if (context === 'invalid' && checkedRelation({ relations, hreflangs }, variants)) {
       boundaryProblems.add(`en-tête HTTP Link invérifiable (paramètre anchor invalide dans ${JSON.stringify(link)})`);
       continue;
     }
     links.push({
       relations, hreflangs,
-      href: href === undefined || invalidUriCharacter.test(href) ? undefined : URL.parse(href, responseUrl)?.href,
+      href: href === undefined || !isValidUriReference(href) ? undefined : URL.parse(href, responseUrl)?.href,
       malformed, parameterProblems, source: link,
     });
   }
@@ -878,7 +880,8 @@ function graphKeywordProblem(node, context) {
       const qualifier = ['@language', '@direction'].find((key) => key in node);
       if (qualifier) return `@type incompatible avec ${qualifier}`;
       // A literal has one datatype, either @json or a term expanding to an IRI.
-      if (type !== '@json' && (!isText(type) || /^(?:@|_:)/.test(type) || (!isSchemaContext(context) && !URL.canParse(type)))) {
+      if (type !== '@json' && (!isText(type) || !type || /[\s\p{Cc}]/u.test(type) || /^(?:@|_:)/.test(type)
+        || malformedHttpScheme.test(type) || (!isSchemaContext(context) && !URL.canParse(type)))) {
         return '@type invalide pour @value';
       }
     }
@@ -953,6 +956,7 @@ function unfoldNest(node) {
 
   const pending = [];
   const merged = new Set();
+  const emptyOrdinary = [];
   pushReversed(pending, asList(node['@nest']));
   while (pending.length) {
     const member = pending.pop();
@@ -961,9 +965,13 @@ function unfoldNest(node) {
     }
     for (const [property, value] of Object.entries(member)) {
       if (property === '@context' || property === '@nest') continue;
-      // Null and empty arrays contribute no values to ordinary properties during expansion.
+      // Null and empty arrays contribute no values to ordinary properties during expansion,
+      // though an empty array can still leave a property key on a value, list, set or graph wrapper.
       const ordinary = !property.startsWith('@');
-      if (ordinary && !hasNonNullValue(value)) continue;
+      if (ordinary && !hasNonNullValue(value)) {
+        if (value !== null) emptyOrdinary.push([property, value]);
+        continue;
+      }
       if (!(property in unfolded) || (ordinary && !merged.has(property) && !hasNonNullValue(unfolded[property]))) {
         unfolded[property] = value;
         continue;
@@ -977,6 +985,11 @@ function unfoldNest(node) {
       for (const item of asList(value)) unfolded[property].push(item);
     }
     if ('@nest' in member) pushReversed(pending, asList(member['@nest']));
+  }
+  if (foreignKeyword(unfolded) || '@graph' in unfolded) {
+    for (const [property, value] of emptyOrdinary) {
+      if (!(property in unfolded)) unfolded[property] = value;
+    }
   }
   return { node: unfolded };
 }
