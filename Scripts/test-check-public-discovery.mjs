@@ -2183,12 +2183,24 @@ test('reports canonicals and variants whose Link target can only resolve after U
   for (const link of [
     '< /guide/ >; rel=canonical, <https://tankwars-game.com\\fr/guide/>; rel=alternate; hreflang=fr',
     '<https:/guide/>; rel=canonical, <https:///tankwars-game.com/fr/guide/>; rel=alternate; hreflang=fr',
+    '</[part]/../guide/>; rel=canonical, </fr/[part]/../guide/>; rel=alternate; hreflang=fr',
+    '</guide/?x=[1]>; rel=canonical, </fr/guide/#[part]>; rel=alternate; hreflang=fr',
+    '</guide/#a#b>; rel=canonical, <https://[part]@tankwars-game.com/fr/guide/>; rel=alternate; hreflang=fr',
+    '<:guide/>; rel=canonical, <:fr/guide/>; rel=alternate; hreflang=fr',
   ]) {
     await expectCauses(guideUrl, () => withLink(guideUrl, link), [
       `canonique HTTP divergente (attendu ${guideUrl})`,
       `variantes HTTP Link divergentes pour ${guideUrl} (mal ciblées : fr → sans URL au lieu de ${frenchGuideUrl})`,
     ]);
   }
+});
+
+test('accepts percent-encoded brackets, colons after the first segment and IPv6 literals in HTTP Link URIs', async () => {
+  for (const link of [
+    '</fr/%5Bpart%5D/../guide/>; rel=alternate; hreflang=fr',
+    '<./a:b/../../fr/guide/>; rel=alternate; hreflang=fr',
+    '</faq/>; rel=canonical; anchor="https://[2001:db8::1]:443/other/"',
+  ]) await expectAccepted(guideUrl, () => withLink(guideUrl, link));
 });
 
 test('uses only HTTP whitespace to separate quoted Link relations', async () => {
@@ -2244,6 +2256,7 @@ for (const link of [
   '</faq/>; rel=canonical; anchor=". crossorigin"',
   '</faq/>; rel=canonical; anchor=" ."',
   '</faq/>; rel=canonical; anchor="/other/%GG"',
+  '</faq/>; rel=canonical; anchor="/other/[part]/../"',
   '</faq/>; rel=canonical; anchor="https:/other/"',
   '</faq/>; rel=canonical; anchor="https:///other.example/"',
 ]) {
@@ -2721,6 +2734,82 @@ test('reads an explicit absolute identity from an untyped description of the How
   }));
 });
 
+test('resolves relative JSON-LD @id values against the HTML <base> element without merging distinct nodes', async () => {
+  const withBase = (base, edit) => changed(guideUrl, (body) => editGraph('/guide/', (data) => {
+    edit(data['@graph']);
+  })(body).replace('<head>', '<head>' + base));
+
+  // With <base href="https://example.test/">, #howto resolves to https://example.test/#howto,
+  // distinct from https://tankwars-game.com/guide/#howto.
+  await expectCauses(guideUrl, withBase('<base href="https://example.test/">', (graph) => {
+    const [howTo] = graph;
+    graph.unshift({ '@id': guideUrl + '#howto', url: howTo.url });
+    howTo['@id'] = '#howto';
+    delete howTo.url;
+  }), [
+    `JSON-LD HowTo : @id divergent (attendu ${guideUrl}#howto, observé "#howto")`,
+    `JSON-LD HowTo : url divergent (attendu ${guideUrl}, observé absent ou illisible)`,
+  ]);
+
+  // When both descriptions resolve to https://example.test/#howto under <base>, they merge
+  // (satisfying url), while the served URL remains the expected @id.
+  await expectCauses(guideUrl, withBase('<base href="https://example.test/">', (graph) => {
+    const [howTo] = graph;
+    graph.unshift({ '@id': 'https://example.test/#howto', url: howTo.url });
+    howTo['@id'] = '#howto';
+    delete howTo.url;
+  }), [`JSON-LD HowTo : @id divergent (attendu ${guideUrl}#howto, observé "#howto")`]);
+
+  // When a relative @id resolves through <base> to the served page identity, the descriptions merge.
+  await expectAccepted(guideUrl, withBase('<base href="/other/">', (graph) => {
+    const [howTo] = graph;
+    graph.unshift({ '@id': guideUrl + '#howto', url: howTo.url });
+    howTo['@id'] = '../guide/#howto';
+    delete howTo.url;
+  }));
+
+  // HTML uses the first <base href> in tree order, skipping <base> without href and inert markup,
+  // and falling back to the served URL when that first href is invalid or uses data:/javascript:.
+  await expectCauses(guideUrl, withBase('<base target="_blank"><base href="https://example.test/"><base href="https://tankwars-game.com/guide/">', (graph) => {
+    const [howTo] = graph;
+    graph.unshift({ '@id': guideUrl + '#howto', url: howTo.url });
+    howTo['@id'] = '#howto';
+    delete howTo.url;
+  }), [
+    `JSON-LD HowTo : @id divergent (attendu ${guideUrl}#howto, observé "#howto")`,
+    `JSON-LD HowTo : url divergent (attendu ${guideUrl}, observé absent ou illisible)`,
+  ]);
+
+  for (const [place, ignoredBase] of [
+    ['<head>', '<base href="https://[::1"><base href="https://example.test/">'],
+    ['<head>', '<base href="javascript:void(0)"><base href="https://example.test/">'],
+    ['<head>', '<noscript><base href="https://example.test/"></noscript>'],
+    ['<head>', '<template><base href="https://example.test/"></template>'],
+    ['<body>', '<svg><base href="https://example.test/"></svg>'],
+  ]) {
+    await expectAccepted(guideUrl, changed(guideUrl, (body) => editGraph('/guide/', (data) => {
+      const [howTo] = data['@graph'];
+      data['@graph'].unshift({ '@id': guideUrl + '#howto', url: howTo.url });
+      howTo['@id'] = '#howto';
+      delete howTo.url;
+    })(body).replace(place, place + ignoredBase)));
+  }
+
+  // Breadcrumb step @id merging also uses the effective HTML <base>.
+  await expectAccepted(guideUrl, withBase('<base href="https://example.test/">', (graph) => {
+    const first = graph[1].itemListElement[0];
+    first['@id'] = '#home';
+    delete first.item;
+    graph.push({ '@id': 'https://example.test/#home', item: site + '/' });
+  }));
+  await expectCauses(guideUrl, withBase('<base href="https://example.test/">', (graph) => {
+    const first = graph[1].itemListElement[0];
+    first['@id'] = '#home';
+    delete first.item;
+    graph.push({ '@id': guideUrl + '#home', item: site + '/' });
+  }), wrongTrail);
+});
+
 test('requires the explicit absolute identity in the same graph as the typed description', async () => {
   await expectCauses(guideUrl, changedGuide((graph) => {
     graph[0]['@id'] = '#howto';
@@ -2765,6 +2854,80 @@ test('combines complementary descriptions of one breadcrumb step inside the list
     delete first.item;
     list.itemListElement.push({ '@id': guideUrl + '#home', 'schema:item': site + '/' });
   }));
+});
+
+for (const [label, wrap] of [
+  ['a direct @set object', (items) => ({ '@set': items })],
+  ['nested @set, @nest, null and empty sets', ([first, last]) => [
+    { '@set': [] },
+    { '@index': 'trail', '@set': [null, { '@nest': { '@set': last } }, { '@set': first }] },
+  ]],
+]) {
+  test('unwraps valid BreadcrumbList itemListElement in ' + label, async () => {
+    await expectAccepted(guideUrl, changedGuide(([, list]) => {
+      list.itemListElement = wrap(list.itemListElement);
+    }));
+  });
+}
+
+test('reads deeply nested BreadcrumbList itemListElement @set wrappers iteratively', async () => {
+  const trail = JSON.stringify(structuredData('/guide/')['@graph'][1].itemListElement);
+  const nested = '{"@set":'.repeat(12_000) + trail + '}'.repeat(12_000);
+  await expectAccepted(guideUrl, changed(guideUrl, (body) => body.replace(`"itemListElement":${trail}`, `"itemListElement":${nested}`)));
+});
+
+test('preserves the effective context of each @set member in BreadcrumbList itemListElement', async () => {
+  const withSplitStep = (setContext) => changed(guideUrl, (body) => {
+    const data = structuredData('/guide/');
+    const list = data['@graph'][1];
+    list['@id'] = '#trail';
+    const last = list.itemListElement.pop();
+    const extra = {
+      '@id': '#trail',
+      'https://schema.org/itemListElement': { ...(setContext ? { '@context': setContext } : {}), '@set': [last] },
+    };
+    return withoutJsonLd(body).replace('</head>', jsonLd(data) + jsonLd(extra) + '</head>');
+  });
+  await expectAccepted(guideUrl, withSplitStep('https://schema.org/'));
+  await expectCauses(guideUrl, withSplitStep(undefined), wrongTrail);
+});
+
+for (const [label, edit, expected] of [
+  ['a wrong step type', (items) => { items[1]['@type'] = 'Person'; }, wrongTrail],
+  ['a position gap', (items) => { items[1].position = 3; }, wrongTrail],
+  ['a wrong step URL', (items) => { items[1].item = site + '/faq/'; }, wrongTrail],
+  ['a non-object entry', (items) => { items.push(site + '/docs/'); }, wrongTrail],
+  ['an unsupported context on a ListItem', (items) => { items[1]['@context'] = 'https://example.test/'; }, wrongTrail],
+  ['an invalid @index on a ListItem', (items) => { items[1]['@index'] = 7; },
+    [invalidIndex(7).replace('JSON-LD', 'JSON-LD BreadcrumbList : ListItem à la position 2')]],
+]) {
+  test('still reports ' + label + ' inside a BreadcrumbList itemListElement @set', async () => {
+    await expectCauses(guideUrl, changedGuide(([, list]) => {
+      edit(list.itemListElement);
+      list.itemListElement = { '@set': list.itemListElement };
+    }), expected);
+  });
+}
+
+for (const [extra, problem] of [
+  [{ '@index': 42 }, invalidIndex(42).replace('JSON-LD', 'JSON-LD BreadcrumbList : itemListElement')],
+  [{ '@context': 'https://example.test/' }, invalidLocalContext('BreadcrumbList : itemListElement', 'https://example.test/')],
+  [{ '@id': guideUrl + '#trail' }, 'JSON-LD BreadcrumbList : itemListElement avec un nœud invalide (@set incompatible avec @id)'],
+  [{ name: 'Trail' }, 'JSON-LD BreadcrumbList : itemListElement avec un nœud invalide (@set incompatible avec name)'],
+  [{ '@nest': { name: [] } }, 'JSON-LD BreadcrumbList : itemListElement avec un nœud invalide (@set incompatible avec name)'],
+]) {
+  test('validates a BreadcrumbList itemListElement @set wrapper with ' + JSON.stringify(extra), async () => {
+    await expectCauses(guideUrl, changedGuide(([, list]) => {
+      list.itemListElement = { '@set': list.itemListElement, ...extra };
+    }), [problem]);
+  });
+}
+
+test('reports a wrong breadcrumb step inside a @set alongside an invalid @index on the wrapper', async () => {
+  await expectCauses(guideUrl, changedGuide(([, list]) => {
+    list.itemListElement[1].item = site + '/faq/';
+    list.itemListElement = { '@index': 42, '@set': list.itemListElement };
+  }), [invalidIndex(42).replace('JSON-LD', 'JSON-LD BreadcrumbList : itemListElement'), ...wrongTrail]);
 });
 
 test('resolves a breadcrumb step from its identifier and the context of each description', async () => {

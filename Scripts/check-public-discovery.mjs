@@ -631,11 +631,48 @@ function hasMisplacedQuote(parameters, matches) {
 const declaresVariants = ({ relations, hreflangs }) => relations.includes('alternate') && hreflangs.length > 0;
 const checkedRelation = (link, variants) => link.relations.includes('canonical') || (variants && declaresVariants(link));
 
-// URL.parse can repair characters or malformed http(s) schemes that are invalid in URI references.
-// Check targets and anchors first (RFC 8288, sections 3.1 and 3.2).
-const invalidUriCharacter = /[^A-Za-z0-9!#$%&'()*+,./:;=?@[\]_~-]|%(?![0-9A-Fa-f]{2})/;
+// URL.parse can repair characters, malformed http(s) schemes or raw brackets that are invalid
+// in URI references. Validate each RFC 3986 component before normalizing targets and anchors
+// (RFC 8288, sections 3.1 and 3.2; RFC 3986, sections 3.2–3.5).
 const malformedHttpScheme = /^https?:(?!\/\/[^/])/i;
-const isValidUriReference = (value) => !invalidUriCharacter.test(value) && !malformedHttpScheme.test(value);
+const uriReferenceParts = /^(?:(?<scheme>[^:/?#]+):)?(?:\/\/(?<authority>[^/?#]*))?(?<path>[^?#]*)(?:\?(?<query>[^#]*))?(?:#(?<fragment>.*))?$/;
+const uriScheme = /^[A-Za-z][A-Za-z0-9+.-]*$/;
+const uriUserinfo = /^(?:[A-Za-z0-9!$&'()*+,.:;=_~-]|%[0-9A-Fa-f]{2})*$/;
+const uriRegName = /^(?:[A-Za-z0-9!$&'()*+,.;=_~-]|%[0-9A-Fa-f]{2})*$/;
+const uriIpFuture = /^v[0-9A-Fa-f]+\.[A-Za-z0-9!$&'()*+,.:;=_~-]+$/i;
+const uriPath = /^(?:[A-Za-z0-9!$&'()*+,./:;=@_~-]|%[0-9A-Fa-f]{2})*$/;
+const uriQueryOrFragment = /^(?:[A-Za-z0-9!$&'()*+,./:;=?@_~-]|%[0-9A-Fa-f]{2})*$/;
+
+function isValidUriAuthority(authority) {
+  const at = authority.indexOf('@');
+  if (at !== -1 && (authority.indexOf('@', at + 1) !== -1 || !uriUserinfo.test(authority.slice(0, at)))) return false;
+  const hostPort = at === -1 ? authority : authority.slice(at + 1);
+  if (hostPort.startsWith('[')) {
+    const close = hostPort.indexOf(']');
+    if (close === -1) return false;
+    const inner = hostPort.slice(1, close);
+    const rest = hostPort.slice(close + 1);
+    if (rest && !/^:\d*$/.test(rest)) return false;
+    return uriIpFuture.test(inner) || (/^[0-9A-Fa-f:.]+$/.test(inner) && URL.canParse(`http://[${inner}]/`));
+  }
+  const colon = hostPort.indexOf(':');
+  if (colon === -1) return uriRegName.test(hostPort);
+  return uriRegName.test(hostPort.slice(0, colon)) && /^\d*$/.test(hostPort.slice(colon + 1));
+}
+
+function isValidUriReference(value) {
+  if (malformedHttpScheme.test(value)) return false;
+  const parts = uriReferenceParts.exec(value);
+  if (!parts) return false;
+  const { scheme, authority, path, query, fragment } = parts.groups;
+  if (scheme !== undefined && !uriScheme.test(scheme)) return false;
+  if (authority !== undefined && !isValidUriAuthority(authority)) return false;
+  if (!uriPath.test(path)) return false;
+  if (scheme === undefined && authority === undefined && /^[^/]*:/.test(path)) return false;
+  if (query !== undefined && !uriQueryOrFragment.test(query)) return false;
+  if (fragment !== undefined && !uriQueryOrFragment.test(fragment)) return false;
+  return true;
+}
 
 function linkAnchorContext(value, unquoted, responseUrl) {
   if (!isValidUriReference(value)) return 'invalid';
@@ -994,31 +1031,44 @@ function unfoldNest(node) {
   return { node: unfolded };
 }
 
+function readSetWrapper(node, inheritedContext) {
+  if (!hasSupportedLocalContext(node)) return { problems: [unsupportedContext(node)] };
+  const context = effectiveContext(node, inheritedContext);
+  const conflict = graphKeywordProblem(node, context);
+  if (conflict) return { problems: [`avec un nœud invalide (${conflict})`] };
+  const { problems } = validateKeywordValues(node);
+  // An invalid @index leaves the members readable, just as on an @id reference.
+  return { set: node['@set'], context, problems: problems.map((problem) => 'avec un ' + problem) };
+}
+
 // References can be URLs or nodes with an identity. Process their local context before reading @id.
 function readReference(value, inheritedContext, { allowSet = false } = {}) {
   if (!isObject(value)) return { value };
   const unfolded = unfoldNest(value);
   if (unfolded.problem) return { problems: [unfolded.problem] };
   const { node } = unfolded;
+  if (allowSet && '@set' in node) return readSetWrapper(node, inheritedContext);
   if (!hasSupportedLocalContext(node)) return { problems: [unsupportedContext(node)] };
   const context = effectiveContext(node, inheritedContext);
-  if (allowSet && '@set' in node) {
-    const conflict = graphKeywordProblem(node, context);
-    if (conflict) return { problems: [`avec un nœud invalide (${conflict})`] };
-    const { problems } = validateKeywordValues(node);
-    // An invalid @index leaves the members readable, just as on an @id reference.
-    return { set: node['@set'], context, problems: problems.map((problem) => 'avec un ' + problem) };
-  }
   if (!isNode(node) || !hasValidType(node)) return {};
   const problems = uncountedNodeProblems(node, context);
   return { value: node['@id'], problems };
 }
 
-function resolvedId(node, url) {
+// HTML determines the document base URL from the first <base href> in tree order,
+// falling back to the served URL when parsing fails or yields data:/javascript:.
+function documentBaseUrl(baseHref, url) {
+  if (baseHref === undefined) return url;
+  const parsed = URL.parse(baseHref, url);
+  if (!parsed || parsed.protocol === 'data:' || parsed.protocol === 'javascript:') return url;
+  return parsed.href;
+}
+
+function resolvedId(node, baseUrl) {
   const id = node['@id'];
   if (!isText(id)) return;
   // JSON-LD 1.1 shares blank node labels across the scripts of an HTML document.
-  return id.startsWith('_:') ? id : URL.parse(id, url)?.href ?? id;
+  return id.startsWith('_:') ? id : URL.parse(id, baseUrl)?.href ?? id;
 }
 
 // URL.canParse alone would also accept a list that holds one URL, or repair "https:docs/",
@@ -1026,35 +1076,57 @@ function resolvedId(node, url) {
 const isWebUrl = (value) => typeof value === 'string' && /^https?:\/\/(?!\/)[^\s\\\p{Cc}]+$/iu.test(value) && URL.canParse(value);
 
 // Order the entries by position, as search engines do, whatever their order in the array.
-function breadcrumbProblems({ descriptions, graph }, [home, url]) {
+function breadcrumbProblems({ descriptions, graph }, [home, url], baseUrl) {
   const divergent = `JSON-LD BreadcrumbList : parcours divergent (attendu des ListItem consécutifs dans le contexte ${schemaContext}, avec des URL absolues ou des références @id valides, de ${home} à ${url})`;
-  const entries = descriptions.flatMap(({ node, context }) => schemaProperties(node, 'itemListElement', context)
-    .flatMap((value) => asList(value).map((entry) => ({ entry, inheritedContext: context }))));
+  const pending = [];
+  for (let index = descriptions.length - 1; index >= 0; index--) {
+    const { node, context } = descriptions[index];
+    const values = schemaProperties(node, 'itemListElement', context);
+    for (let valueIndex = values.length - 1; valueIndex >= 0; valueIndex--) {
+      pending.push({ entry: values[valueIndex], inheritedContext: context });
+    }
+  }
   const inline = [];
-  for (const { entry, inheritedContext } of entries) {
+  const problems = [];
+  let blockedSet = false;
+  while (pending.length) {
+    const { entry, inheritedContext } = pending.pop();
+    if (entry === null) continue;
+    if (Array.isArray(entry)) {
+      for (let index = entry.length - 1; index >= 0; index--) {
+        pending.push({ entry: entry[index], inheritedContext });
+      }
+      continue;
+    }
     // Skipping an unreadable step would hide it between two valid ones.
-    if (!isObject(entry)) return [divergent];
+    if (!isObject(entry)) return [...problems, divergent];
     const { node, problem } = unfoldNest(entry);
-    if (problem) return [`JSON-LD BreadcrumbList : ListItem ${problem}`];
+    if (problem) return [...problems, `JSON-LD BreadcrumbList : ListItem ${problem}`];
+    if ('@set' in node) {
+      const wrapper = readSetWrapper(node, inheritedContext);
+      for (const issue of wrapper.problems) problems.push(`JSON-LD BreadcrumbList : itemListElement ${issue}`);
+      if ('set' in wrapper) pending.push({ entry: wrapper.set, inheritedContext: wrapper.context });
+      else blockedSet = true;
+      continue;
+    }
     const context = effectiveContext(node, inheritedContext);
-    if (!isNode(node) || !hasValidType(node) || !hasSupportedLocalContext(node)) return [divergent];
+    if (!isNode(node) || !hasValidType(node) || !hasSupportedLocalContext(node)) return [...problems, divergent];
     inline.push({ node, context, types: schemaTypes(node, context) });
   }
   // A step can have several descriptions in the list and in its own graph.
   // Keep anonymous steps distinct and leave the counted graph unchanged.
   const steps = [];
-  for (const [id, local] of Map.groupBy(inline, ({ node }) => resolvedId(node, url) ?? node)) {
+  for (const [id, local] of Map.groupBy(inline, ({ node }) => resolvedId(node, baseUrl) ?? node)) {
     const parts = local.concat(graph.get(id) ?? []);
-    if (!parts.some((part) => part.types?.has('ListItem'))) return [divergent];
+    if (!parts.some((part) => part.types?.has('ListItem'))) return [...problems, divergent];
     const positions = parts.flatMap((part) => schemaProperties(part.node, 'position', part.context));
     const items = parts.flatMap((part) => schemaProperties(part.node, 'item', part.context)
       .map((value) => ({ value, context: part.context })));
-    if (positions.length !== 1 || !Number.isInteger(positions[0]) || items.length > 1) return [divergent];
+    if (positions.length !== 1 || !Number.isInteger(positions[0]) || items.length > 1) return [...problems, divergent];
     steps.push({ local, position: positions[0], item: items[0] });
   }
-  if (steps.length < 2) return [divergent];
+  if (steps.length < 2) return blockedSet ? problems : [...problems, divergent];
   const trail = steps.toSorted((a, b) => a.position - b.position);
-  const problems = [];
   for (const [index, { local, item, position }] of trail.entries()) {
     for (const { node, context } of local) {
       for (const problem of uncountedNodeProblems(node, context)) {
@@ -1151,7 +1223,7 @@ function collectNodes(pending, found) {
     }
     let subgraph;
     if (graph) {
-      const id = resolvedId(node, found.url);
+      const id = resolvedId(node, found.baseUrl);
       if (validType) collectDescription(nodes, graph, node, context, id, keywordProblem);
       if ('@graph' in node) subgraph = graphForMembers(found, graph, node, id, root, context);
     }
@@ -1187,7 +1259,7 @@ function uncountedNodeProblems(node, context) {
 // Use the same script-enabled parse for every check, without executing any scripts.
 // In particular, noscript text must neither supply metadata nor close the head.
 function htmlMetadata(document) {
-  const page = { lang: '', title: null, canonicals: [], alternates: [], metas: [], headMetas: [], scripts: [] };
+  const page = { lang: '', title: null, baseHref: undefined, canonicals: [], alternates: [], metas: [], headMetas: [], scripts: [] };
   const pending = [document];
   while (pending.length) {
     const node = pending.pop();
@@ -1199,7 +1271,10 @@ function htmlMetadata(document) {
     const inHead = parent?.namespaceURI === xhtmlNamespace && parent.tagName === 'head';
     if (node.tagName === 'html') page.lang = node.attrs.find(({ name }) => name === 'lang')?.value ?? '';
     else if (node.tagName === 'title') page.title ??= children.map((child) => child.value).join('');
-    else if (node.tagName === 'script') page.scripts.push(node);
+    else if (node.tagName === 'base' && page.baseHref === undefined) {
+      const href = node.attrs.find(({ name }) => name === 'href')?.value;
+      if (href !== undefined) page.baseHref = href;
+    } else if (node.tagName === 'script') page.scripts.push(node);
     else if (node.tagName === 'meta' || (inHead && node.tagName === 'link')) {
       const attributes = new Map(node.attrs.map(({ name, value }) => [name, value]));
       if (node.tagName === 'meta') {
@@ -1258,12 +1333,13 @@ function matchNodeTypes(nodes, types) {
   return { count, contributors };
 }
 
-function structuredDataProblems({ scripts }, url) {
+function structuredDataProblems({ scripts, baseHref }, url) {
   const problems = [];
   const contextProblems = new Map();
   const nodes = [];
   const graph = new Map();
-  const collected = { label: 'JSON-LD', url, nodes, problems, contextProblems, incomplete: false, namedGraphs: new Map() };
+  const baseUrl = documentBaseUrl(baseHref, url);
+  const collected = { label: 'JSON-LD', baseUrl, nodes, problems, contextProblems, incomplete: false, namedGraphs: new Map() };
   for (const script of scripts) {
     const attributes = new Map(script.attrs.map(({ name, value }) => [name, value]));
     if (attributes.get('type')?.split(';')[0].trim().toLowerCase() !== 'application/ld+json') continue;
@@ -1334,7 +1410,7 @@ function structuredDataProblems({ scripts }, url) {
       if (!issues.length || values.length) compare(property, target, values.length === 1 ? values[0] : undefined);
     }
     if (trail) {
-      for (const problem of breadcrumbProblems(entry, trail)) problems.push(problem);
+      for (const problem of breadcrumbProblems(entry, trail, baseUrl)) problems.push(problem);
     }
   }
   return diagnostics();
