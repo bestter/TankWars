@@ -607,19 +607,21 @@ function splitLinks(value) {
 // can still inform the other diagnostics. An unquoted one can hold spaces, as in RFC 8288,
 // appendix B.3, but ends here before the next "name=" so that a missing ";" does not hide it.
 // It also ends before a bare hreflang so its empty value can be reported.
-// Capture whitespace before "=" for diagnostics without losing the declared value.
+// Capture the whitespace around a name and after a quoted value for diagnostics without losing the declared value.
 // Read whole words separated by HTTP whitespace. Trying the rest of the parameter
 // at every space would rescan long runs of spaces and tabs quadratically.
-const linkParameter = /(?:(;)\s*)?([^\s=;"]+)(?:(\s*)=[ \t]*(?:"((?:[^"\\]|\\.)*)("?)|([^; \t]+(?:[ \t]+(?![^\s=;"]+\s*=|hreflang(?![^\s;]))[^; \t]+)*))?)?/gi;
+const linkParameter = /(?:(?<separator>;)(?<beforeName>\s*))?(?<name>[^\s=;"]+)(?:(?<beforeEquals>\s*)=[ \t]*(?:"(?<quoted>(?:[^"\\]|\\.)*)(?:(?<closingQuote>")(?<afterQuoted>\s*))?|(?<unquoted>[^; \t]+(?:[ \t]+(?![^\s=;"]+\s*=|hreflang(?![^\s;]))[^; \t]+)*))?)?/gi;
+const nonHttpWhitespace = /[^\S \t]/;
+const badBoundary = 'espacement non HTTP après la cible ou une valeur';
 const httpToken = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
 function hasMisplacedQuote(parameters, matches) {
   let end = 0;
   for (const match of matches) {
-    const [raw, , name, , quoted, closingQuote, unquoted] = match;
+    const { name, quoted, closingQuote, unquoted } = match.groups;
     // A quote can open only at the start of a parameter's value (RFC 8288, appendix B.3).
     if (/["<]/.test(parameters.slice(end, match.index)) || name.includes('<') || /["<]/.test(unquoted ?? '')) return true;
-    end = match.index + raw.length;
+    end = match.index + match[0].length;
     if (quoted === undefined) continue;
     if (!closingQuote) return true;
     // A later opening quote can close a value that has swallowed a link target.
@@ -635,7 +637,7 @@ const checkedRelation = (link, variants) => link.relations.includes('canonical')
 // in URI references. Validate each RFC 3986 component before normalizing targets and anchors
 // (RFC 8288, sections 3.1 and 3.2; RFC 3986, sections 3.2–3.5).
 const malformedHttpScheme = /^https?:(?!\/\/[^/])/i;
-const uriReferenceParts = /^(?:(?<scheme>[^:/?#]+):)?(?:\/\/(?<authority>[^/?#]*))?(?<path>[^?#]*)(?:\?(?<query>[^#]*))?(?:#(?<fragment>.*))?$/;
+const uriReferenceParts = /^(?:(?<scheme>[^:/?#]+):)?(?:\/\/(?<authority>[^/?#]*))?(?<path>[^?#]*)(?:\?(?<query>[^#]*))?(?:#(?<fragment>.*))?$/s;
 const uriScheme = /^[A-Za-z][A-Za-z0-9+.-]*$/;
 const uriUserinfo = /^(?:[A-Za-z0-9!$&'()*+,.:;=_~-]|%[0-9A-Fa-f]{2})*$/;
 const uriRegName = /^(?:[A-Za-z0-9!$&'()*+,.;=_~-]|%[0-9A-Fa-f]{2})*$/;
@@ -660,13 +662,14 @@ function isValidUriAuthority(authority) {
   return uriRegName.test(hostPort.slice(0, colon)) && /^\d*$/.test(hostPort.slice(colon + 1));
 }
 
+// The response supplies http or https to a reference without a scheme, and both require a host
+// (RFC 9110, section 4.2). URL.parse refuses "//:443/", but turns the first path segment of "///host/" into a host.
 function isValidUriReference(value) {
   if (malformedHttpScheme.test(value)) return false;
-  const parts = uriReferenceParts.exec(value);
-  if (!parts) return false;
-  const { scheme, authority, path, query, fragment } = parts.groups;
+  const { scheme, authority, path, query, fragment } = uriReferenceParts.exec(value).groups;
   if (scheme !== undefined && !uriScheme.test(scheme)) return false;
   if (authority !== undefined && !isValidUriAuthority(authority)) return false;
+  if (scheme === undefined && authority === '') return false;
   if (!uriPath.test(path)) return false;
   if (scheme === undefined && authority === undefined && /^[^/]*:/.test(path)) return false;
   if (query !== undefined && !uriQueryOrFragment.test(query)) return false;
@@ -674,14 +677,14 @@ function isValidUriReference(value) {
   return true;
 }
 
-function linkAnchorContext(value, unquoted, responseUrl) {
+function linkAnchorContext(value, wellFormed, responseUrl) {
   if (!isValidUriReference(value)) return 'invalid';
   const context = URL.parse(value, responseUrl);
   if (!context) return 'invalid';
-  // Keep checking an unquoted ./ that still names this page. Only a valid
-  // token or quoted value can establish a different context.
+  // Keep checking a malformed anchor, such as an unquoted ./, that still names
+  // this page. Only a well-formed one can establish a different context.
   if (context.href === responseUrl) return 'current';
-  return unquoted && !httpToken.test(unquoted) ? 'invalid' : 'other';
+  return wellFormed ? 'other' : 'invalid';
 }
 
 // Keep the links that describe the response itself. An anchor can name another context.
@@ -707,19 +710,26 @@ function parseHttpLinks(headers, responseUrl, { variants = true } = {}) {
     const hreflangs = [];
     const lostRelations = [];
     const parameterProblems = [];
-    // The algorithm of appendix B.3 stops at the first missing ";". Read on to report what the
-    // link declares, but remember that other readers may lose it.
-    let separated = true;
-    let malformed = false;
-    for (const [, separator, parameter, beforeEquals, quoted, , unquoted] of matches) {
-      separated &&= Boolean(separator);
+    // The algorithm of appendix B.3 stops at the first missing ";" or at whitespace that HTTP does not
+    // allow before one. Read on to report what the link declares, but remember why other readers may lose it.
+    let boundary = parameters.match(/^\s*/)[0];
+    let lost;
+    let malformed;
+    for (const { groups } of matches) {
+      const { separator, beforeName, beforeEquals, quoted, afterQuoted, unquoted } = groups;
+      if (!separator) lost ??= 'point-virgule manquant';
+      else if (nonHttpWhitespace.test(boundary)) lost ??= badBoundary;
+      boundary = afterQuoted ?? '';
       const value = quoted?.replace(/\\(.)/g, '$1') ?? unquoted;
-      const name = parameter.toLowerCase();
+      const name = groups.name.toLowerCase();
+      const spacingProblems = [[beforeName, 'avant le nom'], [beforeEquals, 'avant =']]
+        .filter(([whitespace]) => nonHttpWhitespace.test(whitespace ?? ''))
+        .map(([, place]) => [name, 'espacement non HTTP ' + place]);
       // RFC 8288 section 3 requires a token for an unquoted value. The permissive
       // reader can swallow a fused parameter, leaving no canonical or variant to check.
       // Misplaced quotes and target delimiters already have their own diagnostic.
       if (name === 'hreflang' || (name === 'rel' && rel === undefined)) {
-        if (beforeEquals && /[^ \t]/.test(beforeEquals)) parameterProblems.push([name, 'espacement non HTTP avant =']);
+        parameterProblems.push(...spacingProblems);
         if (unquoted && !/["<]/.test(unquoted) && !httpToken.test(unquoted)) {
           parameterProblems.push([name, 'valeur non citée invalide']);
         }
@@ -727,13 +737,18 @@ function parseHttpLinks(headers, responseUrl, { variants = true } = {}) {
       // RFC 8288 B.2/B.3 use the first anchor even when it is empty and resolves to this page.
       if (name === 'hreflang') hreflangs.push(value ?? '');
       else if (name === 'anchor') {
-        if (separated) context ??= linkAnchorContext(value ?? '', unquoted, responseUrl);
+        if (!lost && context === undefined) {
+          const wellFormed = !spacingProblems.length && (!unquoted || httpToken.test(unquoted));
+          context = linkAnchorContext(value ?? '', wellFormed, responseUrl);
+          parameterProblems.push(...spacingProblems);
+        }
       } else if (name === 'rel' && value !== undefined) {
-        if (separated) rel ??= value;
-        else lostRelations.push(value);
+        if (lost) lostRelations.push(value);
+        else rel ??= value;
       } else continue;
-      malformed ||= !separated;
+      malformed ??= lost;
     }
+    if (nonHttpWhitespace.test(boundary)) malformed ??= badBoundary;
     if (context === 'other') continue;
     const relations = (rel ?? lostRelations.join(' ')).toLowerCase().split(/[ \t]+/);
     if (context === 'invalid' && checkedRelation({ relations, hreflangs }, variants)) {
@@ -753,12 +768,11 @@ function malformedLinkProblems(httpLinks, { variants = true } = {}) {
   const problems = new Set();
   for (const link of httpLinks) {
     const source = JSON.stringify(link.source);
-    // A missing separator matters when the link declares a canonical or variant.
-    if (link.malformed && checkedRelation(link, variants)) {
-      problems.add(`en-tête HTTP Link mal formé (point-virgule manquant dans ${source})`);
-    }
+    // A lost parameter or a misspaced anchor matters when the link declares a canonical or variant.
+    const checked = checkedRelation(link, variants);
+    if (link.malformed && checked) problems.add(`en-tête HTTP Link mal formé (${link.malformed} dans ${source})`);
     for (const [name, problem] of link.parameterProblems) {
-      if (!variants && name === 'hreflang') continue;
+      if ((name === 'hreflang' && !variants) || (name === 'anchor' && !checked)) continue;
       problems.add(`en-tête HTTP Link mal formé (${problem} pour ${name} dans ${source})`);
     }
   }
@@ -1064,11 +1078,44 @@ function documentBaseUrl(baseHref, url) {
   return parsed.href;
 }
 
+// RFC 3986, section 5.2.4, for a path that starts with a slash or is empty.
+function removeDotSegments(path) {
+  const segments = path.split('/');
+  const last = segments.pop();
+  const output = [];
+  for (const segment of segments) {
+    if (segment === '..') {
+      if (output.length > 1) output.pop();
+    } else if (segment !== '.') output.push(segment);
+  }
+  if (last === '..' && output.length > 1) output.pop();
+  output.push(last === '.' || last === '..' ? '' : last);
+  return output.join('/');
+}
+
+// Compare identifiers as JSON-LD expands them (JSON-LD 1.1 API, section 5.2.2). Absolute IRIs stay
+// as written, and relative ones only go through the basic algorithm of RFC 3986, section 5.2.
+// URL.parse would also normalize case, ports and encoding, which merges IRIs that RDF keeps distinct.
 function resolvedId(node, baseUrl) {
   const id = node['@id'];
   if (!isText(id)) return;
-  // JSON-LD 1.1 shares blank node labels across the scripts of an HTML document.
-  return id.startsWith('_:') ? id : URL.parse(id, baseUrl)?.href ?? id;
+  // Blank node labels are shared across the scripts of an HTML document. Like them,
+  // expansion keeps any value with a double slash after its first colon.
+  if (/^(?:_:|[^:]+:\/\/)/.test(id)) return id;
+  const reference = uriReferenceParts.exec(id).groups;
+  if (reference.scheme !== undefined) return id;
+  const base = uriReferenceParts.exec(baseUrl).groups;
+  let { authority, path, query } = reference;
+  if (authority === undefined) {
+    authority = base.authority;
+    if (!path) {
+      path = base.path;
+      query ??= base.query;
+    } else if (!path.startsWith('/')) path = (base.path.slice(0, base.path.lastIndexOf('/') + 1) || '/') + path;
+  }
+  const component = (prefix, value) => value === undefined ? '' : prefix + value;
+  return base.scheme + ':' + component('//', authority) + removeDotSegments(path)
+    + component('?', query) + component('#', reference.fragment);
 }
 
 // URL.canParse alone would also accept a list that holds one URL, or repair "https:docs/",
@@ -1150,8 +1197,9 @@ function breadcrumbProblems({ descriptions, graph }, [home, url], baseUrl) {
 // mention other guides or lists in them.
 const nodeContainers = ['@graph', '@included', '@set'];
 
-// A root object that expands to only @graph exposes the default graph. Arrays
-// keep their graph objects separate, and descriptions of a named graph share its node map.
+// A root object that expands to only @graph exposes the default graph, even when it is the value of
+// a @set, which expansion replaces with that object. Arrays, including those in a @set, keep
+// their graph objects separate, and descriptions of a named graph share its node map.
 function graphForMembers(found, graph, node, id, root, context) {
   if (root && Object.keys(node).every((key) => key === '@context' || key === '@graph'
     || (!key.startsWith('@') && !expandsProperty(node, key, context)))) return graph;
@@ -1227,11 +1275,11 @@ function collectNodes(pending, found) {
       if (validType) collectDescription(nodes, graph, node, context, id, keywordProblem);
       if ('@graph' in node) subgraph = graphForMembers(found, graph, node, id, root, context);
     }
-    queueLinkedNodes(pending, node, context, { reverse, graph, subgraph });
+    queueLinkedNodes(pending, node, context, { reverse, graph, subgraph, root });
   }
 }
 
-function queueLinkedNodes(pending, node, context, { reverse, graph, subgraph }) {
+function queueLinkedNodes(pending, node, context, { reverse, graph, subgraph, root }) {
   // Like the values of ordinary properties, the targets of @reverse do not count. Expansion still rejects
   // the whole document for an invalid one. The only @context that a valid map can hold is text, not a node.
   if (reverse) {
@@ -1241,7 +1289,10 @@ function queueLinkedNodes(pending, node, context, { reverse, graph, subgraph }) 
   for (let index = nodeContainers.length - 1; index >= 0; index--) {
     const keyword = nodeContainers[index];
     if (keyword in node) {
-      pending.push({ member: node[keyword], context, place: 'membre de ' + keyword, graph: keyword === '@graph' ? subgraph : graph });
+      pending.push({
+        member: node[keyword], context, place: 'membre de ' + keyword,
+        graph: keyword === '@graph' ? subgraph : graph, root: root && keyword === '@set',
+      });
     }
   }
 }

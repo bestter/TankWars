@@ -2187,6 +2187,7 @@ test('reports canonicals and variants whose Link target can only resolve after U
     '</guide/?x=[1]>; rel=canonical, </fr/guide/#[part]>; rel=alternate; hreflang=fr',
     '</guide/#a#b>; rel=canonical, <https://[part]@tankwars-game.com/fr/guide/>; rel=alternate; hreflang=fr',
     '<:guide/>; rel=canonical, <:fr/guide/>; rel=alternate; hreflang=fr',
+    '<///tankwars-game.com/guide/>; rel=canonical, <////tankwars-game.com/fr/guide/>; rel=alternate; hreflang=fr',
   ]) {
     await expectCauses(guideUrl, () => withLink(guideUrl, link), [
       `canonique HTTP divergente (attendu ${guideUrl})`,
@@ -2201,6 +2202,18 @@ test('accepts percent-encoded brackets, colons after the first segment and IPv6 
     '<./a:b/../../fr/guide/>; rel=alternate; hreflang=fr',
     '</faq/>; rel=canonical; anchor="https://[2001:db8::1]:443/other/"',
   ]) await expectAccepted(guideUrl, () => withLink(guideUrl, link));
+});
+
+test('accepts HTTP Link references that name their host and inherit the scheme of the page', async () => {
+  for (const link of [
+    '<//tankwars-game.com/guide/>; rel=canonical, <//tankwars-game.com/fr/guide/>; rel=alternate; hreflang=fr',
+    '</faq/>; rel=canonical; anchor="//tankwars-game.com/other/"',
+    '</faq/>; rel=canonical; anchor="//user@tankwars-game.com:443/other/"',
+    // Unlike http and https, the file scheme allows an empty host.
+    '</faq/>; rel=canonical; anchor="file:///other/"',
+  ]) await expectAccepted(guideUrl, () => withLink(guideUrl, link));
+  await expectCauses(guideUrl, () => withLink(guideUrl, '</faq/>; rel=canonical; anchor="//tankwars-game.com/guide/"'),
+    [`canonique HTTP divergente (attendu ${guideUrl})`]);
 });
 
 test('uses only HTTP whitespace to separate quoted Link relations', async () => {
@@ -2222,6 +2235,8 @@ test('accepts compatible HTTP Link variants, even partial, relative, quoted or f
 });
 
 const malformedLink = (link) => `en-tête HTTP Link mal formé (point-virgule manquant dans ${JSON.stringify(link)})`;
+const nonHttpSpace = (place, parameter, link) => `en-tête HTTP Link mal formé (espacement non HTTP ${place} pour ${parameter} dans ${JSON.stringify(link)})`;
+const nonHttpBoundary = (link) => `en-tête HTTP Link mal formé (espacement non HTTP après la cible ou une valeur dans ${JSON.stringify(link)})`;
 const invalidLinkToken = (parameter, link) => `en-tête HTTP Link mal formé (valeur non citée invalide pour ${parameter} dans ${JSON.stringify(link)})`;
 
 test('warns only about malformed relations and canonicals on the mirror', async () => {
@@ -2259,6 +2274,14 @@ for (const link of [
   '</faq/>; rel=canonical; anchor="/other/[part]/../"',
   '</faq/>; rel=canonical; anchor="https:/other/"',
   '</faq/>; rel=canonical; anchor="https:///other.example/"',
+  '</faq/>; rel=canonical; anchor="///tankwars-game.com/other/"',
+  '</faq/>; rel=canonical; anchor="////tankwars-game.com/other/"',
+  '</faq/>; rel=canonical; anchor="//:443/other/"',
+  '</faq/>; rel=alternate; hreflang=fr; anchor="//user@/other/"',
+  '</faq/>; rel=canonical; anchor\u00a0="/other/"',
+  '</faq/>; rel=canonical;\u00a0anchor="/other/"',
+  '</faq/>; rel=canonical; \u00a0ANCHOR \u00a0= other; anchor="/other/"',
+  '</faq/>; rel=alternate; hreflang=fr; anchor\u00a0="/other/"',
 ]) {
   test('reports an unverifiable HTTP Link anchor in ' + link, async () => {
     await expectCauses(guideUrl, () => withLink(guideUrl, link), [invalidLinkAnchor(link)]);
@@ -2269,6 +2292,26 @@ test('keeps independent HTTP Link diagnostics beside an invalid anchor', async (
   const link = '</faq/>; rel=alternate; hreflang=fr; anchor=. crossorigin';
   await expectCauses(guideUrl, () => withLink(guideUrl, `${link}, ${link}, </faq/>; rel=canonical`),
     [`canonique HTTP divergente (attendu ${guideUrl})`, invalidLinkAnchor(link)]);
+});
+
+test('keeps independent HTTP Link diagnostics beside non-HTTP whitespace around an anchor', async () => {
+  for (const anchor of ['anchor\u00a0="/other/"', '\u00a0anchor="/other/"']) {
+    const link = '</not-fr/>; rel=alternate; hreflang=fr;' + anchor;
+    await expectCauses(guideUrl, () => withLink(guideUrl, `${link}, </faq/>; rel=canonical, </de/>; rel=alternate; hreflang=de`), [
+      `canonique HTTP divergente (attendu ${guideUrl})`, invalidLinkAnchor(link),
+      `variantes HTTP Link divergentes pour ${guideUrl} (inattendues : "de")`,
+    ]);
+  }
+});
+
+test('still checks a link whose misspaced anchor names the page itself', async () => {
+  for (const [anchor, place] of [['anchor\u00a0="./"', 'avant ='], ['\u00a0anchor="./"', 'avant le nom']]) {
+    const canonical = '</faq/>; rel=canonical;' + anchor;
+    await expectCauses(guideUrl, () => withLink(guideUrl, canonical),
+      [`canonique HTTP divergente (attendu ${guideUrl})`, nonHttpSpace(place, 'anchor', canonical)]);
+    const alternate = '</fr/guide/>; rel=alternate; hreflang=fr;' + anchor;
+    await expectCauses(guideUrl, () => withLink(guideUrl, alternate), [nonHttpSpace(place, 'anchor', alternate)]);
+  }
 });
 
 test('keeps an unreadable relation diagnostic even when the anchor is also invalid', async () => {
@@ -2283,6 +2326,7 @@ test('warns about an invalid HTTP Link anchor only for a canonical on the mirror
   assert.equal(code, 0, report);
   assert.ok(reportLine(report, 'AVERTISSEMENT', mirrorGuide).endsWith(' · ' + invalidLinkAnchor(link)), report);
   await expectAccepted(mirrorGuide, () => withLink(mirrorGuide, '</faq/>; rel=alternate; hreflang=fr; anchor=. crossorigin'));
+  await expectAccepted(mirrorGuide, () => withLink(mirrorGuide, '</faq/>; rel=alternate;\u00a0hreflang=fr; anchor\u00a0="./"'));
 });
 
 test('filters HTTP Link anchors only by the first value and the checked relations', async () => {
@@ -2291,6 +2335,9 @@ test('filters HTTP Link anchors only by the first value and the checked relation
     '</faq/>; rel=alternate; hreflang=fr; anchor="../other/?x=a%20b#section"',
     '</faq/>; rel=preload; anchor=. crossorigin',
     '</faq/>; rel=alternate; anchor=. crossorigin',
+    '</faq/>; rel=preload; anchor\u00a0="/other/"',
+    '</faq/>; rel=preload;\u00a0anchor="./"',
+    '</faq/>; rel=canonical; anchor="/other/"; anchor\u00a0="./"',
   ]) await expectAccepted(guideUrl, () => withLink(guideUrl, link));
   for (const anchor of ['.\t; crossorigin', '"./"', '""; anchor=. crossorigin']) {
     await expectCauses(guideUrl, () => withLink(guideUrl, '</faq/>; rel=canonical; anchor=' + anchor),
@@ -2353,11 +2400,38 @@ test('reads a Link parameter after a long run of HTTP whitespace within the prob
   assert.ok(elapsed < 6_000, 'Parsing Link whitespace took ' + elapsed + ' ms');
 });
 
-test('keeps a divergent HTTP Link variant readable after non-HTTP whitespace before a parameter name', async () => {
-  for (const link of ['</not-fr/>;\u00a0rel=alternate;hreflang=fr', '</not-fr/>;rel=alternate;\u00a0hreflang=fr']) {
-    await expectCauses(guideUrl, () => withLink(guideUrl, link),
-      [`variantes HTTP Link divergentes pour ${guideUrl} (mal ciblées : fr → "${site}/not-fr/" au lieu de ${frenchGuideUrl})`]);
-  }
+for (const [parameter, parameters] of [
+  ['rel', ';\u00a0rel=alternate; hreflang=fr'], ['rel', '; hreflang=fr; \u00a0\tREL="alternate"'],
+  ['hreflang', '; rel=alternate;\u00a0hreflang=fr'],
+]) {
+  test(`rejects non-HTTP whitespace before a Link parameter name in ${JSON.stringify(parameters)}`, async () => {
+    const valid = '</fr/guide/>' + parameters;
+    await expectCauses(guideUrl, () => withLink(guideUrl, valid), [nonHttpSpace('avant le nom', parameter, valid)]);
+    const divergent = '</not-fr/>' + parameters;
+    await expectCauses(guideUrl, () => withLink(guideUrl, divergent), [
+      nonHttpSpace('avant le nom', parameter, divergent),
+      `variantes HTTP Link divergentes pour ${guideUrl} (mal ciblées : fr → "${site}/not-fr/" au lieu de ${frenchGuideUrl})`,
+    ]);
+  });
+}
+
+// RFC 8288, appendix B.3, only skips spaces and tabs before ";" and stops at anything else.
+test('rejects non-HTTP whitespace after a Link target or a quoted value', async () => {
+  for (const link of [
+    '</fr/guide/>\u00a0; rel=alternate; hreflang=fr', '</fr/guide/>; rel="alternate" \u00a0; hreflang=fr',
+    '</fr/guide/>; title="Guide"\u00a0; rel=alternate; hreflang=fr', '</fr/guide/>; rel="alternate"; hreflang="fr"\u00a0',
+  ]) await expectCauses(guideUrl, () => withLink(guideUrl, link), [nonHttpBoundary(link)]);
+  // The anchor is lost to such a reader, which leaves the canonical on the page itself.
+  const hidden = '</faq/>; rel="canonical"\u00a0; anchor="/other/"';
+  await expectCauses(guideUrl, () => withLink(guideUrl, hidden),
+    [`canonique HTTP divergente (attendu ${guideUrl})`, nonHttpBoundary(hidden)]);
+});
+
+test('ignores non-HTTP whitespace around Link parameters and relations that the probe does not check', async () => {
+  for (const link of [
+    '</fr/guide/>; rel=alternate; hreflang=fr;\u00a0title\u00a0="Guide"', '</icon>\u00a0; rel="preload"\u00a0; as=image',
+    '</faq/>; rel=canonical; crossorigin\u00a0; anchor="/other/"',
+  ]) await expectAccepted(guideUrl, () => withLink(guideUrl, link));
 });
 
 test('reports a divergent HTTP Link variant with a correctly separated hreflang', async () => {
@@ -2514,6 +2588,56 @@ test('reads the only URL from a separate description of the same @id', async () 
     delete graph[0].url;
     graph.push({ '@id': '#howto', 'http://schema.org/url': { '@id': guideUrl } });
   }));
+});
+
+// Expansion returns absolute IRIs as they are, and RDF compares them character by character.
+for (const other of [
+  'https://TANKWARS-GAME.COM/guide/#howto', 'HTTPS://tankwars-game.com/guide/#howto', 'https://tankwars-game.com:443/guide/#howto',
+  'https://tankwars-game.com/fr/../guide/#howto', 'https://tankwars-game.com/%67uide/#howto', guideUrl + '#howto ',
+  '//TANKWARS-GAME.COM/guide/#howto', '%2e%2e/guide/#howto',
+]) {
+  test('keeps the HowTo distinct from a node identified by ' + JSON.stringify(other), async () => {
+    const withUrl = (id) => changedGuide((graph) => {
+      delete graph[0].url;
+      graph.push({ '@id': id, url: guideUrl });
+    });
+    await expectCauses(guideUrl, withUrl(other), ambiguousGuideUrl);
+    await expectAccepted(guideUrl, withUrl(guideUrl + '#howto'));
+  });
+}
+
+test('does not merge breadcrumb steps whose absolute identifiers differ only by case', async () => {
+  await expectAccepted(guideUrl, changedGuide(([, list]) => {
+    list.itemListElement[0]['@id'] = guideUrl + '#step';
+    list.itemListElement[1]['@id'] = 'https://TANKWARS-GAME.COM/guide/#step';
+  }));
+});
+
+// Only the basic algorithm of RFC 3986, section 5.2, applies: no case, port or percent-encoding normalization.
+for (const [relative, absolute] of [
+  ['#étape 1', '/docs/a?q=1#étape 1'], ['', '/docs/a?q=1'], ['?étape', '/docs/a?étape'], ['b/./c/../d', '/docs/b/d'],
+  ['#a\nb', '/docs/a?q=1#a\nb'], ['..', '/'], ['../../../x/', '/x/'], ['/x//../y/.', '/x/y/'], ['./a:b', '/docs/a:b'], ['#a:b', '/docs/a?q=1#a:b'],
+  ['a\\b\n', '/docs/a\\b\n'], ['//tankwars-game.com/x/../y?#', '/y?#'],
+]) {
+  test('resolves the relative @id ' + JSON.stringify(relative) + ' without normalizing it', async () => {
+    await expectAccepted(guideUrl, changed(guideUrl, (body) => editGraph('/guide/', (data) => {
+      const [first] = data['@graph'][1].itemListElement;
+      first['@id'] = relative;
+      delete first.item;
+      data['@graph'].push({ '@id': site + absolute, item: site + '/' });
+    })(body).replace('<head>', '<head><base href="/docs/a?q=1#ignored">')));
+  });
+}
+
+test('keeps an @id with a double slash after its first colon as it is, like JSON-LD expansion', async () => {
+  const withStep = (id) => changedGuide((graph) => {
+    const [first] = graph[1].itemListElement;
+    first['@id'] = '?from=https://example.test/';
+    delete first.item;
+    graph.push({ '@id': id, item: site + '/' });
+  });
+  await expectAccepted(guideUrl, withStep('?from=https://example.test/'));
+  await expectCauses(guideUrl, withStep(guideUrl + '?from=https://example.test/'), wrongTrail);
 });
 
 test('combines descriptions across scripts in the same default graph', async () => {
@@ -2999,6 +3123,40 @@ const guideWithExtraBlock = (root) => changed(guideUrl, (body) => {
 for (const root of [{ name: null }, { 'schema:name': null }, { 'https://schema.org/name': null }]) {
   test('keeps the default graph across scripts despite ' + JSON.stringify(root), async () => {
     await expectCauses(guideUrl, guideWithExtraBlock(root), ambiguousGuideUrl);
+  });
+}
+
+// Expansion replaces a set with its value: an object stays a map with only @graph, but an array stays an array.
+const guideWithRoot = (wrap, url, extraUrl) => changed(guideUrl, (body) => {
+  const { '@context': context, ...root } = structuredData('/guide/');
+  root['@graph'][0].url = url;
+  const first = jsonLd({ '@context': context, ...wrap(root) });
+  const extra = jsonLd({ '@context': context, '@id': '#howto', url: extraUrl });
+  return withoutJsonLd(body).replace('</head>', first + extra + '</head>');
+});
+for (const [name, wrap] of [
+  ['no wrapper', (root) => root],
+  ['a @set object', (root) => ({ '@set': root })],
+  ['nested and indexed @set objects', (root) => ({ '@index': 'page', '@set': { '@set': root } })],
+  ['a @set object under @nest', (root) => ({ '@nest': { '@set': { '@nest': root } }, name: null })],
+]) {
+  test('keeps the default graph across scripts with ' + name + ' at the root', async () => {
+    await expectCauses(guideUrl, guideWithRoot(wrap, guideUrl, site + '/faq/'), ambiguousGuideUrl);
+    await expectAccepted(guideUrl, guideWithRoot(wrap, undefined, guideUrl));
+  });
+}
+
+for (const [name, wrap] of [
+  ['a @set array', (root) => ({ '@set': [root] })],
+  ['a @set array inside a @set object', (root) => ({ '@set': { '@set': [root] } })],
+  ['a graph object inside @graph', (root) => ({ '@graph': root })],
+  ['a @set object inside @graph', (root) => ({ '@graph': { '@set': root } })],
+  ['a named graph in a @set object', (root) => ({ '@set': { ...root, '@id': '#graph' } })],
+  ['an indexed graph in a @set object', (root) => ({ '@set': { ...root, '@index': 'page' } })],
+]) {
+  test('keeps the graph separate from the default graph with ' + name + ' at the root', async () => {
+    await expectAccepted(guideUrl, guideWithRoot(wrap, guideUrl, site + '/faq/'));
+    await expectCauses(guideUrl, guideWithRoot(wrap, undefined, guideUrl), ambiguousGuideUrl);
   });
 }
 
