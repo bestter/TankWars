@@ -2408,6 +2408,13 @@ test('rejects an unquoted hreflang followed by another parameter without a semic
   await expectCauses(guideUrl, () => withLink(guideUrl, link), [malformedLink(link)]);
 });
 
+test('keeps the earlier Link boundary error ahead of a later fused hreflang', async () => {
+  const link = '</fr/guide/>; rel="alternate"\u00a0; hreflang=fr title="x"';
+  await expectCauses(guideUrl, () => withLink(guideUrl, link), [
+    `en-tête HTTP Link mal formé (espacement non HTTP après la cible ou une valeur dans ${JSON.stringify(link)})`,
+  ]);
+});
+
 for (const [parameter, parameters] of [
   ['rel', ';\u00a0rel=alternate; hreflang=fr'], ['rel', '; hreflang=fr; \u00a0\tREL="alternate"'],
   ['hreflang', '; rel=alternate;\u00a0hreflang=fr'],
@@ -2967,7 +2974,8 @@ test('resolves relative JSON-LD @id values against the HTML <base> element witho
 
   // Non-hierarchical bases must resolve dot segments and relative paths per RFC 3986 §5.2.
   for (const [baseHref, relative, expected, wrong] of [
-    ['urn:example:a/b', '../c', 'urn:c', 'urn:example:a/c'],
+    ['urn:example:a/b', '../c', 'urn:/c', 'urn:example:a/c'],
+    ['urn:example:a/b', '..', 'urn:/', 'urn:example:a/'],
     ['urn:example', 'foo', 'urn:foo', 'urn:/foo'],
   ]) {
     await expectAccepted(guideUrl, withBase(`<base href="${baseHref}">`, (graph) => {
@@ -3354,6 +3362,17 @@ test('truncates long serialized JSON values in diagnostics', async () => {
   const shown = JSON.stringify(longValue).slice(0, 200) + '…';
   await expectCauses(guideUrl, changedGuide((graph) => {
     graph[0]['@index'] = longValue;
+  }), [`JSON-LD avec un @index invalide (attendu une chaîne, observé ${shown})`]);
+});
+
+test('does not split a UTF-16 surrogate pair when truncating serialized JSON diagnostics', async () => {
+  const value = ['a'.repeat(197) + '🚀'];
+  const serialized = JSON.stringify(value);
+  assert.equal(serialized.charCodeAt(199), 0xd83d);
+  const shown = serialized.slice(0, 199) + '…';
+  assert.doesNotMatch(shown, /[\uD800-\uDFFF]/);
+  await expectCauses(guideUrl, changedGuide((graph) => {
+    graph[0]['@index'] = value;
   }), [`JSON-LD avec un @index invalide (attendu une chaîne, observé ${shown})`]);
 });
 

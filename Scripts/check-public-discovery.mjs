@@ -739,7 +739,7 @@ function parseHttpLinks(headers, responseUrl, { variants = true } = {}) {
       // RFC 8288 B.2/B.3 use the first anchor even when it is empty and resolves to this page.
       if (name === 'hreflang') {
         hreflangs.push(value ?? '');
-        if (fusedUnquoted) malformed ??= 'point-virgule manquant';
+        malformed ??= lost ?? (fusedUnquoted ? 'point-virgule manquant' : undefined);
       } else if (name === 'anchor') {
         if (!lost && context === undefined) {
           const wellFormed = !spacingProblems.length && !fusedUnquoted && (!unquoted || httpToken.test(unquoted));
@@ -883,7 +883,10 @@ const shownJsonLength = 200;
 function observedJson(value) {
   try {
     const json = JSON.stringify(value);
-    return json.length > shownJsonLength ? json.slice(0, shownJsonLength) + '…' : json;
+    if (json.length <= shownJsonLength) return json;
+    const code = json.charCodeAt(shownJsonLength - 1);
+    const cut = code >= 0xd800 && code <= 0xdbff ? shownJsonLength - 1 : shownJsonLength;
+    return json.slice(0, cut) + '…';
   } catch (error) {
     if (!(error instanceof RangeError)) throw error;
     return 'valeur trop profonde pour être affichée';
@@ -1088,20 +1091,25 @@ function documentBaseUrl(baseHref, url) {
 
 // RFC 3986, section 5.2.4, including non-hierarchical paths from <base href>.
 function removeDotSegments(path) {
-  const minLength = path.startsWith('/') ? 1 : 0;
-  const segments = path.split('/');
-  const last = segments.pop();
   const output = [];
-  for (const segment of segments) {
-    if (segment === '..') {
-      if (output.length > minLength) output.pop();
-    } else if (segment !== '.') output.push(segment);
+  let i = 0;
+  const len = path.length;
+  while (i < len) {
+    if (path.startsWith('../', i)) i += 3;
+    else if (path.startsWith('./', i)) i += 2;
+    else if (path.startsWith('/./', i)) i += 2;
+    else if (i + 2 === len && path.startsWith('/.', i)) { output.push('/'); break; }
+    else if (path.startsWith('/../', i)) { i += 3; output.pop(); }
+    else if (i + 3 === len && path.startsWith('/..', i)) { output.pop(); output.push('/'); break; }
+    else if ((i + 1 === len && path[i] === '.') || (i + 2 === len && path.startsWith('..', i))) break;
+    else {
+      const next = path.indexOf('/', i + (path[i] === '/' ? 1 : 0));
+      if (next === -1) { output.push(path.slice(i)); break; }
+      output.push(path.slice(i, next));
+      i = next;
+    }
   }
-  if (last === '..' && output.length > minLength) output.pop();
-  if (last === '.' || last === '..') {
-    if (output.length) output.push('');
-  } else output.push(last);
-  return output.join('/');
+  return output.join('');
 }
 
 // Compare identifiers as JSON-LD expands them (JSON-LD 1.1 API, section 5.2.2). Absolute IRIs stay
