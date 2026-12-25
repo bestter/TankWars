@@ -2893,7 +2893,7 @@ test('resolves relative JSON-LD @id values against the HTML <base> element witho
   }));
 
   // HTML uses the first <base href> in tree order, skipping <base> without href and inert markup,
-  // and falling back to the served URL when that first href is invalid or uses data:/javascript:.
+  // and falling back to the served URL when that first href is invalid or uses data:/javascript:/vbscript:.
   await expectCauses(guideUrl, withBase('<base target="_blank"><base href="https://example.test/"><base href="https://tankwars-game.com/guide/">', (graph) => {
     const [howTo] = graph;
     graph.unshift({ '@id': guideUrl + '#howto', url: howTo.url });
@@ -2906,7 +2906,10 @@ test('resolves relative JSON-LD @id values against the HTML <base> element witho
 
   for (const [place, ignoredBase] of [
     ['<head>', '<base href="https://[::1"><base href="https://example.test/">'],
+    ['<head>', '<base href="data:text/html,ignored"><base href="https://example.test/">'],
     ['<head>', '<base href="javascript:void(0)"><base href="https://example.test/">'],
+    ['<head>', '<base href="vbscript:msgbox(1)"><base href="https://example.test/">'],
+    ['<head>', '<base href="VBSCRIPT:msgbox(1)"><base href="https://example.test/">'],
     ['<head>', '<noscript><base href="https://example.test/"></noscript>'],
     ['<head>', '<template><base href="https://example.test/"></template>'],
     ['<body>', '<svg><base href="https://example.test/"></svg>'],

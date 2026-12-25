@@ -1070,11 +1070,11 @@ function readReference(value, inheritedContext, { allowSet = false } = {}) {
 }
 
 // HTML determines the document base URL from the first <base href> in tree order,
-// falling back to the served URL when parsing fails or yields data:/javascript:.
+// falling back to the served URL when parsing fails or yields data:/javascript:/vbscript:.
 function documentBaseUrl(baseHref, url) {
   if (baseHref === undefined) return url;
   const parsed = URL.parse(baseHref, url);
-  if (!parsed || parsed.protocol === 'data:' || parsed.protocol === 'javascript:') return url;
+  if (!parsed || parsed.protocol === 'data:' || parsed.protocol === 'javascript:' || parsed.protocol === 'vbscript:') return url;
   return parsed.href;
 }
 
