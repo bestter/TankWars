@@ -9,6 +9,7 @@ import {
   resetMotionFromBarrel,
   advanceProjectile,
   gustV4Acceleration,
+  hypot2,
   BALLISTICS_DT,
   projectileOutOfBounds,
   BALLISTICS_BASE_SPEED,
@@ -441,6 +442,37 @@ describe('projectileMotion', () => {
     it('does not return true when above top bound', () => {
       // Y is positive downwards, so negative Y is above the screen
       expect(projectileOutOfBounds({ x: 100, y: -1000, vx: 0, vy: 0 }, 800, 600)).toBe(false);
+    });
+  });
+
+  describe('hypot2', () => {
+    it('matches Math.hypot on zeros, infinities, NaN, subnormals and extreme exponents', () => {
+      const values = [
+        0, -0, 1, -1, 3, 4,
+        Number.MIN_VALUE, 1e-323, 2.2250738585072014e-308, 1e-200, 1e-154,
+        1e-16, 1e154, 1e200, 1e307, Number.MAX_VALUE,
+        Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN,
+      ];
+      for (const a of values) {
+        for (const b of values) {
+          expect(Object.is(hypot2(a, b), Math.hypot(a, b))).toBe(true);
+        }
+      }
+    });
+
+    it('matches Math.hypot bit for bit across deterministic velocity samples', () => {
+      let state = 0x12345678;
+      const next = (): number => {
+        state = (state + 0x6d2b79f5) | 0;
+        let t = Math.imul(state ^ (state >>> 15), 1 | state);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+      for (let i = 0; i < 10_000; i++) {
+        const a = (next() - 0.5) * 1600;
+        const b = (next() - 0.5) * 1600;
+        expect(Object.is(hypot2(a, b), Math.hypot(a, b))).toBe(true);
+      }
     });
   });
 });
