@@ -2267,6 +2267,9 @@ for (const link of [
   '</faq/>; ANCHOR=.\u00a0; rel=alternate; hreflang=fr',
   '</faq/>; anchor=.\tother; anchor="/other/"; rel="canonical alternate"; hreflang=fr',
   '</faq/>; rel=canonical; anchor=.crossorigin=anonymous',
+  '</faq/>; anchor=other rel="canonical"',
+  '</faq/>; anchor=other title="x"; rel="canonical"',
+  '</faq/>; rel="canonical"; anchor=other title="x"',
   '</faq/>; rel=canonical; anchor="https://["',
   '</faq/>; rel=canonical; anchor=". crossorigin"',
   '</faq/>; rel=canonical; anchor=" ."',
@@ -2398,6 +2401,11 @@ test('reads a Link parameter after a long run of HTTP whitespace within the prob
   await expectCauses(guideUrl, () => withLink(guideUrl, link), [`canonique HTTP divergente (attendu ${guideUrl})`]);
   const elapsed = performance.now() - start;
   assert.ok(elapsed < 6_000, 'Parsing Link whitespace took ' + elapsed + ' ms');
+});
+
+test('rejects an unquoted hreflang followed by another parameter without a semicolon', async () => {
+  const link = '</fr/guide/>; rel=alternate; hreflang=fr title="x"';
+  await expectCauses(guideUrl, () => withLink(guideUrl, link), [malformedLink(link)]);
 });
 
 for (const [parameter, parameters] of [
@@ -2727,6 +2735,8 @@ for (const [extra, problem] of [
   [{ '@value': 'texte', '@type': '' }, '@type invalide pour @value'],
   [{ '@value': 'texte', '@type': 'a b' }, '@type invalide pour @value'],
   [{ '@value': 'texte', '@type': 'https:/example.test/text' }, '@type invalide pour @value'],
+  [{ '@value': 'texte', '@type': 'https://[invalid' }, '@type invalide pour @value'],
+  [{ '@value': 'texte', '@type': 'http://:443' }, '@type invalide pour @value'],
   [{ '@value': 'texte', '@type': 'https://example.test/a b' }, '@type invalide pour @value'],
   [{ '@value': 'texte', '@type': ['Text', 'Thing'] }, '@type invalide pour @value'],
   [{ '@type': '@json', '@value': {}, '@direction': 'rtl' }, '@type incompatible avec @direction'],
@@ -2743,7 +2753,8 @@ test('accepts scalar and @json literals without counting their content as declar
   await expectAccepted(guideUrl, changedGuide((graph) => {
     graph.push({ '@type': '@json', '@value': secondHowTo }, { '@type': '@json', '@value': [secondHowTo], '@index': 'json' },
       { '@value': 42 }, { '@value': false }, { '@value': 'Guide', '@language': 'fr', '@direction': 'ltr' },
-      { '@value': null, '@language': 'en' }, { '@value': 'Guide', '@type': 'https://schema.org/HowTo' });
+      { '@value': null, '@language': 'en' }, { '@value': 'Guide', '@type': 'https://schema.org/HowTo' },
+      { '@value': '2026-12-24', '@type': 'Date' }, { '@value': '2026-12-24', '@type': 'schema:Date' });
   }));
 });
 
@@ -2843,6 +2854,24 @@ for (const [extra, problem] of [
   });
 }
 
+test('reports missing URLs alongside an invalid @index on an empty @set or a node without @id', async () => {
+  const frHome = site + '/fr/';
+  for (const codeRepository of [{ '@set': [], '@index': 42 }, { '@index': 42 }]) {
+    await expectCauses(frHome, changed(frHome, editGraph('/fr/', (data) => {
+      data['@graph'][1].codeRepository = codeRepository;
+    })), [
+      invalidIndex(42).replace('JSON-LD', 'JSON-LD SoftwareSourceCode : codeRepository'),
+      `JSON-LD SoftwareSourceCode : codeRepository divergent (attendu ${repository}, observé absent ou illisible)`,
+    ]);
+  }
+  await expectCauses(guideUrl, changedGuide((graph) => {
+    graph[1].itemListElement[0].item = { '@index': 42 };
+  }), [
+    invalidIndex(42).replace('JSON-LD', 'JSON-LD BreadcrumbList : item du ListItem à la position 1'),
+    ...wrongTrail,
+  ]);
+});
+
 test('requires one URL across set members, aliases and descriptions', async () => {
   await expectCauses(guideUrl, changedGuide((graph) => {
     graph.push({ '@id': '#howto', 'schema:url': { '@set': [{ '@id': site + '/faq/' }] } });
@@ -2935,6 +2964,25 @@ test('resolves relative JSON-LD @id values against the HTML <base> element witho
     delete first.item;
     graph.push({ '@id': guideUrl + '#home', item: site + '/' });
   }), wrongTrail);
+
+  // Non-hierarchical bases must resolve dot segments and relative paths per RFC 3986 §5.2.
+  for (const [baseHref, relative, expected, wrong] of [
+    ['urn:example:a/b', '../c', 'urn:c', 'urn:example:a/c'],
+    ['urn:example', 'foo', 'urn:foo', 'urn:/foo'],
+  ]) {
+    await expectAccepted(guideUrl, withBase(`<base href="${baseHref}">`, (graph) => {
+      const first = graph[1].itemListElement[0];
+      first['@id'] = relative;
+      delete first.item;
+      graph.push({ '@id': expected, item: site + '/' });
+    }));
+    await expectCauses(guideUrl, withBase(`<base href="${baseHref}">`, (graph) => {
+      const first = graph[1].itemListElement[0];
+      first['@id'] = relative;
+      delete first.item;
+      graph.push({ '@id': wrong, item: site + '/' });
+    }), wrongTrail);
+  }
 });
 
 test('requires the explicit absolute identity in the same graph as the typed description', async () => {
@@ -3297,8 +3345,16 @@ test('keeps independent diagnostics when a deeply nested invalid value is too de
   const [snippet, issue, ...rest] = causes(report, guideUrl);
   assert.equal(snippet, forbiddenSnippet('nosnippet', 'X-Robots-Tag'));
   const prefix = 'JSON-LD avec un @index invalide (attendu une chaîne, observé ';
-  assert.ok([nested, 'valeur trop profonde pour être affichée'].some((value) => issue === prefix + value + ')'), report);
+  assert.ok([nested.slice(0, 200) + '…', 'valeur trop profonde pour être affichée'].some((value) => issue === prefix + value + ')'), report);
   assert.deepEqual(rest, []);
+});
+
+test('truncates long serialized JSON values in diagnostics', async () => {
+  const longValue = Array.from({ length: 100 }, () => 'abcd');
+  const shown = JSON.stringify(longValue).slice(0, 200) + '…';
+  await expectCauses(guideUrl, changedGuide((graph) => {
+    graph[0]['@index'] = longValue;
+  }), [`JSON-LD avec un @index invalide (attendu une chaîne, observé ${shown})`]);
 });
 
 test('keeps deeply nested non-null URL values during a nest merge', async () => {
@@ -4077,10 +4133,22 @@ for (const [name, change, expected] of [
 }
 
 test('accepts the UTC day of the run from its first to its last millisecond', async () => {
-  const response = changed(sitemapUrl, sitemapEntry(guideUrl, lastmod('\n 2026-12-21 ')));
+  const response = changed(sitemapUrl, sitemapEntry(guideUrl, lastmod('\t\r\n 2026-12-21 \t\r\n')));
   for (const time of ['00:00:00.000', '23:59:59.999']) {
     await expectAccepted(sitemapUrl, response, { now: Date.parse(`2026-12-21T${time}Z`) });
   }
+});
+
+test('rejects non-XML whitespace around sitemap lastmod and loc values', async () => {
+  const nbspDate = '\u00a02026-12-21\u00a0';
+  await expectCauses(sitemapUrl, changed(sitemapUrl, sitemapEntry(guideUrl, lastmod(nbspDate))), [
+    `lastmod invalide pour ${guideUrl} (attendu une vraie date AAAA-MM-JJ, observé ${JSON.stringify(nbspDate)})`,
+  ], { now: december21 });
+  const nbspLoc = `\u00a0${guideUrl}\u00a0`;
+  await expectCauses(sitemapUrl, changed(sitemapUrl, (body) => body.replace(`<loc>${guideUrl}</loc>`, `<loc>${nbspLoc}</loc>`)), [
+    `sitemap divergent (URL manquantes : ${guideUrl}, inattendues : 1, doublons : 0)`,
+    'URL inattendue dans le sitemap : l’entrée 3 (loc masqué)',
+  ], { now: december21 });
 });
 
 test('accepts a text date beside an XML comment', async () => {

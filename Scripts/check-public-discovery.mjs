@@ -715,8 +715,10 @@ function parseHttpLinks(headers, responseUrl, { variants = true } = {}) {
     let boundary = parameters.match(/^\s*/)[0];
     let lost;
     let malformed;
-    for (const { groups } of matches) {
+    for (const [index, { groups }] of matches.entries()) {
       const { separator, beforeName, beforeEquals, quoted, afterQuoted, unquoted } = groups;
+      const next = matches[index + 1]?.groups;
+      const fusedUnquoted = unquoted !== undefined && Boolean(next && !next.separator);
       if (!separator) lost ??= 'point-virgule manquant';
       else if (nonHttpWhitespace.test(boundary)) lost ??= badBoundary;
       boundary = afterQuoted ?? '';
@@ -735,10 +737,12 @@ function parseHttpLinks(headers, responseUrl, { variants = true } = {}) {
         }
       }
       // RFC 8288 B.2/B.3 use the first anchor even when it is empty and resolves to this page.
-      if (name === 'hreflang') hreflangs.push(value ?? '');
-      else if (name === 'anchor') {
+      if (name === 'hreflang') {
+        hreflangs.push(value ?? '');
+        if (fusedUnquoted) malformed ??= 'point-virgule manquant';
+      } else if (name === 'anchor') {
         if (!lost && context === undefined) {
-          const wellFormed = !spacingProblems.length && (!unquoted || httpToken.test(unquoted));
+          const wellFormed = !spacingProblems.length && !fusedUnquoted && (!unquoted || httpToken.test(unquoted));
           context = linkAnchorContext(value ?? '', wellFormed, responseUrl);
           parameterProblems.push(...spacingProblems);
         }
@@ -873,10 +877,13 @@ function* jsonValues(value, { unwrapSets = false } = {}) {
 
 const unwrap = (value) => jsonValues(value, { unwrapSets: true });
 
+const shownJsonLength = 200;
+
 // Node 24 can parse deeper JSON than it can stringify. Keep the diagnostic even then.
 function observedJson(value) {
   try {
-    return JSON.stringify(value);
+    const json = JSON.stringify(value);
+    return json.length > shownJsonLength ? json.slice(0, shownJsonLength) + '…' : json;
   } catch (error) {
     if (!(error instanceof RangeError)) throw error;
     return 'valeur trop profonde pour être affichée';
@@ -932,7 +939,8 @@ function graphKeywordProblem(node, context) {
       if (qualifier) return `@type incompatible avec ${qualifier}`;
       // A literal has one datatype, either @json or a term expanding to an IRI.
       if (type !== '@json' && (!isText(type) || !type || /[\s\p{Cc}]/u.test(type) || /^(?:@|_:)/.test(type)
-        || malformedHttpScheme.test(type) || (!isSchemaContext(context) && !URL.canParse(type)))) {
+        || malformedHttpScheme.test(type)
+        || ((!isSchemaContext(context) || type.includes(':')) && !URL.canParse(type)))) {
         return '@type invalide pour @value';
       }
     }
@@ -1057,16 +1065,16 @@ function readSetWrapper(node, inheritedContext) {
 
 // References can be URLs or nodes with an identity. Process their local context before reading @id.
 function readReference(value, inheritedContext, { allowSet = false } = {}) {
-  if (!isObject(value)) return { value };
+  if (!isObject(value)) return { value, readable: true };
   const unfolded = unfoldNest(value);
   if (unfolded.problem) return { problems: [unfolded.problem] };
   const { node } = unfolded;
   if (allowSet && '@set' in node) return readSetWrapper(node, inheritedContext);
   if (!hasSupportedLocalContext(node)) return { problems: [unsupportedContext(node)] };
   const context = effectiveContext(node, inheritedContext);
-  if (!isNode(node) || !hasValidType(node)) return {};
+  if (!isNode(node) || !hasValidType(node)) return { readable: true };
   const problems = uncountedNodeProblems(node, context);
-  return { value: node['@id'], problems };
+  return { value: node['@id'], problems, readable: !('@id' in node) || isText(node['@id']) };
 }
 
 // HTML determines the document base URL from the first <base href> in tree order,
@@ -1078,18 +1086,21 @@ function documentBaseUrl(baseHref, url) {
   return parsed.href;
 }
 
-// RFC 3986, section 5.2.4, for a path that starts with a slash or is empty.
+// RFC 3986, section 5.2.4, including non-hierarchical paths from <base href>.
 function removeDotSegments(path) {
+  const minLength = path.startsWith('/') ? 1 : 0;
   const segments = path.split('/');
   const last = segments.pop();
   const output = [];
   for (const segment of segments) {
     if (segment === '..') {
-      if (output.length > 1) output.pop();
+      if (output.length > minLength) output.pop();
     } else if (segment !== '.') output.push(segment);
   }
-  if (last === '..' && output.length > 1) output.pop();
-  output.push(last === '.' || last === '..' ? '' : last);
+  if (last === '..' && output.length > minLength) output.pop();
+  if (last === '.' || last === '..') {
+    if (output.length) output.push('');
+  } else output.push(last);
   return output.join('/');
 }
 
@@ -1111,7 +1122,12 @@ function resolvedId(node, baseUrl) {
     if (!path) {
       path = base.path;
       query ??= base.query;
-    } else if (!path.startsWith('/')) path = (base.path.slice(0, base.path.lastIndexOf('/') + 1) || '/') + path;
+    } else if (!path.startsWith('/')) {
+      const prefix = base.authority !== undefined && !base.path
+        ? '/'
+        : base.path.slice(0, base.path.lastIndexOf('/') + 1);
+      path = prefix + path;
+    }
   }
   const component = (prefix, value) => value === undefined ? '' : prefix + value;
   return base.scheme + ':' + component('//', authority) + removeDotSegments(path)
@@ -1184,9 +1200,9 @@ function breadcrumbProblems({ descriptions, graph }, [home, url], baseUrl) {
     // Only the final entry can omit item and stand for the containing page.
     const last = index === trail.length - 1;
     if (last && item === undefined) continue;
-    const { value, problems: issues = [] } = readReference(item?.value, item?.context);
+    const { value, problems: issues = [], readable } = readReference(item?.value, item?.context);
     for (const problem of issues) problems.push(`JSON-LD BreadcrumbList : item du ListItem à la position ${position} ${problem}`);
-    if (issues.length && !isText(value)) continue;
+    if (issues.length && !readable) continue;
     if (!isWebUrl(value) || (index === 0 && value !== home) || (last && value !== url)) problems.push(divergent);
   }
   return problems;
@@ -1347,6 +1363,7 @@ function htmlMetadata(document) {
 function schemaReferenceValues(descriptions, property) {
   const values = [];
   const problems = [];
+  let blocked = false;
   const pending = [];
   for (const { node, context } of descriptions) {
     pending.push({ members: schemaProperties(node, property, context), context });
@@ -1359,11 +1376,12 @@ function schemaReferenceValues(descriptions, property) {
         const reference = readReference(member, inherited, { allowSet: true });
         for (const problem of reference.problems ?? []) problems.push(problem);
         if ('set' in reference) pending.push({ members: reference.set, context: reference.context });
-        else if (!reference.problems?.length || isText(reference.value)) values.push(reference.value);
+        else if (reference.readable) values.push(reference.value);
+        else blocked = true;
       }
     }
   }
-  return { values, problems };
+  return { values, problems, blocked };
 }
 
 function matchNodeTypes(nodes, types) {
@@ -1456,9 +1474,9 @@ function structuredDataProblems({ scripts, baseHref }, url) {
       if (!('@id' in identity) || isText(identity['@id'])) compare('@id', id, identity['@id']);
     }
     for (const [property, target] of Object.entries(references)) {
-      const { values, problems: issues } = schemaReferenceValues(descriptions, property);
+      const { values, problems: issues, blocked } = schemaReferenceValues(descriptions, property);
       for (const problem of issues) problems.push(`JSON-LD ${name} : ${property} ${problem}`);
-      if (!issues.length || values.length) compare(property, target, values.length === 1 ? values[0] : undefined);
+      if (!blocked || values.length) compare(property, target, values.length === 1 ? values[0] : undefined);
     }
     if (trail) {
       for (const problem of breadcrumbProblems(entry, trail, baseUrl)) problems.push(problem);
@@ -1518,6 +1536,8 @@ function withSignalHeader(verify) {
   };
 }
 
+const trimXmlWhitespace = (value) => value.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, '');
+
 // Compare whole days: midnight UTC of a valid date is after now only from the next UTC day.
 function lastmodProblems(url, elements, now) {
   if (!elements.length) return [`lastmod absent pour ${url}`];
@@ -1525,7 +1545,7 @@ function lastmodProblems(url, elements, now) {
   // textContent would also read a date nested in a child element.
   const texts = elements.filter((element) => !element.children.length);
   if (texts.length < elements.length) problems.push(`lastmod avec un élément enfant pour ${url} (attendu une date en texte seul)`);
-  for (const value of new Set(texts.map((element) => element.textContent.trim()))) {
+  for (const value of new Set(texts.map((element) => trimXmlWhitespace(element.textContent)))) {
     const time = /^\d{4}-\d{2}-\d{2}$/.test(value) ? Date.parse(value) : NaN;
     // Date.parse may roll February 31 into March.
     if (Number.isNaN(time) || !new Date(time).toISOString().startsWith(value)) {
@@ -1556,7 +1576,7 @@ function sitemapProblems(document, now) {
       invalidEntries.push('entrée sitemap sans loc texte unique');
       continue;
     }
-    const url = locations[0].textContent.trim();
+    const url = trimXmlWhitespace(locations[0].textContent);
     urls.push(url);
     let label = url;
     if (officialUrls.has(url)) {
