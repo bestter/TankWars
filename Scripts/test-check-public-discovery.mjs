@@ -2704,6 +2704,79 @@ test('compares targetProduct across descriptions of the same @id on the French h
   })), [`JSON-LD SoftwareSourceCode : targetProduct divergent (attendu ${game}, observé absent ou illisible)`]);
 });
 
+// The node map behind the conversion to RDF merges the descriptions of a node within each graph, wherever they are,
+// and stops when their @index values differ (JSON-LD 1.1 API, section 7.2.2).
+const conflictingIndexes = (id, first, second) =>
+  `JSON-LD avec des @index contradictoires pour ${JSON.stringify(id)} dans le même graphe (observé ${JSON.stringify(first)} et ${JSON.stringify(second)})`;
+const guideIndexes = [conflictingIndexes(guideUrl + '#howto', 'guide', 'faq')];
+const otherIndex = { '@id': '#howto', '@index': 'faq' };
+
+for (const [name, edit] of [
+  ['the same @graph', (graph) => { graph.push({ ...otherIndex, '@id': guideUrl + '#howto' }); }],
+  ['the same @graph with a relative id', (graph) => { graph.push({ id: '#howto', '@index': 'faq' }); }],
+  ['@included, @set and @nest', (graph) => { graph.push({ '@included': { '@set': [{ '@nest': otherIndex }] } }); }],
+  ['an indexed @set', (graph) => { graph.push({ '@index': 'guide', '@set': otherIndex }); }],
+  ['an ordinary property', (graph) => { graph[1].about = { '@type': 'WebPage', hasPart: [otherIndex] }; }],
+  ['a list in an ordinary property', (graph) => { graph[1].about = { '@list': [otherIndex] }; }],
+  ['a @reverse target', (graph) => { graph[1]['@reverse'] = { about: otherIndex }; }],
+  ['a breadcrumb item', (graph) => { graph[1].itemListElement[0].item = { '@id': site + '/', '@included': otherIndex }; }],
+]) {
+  test('rejects conflicting indexes on the HowTo from a second description in ' + name, async () => {
+    await expectCauses(guideUrl, changedGuide((graph) => {
+      graph[0]['@index'] = 'guide';
+      edit(graph);
+    }), guideIndexes);
+  });
+}
+
+test('rejects conflicting indexes across scripts, inside one named graph and on blank nodes, once per node', async () => {
+  const context = { '@context': 'https://schema.org' };
+  const indexed = editGraph('/guide/', (data) => { data['@graph'][0]['@index'] = 'guide'; });
+  await expectCauses(guideUrl, changed(guideUrl, (body) => indexed(body).replace('</body>', jsonLd({ ...context, ...otherIndex }) + '</body>')), guideIndexes);
+  await expectCauses(guideUrl, changedGuide((graph) => {
+    graph.push({ '@id': '#other', '@graph': [{ ...otherIndex, '@index': 'guide' }] }, { id: guideUrl + '#other', '@graph': otherIndex });
+  }), guideIndexes);
+  await expectCauses(guideUrl, changedGuide((graph) => {
+    graph.push(...['', 'b', 'c', ''].map((index) => ({ '@id': '_:extra', '@index': index })));
+  }), [conflictingIndexes('_:extra', '', 'b')]);
+});
+
+for (const [name, edit] of [
+  ['equal indexes in the same graph', (graph) => { graph.push({ ...otherIndex, '@index': 'guide' }); }],
+  ['a second description without an index', (graph) => { graph.push({ '@id': '#howto', name: 'Guide' }); }],
+  ['another index in a named graph', (graph) => { graph.push({ '@id': '#other', '@graph': [otherIndex] }); }],
+  ['another index in an unnamed graph', (graph) => { graph.push({ '@graph': [otherIndex] }); }],
+  ['another index in the graph that the HowTo names', (graph) => { graph[0]['@graph'] = [otherIndex]; }],
+  ['another index on other identities and nodes without one', (graph) => {
+    graph.push({ ...otherIndex, '@id': '#other' }, { name: 'Guide', '@index': 'a' }, { name: 'Guide', '@index': 'b' });
+  }],
+  ['another index on a @set, a literal and a list dropped from the graph', (graph) => {
+    graph.push({ '@set': [], '@index': 'faq' }, { '@list': [otherIndex] });
+    graph[0].description = { '@value': 'Guide', '@index': 'faq' };
+    graph[0].isBasedOn = { '@type': '@json', '@value': otherIndex };
+  }],
+]) {
+  test('accepts an indexed HowTo with ' + name, async () => {
+    await expectAccepted(guideUrl, changedGuide((graph) => {
+      graph[0]['@index'] = 'guide';
+      edit(graph);
+    }));
+  });
+}
+
+test('ignores the index of a description that expansion drops with its unmapped property', async () => {
+  const extra = (key) => jsonLd({ '@id': guideUrl + '#howto', '@index': 'guide', [key]: otherIndex });
+  const withExtra = (key) => changed(guideUrl, (body) => body.replace('</body>', extra(key) + '</body>'));
+  await expectAccepted(guideUrl, withExtra('about'));
+  await expectCauses(guideUrl, withExtra('https://schema.org/about'), guideIndexes);
+});
+
+test('finds conflicting indexes at any depth in ordinary properties', async () => {
+  const depth = 12_000;
+  const nested = '{"about":'.repeat(depth) + JSON.stringify(otherIndex) + '}'.repeat(depth);
+  await expectCauses(guideUrl, changed(guideUrl, (body) => body.replace('"@type":"HowTo"', `"@type":"HowTo","@index":"guide","about":${nested}`)), guideIndexes);
+});
+
 const invalidDirection = (value) => invalidKeyword('@direction', '« ltr » ou « rtl »', value);
 const invalidLanguage = (value) => invalidKeyword('@language', 'une chaîne', value);
 
@@ -3455,6 +3528,80 @@ test('rejects a colliding @id introduced through @nest', async () => {
   })), ['JSON-LD avec un @nest invalide (@id répété dans le même nœud)']);
 });
 
+// The Schema.org context defines id as an alias of @id. Expansion rejects a node that uses both, even with equal values.
+const collidingIds = 'JSON-LD avec une collision de mots-clés (@id et son alias id dans le même nœud)';
+const howToId = guideUrl + '#howto';
+
+for (const [name, edit] of [
+  ['beside a wrong id', (howTo) => { howTo.id = 'https://example.com/wrong'; }],
+  ['beside an equal id', (howTo) => { howTo.id = howToId; }],
+  ['beside a null id', (howTo) => { howTo.id = null; }],
+  ['after id', (howTo) => ({ id: howToId, ...howTo })],
+  ['beside an id from @nest', (howTo) => { howTo['@nest'] = { id: 'https://example.com/wrong' }; }],
+  ['from @nest beside id', ({ '@id': id, ...howTo }) => ({ ...howTo, id, '@nest': { '@id': id } })],
+  ['and id from the same @nest', ({ '@id': id, ...howTo }) => ({ ...howTo, '@nest': { id, '@id': id } })],
+  ['and id from separate levels of @nest', ({ '@id': id, ...howTo }) => ({ ...howTo, '@nest': [{ id }, { '@nest': { '@id': id } }] })],
+]) {
+  test('rejects a HowTo with @id ' + name, async () => {
+    await expectCauses(guideUrl, changedGuide((graph) => { graph[0] = edit(graph[0]) ?? graph[0]; }), [collidingIds]);
+  });
+}
+
+test('rejects an id repeated through @nest', async () => {
+  await expectCauses(guideUrl, changedGuide((graph) => {
+    const { '@id': id, ...howTo } = graph[0];
+    graph[0] = { ...howTo, id, '@nest': { id } };
+  }), ['JSON-LD avec un @nest invalide (@id répété dans le même nœud)']);
+});
+
+test('rejects colliding identities in references, breadcrumb steps and reverse targets', async () => {
+  await expectCauses(guideUrl, changedGuide(([howTo, list]) => {
+    howTo.url = { '@id': guideUrl, id: guideUrl };
+    howTo['@reverse'] = { about: { '@id': '#about', '@nest': { id: '#about' } } };
+    list.itemListElement[0].item = { id: site + '/', '@id': site + '/' };
+  }), [collidingIds, collidingIds.replace('JSON-LD', 'JSON-LD HowTo : url'),
+    collidingIds.replace('JSON-LD', 'JSON-LD BreadcrumbList : item du ListItem à la position 1')]);
+  await expectCauses(guideUrl, changedGuide(([, list]) => {
+    Object.assign(list.itemListElement[0], { '@id': '#step', id: '#step' });
+  }), [collidingIds.replace('JSON-LD', 'JSON-LD BreadcrumbList : ListItem')]);
+});
+
+for (const [name, edit] of [
+  ['id', ({ '@id': id, ...howTo }) => ({ ...howTo, id })],
+  ['id under @nest', ({ '@id': id, ...howTo }) => ({ ...howTo, '@nest': { id } })],
+  ['@id under @nest', ({ '@id': id, ...howTo }) => ({ ...howTo, '@nest': { '@id': id } })],
+]) {
+  test('accepts a HowTo whose only identity is ' + name, async () => {
+    await expectAccepted(guideUrl, changedGuide((graph) => { graph[0] = edit(graph[0]); }));
+  });
+}
+
+test('reads id as the identity of a description, a reference and a named graph', async () => {
+  await expectAccepted(guideUrl, changedGuide((graph) => {
+    delete graph[0].url;
+    graph.push({ id: '#howto', url: { id: guideUrl } });
+    for (const step of graph[1].itemListElement) step.item = { id: step.item };
+  }));
+  await expectCauses(guideUrl, changedGuide((graph) => {
+    graph.push({ id: '#howto', url: site + '/faq/' });
+  }), ambiguousGuideUrl);
+  await expectCauses(guideUrl, changedGuide((graph) => {
+    const howTo = graph.shift();
+    graph.push({ id: '#other', '@graph': [howTo] }, { '@id': '#other', '@graph': [{ id: '#howto', url: site + '/faq/' }] });
+  }), ambiguousGuideUrl);
+  await expectCauses(guideUrl, changedGuide((graph) => { graph[0].id = 42; delete graph[0]['@id']; }), [`JSON-LD avec un ${invalidId(42)}`]);
+});
+
+test('resolves the id alias under the context of its own node', async () => {
+  // Without the Schema.org context, id is an unmapped term that expansion drops.
+  const absolute = (id) => ({ '@id': howToId, id, 'https://schema.org/name': 'Guide' });
+  await expectAccepted(guideUrl, changed(guideUrl, (body) => body.replace('</body>', jsonLd(absolute('#other')) + '</body>')));
+  await expectCauses(guideUrl, changed(guideUrl, (body) => body.replace('</body>',
+    jsonLd({ ...absolute('#other'), '@context': 'https://schema.org/' }) + '</body>')), [collidingIds]);
+  // Expansion ignores the context of a nested map.
+  await expectCauses(guideUrl, changedGuide(([howTo]) => { howTo['@nest'] = { '@context': null, id: howToId }; }), [collidingIds]);
+});
+
 test('keeps conflicting URL values introduced through @nest', async () => {
   await expectCauses(guideUrl, changed(guideUrl, editGraph('/guide/', (data) => {
     data['@graph'][0].url = site + '/';
@@ -4003,6 +4150,45 @@ for (const [name, change] of [
     await expectCauses(guideUrl, changed(guideUrl, change), ['JSON-LD avec un attribut src (attendu un bloc en ligne)']);
   });
 }
+
+// An HTML data block needs a valid MIME type string, whose grammar is the media type of RFC 9110, section 8.3.1.
+const withScriptType = (type) => (body) => body.replace('type="application/ld+json"', () => `type='${type}'`);
+const invalidScriptType = (type) =>
+  `JSON-LD avec un attribut type invalide (attendu application/ld+json, avec des paramètres valides s’il y en a, observé ${JSON.stringify(type)})`;
+
+for (const type of [
+  'application/ld+json; INVALID ==', 'application/ld+json; charset', 'application/ld+json; charset=', 'application/ld+json; charset =utf-8',
+  'application/ld+json; charset="utf-8', 'application/ld+json; charset=utf-8 profile=x', 'application/ld+json;charset=utf-8 ',
+  'application/ld+json;profile=http://www.w3.org/ns/json-ld#expanded', ' application/ld+json', 'application/ld+json\n', 'application/ld+json\u00a0;',
+]) {
+  test('rejects the only JSON-LD block with the script type ' + JSON.stringify(type), async () => {
+    await expectCauses(guideUrl, changed(guideUrl, withScriptType(type)), [invalidScriptType(type)]);
+  });
+}
+
+for (const type of [
+  'application/ld+json', 'application/ld+json;', 'application/ld+json ;; \t', 'Application/LD+JSON;Charset=UTF-8 ; x=y',
+  'application/ld+json; profile="http://www.w3.org/ns/json-ld#expanded"; note="a;b \\" é"',
+]) {
+  test('accepts the only JSON-LD block with the script type ' + JSON.stringify(type), async () => {
+    await expectAccepted(guideUrl, changed(guideUrl, withScriptType(type)));
+  });
+}
+
+test('reports an invalid JSON-LD script type beside the expected graph and together with a src attribute', async () => {
+  const type = 'application/ld+json; INVALID ==';
+  const extra = (attributes) => changed(guideUrl, (body) => body.replace('</head>', `<script type="${type}"${attributes}>{}</script></head>`));
+  await expectCauses(guideUrl, extra(''), [invalidScriptType(type)]);
+  await expectCauses(guideUrl, extra(' src="/graph.json"'), [invalidScriptType(type), 'JSON-LD avec un attribut src (attendu un bloc en ligne)']);
+});
+
+test('reads a long invalid script type without backtracking and truncates it in the diagnostic', async () => {
+  const type = 'application/ld+json' + ('; \t'.repeat(20) + ' '.repeat(2_000)).repeat(20) + '; a=b'.repeat(2_000) + '; INVALID ==';
+  const start = performance.now();
+  const shown = JSON.stringify(type).slice(0, 200) + '…';
+  await expectCauses(guideUrl, changed(guideUrl, withScriptType(type)), [invalidScriptType('').replace('""', () => shown)]);
+  assert.ok(performance.now() - start < 5_000);
+});
 
 test('accepts other scripts with a src attribute', async () => {
   await expectAccepted(guideUrl, changed(guideUrl, (body) => body.replace('</head>', '<script type="module" src="/main.js"></script></head>')));

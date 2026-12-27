@@ -867,8 +867,8 @@ function* jsonValues(value, { unwrapSets = false } = {}) {
     const member = pending.pop();
     if (Array.isArray(member)) pushReversed(pending, member);
     else if (unwrapSets && isObject(member)) {
-      // Unfold before deciding if this is a set. Keep invalid nests for collectNodes to diagnose.
-      const { node = member } = unfoldNest(member);
+      // Unfold before deciding if this is a set. Keep invalid nodes for collectNodes to diagnose.
+      const { node = member } = unfoldNode(member);
       if ('@set' in node) pending.push(node['@set']);
       else yield node;
     } else yield member;
@@ -1009,11 +1009,25 @@ function schemaProperties(node, property, context) {
 const singleValueKeywords = new Set(['@id', '@index', '@graph', '@reverse', '@list', '@set', '@language', '@direction']);
 const hasNonNullValue = (value) => jsonValues(value).some((member) => member !== null);
 
+const collidingIds = 'avec une collision de mots-clés (@id et son alias id dans le même nœud)';
+
 // JSON-LD expansion step 14 folds these properties into the enclosing node. Only
 // the context on that node applies, since step 13 skips @context in nested maps.
-function unfoldNest(node) {
-  if (!('@nest' in node)) return { node };
+// The Schema.org context also defines id as an alias of @id: read both as the same keyword,
+// which step 13.4.2 allows only once per node, even with equal values.
+function unfoldNode(node, inheritedContext) {
+  const aliasesId = isSchemaContext(effectiveContext(node, inheritedContext));
+  const usesAlias = aliasesId && 'id' in node;
+  if (usesAlias && '@id' in node) return { problem: collidingIds };
+  if (!usesAlias && !('@nest' in node)) return { node };
   const unfolded = { __proto__: null, ...node };
+  let idKey = '@id';
+  if (usesAlias) {
+    idKey = 'id';
+    unfolded['@id'] = node.id;
+    delete unfolded.id;
+  }
+  if (!('@nest' in node)) return { node: unfolded };
   delete unfolded['@nest'];
 
   const pending = [];
@@ -1025,8 +1039,9 @@ function unfoldNest(node) {
     if (!isObject(member) || '@value' in member) {
       return { problem: `avec un @nest invalide (attendu un objet ou un tableau d’objets sans @value, observé ${observedJson(member)})` };
     }
-    for (const [property, value] of Object.entries(member)) {
-      if (property === '@context' || property === '@nest') continue;
+    for (const [key, value] of Object.entries(member)) {
+      if (key === '@context' || key === '@nest') continue;
+      const property = aliasesId && key === 'id' ? '@id' : key;
       // Null and empty arrays contribute no values to ordinary properties during expansion,
       // though an empty array can still leave a property key on a value, list, set or graph wrapper.
       const ordinary = !property.startsWith('@');
@@ -1036,8 +1051,10 @@ function unfoldNest(node) {
       }
       if (!(property in unfolded) || (ordinary && !merged.has(property) && !hasNonNullValue(unfolded[property]))) {
         unfolded[property] = value;
+        if (property === '@id') idKey = key;
         continue;
       }
+      if (property === '@id' && key !== idKey) return { problem: collidingIds };
       if (singleValueKeywords.has(property)) return { problem: `avec un @nest invalide (${property} répété dans le même nœud)` };
       // Copy the original array only once, even when many nests contribute to the same property.
       if (!merged.has(property)) {
@@ -1069,7 +1086,7 @@ function readSetWrapper(node, inheritedContext) {
 // References can be URLs or nodes with an identity. Process their local context before reading @id.
 function readReference(value, inheritedContext, { allowSet = false } = {}) {
   if (!isObject(value)) return { value, readable: true };
-  const unfolded = unfoldNest(value);
+  const unfolded = unfoldNode(value, inheritedContext);
   if (unfolded.problem) return { problems: [unfolded.problem] };
   const { node } = unfolded;
   if (allowSet && '@set' in node) return readSetWrapper(node, inheritedContext);
@@ -1146,6 +1163,10 @@ function resolvedId(node, baseUrl) {
 // "https:///docs/", backslashes, spaces and control characters.
 const isWebUrl = (value) => typeof value === 'string' && /^https?:\/\/(?!\/)[^\s\\\p{Cc}]+$/iu.test(value) && URL.canParse(value);
 
+// The media type grammar of RFC 9110, sections 5.6.6 and 8.3.1. Whitespace can follow a parameter only before
+// a semicolon. Try each run of it once, so that a long invalid value cannot trigger backtracking.
+const jsonLdMediaType = /^application\/ld\+json(?:[ \t]*;(?:[ \t]*[!#$%&'*+.^_`|~0-9a-z-]+=(?:[!#$%&'*+.^_`|~0-9a-z-]+|"(?:[\t !#-[\]-~\x80-\xff]|\\[\t -~\x80-\xff])*"))?)*(?:(?<=;)[ \t]+)?$/i;
+
 // Order the entries by position, as search engines do, whatever their order in the array.
 function breadcrumbProblems({ descriptions, graph }, [home, url], baseUrl) {
   const divergent = `JSON-LD BreadcrumbList : parcours divergent (attendu des ListItem consécutifs dans le contexte ${schemaContext}, avec des URL absolues ou des références @id valides, de ${home} à ${url})`;
@@ -1171,7 +1192,7 @@ function breadcrumbProblems({ descriptions, graph }, [home, url], baseUrl) {
     }
     // Skipping an unreadable step would hide it between two valid ones.
     if (!isObject(entry)) return [...problems, divergent];
-    const { node, problem } = unfoldNest(entry);
+    const { node, problem } = unfoldNode(entry, inheritedContext);
     if (problem) return [...problems, `JSON-LD BreadcrumbList : ListItem ${problem}`];
     if ('@set' in node) {
       const wrapper = readSetWrapper(node, inheritedContext);
@@ -1262,7 +1283,7 @@ function collectNodes(pending, found) {
       continue;
     }
     if (!isObject(member)) continue;
-    const { node, problem } = unfoldNest(member);
+    const { node, problem } = unfoldNode(member, inheritedContext);
     if (problem) {
       problems.push(`${label} ${problem}`);
       if (graph) found.incomplete = true;
@@ -1329,6 +1350,51 @@ function uncountedNodeProblems(node, context) {
   queueLinkedNodes(pending, node, context, { reverse });
   collectNodes(pending, found);
   return [...problems.map((problem) => 'avec un ' + problem), ...found.contextProblems.values(), ...found.problems];
+}
+
+// Converting the page to RDF merges every description of a node within its graph, including those in ordinary
+// properties, and fails if their @index values differ (JSON-LD 1.1 API, section 7.2.2). Follow all the values
+// that expansion keeps, not only the nodes that the probe counts. The other checks diagnose invalid objects.
+function indexProblems(roots, baseUrl) {
+  const problems = [];
+  const found = { namedGraphs: new Map() };
+  const defaultGraph = new Map();
+  const pending = [];
+  pushReversed(pending, roots.map((member) => ({ member, graph: defaultGraph, root: true })));
+  while (pending.length) {
+    const { member, context: inheritedContext, graph, root, inProperty } = pending.pop();
+    if (Array.isArray(member)) {
+      pushReversed(pending, member.map((item) => ({ member: item, context: inheritedContext, graph, inProperty })));
+      continue;
+    }
+    if (!isObject(member)) continue;
+    const { node } = unfoldNode(member, inheritedContext);
+    if (!node || '@value' in node || !hasSupportedLocalContext(node)) continue;
+    const context = effectiveContext(node, inheritedContext);
+    const id = resolvedId(node, baseUrl);
+    const index = node['@index'];
+    if (isNode(node) && id !== undefined && isText(index)) {
+      const first = graph.get(id);
+      if (first === undefined) graph.set(id, index);
+      else if (first !== null && first !== index) {
+        problems.push(`JSON-LD avec des @index contradictoires pour ${observedJson(id)} dans le même graphe (observé ${observedJson(first)} et ${observedJson(index)})`);
+        // One diagnostic per node is enough, however many descriptions follow.
+        graph.set(id, null);
+      }
+    }
+    const linked = [];
+    for (const [key, value] of Object.entries(node)) {
+      if (key === '@graph') linked.push({ member: value, context, graph: graphForMembers(found, graph, node, id, root, context) });
+      else if (key === '@included') linked.push({ member: value, context, graph });
+      else if (key === '@set') linked.push({ member: value, context, graph, root, inProperty });
+      // Expansion drops a list that is not the value of a property.
+      else if (key === '@reverse' || (key === '@list' && inProperty) || (!key.startsWith('@') && expandsProperty(node, key, context))) {
+        linked.push({ member: value, context, graph, inProperty: true });
+      }
+    }
+    pushReversed(pending, linked);
+  }
+  return problems;
 }
 
 // Use the same script-enabled parse for every check, without executing any scripts.
@@ -1416,13 +1482,20 @@ function structuredDataProblems({ scripts, baseHref }, url) {
   const nodes = [];
   const graph = new Map();
   const baseUrl = documentBaseUrl(baseHref, url);
+  const roots = [];
   const collected = { label: 'JSON-LD', baseUrl, nodes, problems, contextProblems, incomplete: false, namedGraphs: new Map() };
   for (const script of scripts) {
     const attributes = new Map(script.attrs.map(({ name, value }) => [name, value]));
-    if (attributes.get('type')?.split(';')[0].trim().toLowerCase() !== 'application/ld+json') continue;
-    // HTML requires inline data. Readers may still use this content, so do not certify or ignore it.
-    if (attributes.has('src')) {
-      problems.push('JSON-LD avec un attribut src (attendu un bloc en ligne)');
+    const type = attributes.get('type');
+    if (type?.split(';')[0].trim().toLowerCase() !== 'application/ld+json') continue;
+    // HTML requires a valid MIME type string and inline data. Some readers still use other blocks
+    // and some skip them, so do not certify or ignore their content.
+    const validType = jsonLdMediaType.test(type);
+    if (!validType) {
+      problems.push(`JSON-LD avec un attribut type invalide (attendu application/ld+json, avec des paramètres valides s’il y en a, observé ${observedJson(type)})`);
+    }
+    if (attributes.has('src')) problems.push('JSON-LD avec un attribut src (attendu un bloc en ligne)');
+    if (!validType || attributes.has('src')) {
       collected.incomplete = true;
       continue;
     }
@@ -1434,8 +1507,10 @@ function structuredDataProblems({ scripts, baseHref }, url) {
       collected.incomplete = true;
       continue;
     }
+    roots.push(data);
     collectNodes([{ member: data, place: 'racine', graph, root: true }], collected);
   }
+  for (const problem of indexProblems(roots, baseUrl)) problems.push(problem);
   const expected = expectedNodes(url).map((entry) => ({ ...entry, name: entry.types.join(' et ') }));
   const diagnostics = () => [...new Set([...contextProblems.values(), ...problems])];
   if (!nodes.length) {
