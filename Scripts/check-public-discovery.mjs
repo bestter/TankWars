@@ -696,13 +696,13 @@ function parseHttpLinks(headers, responseUrl, { variants = true } = {}) {
     // A second opening bracket can hide another link. Its anchor cannot establish
     // the context of the damaged segment, so diagnose it before filtering anchors.
     if (link.startsWith('<') && href === undefined) {
-      boundaryProblems.add(`en-tête HTTP Link invérifiable (cible non fermée dans ${JSON.stringify(link)})`);
+      boundaryProblems.add(`en-tête HTTP Link invérifiable (cible non fermée dans ${observedJson(link)})`);
       continue;
     }
     const parameters = link.slice(target.length);
     const matches = [...parameters.matchAll(linkParameter)];
     if ((href === undefined && /["<]/.test(target)) || hasMisplacedQuote(parameters, matches)) {
-      boundaryProblems.add(`en-tête HTTP Link invérifiable (guillemet manquant ou mal placé dans ${JSON.stringify(link)})`);
+      boundaryProblems.add(`en-tête HTTP Link invérifiable (guillemet manquant ou mal placé dans ${observedJson(link)})`);
     }
     // Only hreflang can be repeated, for a target available in several languages.
     let rel;
@@ -756,7 +756,7 @@ function parseHttpLinks(headers, responseUrl, { variants = true } = {}) {
     if (context === 'other') continue;
     const relations = (rel ?? lostRelations.join(' ')).toLowerCase().split(/[ \t]+/);
     if (context === 'invalid' && checkedRelation({ relations, hreflangs }, variants)) {
-      boundaryProblems.add(`en-tête HTTP Link invérifiable (paramètre anchor invalide dans ${JSON.stringify(link)})`);
+      boundaryProblems.add(`en-tête HTTP Link invérifiable (paramètre anchor invalide dans ${observedJson(link)})`);
       continue;
     }
     links.push({
@@ -771,7 +771,7 @@ function parseHttpLinks(headers, responseUrl, { variants = true } = {}) {
 function malformedLinkProblems(httpLinks, { variants = true } = {}) {
   const problems = new Set();
   for (const link of httpLinks) {
-    const source = JSON.stringify(link.source);
+    const source = observedJson(link.source);
     // A lost parameter or a misspaced anchor matters when the link declares a canonical or variant.
     const checked = checkedRelation(link, variants);
     if (link.malformed && checked) problems.add(`en-tête HTTP Link mal formé (${link.malformed} dans ${source})`);
@@ -894,8 +894,14 @@ function observedJson(value) {
 }
 
 // Only @context can stand beside the reverse properties. Whether text is a reference depends on the context.
-const isReverseMap = (value) => isObject(value) && hasSupportedLocalContext(value) && Object.entries(value).every(([property, targets]) => property === '@context'
-  || (!property.startsWith('@') && unwrap(targets).every((target) => target === null || isText(target) || isNode(target))));
+// Under the Schema.org context, id is a keyword alias and cannot name a reverse property (JSON-LD 1.1 API, §5.1.2).
+const isReverseMap = (value, inheritedContext) => {
+  if (!isObject(value) || !hasSupportedLocalContext(value)) return false;
+  const aliasesId = isSchemaContext(effectiveContext(value, inheritedContext));
+  return Object.entries(value).every(([property, targets]) => property === '@context'
+    || (!property.startsWith('@') && !(aliasesId && property === 'id')
+      && unwrap(targets).every((target) => target === null || isText(target) || isNode(target))));
+};
 
 // Expansion step 13.4 rejects other values for these keywords. Some positions only drop the values found in
 // @included, but the grammar (JSON-LD 1.1, section 9.13) allows nothing but nodes there.
@@ -913,11 +919,11 @@ const keywordValues = [
   ['@graph', 'un nœud ou un tableau de nœuds', (value) => jsonValues(value).every(isObject)],
 ];
 
-function validateKeywordValues(node) {
+function validateKeywordValues(node, context) {
   const problems = keywordValues.filter(([keyword, , isValid]) => keyword in node && !isValid(node[keyword], node))
     .map(([keyword, expected]) => `${keyword} invalide (attendu ${expected}, observé ${observedJson(node[keyword])})`);
   const reverse = node['@reverse'];
-  if (isReverseMap(reverse)) return { problems, reverse };
+  if (isReverseMap(reverse, context)) return { problems, reverse };
   if ('@reverse' in node) {
     problems.push(`@reverse invalide (attendu un objet de propriétés inverses qui désignent des nœuds, observé ${observedJson(reverse)})`);
   }
@@ -947,7 +953,7 @@ function graphKeywordProblem(node, context) {
       // A literal has one datatype, either @json or a term expanding to an IRI.
       if (type !== '@json' && (!isText(type) || !type || /[\s\p{Cc}]/u.test(type) || /^(?:@|_:)/.test(type)
         || malformedHttpScheme.test(type)
-        || ((!isSchemaContext(context) || type.includes(':')) && !URL.canParse(type)))) {
+        || ((!isSchemaContext(context) || type.includes(':')) && (!URL.canParse(type) || !isValidIri(type))))) {
         return '@type invalide pour @value';
       }
     }
@@ -1071,7 +1077,7 @@ function unfoldNode(node, inheritedContext) {
   }
   if (foreignKeyword(unfolded) || '@graph' in unfolded) {
     for (const [property, value] of emptyOrdinary) {
-      if (!(property in unfolded)) unfolded[property] = value;
+      if (!(property in unfolded) || unfolded[property] === null) unfolded[property] = value;
     }
   }
   return { node: unfolded };
@@ -1082,7 +1088,7 @@ function readSetWrapper(node, inheritedContext) {
   const context = effectiveContext(node, inheritedContext);
   const conflict = graphKeywordProblem(node, context);
   if (conflict) return { problems: [`avec un nœud invalide (${conflict})`] };
-  const { problems } = validateKeywordValues(node);
+  const { problems } = validateKeywordValues(node, context);
   // An invalid @index leaves the members readable, just as on an @id reference.
   return { set: node['@set'], context, problems: problems.map((problem) => 'avec un ' + problem) };
 }
@@ -1149,11 +1155,13 @@ function resolvedId(node, context, baseUrl) {
   if (reference.scheme !== undefined) return id;
   const base = uriReferenceParts.exec(baseUrl).groups;
   let { authority, path, query } = reference;
+  let keepBasePath = false;
   if (authority === undefined) {
     authority = base.authority;
     if (!path) {
       path = base.path;
       query ??= base.query;
+      keepBasePath = true;
     } else if (!path.startsWith('/')) {
       const prefix = base.authority !== undefined && !base.path
         ? '/'
@@ -1162,7 +1170,7 @@ function resolvedId(node, context, baseUrl) {
     }
   }
   const component = (prefix, value) => value === undefined ? '' : prefix + value;
-  return base.scheme + ':' + component('//', authority) + removeDotSegments(path)
+  return base.scheme + ':' + component('//', authority) + (keepBasePath ? path : removeDotSegments(path))
     + component('?', query) + component('#', reference.fragment);
 }
 
@@ -1320,7 +1328,7 @@ function collectNodes(pending, found) {
     }
     const context = effectiveContext(node, inheritedContext);
     const keywordProblem = graphKeywordProblem(node, context);
-    const { problems: valueProblems, reverse } = validateKeywordValues(node);
+    const { problems: valueProblems, reverse } = validateKeywordValues(node, context);
     const validType = hasValidType(node);
     if (keywordProblem) problems.push(`${label} avec un nœud invalide (${keywordProblem})`);
     else if (valueProblems.length) problems.push(...valueProblems.map((problem) => `${label} avec un ${problem}`));
@@ -1364,7 +1372,7 @@ function queueLinkedNodes(pending, node, context, { reverse, graph, subgraph, ro
 function uncountedNodeProblems(node, context) {
   const found = { label: '(nœud lié)', nodes: [], problems: [], contextProblems: new Map() };
   const pending = [];
-  const { problems, reverse } = validateKeywordValues(node);
+  const { problems, reverse } = validateKeywordValues(node, context);
   queueLinkedNodes(pending, node, context, { reverse });
   collectNodes(pending, found);
   return [...problems.map((problem) => 'avec un ' + problem), ...found.contextProblems.values(), ...found.problems];
@@ -1378,11 +1386,15 @@ function indexProblems(roots, baseUrl) {
   const found = { namedGraphs: new Map() };
   const defaultGraph = new Map();
   const pending = [];
-  pushReversed(pending, roots.map((member) => ({ member, graph: defaultGraph, root: true })));
+  for (let index = roots.length - 1; index >= 0; index--) {
+    pending.push({ member: roots[index], graph: defaultGraph, root: true });
+  }
   while (pending.length) {
     const { member, context: inheritedContext, graph, root, inProperty } = pending.pop();
     if (Array.isArray(member)) {
-      pushReversed(pending, member.map((item) => ({ member: item, context: inheritedContext, graph, inProperty })));
+      for (let index = member.length - 1; index >= 0; index--) {
+        pending.push({ member: member[index], context: inheritedContext, graph, inProperty });
+      }
       continue;
     }
     if (!isObject(member)) continue;
@@ -1405,8 +1417,15 @@ function indexProblems(roots, baseUrl) {
       if (key === '@graph') linked.push({ member: value, context, graph: graphForMembers(found, graph, node, id, root, context) });
       else if (key === '@included') linked.push({ member: value, context, graph });
       else if (key === '@set') linked.push({ member: value, context, graph, root, inProperty });
-      // Expansion drops a list that is not the value of a property.
-      else if (key === '@reverse' || (key === '@list' && inProperty) || (!key.startsWith('@') && expandsProperty(node, key, context))) {
+      else if (key === '@reverse') {
+        if (!isReverseMap(value, context)) continue;
+        const reverseContext = effectiveContext(value, context);
+        for (const [property, targets] of Object.entries(value)) {
+          if (property !== '@context' && expandsProperty(value, property, reverseContext)) {
+            linked.push({ member: targets, context: reverseContext, graph, inProperty: true });
+          }
+        }
+      } else if ((key === '@list' && inProperty) || (!key.startsWith('@') && expandsProperty(node, key, context))) {
         linked.push({ member: value, context, graph, inProperty: true });
       }
     }
@@ -1650,7 +1669,7 @@ function lastmodProblems(url, elements, now) {
     const time = /^\d{4}-\d{2}-\d{2}$/.test(value) ? Date.parse(value) : NaN;
     // Date.parse may roll February 31 into March.
     if (Number.isNaN(time) || !new Date(time).toISOString().startsWith(value)) {
-      problems.push(`lastmod invalide pour ${url} (attendu une vraie date AAAA-MM-JJ, observé ${JSON.stringify(value)})`);
+      problems.push(`lastmod invalide pour ${url} (attendu une vraie date AAAA-MM-JJ, observé ${observedJson(value)})`);
     } else if (time > now) {
       const today = new Date(now).toISOString().split('T')[0];
       problems.push(`lastmod dans le futur pour ${url} (observé ${value}, contrôle du ${today} UTC)`);

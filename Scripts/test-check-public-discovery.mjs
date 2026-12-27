@@ -2521,6 +2521,22 @@ test('ignores a missing semicolon in HTTP links that declare neither a variant n
   ]) await expectAccepted(guideUrl, () => withLink(guideUrl, link));
 });
 
+test('truncates long HTTP Link diagnostics', async () => {
+  const unclosed = '</' + 'a'.repeat(250);
+  const misquoted = '</faq/>; rel="canonical"; title="' + 'b'.repeat(250);
+  const badAnchor = '</faq/>; rel=canonical; anchor=".' + 'c'.repeat(250) + ' d"';
+  const malformed = '</fr/guide/>; rel="alternate" hreflang="fr"; title="' + 'd'.repeat(250) + '"';
+  const shown = (value) => JSON.stringify(value).slice(0, 200) + '…';
+  await expectCauses(guideUrl, () => withLink(guideUrl, unclosed),
+    [`en-tête HTTP Link invérifiable (cible non fermée dans ${shown(unclosed)})`]);
+  await expectCauses(guideUrl, () => withLink(guideUrl, misquoted),
+    [`canonique HTTP divergente (attendu ${guideUrl})`, `en-tête HTTP Link invérifiable (guillemet manquant ou mal placé dans ${shown(misquoted)})`]);
+  await expectCauses(guideUrl, () => withLink(guideUrl, badAnchor),
+    [`en-tête HTTP Link invérifiable (paramètre anchor invalide dans ${shown(badAnchor)})`]);
+  await expectCauses(guideUrl, () => withLink(guideUrl, malformed),
+    [`en-tête HTTP Link mal formé (point-virgule manquant dans ${shown(malformed)})`]);
+});
+
 const editGraph = (path, change) => (body) => {
   const data = structuredData(path);
   return withoutJsonLd(body).replace('</head>', () => jsonLd(change(data) ?? data) + '</head>');
@@ -2870,6 +2886,8 @@ for (const [extra, problem] of [
   [{ '@value': 'texte', '@type': 'https://[invalid' }, '@type invalide pour @value'],
   [{ '@value': 'texte', '@type': 'http://:443' }, '@type invalide pour @value'],
   [{ '@value': 'texte', '@type': 'https://example.test/a b' }, '@type invalide pour @value'],
+  [{ '@value': 'texte', '@type': 'https://example.test/[bad]/%zz' }, '@type invalide pour @value'],
+  [{ '@value': 'texte', '@type': 'https://example.test\\bad' }, '@type invalide pour @value'],
   [{ '@value': 'texte', '@type': ['Text', 'Thing'] }, '@type invalide pour @value'],
   [{ '@type': '@json', '@value': {}, '@direction': 'rtl' }, '@type incompatible avec @direction'],
   [{ '@type': 'https://example.test/text', '@value': 'texte', '@language': 'fr' }, '@type incompatible avec @language'],
@@ -2900,8 +2918,11 @@ for (const [property, value] of [['@language', 'fr'], ['@direction', 'ltr'], ['n
 
 for (const [label, extra, problem] of [
   ['@set with @nest { name: [] }', { '@set': [], '@nest': { name: [] } }, '@set incompatible avec name'],
+  ['@set with name: null and @nest { name: [] }', { '@set': [], name: null, '@nest': { name: [] } }, '@set incompatible avec name'],
   ['@list with @nest { schema:name: [] }', { '@list': [], '@nest': { 'schema:name': [] } }, '@list incompatible avec schema:name'],
+  ['@list with schema:name: null and @nest { schema:name: [] }', { '@list': [], 'schema:name': null, '@nest': { 'schema:name': [] } }, '@list incompatible avec schema:name'],
   ['@value with @nest { name: [] }', { '@value': 'Guide', '@nest': { name: [] } }, '@value incompatible avec name'],
+  ['@value with name: null and @nest { name: [] }', { '@value': 'Guide', name: null, '@nest': { name: [] } }, '@value incompatible avec name'],
   ['@nest introducing empty array before @set', { '@nest': [{ name: [] }, { '@set': [] }] }, '@set incompatible avec name'],
 ]) {
   test('keeps empty ordinary array properties unfolded by @nest on ' + label, async () => {
@@ -2927,6 +2948,11 @@ test('still ignores null ordinary properties unfolded by @nest on @set and keeps
   }));
   await expectAccepted(guideUrl, changed(guideUrl, (body) => {
     const first = jsonLd({ ...structuredData('/guide/'), '@nest': { name: [] } });
+    const extra = jsonLd({ '@context': 'https://schema.org', '@id': '#howto', url: site + '/faq/' });
+    return withoutJsonLd(body).replace('</head>', first + extra + '</head>');
+  }));
+  await expectAccepted(guideUrl, changed(guideUrl, (body) => {
+    const first = jsonLd({ ...structuredData('/guide/'), name: null, '@nest': { name: [] } });
     const extra = jsonLd({ '@context': 'https://schema.org', '@id': '#howto', url: site + '/faq/' });
     return withoutJsonLd(body).replace('</head>', first + extra + '</head>');
   }));
@@ -3112,6 +3138,8 @@ test('resolves relative JSON-LD @id values against the HTML <base> element witho
     ['urn:example:a/b', '../c', 'urn:/c', 'urn:example:a/c'],
     ['urn:example:a/b', '..', 'urn:/', 'urn:example:a/'],
     ['urn:example', 'foo', 'urn:foo', 'urn:/foo'],
+    // RFC 3986 §5.2.2 keeps Base.path untouched when R.path is empty.
+    ['urn:example:a/../b', '#home', 'urn:example:a/../b#home', 'urn:example:b#home'],
   ]) {
     await expectAccepted(guideUrl, withBase(`<base href="${baseHref}">`, (graph) => {
       const first = graph[1].itemListElement[0];
@@ -3581,6 +3609,23 @@ test('walks only valid reverse maps on counted nodes and their linked references
     howTo['@reverse'] = { about: { '@index': 7 } };
     howTo.url = { '@id': guideUrl, '@reverse': invalid };
   }), [invalidIndex(7), invalidReverse(invalid).replace('JSON-LD', 'JSON-LD HowTo : url')]);
+});
+
+test('rejects the id alias inside a @reverse map under Schema.org and avoids spurious @index conflicts on invalid @reverse', async () => {
+  const aliasReverse = { id: { '@id': '#other' } };
+  await expectCauses(guideUrl, changedGuide(([howTo]) => {
+    howTo['@reverse'] = aliasReverse;
+  }), [invalidReverse(aliasReverse)]);
+
+  const conflictingReverse = { '@id': '#howto', '@index': 'faq' };
+  await expectCauses(guideUrl, changedGuide(([howTo]) => {
+    howTo['@index'] = 'guide';
+    howTo['@reverse'] = conflictingReverse;
+  }), [invalidReverse(conflictingReverse)]);
+
+  // Outside the Schema.org context, id is an ordinary unmapped term rather than a keyword alias.
+  await expectAccepted(guideUrl, changed(guideUrl, (body) => body.replace('</body>',
+    jsonLd({ '@reverse': { id: { '@id': '#other' } } }) + '</body>')));
 });
 
 test('reports each distinct unresolved context once for the same expected type', async () => {
@@ -4481,6 +4526,14 @@ test('rejects non-XML whitespace around sitemap lastmod and loc values', async (
 
 test('accepts a text date beside an XML comment', async () => {
   await expectAccepted(sitemapUrl, changed(sitemapUrl, sitemapEntry(guideUrl, lastmod('<!-- note -->2026-12-21'))), { now: december21 });
+});
+
+test('truncates long invalid sitemap lastmod values in diagnostics', async () => {
+  const longDate = 'x'.repeat(250);
+  const shown = JSON.stringify(longDate).slice(0, 200) + '…';
+  await expectCauses(sitemapUrl, changed(sitemapUrl, sitemapEntry(guideUrl, lastmod(longDate))), [
+    `lastmod invalide pour ${guideUrl} (attendu une vraie date AAAA-MM-JJ, observé ${shown})`,
+  ], { now: december21 });
 });
 
 test('accepts the variants and dates of the repository sitemap from its latest date', async () => {
