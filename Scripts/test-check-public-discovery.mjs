@@ -2537,6 +2537,7 @@ const invalidKeyword = (keyword, expected, value) => `JSON-LD avec un ${keyword}
 const invalidIndex = (value) => invalidKeyword('@index', 'une chaîne', value);
 const invalidReverse = (value) => invalidKeyword('@reverse', 'un objet de propriétés inverses qui désignent des nœuds', value);
 const invalidIncluded = (value) => invalidKeyword('@included', 'un nœud ou un tableau de nœuds', value);
+const invalidGraph = (value) => invalidKeyword('@graph', 'un nœud ou un tableau de nœuds', value);
 const secondHowTo = { '@type': 'HowTo', '@id': guideUrl + '#second', url: guideUrl };
 // Expansion validates these nodes too, even though the probe does not count them.
 const linked = (owner, problem) => problem.replace('JSON-LD', `JSON-LD ${owner} (nœud lié)`);
@@ -2764,6 +2765,57 @@ for (const [name, edit] of [
   });
 }
 
+// The Schema.org context maps schema: to http://schema.org/, so both spellings name one node (JSON-LD 1.1 API, section 5.2.2).
+const compactThing = { '@id': 'schema:Thing', '@index': 'a' };
+const absoluteThing = { '@id': 'http://schema.org/Thing', '@index': 'b' };
+const thingIndexes = [conflictingIndexes('http://schema.org/Thing', 'a', 'b')];
+
+for (const [name, edit] of [
+  ['the same @graph', (graph) => { graph.push(compactThing, absoluteThing); }],
+  ['the same @graph through the id alias', (graph) => { graph.push({ id: 'schema:Thing', '@index': 'a' }, absoluteThing); }],
+  ['an ordinary property', (graph) => { graph[0].about = [compactThing, absoluteThing]; }],
+  ['two descriptions of one named graph', (graph) => {
+    graph.push({ '@id': 'schema:Graph', '@graph': [compactThing] }, { '@id': 'http://schema.org/Graph', '@graph': [absoluteThing] });
+  }],
+]) {
+  test('rejects conflicting indexes under a compact and an absolute identifier in ' + name, async () => {
+    await expectCauses(guideUrl, changedGuide(edit), thingIndexes);
+  });
+}
+
+test('expands a compact identifier only under the Schema.org context of its own description', async () => {
+  const withBlock = (block) => changed(guideUrl, (body) => body.replace('</body>', jsonLd(block) + '</body>'));
+  await expectAccepted(guideUrl, withBlock([compactThing, absoluteThing]));
+  await expectCauses(guideUrl, withBlock([{ ...compactThing, '@context': 'https://schema.org/' }, absoluteThing]), thingIndexes);
+});
+
+test('keeps other identifiers distinct from the expansion of a compact one', async () => {
+  // A double slash after the colon marks an absolute IRI, prefixes are case-sensitive and a bare term is a relative reference.
+  for (const [first, second] of [
+    ['schema:Thing', 'https://schema.org/Thing'], ['http://schema.org/Thing', 'https://schema.org/Thing'],
+    ['schema://Thing', 'http://schema.org///Thing'], ['Schema:Thing', 'http://schema.org/Thing'],
+    ['Thing', 'http://schema.org/Thing'], ['schema:a/../Thing', 'http://schema.org/Thing'],
+  ]) {
+    await expectAccepted(guideUrl, changedGuide((graph) => {
+      graph.push({ '@id': first, '@index': 'a' }, { '@id': second, '@index': 'b' });
+    }));
+  }
+});
+
+test('combines compatible descriptions under a compact and an absolute identifier', async () => {
+  const splitTrail = (stepId) => changedGuide((graph) => {
+    const list = graph[1];
+    const [first] = list.itemListElement;
+    graph.push({ '@id': 'http://schema.org/trail', '@index': 'a', itemListElement: list.itemListElement.pop() },
+      { '@id': stepId, item: first.item });
+    Object.assign(list, { '@id': 'schema:trail', '@index': 'a' });
+    first['@id'] = 'schema:home';
+    delete first.item;
+  });
+  await expectAccepted(guideUrl, splitTrail('http://schema.org/home'));
+  await expectCauses(guideUrl, splitTrail('https://schema.org/home'), wrongTrail);
+});
+
 test('ignores the index of a description that expansion drops with its unmapped property', async () => {
   const extra = (key) => jsonLd({ '@id': guideUrl + '#howto', '@index': 'guide', [key]: otherIndex });
   const withExtra = (key) => changed(guideUrl, (body) => body.replace('</body>', extra(key) + '</body>'));
@@ -2856,6 +2908,16 @@ for (const [label, extra, problem] of [
     await expectCauses(guideUrl, changedGuide((graph) => {
       graph.push(extra);
     }), [`JSON-LD avec un nœud invalide (${problem})`]);
+  });
+}
+
+for (const graph of [
+  [], [[]], {}, { '@id': '#step', name: 'Guide' }, [{ '@id': '#step', name: 'Guide' }, [{ '@type': 'HowToStep', url: site + '/faq/' }]],
+  // Expansion ignores these objects. The probe already accepts them in a graph.
+  { '@set': [{ '@id': '#step' }] }, [{ '@value': 'Guide' }, { '@list': [] }],
+]) {
+  test('accepts the @graph ' + JSON.stringify(graph) + ' on the HowTo', async () => {
+    await expectAccepted(guideUrl, changedGuide(([howTo]) => { howTo['@graph'] = graph; }));
   });
 }
 
@@ -3076,6 +3138,54 @@ test('requires the explicit absolute identity in the same graph as the typed des
 test('reads deeply nested URL sets iteratively', async () => {
   const nested = '{"@set":'.repeat(12_000) + JSON.stringify(guideUrl) + '}'.repeat(12_000);
   await expectAccepted(guideUrl, changed(guideUrl, (body) => body.replace(`"url":"${guideUrl}"`, `"url":${nested}`)));
+});
+
+const withIntermediateStep = (item) => changedGuide(([, list]) => {
+  list.itemListElement[1].position = 3;
+  list.itemListElement.push({ '@type': 'ListItem', position: 2, item });
+});
+
+// The report escapes bidirectional formatting.
+const invalidDestination = (value) => 'JSON-LD BreadcrumbList : item du ListItem à la position 2 invalide (attendu un IRI conforme à la RFC 3987, observé '
+  + JSON.stringify(value).replace(/[\u200e\u202e]/, (character) => '\\u' + character.charCodeAt(0).toString(16)) + ')';
+
+// URL.canParse accepts all of these, but the grammar of RFC 3987, section 2.2, does not.
+for (const target of [
+  '/docs/%zz', '/docs/[page]', '/docs/%2', '/docs/{page}', '/docs/?a[]=1', '/docs/?q=%', '/docs/#[page]', '/docs/#a#b',
+  // Private use is allowed in the query only. The replacement and noncharacters are not allowed at all.
+  '/docs/\ue000', '/docs/\ue000?page', '/docs/#?\ue000', '/docs/\ufffd', '/docs/\ufdd0', '/docs/\u{1ffff}', '/docs/\ud800',
+  // Section 4.1 forbids bidirectional formatting.
+  '/docs/\u200e', '/docs/\u202e',
+]) {
+  const name = JSON.stringify(target).replace(/[^ -~]/gu, (character) => `\\u{${character.codePointAt(0).toString(16)}}`);
+  test('rejects the invalid IRI ' + name + ' as an intermediate breadcrumb destination', async () => {
+    for (const item of [{ '@id': site + target }, site + target]) {
+      await expectCauses(guideUrl, withIntermediateStep(item), [invalidDestination(site + target)]);
+    }
+  });
+}
+
+test('rejects an invalid authority in an intermediate breadcrumb destination', async () => {
+  const target = 'https://us[er@tankwars-game.com/docs/';
+  await expectCauses(guideUrl, withIntermediateStep({ '@id': target }), [invalidDestination(target)]);
+});
+
+test('accepts valid percent escapes, Unicode and components in intermediate breadcrumb destinations', async () => {
+  for (const target of [
+    site + '/docs/a%20b', site + '/docs/%C3%A9tape', site + '/docs/étape/日本/\u{1f3af}', site + '/docs/?q=é&r=\ue000/?#é/?',
+    site + "/docs/a:b@c;d=1,(e)!$&'*+~._-", 'https://exämple.test:8443/docs', 'https://[2001:db8::1]/docs/', 'HTTP://example.test',
+  ]) {
+    await expectAccepted(guideUrl, withIntermediateStep({ '@id': target }));
+    await expectAccepted(guideUrl, withIntermediateStep(target));
+  }
+});
+
+test('checks a very long breadcrumb destination without overflowing', async () => {
+  const long = site + '/docs/' + 'é%20a'.repeat(100_000);
+  await expectAccepted(guideUrl, withIntermediateStep(long));
+  const { code, report } = await observe({ [guideUrl]: withIntermediateStep(long + '%zz') });
+  assert.equal(code, 1, report);
+  assert.match(causes(report, guideUrl).join(), /position 2 invalide \(attendu un IRI conforme à la RFC 3987, observé "https:.{190,200}…\)$/);
 });
 
 test('checks a final breadcrumb destination supplied by a separate description of the step', async () => {
@@ -3912,6 +4022,18 @@ for (const [name, path, change, expected] of [
     null, 'Guide', 42, { '@value': 'Guide' }, { '@list': [] }, [42], [null], [{ '@id': guideUrl, name: 'Guide' }, 42], { '@set': [42] },
   ].map((value) => [`the @included ${JSON.stringify(value)} on an expected node`, '/guide/',
     (data) => { data['@graph'][0]['@included'] = value; }, [invalidIncluded(value)]]),
+  // The grammar (JSON-LD 1.1, sections 9.2 and 9.4) allows nothing but nodes, even in arrays where expansion ignores the rest.
+  ...[42, 'bad', true, null, [42], ['bad'], [[null]], [{ '@id': '#step', name: 'Guide' }, 'bad']].flatMap((value) => [
+    [`the @graph ${JSON.stringify(value)} on an expected node`, '/guide/',
+      (data) => { data['@graph'][0]['@graph'] = value; }, [invalidGraph(value)]],
+    [`the @graph ${JSON.stringify(value)} in the url reference of an expected node`, '/guide/',
+      (data) => { data['@graph'][0].url = { '@id': guideUrl, '@graph': value }; }, [invalidGraph(value).replace('JSON-LD', 'JSON-LD HowTo : url')]],
+  ]),
+  ['the @graph 42 under @nest on an expected node', '/guide/', (data) => { data['@graph'][0]['@nest'] = { '@graph': 42 }; }, [invalidGraph(42)]],
+  ['the @graph "bad" at the root', '/guide/', (data) => { data['@graph'] = 'bad'; },
+    [invalidGraph('bad'), 'JSON-LD absent (attendu HowTo, BreadcrumbList)']],
+  ['an invalid node beside text in a nested @graph', '/guide/', (data) => { data['@graph'][0]['@graph'] = ['bad', { '@index': 42 }]; },
+    [invalidGraph(['bad', { '@index': 42 }]), invalidIndex(42)]],
   ['a numeric @index at the graph root', '/guide/', (data) => { data['@index'] = 42; }, [invalidIndex(42)]],
   ['an array as @reverse at the graph root', '/guide/', (data) => { data['@reverse'] = []; }, [invalidReverse([])]],
   ...[{ '@id': guideUrl + '#extra', name: 'Guide' }, { '@value': 'Guide' }, { '@list': [] }, { '@set': [] }].map((member) => [

@@ -907,6 +907,10 @@ const keywordValues = [
   ['@value', 'une valeur scalaire ou null, sauf pour @json',
     (value, node) => node['@type'] === '@json' || value === null || typeof value !== 'object'],
   ['@included', 'un nœud ou un tableau de nœuds', (value) => unwrap(value).every(isNode)],
+  // Sections 9.2 and 9.4 also allow nothing but nodes in @graph. Processors such as jsonld.js reject text, numbers
+  // and null as its value, though expansion only drops them from arrays. The probe accepts well-formed value,
+  // list and set objects there, so leave those to graphKeywordProblem.
+  ['@graph', 'un nœud ou un tableau de nœuds', (value) => jsonValues(value).every(isObject)],
 ];
 
 function validateKeywordValues(node) {
@@ -1132,12 +1136,15 @@ function removeDotSegments(path) {
 // Compare identifiers as JSON-LD expands them (JSON-LD 1.1 API, section 5.2.2). Absolute IRIs stay
 // as written, and relative ones only go through the basic algorithm of RFC 3986, section 5.2.
 // URL.parse would also normalize case, ports and encoding, which merges IRIs that RDF keeps distinct.
-function resolvedId(node, baseUrl) {
+function resolvedId(node, context, baseUrl) {
   const id = node['@id'];
   if (!isText(id)) return;
   // Blank node labels are shared across the scripts of an HTML document. Like them,
   // expansion keeps any value with a double slash after its first colon.
   if (/^(?:_:|[^:]+:\/\/)/.test(id)) return id;
+  // The Schema.org context maps its own prefix to the http form. As for types and properties, the probe
+  // reads no other prefix: that context has dozens for other vocabularies, and they vary between releases.
+  if (isSchemaContext(context) && id.startsWith('schema:')) return 'http://schema.org/' + id.slice('schema:'.length);
   const reference = uriReferenceParts.exec(id).groups;
   if (reference.scheme !== undefined) return id;
   const base = uriReferenceParts.exec(baseUrl).groups;
@@ -1162,6 +1169,13 @@ function resolvedId(node, baseUrl) {
 // URL.canParse alone would also accept a list that holds one URL, or repair "https:docs/",
 // "https:///docs/", backslashes, spaces and control characters.
 const isWebUrl = (value) => typeof value === 'string' && /^https?:\/\/(?!\/)[^\s\\\p{Cc}]+$/iu.test(value) && URL.canParse(value);
+
+// RFC 3987, section 2.2, adds these characters to the unreserved ones in every component and allows private use
+// in the query only. Section 4.1 forbids bidirectional formatting. Replace what is allowed with an unreserved
+// ASCII character to reuse the URI checks, since URL.canParse accepts bad escapes, brackets and braces.
+const iriCharacter = /(?![\p{NChar}\u200e\u200f\u202a-\u202e])[\u{a0}-\u{d7ff}\u{f900}-\u{ffef}\u{10000}-\u{dffff}\u{e1000}-\u{effff}]/gu;
+const isValidIri = (value) => isValidUriReference(value.replace(iriCharacter, '_')
+  .replace(/^([^?#]*)(\?[^#]*)/, (_, start, query) => start + query.replace(/\p{Co}/gu, '_')));
 
 // The media type grammar of RFC 9110, sections 5.6.6 and 8.3.1. The lookahead limits quoted values to the
 // characters that HTTP allows. Whitespace can follow a parameter only before a semicolon. Try each run of it
@@ -1209,7 +1223,7 @@ function breadcrumbProblems({ descriptions, graph }, [home, url], baseUrl) {
   // A step can have several descriptions in the list and in its own graph.
   // Keep anonymous steps distinct and leave the counted graph unchanged.
   const steps = [];
-  for (const [id, local] of Map.groupBy(inline, ({ node }) => resolvedId(node, baseUrl) ?? node)) {
+  for (const [id, local] of Map.groupBy(inline, ({ node, context }) => resolvedId(node, context, baseUrl) ?? node)) {
     const parts = local.concat(graph.get(id) ?? []);
     if (!parts.some((part) => part.types?.has('ListItem'))) return [...problems, divergent];
     const positions = parts.flatMap((part) => schemaProperties(part.node, 'position', part.context));
@@ -1234,6 +1248,9 @@ function breadcrumbProblems({ descriptions, graph }, [home, url], baseUrl) {
     for (const problem of issues) problems.push(`JSON-LD BreadcrumbList : item du ListItem à la position ${position} ${problem}`);
     if (issues.length && !readable) continue;
     if (!isWebUrl(value) || (index === 0 && value !== home) || (last && value !== url)) problems.push(divergent);
+    else if (!isValidIri(value)) {
+      problems.push(`JSON-LD BreadcrumbList : item du ListItem à la position ${position} invalide (attendu un IRI conforme à la RFC 3987, observé ${observedJson(value)})`);
+    }
   }
   return problems;
 }
@@ -1317,7 +1334,7 @@ function collectNodes(pending, found) {
     }
     let subgraph;
     if (graph) {
-      const id = resolvedId(node, found.baseUrl);
+      const id = resolvedId(node, context, found.baseUrl);
       if (validType) collectDescription(nodes, graph, node, context, id, keywordProblem);
       if ('@graph' in node) subgraph = graphForMembers(found, graph, node, id, root, context);
     }
@@ -1372,7 +1389,7 @@ function indexProblems(roots, baseUrl) {
     const { node } = unfoldNode(member, inheritedContext);
     if (!node || '@value' in node || !hasSupportedLocalContext(node)) continue;
     const context = effectiveContext(node, inheritedContext);
-    const id = resolvedId(node, baseUrl);
+    const id = resolvedId(node, context, baseUrl);
     const index = node['@index'];
     if (isNode(node) && id !== undefined && isText(index)) {
       const first = graph.get(id);
