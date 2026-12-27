@@ -1163,9 +1163,10 @@ function resolvedId(node, baseUrl) {
 // "https:///docs/", backslashes, spaces and control characters.
 const isWebUrl = (value) => typeof value === 'string' && /^https?:\/\/(?!\/)[^\s\\\p{Cc}]+$/iu.test(value) && URL.canParse(value);
 
-// The media type grammar of RFC 9110, sections 5.6.6 and 8.3.1. Whitespace can follow a parameter only before
-// a semicolon. Try each run of it once, so that a long invalid value cannot trigger backtracking.
-const jsonLdMediaType = /^application\/ld\+json(?:[ \t]*;(?:[ \t]*[!#$%&'*+.^_`|~0-9a-z-]+=(?:[!#$%&'*+.^_`|~0-9a-z-]+|"(?:[\t !#-[\]-~\x80-\xff]|\\[\t -~\x80-\xff])*"))?)*(?:(?<=;)[ \t]+)?$/i;
+// The media type grammar of RFC 9110, sections 5.6.6 and 8.3.1. The lookahead limits quoted values to the
+// characters that HTTP allows. Whitespace can follow a parameter only before a semicolon. Try each run of it
+// once, so that a long invalid value cannot trigger backtracking.
+const jsonLdMediaType = /^(?=[\t -~\x80-\xff]*$)application\/ld\+json(?:[ \t]*;(?:[ \t]*[!#$%&'*+.^_`|~0-9a-z-]+=(?:[!#$%&'*+.^_`|~0-9a-z-]+|"(?:[^"\\]|\\.)*"))?)*(?:(?<=;)[ \t]+)?$/i;
 
 // Order the entries by position, as search engines do, whatever their order in the array.
 function breadcrumbProblems({ descriptions, graph }, [home, url], baseUrl) {

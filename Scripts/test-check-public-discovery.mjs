@@ -4160,6 +4160,7 @@ for (const type of [
   'application/ld+json; INVALID ==', 'application/ld+json; charset', 'application/ld+json; charset=', 'application/ld+json; charset =utf-8',
   'application/ld+json; charset="utf-8', 'application/ld+json; charset=utf-8 profile=x', 'application/ld+json;charset=utf-8 ',
   'application/ld+json;profile=http://www.w3.org/ns/json-ld#expanded', ' application/ld+json', 'application/ld+json\n', 'application/ld+json\u00a0;',
+  'application/ld+json; note="a\nb"', 'application/ld+json; note="a\\\u0001"', 'application/ld+json; note="→"', 'application/ld+json; note="a"b"',
 ]) {
   test('rejects the only JSON-LD block with the script type ' + JSON.stringify(type), async () => {
     await expectCauses(guideUrl, changed(guideUrl, withScriptType(type)), [invalidScriptType(type)]);
