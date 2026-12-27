@@ -197,13 +197,35 @@ function applyFlightGust(p: BallisticMotion, dt: number, gustSpeed: number): voi
   p.gustElapsed = flightTime + dt;
 }
 
+/**
+ * Two-argument scaled hypotenuse avoiding V8's generic variadic `Math.hypot`
+ * overhead inside fixed-step ballistic loops. Sharing this helper keeps
+ * `advanceProjectile` and `BallisticsSimulator` bit-for-bit identical across
+ * JS engines while preserving IEEE-754 overflow/underflow and edge-case semantics.
+ */
+export function hypot2(a: number, b: number): number {
+  let x = Math.abs(a);
+  let y = Math.abs(b);
+  if (x < y) {
+    const tmp = x;
+    x = y;
+    y = tmp;
+  }
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    return x === Infinity || y === Infinity ? Infinity : NaN;
+  }
+  if (x === 0) return 0;
+  const r = y / x;
+  return x * Math.sqrt(1 + r * r);
+}
+
 export function advanceProjectile(p: BallisticMotion, dt: number, gravity: number, wind: BallisticWind): void {
   if (typeof wind !== "number") {
     // Only quadratic-v1 blends the gust into the airflow; later models drag against the base wind.
     const dragsAgainstBaseWind = wind.model !== "quadratic-v1";
     const airSpeed = dragsAgainstBaseWind ? wind.baseSpeed : airSpeedAtY(wind, p.y);
     const ux = p.vx - airSpeed;
-    const drag = QUADRATIC_DRAG * Math.hypot(ux, p.vy);
+    const drag = QUADRATIC_DRAG * hypot2(ux, p.vy);
     p.vx -= drag * ux * dt;
     p.vy += (gravity - drag * p.vy) * dt;
     if (wind.gustSpeed !== 0) {

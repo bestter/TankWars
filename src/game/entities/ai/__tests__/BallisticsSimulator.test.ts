@@ -1006,6 +1006,7 @@ describe("BallisticsSimulator", () => {
   it("executes searchBallisticSolution across all wind regimes without per-step advanceProjectile dispatch", () => {
     const terrain = flatTerrain(800, 480);
     const advanceSpy = vi.spyOn(projectileMotion, "advanceProjectile");
+    const hypotSpy = vi.spyOn(Math, "hypot");
     const winds: readonly BallisticWind[] = [
       12,
       { model: "quadratic-v1", baseSpeed: 24, gustSpeed: 30, referenceY: 320 },
@@ -1030,5 +1031,6 @@ describe("BallisticsSimulator", () => {
     }
 
     expect(advanceSpy).not.toHaveBeenCalled();
+    expect(hypotSpy).not.toHaveBeenCalled();
   });
 });

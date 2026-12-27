@@ -30,6 +30,7 @@ import {
   fillBarrelLaunchGeometry,
   gustV4Acceleration,
   gustV4Pushes,
+  hypot2,
   launchFromBarrel,
   advanceProjectile,
   projectileOutOfBounds,
@@ -423,7 +424,7 @@ function runQuadraticTrajectory(
     const h = y <= 0 ? 1 : y >= referenceY ? 0 : 1 - y / referenceY;
     const airSpeed = baseSpeed + gustSpeed * h * h;
     const ux = vx - airSpeed;
-    const drag = QUADRATIC_DRAG * Math.hypot(ux, vy);
+    const drag = QUADRATIC_DRAG * hypot2(ux, vy);
     vx -= drag * ux * BALLISTICS_DT;
     vy += (gravity - drag * vy) * BALLISTICS_DT;
     x += vx * BALLISTICS_DT;
@@ -504,7 +505,7 @@ function runBaseWindTrajectory(
   for (let step = 0; step < maxSteps; step++) {
     steps = step + 1;
     const ux = vx - baseSpeed;
-    const drag = QUADRATIC_DRAG * Math.hypot(ux, vy);
+    const drag = QUADRATIC_DRAG * hypot2(ux, vy);
     vx -= drag * ux * BALLISTICS_DT;
     vy += (gravity - drag * vy) * BALLISTICS_DT;
     if (flightGustSpeed !== 0) {
@@ -592,7 +593,7 @@ function runGustApexTrajectory(
   for (let step = 0; step < maxSteps; step++) {
     steps = step + 1;
     const ux = vx - baseSpeed;
-    const drag = QUADRATIC_DRAG * Math.hypot(ux, vy);
+    const drag = QUADRATIC_DRAG * hypot2(ux, vy);
     vx -= drag * ux * BALLISTICS_DT;
     vy += (gravity - drag * vy) * BALLISTICS_DT;
     if (gustElapsed < 0) {
