@@ -69,7 +69,7 @@ describe("complete bounded round preparation", () => {
     const map = makeRoundMap();
     map.materials.fill("ROCK", 100, 111);
     const terrain = spawnTerrain(800, map);
-    const xs = selectSpawnPositions(roster(), terrain, true, () => 0.5);
+    const xs = selectSpawnPositions(roster(), terrain, () => 0.5);
     expect(xs).not.toBeNull();
     expect(xs?.every((x) => hasSafeRockBase(x, terrain))).toBe(true);
     expect([...xs!].sort((a, b) => a - b)).toEqual([123, 223, 323, 423]);
@@ -77,7 +77,7 @@ describe("complete bounded round preparation", () => {
 
   it("fallback includes the fractional leftmost admissible centers", () => {
     const map = { heights: new Array<number>(401).fill(300), materials: new Array<"DIRT">(401).fill("DIRT") };
-    const xs = selectSpawnPositions(roster(3), spawnTerrain(401, map), true, () => 0.5);
+    const xs = selectSpawnPositions(roster(3), spawnTerrain(401, map), () => 0.5);
     expect([...xs!].sort((a, b) => a - b)).toEqual([52.13, 152.13, 252.13]);
   });
 
@@ -120,7 +120,7 @@ describe("complete bounded round preparation", () => {
         };
         const expected = search(0, count);
         if (expected) feasible++; else impossible++;
-        const actual = selectSpawnPositions(roster(count), spawnTerrain(400, map), true, () => 0.5);
+        const actual = selectSpawnPositions(roster(count), spawnTerrain(400, map), () => 0.5);
         expect(actual !== null, `mask=${mask}, count=${count}`).toBe(expected);
         if (actual) {
           const sorted = [...actual].sort((a, b) => a - b);
@@ -135,7 +135,7 @@ describe("complete bounded round preparation", () => {
 
   it("keeps the exact minimum distance when fractional addition rounds downward", () => {
     const map = { heights: new Array<number>(801).fill(300), materials: new Array<"DIRT">(801).fill("DIRT") };
-    const xs = selectSpawnPositions(roster(4), spawnTerrain(801, map), true, () => 0.5)!;
+    const xs = selectSpawnPositions(roster(4), spawnTerrain(801, map), () => 0.5)!;
     const sorted = [...xs].sort((a, b) => a - b);
     expect(sorted[0]).toBe(801 * 0.13);
     expect(sorted.slice(1).every((x, i) => x - sorted[i] >= 100)).toBe(true);
@@ -188,5 +188,52 @@ describe("complete bounded round preparation", () => {
     const first = run();
     setRNG({ next: () => { throw new Error("Global RNG used"); } });
     try { expect(run()).toEqual(first); } finally { resetRNG(); }
+  });
+
+  it("applies human SOFT preference with localMode=false without enabling local weather", () => {
+    const map = makeRoundMap(1, 200);
+    map.materials.fill("SOFT", 300, 501);
+    map.heights.fill(420, 300, 501);
+    const players = [
+      makePlayer({ id: "p1", isHuman: true, tank: makeTank("t1", 120, 200) }),
+      makePlayer({ id: "p2", isHuman: true, tank: makeTank("t2", 600, 200) }),
+    ];
+    // Draw sequence: shuffle (0.5 -> [0, 1]), then for player 0 sample SOFT (0.5 -> x=400, rejected by 0.1)
+    // followed by DIRT (0.1 -> x=163.2, accepted without RNG draw); for player 1 sample DIRT (0.9 -> x=636.8).
+    let drawIndex = 0;
+    const rng = () => {
+      const n = drawIndex++;
+      if (n === 0) return 0.5;
+      if (n === 1) return 0.5; // x=400 (SOFT)
+      if (n === 2) return 0.1; // reject SOFT (< 0.25)
+      if (n <= 201) return 0.1; // player 0 DIRT at 163.2
+      return 0.9; // player 1 DIRT at 636.8
+    };
+    const result = prepareRound(players, 800, 480, 1, false, rng, () => map);
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.map).not.toHaveProperty("weather");
+    expect(isRoundMap(result.map)).toBe(true);
+    expect(result.map.wind).toBeGreaterThanOrEqual(-60);
+    expect(result.map.wind).toBeLessThanOrEqual(60);
+    expect(result.players[0].tank.position.x).toBeCloseTo(163.2, 6);
+    expect(result.players[1].tank.position.x).toBeCloseTo(636.8, 6);
+    expect(result.players.every((p) => result.map.materials[Math.floor(p.tank.position.x)] === "DIRT")).toBe(true);
+    expect(hasValidSpawnRoster(result.map, result.players)).toBe(true);
+  });
+
+  it("uses deterministic fallback with localMode=false when all SOFT samples for humans are rejected", () => {
+    const map = makeRoundMap(1, 300);
+    map.materials.fill("SOFT");
+    const players = [
+      makePlayer({ id: "p1", isHuman: true, tank: makeTank("t1", 120, 300) }),
+      makePlayer({ id: "p2", isHuman: true, tank: makeTank("t2", 600, 300) }),
+    ];
+    const result = prepareRound(players, 800, 480, 1, false, () => 0.1, () => map);
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.map).not.toHaveProperty("weather");
+    expect(isRoundMap(result.map)).toBe(true);
+    expect(hasValidSpawnRoster(result.map, result.players)).toBe(true);
   });
 });

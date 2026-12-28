@@ -115,7 +115,7 @@ describe("selectSpawnPositions", () => {
     const terrain = spawnTerrain(map.width, map);
     const select = (shuffleDraw: number) => {
       const rng = createSeededRNG(0x5eed);
-      return selectSpawnPositions(players, terrain, true, vi.fn(() => rng.next()).mockReturnValueOnce(shuffleDraw));
+      return selectSpawnPositions(players, terrain, vi.fn(() => rng.next()).mockReturnValueOnce(shuffleDraw));
     };
 
     const original = select(0.75);
@@ -132,12 +132,43 @@ describe("selectSpawnPositions", () => {
     const players = [makePlayer({ id: "p1" }), makePlayer({ id: "p2" })];
     const rng = createSeededRNG(0x5eed);
 
-    const positions = selectSpawnPositions(players, terrain, true, () => rng.next());
+    const positions = selectSpawnPositions(players, terrain, () => rng.next());
     if (!positions) throw new Error("Expected two valid positions");
     const [left, right] = positions.toSorted((a, b) => a - b);
     expect(left).toBeLessThan(400);
     expect(right).toBeGreaterThan(400);
     expect(positions.map(x => terrain.getHeightAt(x))).toEqual([420, 420]);
+  });
+
+  it("skips rejected SOFT samples for humans when rng draws below 0.25", () => {
+    const map = makeRoundMap(1, 200);
+    // Deep SOFT hollow centered at x=400; shallower DIRT everywhere else
+    map.materials.fill(TERRAIN_MATERIAL.SOFT, 300, 501);
+    map.heights.fill(420, 300, 501);
+    const terrain = spawnTerrain(map.width, map);
+    const players = [makePlayer({ id: "p1", isHuman: true })];
+    // Draw sequence: shuffle skipped (1 player), then sample x in SOFT (rejected by 0.1), then sample x in DIRT (accepted)
+    const draws = [0.5, 0.1, 0.1];
+    let idx = 0;
+    const positions = selectSpawnPositions(players, terrain, () => draws[idx++] ?? 0.1);
+    expect(positions).not.toBeNull();
+    expect(positions![0]).toBeCloseTo(163.2, 6);
+    expect(terrain.getMaterialAt(positions![0])).toBe(TERRAIN_MATERIAL.DIRT);
+  });
+
+  it("falls back deterministically when every SOFT sample for humans is rejected", () => {
+    const map = makeRoundMap(1, 300);
+    map.materials.fill(TERRAIN_MATERIAL.SOFT);
+    const terrain = spawnTerrain(map.width, map);
+    const players = [
+      makePlayer({ id: "p1", isHuman: true }),
+      makePlayer({ id: "p2", isHuman: true }),
+    ];
+    const positions = selectSpawnPositions(players, terrain, () => 0.1);
+    expect(positions).not.toBeNull();
+    expect(positions!.every((x) => hasSafeRockBase(x, terrain))).toBe(true);
+    const [left, right] = positions!.toSorted((a, b) => a - b);
+    expect(right - left).toBeGreaterThanOrEqual(100);
   });
 });
 

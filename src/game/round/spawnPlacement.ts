@@ -56,7 +56,7 @@ function nextSeparatedCenter(x: number): number {
 
 /** Selects all positions before mutating any player. Preferences are soft, safety is mandatory. */
 export function selectSpawnPositions(
-  players: readonly Player[], terrain: SpawnTerrain, localMode: boolean, rng: () => number,
+  players: readonly Player[], terrain: SpawnTerrain, rng: () => number,
 ): number[] | null {
   const margin = terrain.width * TANK_SPAWN_MARGIN_RATIO;
   const minX = margin;
@@ -76,7 +76,7 @@ export function selectSpawnPositions(
         const x = minX + rng() * (maxX - minX);
         if (!placed.every((other) => Math.abs(other - x) >= TANK_SPAWN_MIN_DISTANCE)) continue;
         if (!hasSafeRockBase(x, terrain)) continue;
-        if (!spawnAcceptsMaterial(terrain.getMaterialAt(x), players[index].isHuman, localMode, rng)) continue;
+        if (!spawnAcceptsMaterial(terrain.getMaterialAt(x), players[index].isHuman, rng)) continue;
         const height = terrain.getHeightAt(x);
         if (height > bestHeight) {
           bestHeight = height;

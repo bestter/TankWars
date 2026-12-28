@@ -35,7 +35,7 @@ export function prepareRound(
   for (let attempt = 0; attempt < MAX_ROUND_MAP_CANDIDATES; attempt++) {
     const data = generate(width, height, rng);
     const terrain = spawnTerrain(width, data);
-    const xs = selectSpawnPositions(players, terrain, localMode, rng);
+    const xs = selectSpawnPositions(players, terrain, rng);
     if (xs === null) continue;
     const weather = localMode ? rollLocalWeather(Math.max(...data.heights), rng) : undefined;
     return {
