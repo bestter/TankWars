@@ -1,4 +1,5 @@
 import { isValidContactEmail, prepareContactMessage } from '../../src/contact/contactMessage';
+import { parseDeclaredContentLength, readBoundedJsonBody } from './roomRequestBody';
 
 const MAX_BODY_BYTES = 16 * 1024;
 
@@ -8,41 +9,33 @@ export interface ContactEmailEnv {
   CONTACT_TO_EMAIL?: string;
 }
 
-async function readContactJson(request: Request): Promise<{ data: unknown } | { status: 400 | 413 }> {
+async function readContactJson(
+  request: Request,
+  waitUntil?: (promise: Promise<unknown>) => void,
+): Promise<{ data: unknown } | { status: 400 | 413 }> {
   if (request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json' || !request.body) {
     return { status: 400 };
   }
-  if (Number(request.headers.get('Content-Length')) > MAX_BODY_BYTES) return { status: 413 };
+  const declared = parseDeclaredContentLength(request, MAX_BODY_BYTES);
+  if (!declared.ok) return { status: declared.status };
+  if (declared.length === 0) return { status: 400 };
 
-  const reader = request.body.getReader();
-  const bytes = new Uint8Array(MAX_BODY_BYTES);
-  let length = 0;
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (value.byteLength > MAX_BODY_BYTES - length) {
-        void reader.cancel().catch(() => { /* The rejected body is no longer used. */ });
-        return { status: 413 };
-      }
-      bytes.set(value, length);
-      length += value.byteLength;
-    }
-    const json = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes.subarray(0, length));
-    return { data: JSON.parse(json) };
-  } catch {
-    return { status: 400 };
-  } finally {
-    reader.releaseLock();
-  }
+  const parsed = await readBoundedJsonBody(request, declared.length, {
+    maxBytes: MAX_BODY_BYTES,
+    logPrefix: '[Worker]',
+    bodyLabel: 'contact body',
+    waitUntil,
+  });
+  return parsed.ok ? { data: parsed.data } : { status: parsed.status };
 }
 
 export async function handleContact(
   request: Request,
   env: ContactEmailEnv,
   enforceRateLimit: () => Promise<Response | null>,
+  waitUntil?: (promise: Promise<unknown>) => void,
 ): Promise<Response> {
-  const result = await readContactJson(request);
+  const result = await readContactJson(request, waitUntil);
   if ('status' in result) {
     return Response.json({ error: 'Invalid contact request' }, { status: result.status });
   }
