@@ -164,11 +164,17 @@ describe("selectSpawnPositions", () => {
       makePlayer({ id: "p1", isHuman: true }),
       makePlayer({ id: "p2", isHuman: true }),
     ];
-    const positions = selectSpawnPositions(players, terrain, () => 0.1);
-    expect(positions).not.toBeNull();
+    // n=0 (shuffle -> [0, 1]); then odd draws = x (0.8 -> 577.6), even draws = SOFT rejection (0.1 < 0.25).
+    // Without SOFT rejection, sampling places the two players at [577.6, 163.2] without hitting fallback.
+    let drawIndex = 0;
+    const rng = () => {
+      const n = drawIndex++;
+      if (n === 0) return 0.5;
+      return n % 2 === 1 ? 0.8 : 0.1;
+    };
+    const positions = selectSpawnPositions(players, terrain, rng);
+    expect(positions).toEqual([104, 204]);
     expect(positions!.every((x) => hasSafeRockBase(x, terrain))).toBe(true);
-    const [left, right] = positions!.toSorted((a, b) => a - b);
-    expect(right - left).toBeGreaterThanOrEqual(100);
   });
 });
 

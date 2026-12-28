@@ -18,6 +18,7 @@ import * as shopTransactions from '../../../src/game/shop/shopTransaction';
 import { normalizeInventoryAtShopOpen } from '../../../src/game/shop/shopTransaction';
 import { createSeededRNG, getRNG, seedFromRoomRound, setRNG, type RNG } from '../../../src/utils/random';
 import { TANK_COLOR_POOL, type TankColor } from '../../../src/game/tankColors';
+import * as terrainTypes from '../../../src/types/terrain';
 import type { CreateRoomResponse, ServerRosterUpdate } from '../../../src/types/room';
 
 // Node adapter for Cloudflare's extension; the workerd smoke test uses the real API.
@@ -2517,25 +2518,44 @@ describe('Authoritative safe round preparation', () => {
   });
 
   it('applies human SOFT preference in prepareRoomRound, broadcasts identical spawns for rounds 1 and 2, and reuses persisted maps on reconnect and restart', async () => {
+    const spawnMaterialSpy = vi.spyOn(terrainTypes, 'spawnAcceptsMaterial');
+    const hasHumanSoftRejection = () =>
+      spawnMaterialSpy.mock.calls.some(
+        ([material, isHuman], idx) =>
+          material === terrainTypes.TERRAIN_MATERIAL.SOFT &&
+          isHuman === true &&
+          spawnMaterialSpy.mock.results[idx]?.value === false,
+      );
+
     const { setup, room, sockets, state, send } = await startedRoom();
+    expect(hasHumanSoftRejection()).toBe(true);
     const first0 = sockets[0].getAllMessages<GameStartMessage>().find((m) => m.type === 'GAME_START')!;
     const first1 = sockets[1].getAllMessages<GameStartMessage>().find((m) => m.type === 'GAME_START')!;
     expect(first0).toEqual(first1);
     expect(first0.map).not.toHaveProperty('weather');
     expect(hasValidSpawnRoster(first0.map, first0.players)).toBe(true);
 
+    const round1LocalRng = createSeededRNG(seedFromRoomRound('safe-round:preparation:0', 1));
+    const expectedLocalRound1 = prepareRound(first0.players, ROUND_WIDTH, ROUND_HEIGHT, 1, true, () => round1LocalRng.next());
+    expect(expectedLocalRound1.ok).toBe(true);
+    if (!expectedLocalRound1.ok) throw new Error(expectedLocalRound1.reason);
+    expect(first0.map.heights).toEqual(expectedLocalRound1.map.heights);
+    expect(first0.map.materials).toEqual(expectedLocalRound1.map.materials);
+    expect(first0.players.map((p) => p.tank.position)).toEqual(expectedLocalRound1.players.map((p) => p.tank.position));
+
     const round1Rng = createSeededRNG(seedFromRoomRound('safe-round:preparation:0', 1));
     const expectedRound1 = prepareRound(first0.players, ROUND_WIDTH, ROUND_HEIGHT, 1, false, () => round1Rng.next());
     expect(expectedRound1.ok).toBe(true);
     if (!expectedRound1.ok) throw new Error(expectedRound1.reason);
     expect(first0.map).toEqual(expectedRound1.map);
-    expect(first0.players.map((p) => p.tank.position)).toEqual(expectedRound1.players.map((p) => p.tank.position));
 
+    spawnMaterialSpy.mockClear();
     state.roundEnded = true;
     await send(0, { type: 'SHOP_ENTER', roundNumber: 1 });
     const epoch = state.shopSession!.shopEpoch;
     await send(0, { type: 'SHOP_READY', shopEpoch: epoch, actionId: 'r2-ready-0' });
     await send(1, { type: 'SHOP_READY', shopEpoch: epoch, actionId: 'r2-ready-1' });
+    expect(hasHumanSoftRejection()).toBe(true);
     const finish0 = sockets[0].getAllMessages<ShopFinishMessage>().find((m) => m.type === 'SHOP_FINISH')!;
     const finish1 = sockets[1].getAllMessages<ShopFinishMessage>().find((m) => m.type === 'SHOP_FINISH')!;
     expect(finish0.map).toEqual(finish1.map);
@@ -2543,12 +2563,19 @@ describe('Authoritative safe round preparation', () => {
     expect(finish0.players.map((p) => p.tank.position)).toEqual(finish1.players.map((p) => p.tank.position));
     expect(hasValidSpawnRoster(finish0.map, finish0.players)).toBe(true);
 
+    const round2LocalRng = createSeededRNG(seedFromRoomRound('safe-round:preparation:0', 2));
+    const expectedLocalRound2 = prepareRound(finish0.players, ROUND_WIDTH, ROUND_HEIGHT, 2, true, () => round2LocalRng.next());
+    expect(expectedLocalRound2.ok).toBe(true);
+    if (!expectedLocalRound2.ok) throw new Error(expectedLocalRound2.reason);
+    expect(finish0.map.heights).toEqual(expectedLocalRound2.map.heights);
+    expect(finish0.map.materials).toEqual(expectedLocalRound2.map.materials);
+    expect(finish0.players.map((p) => p.tank.position)).toEqual(expectedLocalRound2.players.map((p) => p.tank.position));
+
     const round2Rng = createSeededRNG(seedFromRoomRound('safe-round:preparation:0', 2));
     const expectedRound2 = prepareRound(finish0.players, ROUND_WIDTH, ROUND_HEIGHT, 2, false, () => round2Rng.next());
     expect(expectedRound2.ok).toBe(true);
     if (!expectedRound2.ok) throw new Error(expectedRound2.reason);
     expect(finish0.map).toEqual(expectedRound2.map);
-    expect(finish0.players.map((p) => p.tank.position)).toEqual(expectedRound2.players.map((p) => p.tank.position));
 
     const livePrepareSpy = vi.spyOn(
       room as unknown as { prepareRoomRound: (players: Player[], round: number) => PreparedRound },

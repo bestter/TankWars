@@ -4,6 +4,7 @@ import { createSeededRNG, resetRNG, setRNG } from "../../../utils/random";
 import { generateTerrain } from "../generateTerrain";
 import { hasSafeRockBase, selectSpawnPositions } from "../spawnPlacement";
 import { isRoundMap, prepareRound, spawnTerrain, hasValidSpawnRoster, MAX_ROUND_MAP_CANDIDATES } from "../prepareRound";
+import { WIND_ACCEL_MAX, WIND_ACCEL_MIN } from "../../wind";
 import type { AiProfile } from "../../../types/player";
 
 function roster(count = 4, profile: AiProfile = "v1-random") {
@@ -214,8 +215,8 @@ describe("complete bounded round preparation", () => {
     if (!result.ok) throw new Error(result.reason);
     expect(result.map).not.toHaveProperty("weather");
     expect(isRoundMap(result.map)).toBe(true);
-    expect(result.map.wind).toBeGreaterThanOrEqual(-60);
-    expect(result.map.wind).toBeLessThanOrEqual(60);
+    expect(result.map.wind).toBeGreaterThanOrEqual(WIND_ACCEL_MIN);
+    expect(result.map.wind).toBeLessThanOrEqual(WIND_ACCEL_MAX);
     expect(result.players[0].tank.position.x).toBeCloseTo(163.2, 6);
     expect(result.players[1].tank.position.x).toBeCloseTo(636.8, 6);
     expect(result.players.every((p) => result.map.materials[Math.floor(p.tank.position.x)] === "DIRT")).toBe(true);
@@ -229,11 +230,20 @@ describe("complete bounded round preparation", () => {
       makePlayer({ id: "p1", isHuman: true, tank: makeTank("t1", 120, 300) }),
       makePlayer({ id: "p2", isHuman: true, tank: makeTank("t2", 600, 300) }),
     ];
-    const result = prepareRound(players, 800, 480, 1, false, () => 0.1, () => map);
+    // n=0 (shuffle -> [0, 1]); then odd draws = x (0.8 -> 577.6), even draws = SOFT rejection (0.1 < 0.25).
+    // Without SOFT rejection, sampling places the two players at [577.6, 163.2] without hitting fallback.
+    let drawIndex = 0;
+    const rng = () => {
+      const n = drawIndex++;
+      if (n === 0) return 0.5;
+      return n % 2 === 1 ? 0.8 : 0.1;
+    };
+    const result = prepareRound(players, 800, 480, 1, false, rng, () => map);
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(result.reason);
     expect(result.map).not.toHaveProperty("weather");
     expect(isRoundMap(result.map)).toBe(true);
+    expect(result.players.map((p) => p.tank.position.x)).toEqual([104, 204]);
     expect(hasValidSpawnRoster(result.map, result.players)).toBe(true);
   });
 });

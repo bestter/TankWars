@@ -286,13 +286,15 @@ describe("Online GAME_START with materials integration", () => {
 
     function mountClient(localPlayerId: string) {
       let api: ReturnType<typeof useGameSession> | null = null;
+      const clientPlayers = structuredClone(players);
+      const clientMap = structuredClone(authoritativeMap);
       function Harness() {
         const session = useGameSession({
-          initialPlayers: structuredClone(players),
+          initialPlayers: clientPlayers,
           gameMode: "online",
           roomId: "room-sync",
           localPlayerId,
-          initialMap: structuredClone(authoritativeMap),
+          initialMap: clientMap,
           initialCurrentPlayerIndex: 0,
         });
         api = session;
