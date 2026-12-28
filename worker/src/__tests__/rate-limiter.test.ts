@@ -213,6 +213,172 @@ describe('Contact delivery', () => {
     expect(log).toHaveBeenCalledOnce();
     expect(JSON.stringify(log.mock.calls)).not.toMatch(/example\.com|guest/);
   });
+
+  it.each([
+    ['16385', 413],
+    ['9007199254740992', 413],
+    ['9'.repeat(320), 413],
+    ['0', 400],
+    ['000', 400],
+    ['16385, 16385', 400],
+    ['abc', 400],
+    ['-1', 400],
+    ['', 400],
+    ['0x1000', 400],
+    ['1e5', 400],
+    ['2.0', 400],
+    ['+2', 400],
+  ] as const)('rejects Content-Length %j on /api/contact with %i without reading the stream or invoking rate limiting', async (length, status) => {
+    const { env, limiterFetch, send } = createEnv();
+    const request = new Request('https://api.example/api/contact', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://tankwars-game.com',
+        'cf-connecting-ip': '192.0.2.15',
+        'Content-Length': length,
+      },
+      body: JSON.stringify({ email: 'guest@example.com', message: 'A valid message.' }),
+    });
+    const response = await worker.fetch(request, env);
+    expect(response.status).toBe(status);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'Invalid contact request' });
+    expect(request.bodyUsed).toBe(false);
+    expect(limiterFetch).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each([-1, 1])('rejects a valid contact body when Content-Length differs by %i byte', async (difference) => {
+    const { env, limiterFetch, send } = createEnv();
+    const body = new TextEncoder().encode(JSON.stringify({ email: 'guest@example.com', message: 'A valid message.' }));
+    const response = await worker.fetch(new Request('https://api.example/api/contact', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://tankwars-game.com',
+        'cf-connecting-ip': '192.0.2.15',
+        'Content-Length': String(body.byteLength + difference),
+      },
+      body,
+    }), env);
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ error: 'Invalid contact request' });
+    expect(limiterFetch).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('rejects an already-consumed contact request body without invoking rate limiting or delivery', async () => {
+    const { env, limiterFetch, send } = createEnv();
+    const consumed = contactRequest();
+    await consumed.text();
+    const response = await worker.fetch(consumed, env);
+    expect(response.status).toBe(400);
+    expect(limiterFetch).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, '16384'])('accepts a 16384-byte contact body with split BOM and empty chunks (Content-Length %s), and rejects 16385 bytes', async (length) => {
+    const { env, send } = createEnv();
+    const bom = new Uint8Array([0xef, 0xbb, 0xbf]);
+    const payload = new TextEncoder().encode(JSON.stringify({ email: 'guest@example.com', message: 'A valid message.' }));
+    const padded = new Uint8Array(16384);
+    padded.set(bom, 0);
+    padded.set(payload, bom.byteLength);
+    padded.fill(0x20, bom.byteLength + payload.byteLength);
+    const makeStream = (bytes: Uint8Array) => new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(0));
+        controller.enqueue(bytes.subarray(0, 1));
+        controller.enqueue(new Uint8Array(0));
+        controller.enqueue(bytes.subarray(1));
+        controller.close();
+      },
+    });
+    const init: RequestInit & { duplex: 'half' } = {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://tankwars-game.com',
+        'cf-connecting-ip': '192.0.2.15',
+        ...(length === undefined ? {} : { 'Content-Length': length }),
+      },
+      body: makeStream(padded),
+      duplex: 'half',
+    };
+    const okResponse = await worker.fetch(new Request('https://api.example/api/contact', init), env);
+    expect(okResponse.status).toBe(200);
+    expect(send).toHaveBeenCalledOnce();
+
+    const oversized = new Uint8Array(16385);
+    oversized.set(padded, 0);
+    oversized[16384] = 0x20;
+    const tooLargeInit: RequestInit & { duplex: 'half' } = {
+      ...init,
+      body: makeStream(oversized),
+    };
+    const tooLargeResponse = await worker.fetch(new Request('https://api.example/api/contact', tooLargeInit), env);
+    expect(tooLargeResponse.status).toBe(413);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it.each([undefined, '10'])('returns 413 on an oversized contact stream (Content-Length %s) and tracks cancellation via ctx.waitUntil without logging content', async (length) => {
+    const { env, limiterFetch, send } = createEnv();
+    const waitUntil = vi.fn();
+    const ctx = { waitUntil } as unknown as ExecutionContext;
+    const secretMarker = 'private-message@example.com';
+    const cancel = vi.fn().mockRejectedValue(new Error(secretMarker));
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(16385).fill(0x20));
+      },
+      cancel,
+    });
+    const headers = new Headers({
+      'Content-Type': 'application/json',
+      Origin: 'https://tankwars-game.com',
+      'cf-connecting-ip': '192.0.2.15',
+    });
+    if (length !== undefined) headers.set('Content-Length', length);
+    const init: RequestInit & { duplex: 'half' } = { method: 'POST', headers, body, duplex: 'half' };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const response = await worker.fetch(new Request('https://api.example/api/contact', init), env, ctx);
+      expect(response.status).toBe(413);
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(waitUntil).toHaveBeenCalledOnce();
+      expect(body.locked).toBe(false);
+      await expect(waitUntil.mock.calls[0][0]).resolves.toBeUndefined();
+      expect(warn).toHaveBeenCalledExactlyOnceWith('[Worker] Failed to cancel oversized contact body');
+      expect(JSON.stringify(warn.mock.calls)).not.toContain(secretMarker);
+      expect(limiterFetch).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('rejects invalid UTF-8 contact body without logging request content', async () => {
+    const { env, limiterFetch, send } = createEnv();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const response = await worker.fetch(new Request('https://api.example/api/contact', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://tankwars-game.com',
+          'cf-connecting-ip': '192.0.2.15',
+        },
+        body: new Uint8Array([0x7b, 0xff, 0x7d]),
+      }), env);
+      expect(response.status).toBe(400);
+      expect(warn).toHaveBeenCalledExactlyOnceWith('[Worker] Invalid UTF-8 or JSON in contact body');
+      expect(limiterFetch).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });
 
 describe('Room creation rate limiting', () => {

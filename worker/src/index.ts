@@ -109,7 +109,7 @@ const isHeaderSafeToken = (value: string): boolean => {
 // Simple REST + WS router. In production you may front this with a custom domain
 // or route /api/* through the worker while Pages serves the SPA.
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const { pathname, searchParams } = url;
     const isWebSocketRoute = pathname.startsWith('/api/rooms/') && pathname.endsWith('/ws');
@@ -241,7 +241,12 @@ export default {
         if (request.method !== 'POST') {
           return withResponseHeaders(new Response('Method not allowed', { status: 405, headers: { Allow: 'POST, OPTIONS' } }));
         }
-        return withResponseHeaders(await handleContact(request, env, () => enforceRateLimit('contact')));
+        return withResponseHeaders(await handleContact(
+          request,
+          env,
+          () => enforceRateLimit('contact'),
+          ctx ? (promise) => ctx.waitUntil(promise) : undefined,
+        ));
       }
 
       // POST /api/rooms  -> create a new room, return roomId + per-slot join URLs/tokens
