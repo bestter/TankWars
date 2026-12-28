@@ -82,17 +82,16 @@ export const TANK_SPAWN_MAX_ATTEMPTS = 500;
 /** Nombre d'échantillons candidats évalués par position pour favoriser le meilleur creux tactique. */
 export const TANK_SPAWN_PER_POS_ATTEMPTS = 200;
 
-/** Skip this fraction of penalized spawn samples (humans vs SOFT in local, AI vs ROCK everywhere). */
+/** Skip this fraction of penalized spawn samples (humans vs SOFT, AI vs ROCK). */
 export const SPAWN_AVOID_MATERIAL_CHANCE = 0.25;
 
 export function spawnAcceptsMaterial(
   material: TerrainMaterial,
   isHuman: boolean,
-  localMode: boolean,
   rng: () => number,
 ): boolean {
   const avoid =
-    (localMode && isHuman && material === TERRAIN_MATERIAL.SOFT) ||
+    (isHuman && material === TERRAIN_MATERIAL.SOFT) ||
     (!isHuman && material === TERRAIN_MATERIAL.ROCK);
   if (!avoid) return true;
   return rng() >= SPAWN_AVOID_MATERIAL_CHANCE;

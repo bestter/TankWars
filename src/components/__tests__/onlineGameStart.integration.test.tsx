@@ -10,6 +10,7 @@ import { VGA_PALETTE } from "../../types/game";
 import { ONLINE_PROTOCOL_VERSION } from "../../game/online/protocol";
 import type { ServerGameMessage } from "../../types/room";
 import { TerrainManager } from "../../game/engine/Terrain";
+import * as spawnPlacement from "../../game/round/spawnPlacement";
 import * as wind from "../../game/wind";
 import { resetRNG } from "../../utils/random";
 
@@ -253,5 +254,68 @@ describe("Online GAME_START with materials integration", () => {
     expect(sessionApi).not.toBeNull();
     expect(sessionApi!.state.roundPreparationError).toBe("EXHAUSTED");
     expect(sessionApi!.state.uiPlayers).toEqual([]);
+  });
+
+  it("replays identical authoritative coordinates on two clients without recalculating spawns", () => {
+    const generate = vi.spyOn(TerrainManager.prototype, "generate");
+    const roll = vi.spyOn(wind, "rollRoundWind");
+    const selectSpawns = vi.spyOn(spawnPlacement, "selectSpawnPositions");
+    const heights = Array.from({ length: CANVAS_WIDTH }, (_, i) => 260 + (i % 40));
+    const materials: TerrainMaterial[] = Array.from({ length: CANVAS_WIDTH }, (_, i) => {
+      if (i >= 100 && i <= 220) return TERRAIN_MATERIAL.ROCK;
+      if (i >= 300 && i <= 500) return TERRAIN_MATERIAL.SOFT;
+      return TERRAIN_MATERIAL.DIRT;
+    });
+    const x1 = 150.25;
+    const x2 = 600.75;
+    const authoritativeMap = { ...makeRoundMap(), heights, materials, wind: 12 };
+    const players: Player[] = [
+      makePlayer({
+        id: "player-1",
+        name: "Joueur-1",
+        isHuman: true,
+        tank: makeOnlineTank(0, x1, heights[Math.floor(x1)]),
+      }),
+      makePlayer({
+        id: "player-2",
+        name: "Joueur-2",
+        isHuman: true,
+        tank: makeOnlineTank(1, x2, heights[Math.floor(x2)]),
+      }),
+    ];
+
+    function mountClient(localPlayerId: string) {
+      let api: ReturnType<typeof useGameSession> | null = null;
+      const clientPlayers = structuredClone(players);
+      const clientMap = structuredClone(authoritativeMap);
+      function Harness() {
+        const session = useGameSession({
+          initialPlayers: clientPlayers,
+          gameMode: "online",
+          roomId: "room-sync",
+          localPlayerId,
+          initialMap: clientMap,
+          initialCurrentPlayerIndex: 0,
+        });
+        api = session;
+        return <canvas ref={session.canvasRef} width={CANVAS_WIDTH} height={CANVAS_HEIGHT} />;
+      }
+      render(<Harness />);
+      return api!;
+    }
+
+    const client1 = mountClient("player-1");
+    const client2 = mountClient("player-2");
+
+    expect(generate).not.toHaveBeenCalled();
+    expect(roll).not.toHaveBeenCalled();
+    expect(selectSpawns).not.toHaveBeenCalled();
+
+    const expectedPositions = [
+      { x: x1, y: heights[Math.floor(x1)] },
+      { x: x2, y: heights[Math.floor(x2)] },
+    ];
+    expect(client1.state.uiPlayers.map((p) => p.tank.position)).toEqual(expectedPositions);
+    expect(client2.state.uiPlayers.map((p) => p.tank.position)).toEqual(expectedPositions);
   });
 });

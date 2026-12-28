@@ -1,6 +1,6 @@
 import { CombatCatchUpAssembler, type CombatCatchUpMessage, type CombatSnapshot } from "../../../src/game/online/combatCatchUp";
 import type { RoundMap } from "../../../src/game/round/prepareRound";
-import { hasValidSpawnRoster, type PreparedRound } from "../../../src/game/round/prepareRound";
+import { hasValidSpawnRoster, prepareRound, ROUND_HEIGHT, ROUND_WIDTH, type PreparedRound } from "../../../src/game/round/prepareRound";
 import { ONLINE_PROTOCOL_VERSION, type FreeRoundStartMessage, type GameStartMessage, type RoundReadyStateMessage, type ShopFinishMessage, type ShopActionAcknowledgement, type ShopStateMessage, type ShopRejectedMessage } from "../../../src/game/online/protocol";
 import { describe, it, expect, expectTypeOf, vi, beforeEach, afterEach } from 'vitest';
 import { GameRoom } from '../game-room';
@@ -16,8 +16,9 @@ import type { AdvisorRequestMessage, AdvisorResultMessage, AdvisorStateMessage }
 import { autoBuyForAI } from '../../../src/game/entities/ai/aiShopHelper';
 import * as shopTransactions from '../../../src/game/shop/shopTransaction';
 import { normalizeInventoryAtShopOpen } from '../../../src/game/shop/shopTransaction';
-import { getRNG, setRNG, type RNG } from '../../../src/utils/random';
+import { createSeededRNG, getRNG, seedFromRoomRound, setRNG, type RNG } from '../../../src/utils/random';
 import { TANK_COLOR_POOL, type TankColor } from '../../../src/game/tankColors';
+import * as terrainTypes from '../../../src/types/terrain';
 import type { CreateRoomResponse, ServerRosterUpdate } from '../../../src/types/room';
 
 // Node adapter for Cloudflare's extension; the workerd smoke test uses the real API.
@@ -2514,6 +2515,107 @@ describe('Authoritative safe round preparation', () => {
     await send(0, { type: 'REQUEST_GAME_START', protocolVersion: ONLINE_PROTOCOL_VERSION, roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0 });
     const retry = sockets[0].getAllMessages<GameStartMessage>().filter((m) => m.type === 'GAME_START').at(-1);
     expect(retry).toEqual(first); // initial combat baseline survives live damage
+  });
+
+  it('applies human SOFT preference in prepareRoomRound, broadcasts identical spawns for rounds 1 and 2, and reuses persisted maps on reconnect and restart', async () => {
+    const spawnMaterialSpy = vi.spyOn(terrainTypes, 'spawnAcceptsMaterial');
+    const hasHumanSoftRejection = () =>
+      spawnMaterialSpy.mock.calls.some(
+        ([material, isHuman], idx) =>
+          material === terrainTypes.TERRAIN_MATERIAL.SOFT &&
+          isHuman === true &&
+          spawnMaterialSpy.mock.results[idx]?.value === false,
+      );
+
+    const { setup, room, sockets, state, send } = await startedRoom();
+    expect(hasHumanSoftRejection()).toBe(true);
+    const first0 = sockets[0].getAllMessages<GameStartMessage>().find((m) => m.type === 'GAME_START')!;
+    const first1 = sockets[1].getAllMessages<GameStartMessage>().find((m) => m.type === 'GAME_START')!;
+    expect(first0).toEqual(first1);
+    expect(first0.map).not.toHaveProperty('weather');
+    expect(hasValidSpawnRoster(first0.map, first0.players)).toBe(true);
+
+    const round1LocalRng = createSeededRNG(seedFromRoomRound('safe-round:preparation:0', 1));
+    const expectedLocalRound1 = prepareRound(first0.players, ROUND_WIDTH, ROUND_HEIGHT, 1, true, () => round1LocalRng.next());
+    expect(expectedLocalRound1.ok).toBe(true);
+    if (!expectedLocalRound1.ok) throw new Error(expectedLocalRound1.reason);
+    expect(first0.map.heights).toEqual(expectedLocalRound1.map.heights);
+    expect(first0.map.materials).toEqual(expectedLocalRound1.map.materials);
+    expect(first0.players.map((p) => p.tank.position)).toEqual(expectedLocalRound1.players.map((p) => p.tank.position));
+
+    const round1Rng = createSeededRNG(seedFromRoomRound('safe-round:preparation:0', 1));
+    const expectedRound1 = prepareRound(first0.players, ROUND_WIDTH, ROUND_HEIGHT, 1, false, () => round1Rng.next());
+    expect(expectedRound1.ok).toBe(true);
+    if (!expectedRound1.ok) throw new Error(expectedRound1.reason);
+    expect(first0.map).toEqual(expectedRound1.map);
+
+    spawnMaterialSpy.mockClear();
+    state.roundEnded = true;
+    await send(0, { type: 'SHOP_ENTER', roundNumber: 1 });
+    const epoch = state.shopSession!.shopEpoch;
+    await send(0, { type: 'SHOP_READY', shopEpoch: epoch, actionId: 'r2-ready-0' });
+    await send(1, { type: 'SHOP_READY', shopEpoch: epoch, actionId: 'r2-ready-1' });
+    expect(hasHumanSoftRejection()).toBe(true);
+    const finish0 = sockets[0].getAllMessages<ShopFinishMessage>().find((m) => m.type === 'SHOP_FINISH')!;
+    const finish1 = sockets[1].getAllMessages<ShopFinishMessage>().find((m) => m.type === 'SHOP_FINISH')!;
+    expect(finish0.map).toEqual(finish1.map);
+    expect(finish0.map).not.toHaveProperty('weather');
+    expect(finish0.players.map((p) => p.tank.position)).toEqual(finish1.players.map((p) => p.tank.position));
+    expect(hasValidSpawnRoster(finish0.map, finish0.players)).toBe(true);
+
+    const round2LocalRng = createSeededRNG(seedFromRoomRound('safe-round:preparation:0', 2));
+    const expectedLocalRound2 = prepareRound(finish0.players, ROUND_WIDTH, ROUND_HEIGHT, 2, true, () => round2LocalRng.next());
+    expect(expectedLocalRound2.ok).toBe(true);
+    if (!expectedLocalRound2.ok) throw new Error(expectedLocalRound2.reason);
+    expect(finish0.map.heights).toEqual(expectedLocalRound2.map.heights);
+    expect(finish0.map.materials).toEqual(expectedLocalRound2.map.materials);
+    expect(finish0.players.map((p) => p.tank.position)).toEqual(expectedLocalRound2.players.map((p) => p.tank.position));
+
+    const round2Rng = createSeededRNG(seedFromRoomRound('safe-round:preparation:0', 2));
+    const expectedRound2 = prepareRound(finish0.players, ROUND_WIDTH, ROUND_HEIGHT, 2, false, () => round2Rng.next());
+    expect(expectedRound2.ok).toBe(true);
+    if (!expectedRound2.ok) throw new Error(expectedRound2.reason);
+    expect(finish0.map).toEqual(expectedRound2.map);
+
+    const livePrepareSpy = vi.spyOn(
+      room as unknown as { prepareRoomRound: (players: Player[], round: number) => PreparedRound },
+      'prepareRoomRound',
+    );
+    const reconnecting = new MockWebSocket();
+    (Reflect.get(room, 'sockets') as Map<number, WebSocket>).set(0, reconnecting as unknown as WebSocket);
+    await send(0, {
+      type: 'REQUEST_GAME_START',
+      protocolVersion: ONLINE_PROTOCOL_VERSION,
+      roundNumber: 2,
+      lastSeenShotId: 0,
+      lastAppliedShopEpoch: epoch,
+    });
+    expect(livePrepareSpy).not.toHaveBeenCalled();
+    const reconnectSnap = catchUpSnapshot(reconnecting);
+    expect(reconnectSnap?.map).toEqual(finish0.map);
+    expect(reconnectSnap?.players.map((p) => p.tank.position)).toEqual(finish0.players.map((p) => p.tank.position));
+
+    const restored = new GameRoom(setup.ctx as DurableObjectState, {});
+    Object.defineProperty(restored, 'ctx', { value: setup.ctx, writable: true });
+    await (setup.ctx as { blockConcurrencyWhile: ReturnType<typeof vi.fn> }).blockConcurrencyWhile.mock.results.at(-1)!.value;
+    const restoredPrepareSpy = vi.spyOn(
+      restored as unknown as { prepareRoomRound: (players: Player[], round: number) => PreparedRound },
+      'prepareRoomRound',
+    );
+    const afterRestart = new MockWebSocket();
+    (Reflect.get(restored, 'sockets') as Map<number, WebSocket>).set(1, afterRestart as unknown as WebSocket);
+    const restoredHandle = Reflect.get(restored, 'handleClientMessage') as (slot: number, raw: string) => Promise<void>;
+    await restoredHandle.call(restored, 1, JSON.stringify({
+      type: 'REQUEST_GAME_START',
+      protocolVersion: ONLINE_PROTOCOL_VERSION,
+      roundNumber: 2,
+      lastSeenShotId: 0,
+      lastAppliedShopEpoch: epoch,
+    }));
+    expect(restoredPrepareSpy).not.toHaveBeenCalled();
+    const restartSnap = catchUpSnapshot(afterRestart);
+    expect(restartSnap?.map).toEqual(finish0.map);
+    expect(restartSnap?.players.map((p) => p.tank.position)).toEqual(finish0.players.map((p) => p.tank.position));
   });
 
   it('rejects repeated empty-wallet requests without writing or consuming the nonce', async () => {
