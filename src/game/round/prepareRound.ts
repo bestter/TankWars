@@ -1,7 +1,7 @@
 import type { Player } from "../../types/player";
 import { generateTerrain, type GeneratedTerrain } from "./generateTerrain";
 import { hasSafeRockBase, resetPlayersForSpawn, selectSpawnPositions, type SpawnTerrain } from "./spawnPlacement";
-import { isLocalWeather, rollLocalWeather, rollRoundWind, WIND_ACCEL_MIN, WIND_ACCEL_MAX, type LocalWeather } from "../wind";
+import { isGustV4Weather, isLocalWeather, rollLocalWeather, type LocalWeather } from "../wind";
 import { TANK_SPAWN_MARGIN_RATIO, TANK_SPAWN_MIN_DISTANCE } from "../../types/terrain";
 
 export const ROUND_WIDTH = 800;
@@ -29,7 +29,7 @@ export function spawnTerrain(width: number, data: GeneratedTerrain): SpawnTerrai
 
 export function prepareRound(
   players: readonly Player[], width: number, height: number, roundNumber: number,
-  localMode: boolean, rng: () => number,
+  rng: () => number,
   generate: typeof generateTerrain = generateTerrain,
 ): PreparedRound {
   for (let attempt = 0; attempt < MAX_ROUND_MAP_CANDIDATES; attempt++) {
@@ -37,24 +37,26 @@ export function prepareRound(
     const terrain = spawnTerrain(width, data);
     const xs = selectSpawnPositions(players, terrain, rng);
     if (xs === null) continue;
-    const weather = localMode ? rollLocalWeather(Math.max(...data.heights), rng) : undefined;
+    const weather = rollLocalWeather(Math.max(...data.heights), rng);
     return {
       ok: true,
-      map: { ...data, width, height, roundNumber,
-        ...(weather ? { wind: 0, weather } : { wind: rollRoundWind(rng) }) },
+      map: { ...data, width, height, roundNumber, wind: 0, weather },
       players: resetPlayersForSpawn(players, xs, terrain, roundNumber > 1),
     };
   }
   return { ok: false, reason: "ROUND_PREPARATION_FAILED" };
 }
 
-export function isRoundMap(value: unknown, allowLocalWeather = false): value is RoundMap {
+export function isRoundMap(value: unknown, allowLegacyLocal = false): value is RoundMap {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const map = value as Record<string, unknown>;
+  const validWind = allowLegacyLocal
+    ? typeof map.wind === "number" && Number.isFinite(map.wind) && map.wind >= -60 && map.wind <= 60 &&
+      (map.weather === undefined || (map.wind === 0 && isLocalWeather(map.weather, ROUND_HEIGHT)))
+    : map.wind === 0 && isGustV4Weather(map.weather, ROUND_HEIGHT);
   return map.width === ROUND_WIDTH && map.height === ROUND_HEIGHT &&
     typeof map.roundNumber === "number" && Number.isSafeInteger(map.roundNumber) && map.roundNumber > 0 &&
-    typeof map.wind === "number" && Number.isFinite(map.wind) && map.wind >= (allowLocalWeather ? -60 : WIND_ACCEL_MIN) && map.wind <= (allowLocalWeather ? 60 : WIND_ACCEL_MAX) &&
-    (map.weather === undefined || (allowLocalWeather && map.wind === 0 && isLocalWeather(map.weather, ROUND_HEIGHT))) &&
+    validWind &&
     Array.isArray(map.heights) && map.heights.length === map.width &&
     Array.from(map.heights).every((h: unknown) => typeof h === "number" && Number.isFinite(h) && h >= 0 && h <= ROUND_HEIGHT) &&
     Array.isArray(map.materials) && map.materials.length === map.width &&

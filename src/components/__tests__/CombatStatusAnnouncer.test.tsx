@@ -809,4 +809,40 @@ describe("CombatStatusAnnouncer", () => {
     rerender(<CombatStatusAnnouncer round={2} turnInfo={p2} wind={40} />);
     expect(region.textContent).toBe("Tour 2, CPU 2, vent EST force 40");
   });
+
+  it("announces online gust-v4 bands, gust ended once when turn stays 1 across players, and stays silent during catch-up", () => {
+    const p1: CurrentTurnInfo = { ...baseTurnInfo, playerId: "p1", playerName: "Host", turn: 1 };
+    const p2: CurrentTurnInfo = { ...baseTurnInfo, playerId: "p2", playerName: "Guest", turn: 1 };
+
+    // Silent during catch-up
+    const { rerender } = render(
+      <CombatStatusAnnouncer
+        round={1}
+        turnInfo={{ ...p1, isCatchUp: true }}
+        wind={20}
+        gustSpeed={-120}
+        weatherModel="gust-v4"
+      />,
+    );
+    const region = screen.getByRole("status");
+    expect(region.textContent).toBe("");
+
+    // Live cycle 1 with active gust
+    rerender(
+      <CombatStatusAnnouncer round={1} turnInfo={p1} wind={20} gustSpeed={-120} weatherModel="gust-v4" />,
+    );
+    expect(region.textContent).toBe("Tour 1, Host. Vent de base EST, 20 px/s. Bourrasque OUEST, 75–149 px/s");
+
+    // Same turn=1, next player p2, cycle becomes calm -> announces gust ended once
+    rerender(
+      <CombatStatusAnnouncer round={1} turnInfo={p2} wind={20} gustSpeed={0} weatherModel="gust-v4" />,
+    );
+    expect(region.textContent).toBe("Tour 1, Guest. Vent de base EST, 20 px/s. Bourrasque terminée, 0 px/s");
+
+    // Next player p1, still calm -> calm without repeating gust ended
+    rerender(
+      <CombatStatusAnnouncer round={1} turnInfo={p1} wind={20} gustSpeed={0} weatherModel="gust-v4" />,
+    );
+    expect(region.textContent).toBe("Tour 1, Host. Vent de base EST, 20 px/s. Bourrasque CALME, 0 px/s");
+  });
 });

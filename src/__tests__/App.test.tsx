@@ -1,4 +1,4 @@
-import { makeRoundMap } from "../game/__tests__/helpers";
+import { makeGustV4Weather, makeRoundMap } from "../game/__tests__/helpers";
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, act, within } from '@testing-library/react';
@@ -562,6 +562,7 @@ describe('App component (State and Lifecycle integration)', () => {
         roundResult: null,
         lastRoundOutcome: null,
         wind: 0,
+        weather: makeGustV4Weather(),
         authoritySlot: 0,
         authorityEpoch: 1,
         lastAppliedShotId: 0,
@@ -650,6 +651,7 @@ describe('App component (State and Lifecycle integration)', () => {
         roundResult: null,
         lastRoundOutcome: null,
         wind: 0,
+        weather: makeGustV4Weather(),
         authoritySlot: 0,
         authorityEpoch: 1,
         lastAppliedShotId: 0,

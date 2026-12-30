@@ -616,7 +616,7 @@ describe("useGameSession free weapons mode (#355)", () => {
     expect(freeRef.current?.state.uiPlayers.every((p) => p.advisorTokens === undefined && !("advisorTokens" in p))).toBe(true);
     freeView.unmount();
 
-    const prepared = prepareRound(preSeeded, 800, 480, 1, false, () => 0.5);
+    const prepared = prepareRound(preSeeded, 800, 480, 1, () => 0.5);
     expect(prepared.ok).toBe(true);
     if (!prepared.ok) return;
 

@@ -31,8 +31,8 @@ const localHeaders = { 'Content-Type': 'application/json', Origin: 'http://local
 const health = await fetch(`${base}/api/health`);
 if (!health.ok) throw new Error('Local Worker health check failed');
 const { protocolVersion, minimumClientProtocolVersion } = await health.json();
-assert.equal(protocolVersion, 9);
-assert.equal(minimumClientProtocolVersion, 9);
+assert.equal(protocolVersion, 10);
+assert.equal(minimumClientProtocolVersion, 10);
 // The host names their seat at creation; the AI name is generated (#491).
 const response = await fetch(`${base}/api/rooms`, { method: 'POST',
   headers: localHeaders,

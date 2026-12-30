@@ -89,6 +89,7 @@ interface ActiveShotLedger {
   isFirstShotOfRound: boolean;
   suppressEconomyReport: boolean;
   countReplayDamage: boolean;
+  weather?: LocalWeather;
   aliveBeforeShot: string[];
   damageEvents: CombatDamageEvent[];
   destructionEvents: CombatDestructionEvent[];
@@ -462,7 +463,7 @@ export class GameEngine {
 
   public setWindForce(force: number, weather?: LocalWeather): void {
     this.windForce = force;
-    this.weather = this.localMatch && weather ? { ...weather } : undefined;
+    this.weather = weather ? { ...weather } : undefined;
     this.turnManager.setEnvironment(this.windForce, this.config.gravity, this.weather);
     this.onWindChange?.(this.windForce, this.weather);
   }
@@ -515,6 +516,7 @@ export class GameEngine {
       isFirstShotOfRound,
       suppressEconomyReport: identity?.suppressEconomyReport === true,
       countReplayDamage: identity?.countReplayDamage === true,
+      ...(this.weather ? { weather: { ...this.weather } } : {}),
       aliveBeforeShot,
       damageEvents: [],
       destructionEvents: [],
@@ -1201,7 +1203,7 @@ export class GameEngine {
     this.updateZeusStrike(dt);
 
     const gravity = this.config.gravity;
-    const wind = this.weather ?? this.windForce;
+    const wind = this.activeShotLedger?.weather ?? this.weather ?? this.windForce;
 
     // Délégation complète au nouveau PhysicsEngine + TankManager
     this.physicsEngine.updateProjectiles(
@@ -1304,7 +1306,7 @@ export class GameEngine {
     this.terrain.draw(ctx);
 
     // Projectiles (délégué au PhysicsEngine)
-    this.physicsEngine.draw(ctx, undefined, projectileTrailMode(this.weather));
+    this.physicsEngine.draw(ctx, undefined, projectileTrailMode(this.activeShotLedger?.weather ?? this.weather));
 
     // Tanks (avec canon, jauge de vie et couleurs VGA)
     // Noms masqués dynamiquement si un projectile est en vol (phase de tir/résolution)
@@ -1513,7 +1515,7 @@ export class GameEngine {
       }
       return { ok: true, map, players };
     }
-    const result = prepareRound(players, this.width, this.height, roundNumber, this.localMatch, secureRandom);
+    const result = prepareRound(players, this.width, this.height, roundNumber, secureRandom);
     if (!result.ok) {
       this.enterInterRoundPhase();
       throw new Error(result.reason);

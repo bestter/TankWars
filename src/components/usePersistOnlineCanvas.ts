@@ -1,5 +1,6 @@
 import { clearParticipation, reportOnlinePersistenceFailure } from '../utils/onlineParticipation';
-import { type RoundMap } from "../game/round/prepareRound";
+import { ROUND_HEIGHT, type RoundMap } from "../game/round/prepareRound";
+import { isGustV4Weather, type LocalWeather } from "../game/wind";
 import { useEffect, type MutableRefObject } from "react";
 import type { GameEngine } from "../game/engine/GameEngine";
 import type { GamePhase } from "../types/game";
@@ -34,6 +35,7 @@ export function usePersistOnlineCanvas(opts: {
   readonly roundResult: RoundResult | null;
   readonly lastRoundOutcome: { isDraw: boolean; winner: Player | null } | null;
   readonly canvasWind: number;
+  readonly canvasWeather?: LocalWeather;
   readonly initialPlayers?: Player[];
   readonly initialMap?: RoundMap;
   readonly initialCurrentPlayerIndex?: number;
@@ -67,6 +69,7 @@ export function usePersistOnlineCanvas(opts: {
     roundResult,
     lastRoundOutcome,
     canvasWind,
+    canvasWeather,
     initialPlayers,
     initialMap,
     initialCurrentPlayerIndex,
@@ -102,6 +105,8 @@ export function usePersistOnlineCanvas(opts: {
     }
     const roster = uiPlayers.length > 0 ? uiPlayers : (initialPlayers ?? []);
     if (roster.length < 2 || !engineRef.current) return;
+    const candidateWeather = canvasWeather ?? engineRef.current.getWeather() ?? initialMap?.weather;
+    if (!isGustV4Weather(candidateWeather, ROUND_HEIGHT)) return;
 
     const persisted = persistOnlineSession({
       meta: {
@@ -125,7 +130,8 @@ export function usePersistOnlineCanvas(opts: {
         currentShopIndex,
         roundResult,
         lastRoundOutcome,
-        wind: canvasWind,
+        wind: 0,
+        weather: { ...candidateWeather },
         authoritySlot: authoritySlotRef.current,
         authorityEpoch: authorityEpochRef.current,
         lastAppliedShotId: lastAppliedShotIdRef.current,
@@ -163,6 +169,7 @@ export function usePersistOnlineCanvas(opts: {
     roundResult,
     lastRoundOutcome,
     canvasWind,
+    canvasWeather,
     initialPlayers,
     initialMap,
     initialCurrentPlayerIndex,

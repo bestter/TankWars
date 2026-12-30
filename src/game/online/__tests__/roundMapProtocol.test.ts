@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { makePlayer, makeRoundMap, makeTank } from "../../__tests__/helpers";
-import { isPlayers, isStrictOnlineMessage, type GameStartMessage } from "../protocol";
+import { makeGustV4Weather, makePlayer, makeRoundMap, makeTank } from "../../__tests__/helpers";
+import { isPlayers, isStrictOnlineMessage, ONLINE_PROTOCOL_VERSION, type GameStartMessage } from "../protocol";
 import { VGA_PALETTE } from "../../../types/game";
 
 function start(): GameStartMessage {
-  return { type: "GAME_START", protocolVersion: 9, freeWeapons: false, freeAdvisor: true, currentPlayerIndex: 0, map: makeRoundMap(),
+  return { type: "GAME_START", protocolVersion: ONLINE_PROTOCOL_VERSION, freeWeapons: false, freeAdvisor: true, currentPlayerIndex: 0, map: makeRoundMap(),
     players: [makePlayer({ tank: makeTank("t1", 120, 300, { color: VGA_PALETTE.BLUE }) }),
       makePlayer({ id: "p2", name: "Player 2", tank: makeTank("t2", 620, 300, { color: VGA_PALETTE.RED }) })] };
 }
@@ -31,6 +31,7 @@ describe("mandatory v2 round maps", () => {
     expect(isStrictOnlineMessage({ ...start(), freeWeapons: undefined })).toBe(false);
     expect(isStrictOnlineMessage({ ...start(), freeWeapons: 'true' })).toBe(false);
     expect(isStrictOnlineMessage({ ...start(), freeWeapons: true, freeAdvisor: false })).toBe(false);
+    expect(isStrictOnlineMessage({ ...start(), protocolVersion: 9 })).toBe(false);
     expect(isStrictOnlineMessage({ ...start(), protocolVersion: 7 })).toBe(false);
     expect(isStrictOnlineMessage({ ...start(), protocolVersion: 6 })).toBe(false);
     expect(isStrictOnlineMessage({ ...start(), map: undefined })).toBe(false);
@@ -49,10 +50,15 @@ describe("mandatory v2 round maps", () => {
     expect(isStrictOnlineMessage({ ...message, players: [] })).toBe(false);
   });
 
-  it("rejects malformed arrays, dimensions, materials, nonfinite values and round identities", () => {
+  it("rejects malformed arrays, dimensions, materials, nonfinite values, non-gust-v4 weather and round identities", () => {
     for (const fields of [
       { heights: [] }, { materials: [] }, { width: 801 }, { height: 481 },
-      { roundNumber: 0 }, { roundNumber: 1.5 }, { wind: Infinity }, { wind: 53 },
+      { roundNumber: 0 }, { roundNumber: 1.5 }, { wind: Infinity }, { wind: 53 }, { wind: 10 },
+      { weather: undefined },
+      { weather: { model: "apex-gust-v3", baseSpeed: 20, gustSpeed: 30, referenceY: 300 } },
+      { weather: { model: "quadratic-v1", baseSpeed: 20, gustSpeed: 30, referenceY: 300 } },
+      { weather: { ...makeGustV4Weather(), gustSpeed: 3 } },
+      { weather: { ...makeGustV4Weather(), referenceY: 481 } },
       { heights: new Array(800).fill(NaN) }, { heights: new Array(800).fill(481) },
       { materials: new Array(800).fill("LAVA") }, { heights: new Array(800) },
     ]) expect(isStrictOnlineMessage({ ...start(), map: { ...makeRoundMap(), ...fields } })).toBe(false);

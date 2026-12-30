@@ -9,10 +9,10 @@ export interface CombatStatusAnnouncerProps {
   readonly round: number;
   readonly turnInfo: CurrentTurnInfo | null;
   readonly wind: number;
-  /** Signed local gust speed; omitted for numeric (online) wind. */
+  /** Signed gust speed; omitted for historical scalar wind. */
   readonly gustSpeed?: number;
   /**
-   * Local weather model. gust-v4 announces only the speed band and states calm air;
+   * Weather model. gust-v4 announces only the speed band and states calm air;
    * historical models (or an omitted model) keep the exact « Bourrasque max. » reading.
    */
   readonly weatherModel?: LocalWeatherModel;
@@ -101,11 +101,15 @@ export const CombatStatusAnnouncer = memo(function CombatStatusAnnouncer({
       if (gustSpeed !== undefined) {
         const gust = readGust(weatherModel, gustSpeed);
         const gustIsActive = isGustActive(gust);
+        const turnAdvanced =
+          currentTracking !== null &&
+          (turn > currentTracking.turn ||
+            (turn === currentTracking.turn && playerId !== currentTracking.playerId));
         const gustEnded =
           !gustIsActive &&
           currentTracking !== null &&
           currentTracking.round === round &&
-          turn > currentTracking.turn &&
+          turnAdvanced &&
           currentTracking.hadActiveGust;
         hadActiveGust = gustIsActive;
         const base = t("wind_base_label", { label: t(getWindDirectionKey(windInfo)), strength: windInfo.strength });

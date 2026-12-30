@@ -17,6 +17,7 @@ import type {
   GameCanvasAction,
   ShopClientSessionState,
 } from "../gameCanvasReducer";
+import type { GustV4Weather } from "../../game/wind";
 
 export interface CombatMessageContext {
   readonly advisor?: OnlineAdvisorClient;
@@ -37,6 +38,8 @@ export interface CombatMessageContext {
   readonly scheduleTransition: (item: DeferredAuthoritativeTransition) => void;
   readonly submitShotEarnings: (preview: ResolvedShotPreview) => void;
   readonly applyEconomicResult?: (message: { economicRevision: number; roundEarningsByPlayer: Record<string, number>; balances: Array<{ playerId: string; money: number }> }) => void;
+  readonly applyOnlineWeather?: (weather: GustV4Weather, weatherCycle: number) => void;
+  readonly onOnlineTurnReady?: () => void;
   readonly deferControl?: (message: unknown) => void;
   readonly syncWireEconomy: (value: unknown) => void;
   readonly buildOverlayAwards: (
@@ -171,6 +174,7 @@ export function dispatchCombatMessage(
         },
       });
     }
+    ctx.onOnlineTurnReady?.();
   }
 
   if (strictMessage?.type === "ZEUS_STATE") {
@@ -189,6 +193,9 @@ export function dispatchCombatMessage(
       }
     }
     if (ctx.gamePhaseRef.current === "COMBAT" && !isReplayingShots) {
+      if (strictMessage.weather !== undefined && strictMessage.weatherCycle !== undefined) {
+        ctx.applyOnlineWeather?.(strictMessage.weather, strictMessage.weatherCycle);
+      }
       if (strictMessage.roundNumber !== undefined) ctx.advisor?.reconcile(strictMessage.roundNumber, roster);
       tm.releaseSpecialTurn();
       tm.syncTurn(
@@ -198,6 +205,7 @@ export function dispatchCombatMessage(
           : undefined,
       );
       if (strictMessage.activeStrike || roster[strictMessage.currentPlayerIndex]?.id === strictMessage.activeZeusId) tm.lockSpecialTurn();
+      ctx.onOnlineTurnReady?.();
     }
     ctx.dispatch({ type: "SET_UI_PLAYERS", players: [...roster] });
   }
@@ -211,6 +219,9 @@ export function dispatchCombatMessage(
       !tm.isInterRoundPaused()
     ) {
       if (strictMessage.players) ctx.syncWireEconomy(strictMessage.players);
+      if (strictMessage.weather !== undefined && strictMessage.weatherCycle !== undefined) {
+        ctx.applyOnlineWeather?.(strictMessage.weather, strictMessage.weatherCycle);
+      }
       tm.syncTurn(
         strictMessage.currentPlayerIndex,
         strictMessage.eventSequence !== undefined
@@ -218,9 +229,7 @@ export function dispatchCombatMessage(
           : undefined,
       );
       if (engine.getTankManager().getPlayers()[strictMessage.currentPlayerIndex]?.id === engine.getActiveZeusId()) tm.lockSpecialTurn();
-      if (typeof msg.wind === "number" && Number.isFinite(msg.wind)) {
-        engine.setWindForce(msg.wind);
-      }
+      ctx.onOnlineTurnReady?.();
     }
   }
 

@@ -1,6 +1,6 @@
 import { fragmentCombat } from "../../game/online/combatCatchUp";
-import type { ShotMessage } from "../../game/online/protocol";
-import { makeRoundMap } from "../../game/__tests__/helpers";
+import { ONLINE_PROTOCOL_VERSION, type ShotMessage } from "../../game/online/protocol";
+import { makeGustV4Weather, makeRoundMap } from "../../game/__tests__/helpers";
 // @vitest-environment jsdom
 import { useEffect } from "react";
 import { act, cleanup, render } from "@testing-library/react";
@@ -36,7 +36,8 @@ class MockCombatWebSocket {
   public receiveCatchUp(players: Player[], payload: { type: string; roundNumber: number; activeShotId: number | null; shots: ReadonlyArray<ShotMessage>; lastFireResult: import("../../game/online/protocol").FireRejectedMessage | null }): void {
     const round = payload.roundNumber;
     const initialPlayers = structuredClone(players).map((p) => ({ ...p, tank: { ...p.tank, isDead: false, health: p.tank.maxHealth } }));
-    const messages = fragmentCombat({ freeAdvisor: true, freeWeapons: false, roundNumber: round, map: makeRoundMap(round), initialPlayers, players,
+    const messages = fragmentCombat({ freeAdvisor: true, freeWeapons: false, roundNumber: round, map: makeRoundMap(round),
+      weather: makeGustV4Weather(), weatherCycle: 1, initialPlayers, players,
       currentPlayerIndex: payload.shots.at(-1)?.slot ?? 0,
       economicRevision: 1, roundEarningsByPlayer: Object.fromEntries(players.map((p) => [p.id, 0])), activeShotId: payload.activeShotId,
       activeShot: payload.activeShotId === null ? null : { ...payload.shots.find((shot) => shot.shotId === payload.activeShotId)!, physicsSeed: 1,
@@ -118,6 +119,7 @@ function createResumeCanvas(
     roundResult: null,
     lastRoundOutcome: null,
     wind: 0,
+    weather: makeGustV4Weather(),
     authoritySlot: 0,
     authorityEpoch: 1,
     lastAppliedShotId: 0,
@@ -291,6 +293,8 @@ describe("useGameSession FIRE reconnect", () => {
       slot: 1,
       ownerId: "player-2",
       command: { angle: 133, power: 58, weaponId: "GRENADE" },
+      weather: makeGustV4Weather(),
+      weatherCycle: 1,
     } as const;
     const resumeCanvas = createResumeCanvas(players, {
       gamePhase: "SHOP",
@@ -330,7 +334,7 @@ describe("useGameSession FIRE reconnect", () => {
     ).toEqual([{ type: "SHOP_ENTER", roundNumber: 1 }]);
     expect(recoveryMessages).toContainEqual({
       type: "REQUEST_GAME_START",
-      protocolVersion: 9,
+      protocolVersion: ONLINE_PROTOCOL_VERSION,
       roundNumber: 2,
       lastSeenShotId: 0,
       lastAppliedShopEpoch: 0,
@@ -391,6 +395,8 @@ describe("useGameSession FIRE reconnect", () => {
         slot: 0,
         ownerId: "player-1",
         command: { angle: 47, power: 63, weaponId: "GRENADE" },
+        weather: makeGustV4Weather(),
+        weatherCycle: 1,
       });
     });
 
@@ -436,6 +442,8 @@ describe("useGameSession FIRE reconnect", () => {
       slot: 0,
       ownerId: "player-1",
       command: { angle: 47, power: 63, weaponId: "GRENADE" },
+      weather: makeGustV4Weather(),
+      weatherCycle: 1,
     } as const;
 
     render(
@@ -494,6 +502,7 @@ describe("useGameSession FIRE reconnect", () => {
       type: "SHOT", physicsSeed: 1, eventSequence: 1, actionId: "replayed-round-two",
       shotId: 6, roundNumber: 2, shotNumberInRound: 1, isFirstShotOfRound: true,
       slot: 0, ownerId: "player-1", command: { angle: 47, power: 63, weaponId: "MISSILE" },
+      weather: makeGustV4Weather(), weatherCycle: 1,
     };
     act(() => ws.receiveCatchUp(players, { type: "SHOT_CATCH_UP", roundNumber: 2,
       activeShotId: null, shots: [shot], lastFireResult: null }));
@@ -546,6 +555,8 @@ describe("useGameSession FIRE reconnect", () => {
       slot: 0,
       ownerId: "player-1",
       command: { angle: 47, power: 63, weaponId: "GRENADE" },
+      weather: makeGustV4Weather(),
+      weatherCycle: 1,
     } as const;
 
     render(
@@ -772,7 +783,7 @@ describe("useGameSession FIRE reconnect", () => {
     ws.send.mockClear();
     act(() => sessionRef.current?.retryRoundPreparation());
     expect(getSentMessages(ws)).toContainEqual(pendingReady ? ready : {
-      type: 'REQUEST_GAME_START', protocolVersion: 9, roundNumber: 2,
+      type: 'REQUEST_GAME_START', protocolVersion: ONLINE_PROTOCOL_VERSION, roundNumber: 2,
       lastSeenShotId: 0, lastAppliedShopEpoch: 0,
     });
     // The server succeeds, but its SHOP_FINISH is lost. Reconnect with the saved SHOP state.
@@ -784,7 +795,7 @@ describe("useGameSession FIRE reconnect", () => {
     render(<Harness players={players} resumeCanvas={saved}
       ws={reconnected as unknown as WebSocket} sessionRef={sessionRef} />);
     expect(getSentMessages(reconnected)).toContainEqual({
-      type: 'REQUEST_GAME_START', protocolVersion: 9, roundNumber: 2,
+      type: 'REQUEST_GAME_START', protocolVersion: ONLINE_PROTOCOL_VERSION, roundNumber: 2,
       lastSeenShotId: 0, lastAppliedShopEpoch: 0,
     });
     if (pendingReady) expect(getSentMessages(reconnected)).toContainEqual(ready);
@@ -853,6 +864,8 @@ describe("useGameSession FIRE reconnect", () => {
             slot: 0,
             ownerId: "player-1",
             command: { angle: 47, power: 63, weaponId: "GRENADE" },
+            weather: makeGustV4Weather(),
+            weatherCycle: 1,
           },
         ],
         lastFireResult: null,
@@ -925,6 +938,8 @@ describe("useGameSession FIRE reconnect", () => {
             slot: 1,
             ownerId: "player-2",
             command: { angle: 133, power: 58, weaponId: "GRENADE" },
+            weather: makeGustV4Weather(),
+            weatherCycle: 1,
           },
         ],
         lastFireResult: null,
@@ -972,8 +987,8 @@ describe("useGameSession FIRE reconnect", () => {
     act(() => {
       ws.receive({
         type: "PROTOCOL_MISMATCH",
-        requiredVersion: 9,
-        receivedVersion: 7,
+        requiredVersion: ONLINE_PROTOCOL_VERSION,
+        receivedVersion: 9,
       });
       ws.onclose?.({
         code: 4402,
@@ -986,8 +1001,8 @@ describe("useGameSession FIRE reconnect", () => {
     });
 
     expect(sessionRef.current?.state.protocolMismatch).toEqual({
-      requiredVersion: 9,
-      receivedVersion: 7,
+      requiredVersion: ONLINE_PROTOCOL_VERSION,
+      receivedVersion: 9,
     });
     expect(wsCtor).not.toHaveBeenCalled();
   });
@@ -1022,6 +1037,8 @@ describe("useGameSession FIRE reconnect", () => {
         slot: 0,
         ownerId: "player-1",
         command: { angle: 47, power: 63, weaponId: "GRENADE" },
+        weather: makeGustV4Weather(),
+        weatherCycle: 1,
       });
     });
 
@@ -1081,6 +1098,7 @@ describe("useGameSession FIRE reconnect", () => {
       type: "SHOT", physicsSeed: 1, eventSequence: 1, actionId: "round-one",
       shotId: 1, roundNumber: 1, shotNumberInRound: 1, isFirstShotOfRound: true,
       slot: 0, ownerId: "player-1", command: { angle: 47, power: 63, weaponId: "MISSILE" },
+      weather: makeGustV4Weather(), weatherCycle: 1,
     };
     act(() => ws.receive(shot));
     const tm = executeRemoteFire.mock.instances.at(-1) as TurnManager;
@@ -1130,6 +1148,8 @@ describe("useGameSession FIRE reconnect", () => {
         slot: 0,
         ownerId: "player-1",
         command: { angle: 47, power: 63, weaponId: "GRENADE" },
+        weather: makeGustV4Weather(),
+        weatherCycle: 1,
       });
       ws.receive({
         type: "SHOP_FINISH",

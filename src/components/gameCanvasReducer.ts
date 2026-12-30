@@ -214,6 +214,7 @@ export type GameCanvasAction =
         Partial<
           Pick<
             GameCanvasState,
+            | "weather"
             | "shopSession"
             | "lastAppliedShopEpoch"
             | "lastCompletedRoundNumber"
@@ -270,6 +271,8 @@ export function gameCanvasReducer(
         playerStatus: null,
         earningsOverlay: null,
         zeusAnnouncement: null,
+        gustAnnouncement: null,
+        gustControlsLocked: false,
       };
     case "SET_ROUND_PREPARATION_ERROR":
       return { ...state, roundPreparationError: action.reason };
@@ -367,6 +370,8 @@ export function gameCanvasReducer(
         shopPlayers: action.players,
         uiPlayers: action.players,
         playerStatus: null,
+        gustAnnouncement: null,
+        gustControlsLocked: false,
         currentManche: Math.max(
           state.currentManche,
           action.roundNumber + 1,
@@ -560,7 +565,7 @@ export function gameCanvasReducer(
         roundResult: action.snapshot.roundResult,
         lastRoundOutcome: action.snapshot.lastRoundOutcome,
         wind: action.snapshot.wind,
-        weather: undefined,
+        weather: action.snapshot.weather,
         earningsOverlay: action.snapshot.earningsOverlay,
         shopSession:
           action.snapshot.shopSession ?? createEmptyShopSession(),

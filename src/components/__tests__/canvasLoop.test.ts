@@ -2,7 +2,7 @@
 import { createElement, useEffect } from "react";
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { makeOnlineTank, makePlayer, makeRoundMap, makeTank } from "../../game/__tests__/helpers";
+import { makeGustV4Weather, makeOnlineTank, makePlayer, makeRoundMap, makeTank } from "../../game/__tests__/helpers";
 import { GameEngine } from "../../game/engine/GameEngine";
 import { ONLINE_PROTOCOL_VERSION } from "../../game/online/protocol";
 import type { GamePhase } from "../../types/game";
@@ -650,6 +650,7 @@ function createOnlineResumeSnapshot(
       : null,
     lastRoundOutcome: isPostRound ? { isDraw: false, winner: players[0] } : null,
     wind: 0,
+    weather: makeGustV4Weather(),
     authoritySlot: 0,
     authorityEpoch: 1,
     lastAppliedShotId: 0,

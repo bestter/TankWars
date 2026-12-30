@@ -4,7 +4,8 @@ import { earningsPlayers } from "../../game/online/earningsValidation";
 import { hasSameTankSeats } from "../../game/tankColors";
 import { randomUUID } from "../../utils/randomUUID";
 import { createSeededRNG, seedFromRoomRound, setRNG } from "../../utils/random";
-import type { RoundMap } from "../../game/round/prepareRound";
+import { ROUND_HEIGHT, type RoundMap } from "../../game/round/prepareRound";
+import { isGustV4Weather, isSameRoundGustV4Weather, type GustV4Weather } from "../../game/wind";
 import type { Dispatch, MutableRefObject } from "react";
 import type { GameEngine, ResolvedShotPreview } from "../../game/engine/GameEngine";
 import type { FireCommand, GamePhase, RoundResult } from "../../types/game";
@@ -105,6 +106,12 @@ export interface AttachOnlineCombatOptions {
     map: RoundMap,
   ) => void;
   readonly clearCelebrationTimer: () => void;
+  readonly announceOnlineGust?: (
+    roundNumber: number,
+    weatherCycle: number,
+    weather: GustV4Weather,
+  ) => void;
+  readonly clearGustAnnouncement?: () => void;
   readonly setLocalShopDone: (done: boolean) => void;
   readonly buildOverlayAwards: (
     awards: ReadonlyArray<{ playerId: string; amount: number }>,
@@ -162,11 +169,84 @@ export function attachOnlineCombat(
   let combatStartTimer: ReturnType<typeof setTimeout> | null = null;
   let shopActionRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let gameWs: WebSocket | null = null;
+  const initialEngineWeather = engine.getWeather();
+  let activeWeatherCycle = 1;
+  let activeWeather: GustV4Weather | undefined = isGustV4Weather(initialEngineWeather, ROUND_HEIGHT)
+    ? { ...initialEngineWeather }
+    : undefined;
+  let trackedRoundWeather: GustV4Weather | undefined = (() => {
+    const initialMapWeather = engine.getInitialRoundMap()?.weather;
+    return isGustV4Weather(initialMapWeather, ROUND_HEIGHT) ? { ...initialMapWeather } : undefined;
+  })();
+  let journalWeatherCycle = activeWeatherCycle;
+  let journalWeatherGustSpeed = activeWeather?.gustSpeed;
   const shotQueueRef: { current: AuthoritativeShotQueue | null } = {
     current: null,
   };
   const transitionBufferRef: { current: DeferredTransitionBuffer | null } = {
     current: null,
+  };
+
+  const resetRoundWeatherTracking = (map: RoundMap): void => {
+    if (!isGustV4Weather(map.weather, ROUND_HEIGHT)) {
+      throw new Error("Invalid combat weather");
+    }
+    trackedRoundWeather = { ...map.weather };
+    activeWeatherCycle = 1;
+    activeWeather = { ...map.weather };
+    journalWeatherCycle = 1;
+    journalWeatherGustSpeed = map.weather.gustSpeed;
+  };
+
+  const assertValidOnlineWeather = (
+    weather: GustV4Weather,
+    weatherCycle: number,
+    minCycle: number,
+    sameCycleGustSpeed: number | undefined,
+  ): void => {
+    if (!isGustV4Weather(weather, ROUND_HEIGHT)) {
+      throw new Error("Invalid combat weather");
+    }
+    const map = engine.getInitialRoundMap();
+    const mapWeather = map ? map.weather : trackedRoundWeather;
+    if (map && !isGustV4Weather(mapWeather, ROUND_HEIGHT)) {
+      throw new Error("Invalid combat weather");
+    }
+    const referenceWeather = isGustV4Weather(mapWeather, ROUND_HEIGHT) ? mapWeather : activeWeather;
+    if (
+      (referenceWeather && !isSameRoundGustV4Weather(weather, referenceWeather, ROUND_HEIGHT)) ||
+      weatherCycle < minCycle ||
+      (isGustV4Weather(mapWeather, ROUND_HEIGHT) && weatherCycle === 1 && weather.gustSpeed !== mapWeather.gustSpeed) ||
+      (weatherCycle === minCycle && sameCycleGustSpeed !== undefined && weather.gustSpeed !== sameCycleGustSpeed)
+    ) {
+      throw new Error("Invalid combat weather");
+    }
+  };
+
+  const applyOnlineWeather = (weather: GustV4Weather, weatherCycle: number): void => {
+    assertValidOnlineWeather(weather, weatherCycle, activeWeatherCycle, activeWeather?.gustSpeed);
+    activeWeather = { ...weather };
+    activeWeatherCycle = weatherCycle;
+    if (weatherCycle > journalWeatherCycle) {
+      journalWeatherCycle = weatherCycle;
+      journalWeatherGustSpeed = weather.gustSpeed;
+    } else if (weatherCycle === journalWeatherCycle && journalWeatherGustSpeed === undefined) {
+      journalWeatherGustSpeed = weather.gustSpeed;
+    }
+    engine.setWindForce(0, activeWeather);
+    opts.refreshAdvisor?.();
+  };
+
+  const maybeAnnounceCurrentOnlineCycle = (): void => {
+    const queue = shotQueueRef.current;
+    if (!isMounted || !synchronized || protocolMismatchRef.current || recovery !== null || !queue) return;
+    if (opts.gamePhaseRef.current !== "COMBAT" || tm.isInterRoundPaused()) return;
+    if (receivingBatch !== null || snapshotPending !== null) return;
+    if (queue.replayActiveNow || queue.pendingCount > 0 || queue.activeServerShotId !== null) return;
+    if (engine.getActiveProjectiles().length > 0 || tm.getCurrentTurnInfo()?.isResolving) return;
+    const roundNumber = engine.getInitialRoundMap()?.roundNumber;
+    if (roundNumber === undefined || !activeWeather) return;
+    opts.announceOnlineGust?.(roundNumber, activeWeatherCycle, activeWeather);
   };
 
   const flush = (): void => {
@@ -487,6 +567,7 @@ export function attachOnlineCombat(
   const applyRoundEndMessage = (message: RoundEndMessage): void => {
     if (message.roundNumber <= opts.lastCompletedRoundNumberRef.current) return;
     if (opts.gamePhaseRef.current !== "COMBAT") return;
+    opts.clearGustAnnouncement?.();
     opts.advisor?.reconcile(message.roundNumber, message.players, true);
     clearCompletedShot();
     rememberAuthoritativeEconomy(message.players);
@@ -509,6 +590,7 @@ export function attachOnlineCombat(
   const restoreFreeRoundSummary = (snapshot: CombatSnapshot, displayedResult?: RoundResult): void => {
     const ended = snapshot.freeRoundEnd;
     if (!ended) return;
+    opts.clearGustAnnouncement?.();
     clearCompletedShot();
     opts.clearCelebrationTimer();
     engine.clearRoundCelebration();
@@ -542,8 +624,12 @@ export function attachOnlineCombat(
     shotQueue.resetForNextRound();
     // The queue checks continuity only as each shot settles. Validate the whole
     // new journal before a later receipt can advance the economic revision.
-    validatedCombatSuffix({ roundNumber, initialPlayers: engine.getTankManager().getPlayers(), events: [] },
-      buffered.filter(isCombatEvent));
+    validatedCombatSuffix({
+      roundNumber,
+      map: engine.getInitialRoundMap() ?? undefined,
+      initialPlayers: engine.getTankManager().getPlayers(),
+      events: [],
+    }, buffered.filter(isCombatEvent));
     const payments = new Map<number, "pending" | "paid">();
     for (const message of buffered) {
       if (message.type === "SHOT" && !payments.has(message.shotId)) payments.set(message.shotId, "pending");
@@ -568,6 +654,7 @@ export function attachOnlineCombat(
     if (!engine.startNextRound(message.map, message.players, message.nextRoundNumber)) {
       throw new Error("Invalid authoritative free round");
     }
+    resetRoundWeatherTracking(message.map);
     opts.advisor?.reconcile(message.nextRoundNumber, message.players);
     rememberAuthoritativeEconomy(message.players);
     setRNG(createSeededRNG(seedFromRoomRound(roomId, message.nextRoundNumber)));
@@ -584,10 +671,12 @@ export function attachOnlineCombat(
       nextRoundNumber: message.nextRoundNumber,
     });
     startNextRoundJournal(message.nextRoundNumber);
+    maybeAnnounceCurrentOnlineCycle();
   };
 
   const applyShopStateMessage = (message: ShopStateMessage): void => {
     if (message.shopEpoch <= opts.lastAppliedShopEpochRef.current) return;
+    opts.clearGustAnnouncement?.();
     clearCompletedShot();
     rememberAuthoritativeEconomy(message.players);
     const pending = opts.shopSessionRef.current.pendingIntent;
@@ -690,6 +779,7 @@ export function attachOnlineCombat(
     schedulePendingShopRetry();
     if (opts.lastAppliedShopEpochRef.current < item.message.shopEpoch) return;
     clearCompletedShot();
+    resetRoundWeatherTracking(item.message.map);
     opts.advisor?.reconcile(item.message.nextRoundNumber, item.message.players);
     synchronized = true;
     rememberAuthoritativeEconomy(item.message.players);
@@ -700,6 +790,7 @@ export function attachOnlineCombat(
     ) {
       shotQueue.drain();
     }
+    maybeAnnounceCurrentOnlineCycle();
   }
 
   function applyEconomicResult(message: { economicRevision: number; roundEarningsByPlayer: Record<string, number>; balances: Array<{ playerId: string; money: number }> }): void {
@@ -755,6 +846,7 @@ export function attachOnlineCombat(
           if (!isMounted || generation !== reconstructionGeneration) return;
           resumeReplay(() => {
             engine.applyRemoteZeusStrikeResult(message);
+            applyOnlineWeather(message.weather, message.weatherCycle);
             opts.advisor?.reconcile(message.roundNumber, engine.getTankManager().getPlayers());
             if (message.nextPlayerIndex !== null) tm.syncTurn(message.nextPlayerIndex, { eventSequence: message.eventSequence });
             done();
@@ -763,6 +855,7 @@ export function attachOnlineCombat(
       }
     },
     executeRemoteFire: (message, mode) => {
+      applyOnlineWeather(message.weather, message.weatherCycle);
       tm.executeRemoteFire(message.command, {
         fromSlot: message.slot,
         ownerId: message.ownerId,
@@ -790,6 +883,7 @@ export function attachOnlineCombat(
           restoreFreeRoundSummary(snapshot);
         } else if (shotQueue.processedEventSequence === snapshot.events.length) {
           if (snapshot.activeShotId === null) shotQueue.clearActiveServerShotId();
+          applyOnlineWeather(snapshot.weather, snapshot.weatherCycle);
           engine.syncRemoteZeusState(snapshot.zeus.activeZeusId);
           tm.releaseSpecialTurn();
           tm.syncTurn(snapshot.currentPlayerIndex, {
@@ -804,8 +898,14 @@ export function attachOnlineCombat(
       reapplyAuthoritativeEconomy();
       flushDeferredTransitions(shotQueue, transitionBuffer, applyDeferredItem);
     },
-    lockForCatchUp: () => tm.lockForCatchUp(),
-    unlockAfterCatchUp: () => tm.unlockAfterCatchUp(),
+    lockForCatchUp: () => {
+      opts.clearGustAnnouncement?.();
+      tm.lockForCatchUp();
+    },
+    unlockAfterCatchUp: () => {
+      tm.unlockAfterCatchUp();
+      maybeAnnounceCurrentOnlineCycle();
+    },
   });
   shotQueueRef.current = shotQueue;
   opts.advisor?.bind({
@@ -828,6 +928,7 @@ export function attachOnlineCombat(
 
   function rejectCombatMessage(error: unknown): void {
     synchronized = false;
+    opts.clearGustAnnouncement?.();
     // A completed paid round receives shop state instead of a new combat journal.
     recovery = opts.gamePhaseRef.current === "COMBAT" &&
       opts.currentMancheRef.current > opts.lastCompletedRoundNumberRef.current ? "awaiting-snapshot" : null;
@@ -1101,6 +1202,13 @@ export function attachOnlineCombat(
       if (strict.roundNumber <= opts.lastCompletedRoundNumberRef.current) return;
       // A late event for a superseded transition must never enter the current map's journal.
       if (strict.roundNumber !== activeRound) return;
+      if (strict.type === "SHOT" || strict.type === "ZEUS_STRIKE_APPLIED") {
+        assertValidOnlineWeather(strict.weather, strict.weatherCycle, journalWeatherCycle, journalWeatherGustSpeed);
+        if (strict.weatherCycle > journalWeatherCycle) {
+          journalWeatherCycle = strict.weatherCycle;
+          journalWeatherGustSpeed = strict.weather.gustSpeed;
+        }
+      }
     }
     dispatchCombatMessage({
       advisor: opts.advisor,
@@ -1110,7 +1218,10 @@ export function attachOnlineCombat(
       pendingShotPreviewsRef: opts.pendingShotPreviewsRef,
       shopSessionRef: opts.shopSessionRef, gamePhaseRef: opts.gamePhaseRef,
       applyFireRejection, scheduleTransition, submitShotEarnings, syncWireEconomy,
-      applyEconomicResult, deferControl: (message) => pushBounded(deferredControl, message),
+      applyEconomicResult,
+      applyOnlineWeather,
+      onOnlineTurnReady: maybeAnnounceCurrentOnlineCycle,
+      deferControl: (message) => pushBounded(deferredControl, message),
       buildOverlayAwards: opts.buildOverlayAwards,
     }, parsed);
   }
@@ -1304,6 +1415,7 @@ export function attachOnlineCombat(
               opts.applyShopFinish(finish.players, finish.shopEpoch, finish.nextRoundNumber, finish.map);
             }
             engine.reconstructCombat(snapshot.map, snapshot.initialPlayers, opts.freeWeapons);
+            resetRoundWeatherTracking(snapshot.map);
             opts.lastSeenShotIdRef.current = 0;
             opts.pendingShotPreviewsRef.current.clear();
             opts.authoritySlotRef.current = snapshot.authoritySlot;

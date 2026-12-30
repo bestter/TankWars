@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, cleanup, renderHook, act } from "@testing-library/react";
 import { useOnlineLobby } from "../useOnlineLobby";
 import { useGameSession } from "../useGameSession";
-import { makePlayer, makeOnlineTank, makeRoundMap } from "../../game/__tests__/helpers";
+import { makeGustV4Weather, makePlayer, makeOnlineTank, makeRoundMap } from "../../game/__tests__/helpers";
 import { TERRAIN_MATERIAL, type TerrainMaterial } from "../../types/terrain";
 import type { Player } from "../../types/player";
 import { VGA_PALETTE } from "../../types/game";
@@ -137,7 +137,13 @@ describe("Online GAME_START with materials integration", () => {
           makePlayer({ id: "player-2", name: "Player 2", isHuman: true, tank: makeOnlineTank(1, 600, heights[600], { color: VGA_PALETTE.FLUO_ORANGE }) }),
         ],
         protocolVersion: ONLINE_PROTOCOL_VERSION,
-        map: { ...makeRoundMap(), heights, materials, wind: 8 },
+        map: {
+          ...makeRoundMap(),
+          heights,
+          materials,
+          wind: 0,
+          weather: makeGustV4Weather({ baseSpeed: 35, gustSpeed: -80, referenceY: Math.max(...heights) }),
+        },
         currentPlayerIndex: 0,
       };
 
@@ -156,14 +162,19 @@ describe("Online GAME_START with materials integration", () => {
     expect(meta.roomId).toBe("room-abc");
     expect(meta.initialMap.heights).toEqual(heights);
     expect(meta.initialMap.materials).toEqual(materials);
-    expect(meta.initialMap.wind).toBe(8);
+    expect(meta.initialMap.wind).toBe(0);
+    expect(meta.initialMap.weather).toEqual(
+      makeGustV4Weather({ baseSpeed: 35, gustSpeed: -80, referenceY: Math.max(...heights) }),
+    );
     expect(meta.initialCurrentPlayerIndex).toBe(0);
   });
 
-  it("useGameSession loads authoritative heights and materials into client game engine", () => {
+  it("useGameSession loads authoritative heights, materials and gust-v4 weather into client game engine", () => {
     const generate = vi.spyOn(TerrainManager.prototype, "generate");
-    const roll = vi.spyOn(wind, "rollRoundWind");
+    const rollLocal = vi.spyOn(wind, "rollLocalWeather");
+    const rollCycle = vi.spyOn(wind, "rollCycleWeather");
     const fixedHeight = 320;
+    const weather = makeGustV4Weather({ baseSpeed: 40, gustSpeed: 95, referenceY: fixedHeight });
     const heights = Array.from({ length: CANVAS_WIDTH }, () => fixedHeight);
     const materials: TerrainMaterial[] = Array.from({ length: CANVAS_WIDTH }, (_, i) => {
       if (i >= 100 && i <= 200) return TERRAIN_MATERIAL.ROCK;
@@ -194,7 +205,7 @@ describe("Online GAME_START with materials integration", () => {
         gameMode: "online",
         roomId: "room-abc",
         localPlayerId: "player-1",
-        initialMap: { ...makeRoundMap(), heights, materials, wind: 10 },
+        initialMap: { ...makeRoundMap(1, fixedHeight, weather), heights, materials },
         initialCurrentPlayerIndex: 0,
       });
       sessionApi = session;
@@ -204,11 +215,13 @@ describe("Online GAME_START with materials integration", () => {
     render(<Harness />);
 
     expect(generate).not.toHaveBeenCalled();
-    expect(roll).not.toHaveBeenCalled();
+    expect(rollLocal).not.toHaveBeenCalled();
+    expect(rollCycle).not.toHaveBeenCalled();
 
     expect(sessionApi).not.toBeNull();
     const state = sessionApi!.state;
     expect(state.gamePhase).toBe("COMBAT");
+    expect(state.weather).toEqual(weather);
     expect(state.uiPlayers.length).toBe(2);
 
     // Tanks should be vertically anchored to the authoritative heightmap
@@ -258,7 +271,8 @@ describe("Online GAME_START with materials integration", () => {
 
   it("replays identical authoritative coordinates on two clients without recalculating spawns", () => {
     const generate = vi.spyOn(TerrainManager.prototype, "generate");
-    const roll = vi.spyOn(wind, "rollRoundWind");
+    const rollLocal = vi.spyOn(wind, "rollLocalWeather");
+    const rollCycle = vi.spyOn(wind, "rollCycleWeather");
     const selectSpawns = vi.spyOn(spawnPlacement, "selectSpawnPositions");
     const heights = Array.from({ length: CANVAS_WIDTH }, (_, i) => 260 + (i % 40));
     const materials: TerrainMaterial[] = Array.from({ length: CANVAS_WIDTH }, (_, i) => {
@@ -268,7 +282,8 @@ describe("Online GAME_START with materials integration", () => {
     });
     const x1 = 150.25;
     const x2 = 600.75;
-    const authoritativeMap = { ...makeRoundMap(), heights, materials, wind: 12 };
+    const authoritativeWeather = makeGustV4Weather({ baseSpeed: -25, gustSpeed: 120, referenceY: Math.max(...heights) });
+    const authoritativeMap = { ...makeRoundMap(1, Math.max(...heights), authoritativeWeather), heights, materials };
     const players: Player[] = [
       makePlayer({
         id: "player-1",
@@ -308,7 +323,8 @@ describe("Online GAME_START with materials integration", () => {
     const client2 = mountClient("player-2");
 
     expect(generate).not.toHaveBeenCalled();
-    expect(roll).not.toHaveBeenCalled();
+    expect(rollLocal).not.toHaveBeenCalled();
+    expect(rollCycle).not.toHaveBeenCalled();
     expect(selectSpawns).not.toHaveBeenCalled();
 
     const expectedPositions = [

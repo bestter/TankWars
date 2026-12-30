@@ -43,7 +43,7 @@ import {
   type PendingFireIntent,
   type ShopClientSessionState,
 } from "./gameCanvasReducer";
-import type { LocalWeather } from "../game/wind";
+import type { GustV4Weather, LocalWeather } from "../game/wind";
 import { trackEvent } from "../utils/analytics";
 import { setRNG, getRNG, resetRNG, createSeededRNG, seedFromRoomRound } from "../utils/random";
 import {
@@ -243,6 +243,7 @@ export function useGameSession({
     roundResult,
     lastRoundOutcome,
     wind: canvasWind,
+    weather: canvasWeather,
     shopSession,
     lastAppliedShopEpoch,
     lastCompletedRoundNumber,
@@ -284,6 +285,7 @@ export function useGameSession({
   const gustLockTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const gustAnnouncementIdRef = useRef(0);
   const gustAnnouncementActiveRef = useRef(false);
+  const announcedOnlineCyclesRef = useRef<Set<string>>(new Set());
 
   // Sync refs to avoid stale closures
   useEffect(() => {
@@ -358,6 +360,7 @@ export function useGameSession({
     roundResult,
     lastRoundOutcome,
     canvasWind,
+    canvasWeather,
     initialPlayers,
     initialMap,
     initialCurrentPlayerIndex,
@@ -444,7 +447,7 @@ export function useGameSession({
 
   const showGustAnnouncement = useCallback(
     (weather: LocalWeather, targetEngine?: GameEngine): void => {
-      if (gameMode === "online" || Boolean(endurance)) return;
+      if (endurance) return;
       if (gustAnnouncementTimerRef.current !== null) {
         clearTimeout(gustAnnouncementTimerRef.current);
         gustAnnouncementTimerRef.current = null;
@@ -480,7 +483,18 @@ export function useGameSession({
         dispatch({ type: "HIDE_GUST_ANNOUNCEMENT" });
       }, GUST_ANNOUNCEMENT_DURATION_MS);
     },
-    [gameMode, endurance],
+    [endurance],
+  );
+
+  const announceOnlineGust = useCallback(
+    (roundNumber: number, weatherCycle: number, weather: GustV4Weather, targetEngine?: GameEngine): void => {
+      if (gameMode !== "online" || endurance) return;
+      const key = `${roundNumber}:${weatherCycle}`;
+      if (announcedOnlineCyclesRef.current.has(key)) return;
+      announcedOnlineCyclesRef.current.add(key);
+      showGustAnnouncement(weather, targetEngine);
+    },
+    [gameMode, endurance, showGustAnnouncement],
   );
 
   const goToSummary = useCallback(() => {
@@ -643,6 +657,9 @@ export function useGameSession({
           applyShopFinishRef.current(players, shopEpoch, nextRoundNumber, map);
         },
         clearCelebrationTimer,
+        announceOnlineGust: (roundNumber, weatherCycle, weather) =>
+          announceOnlineGust(roundNumber, weatherCycle, weather, engine),
+        clearGustAnnouncement: () => clearGustAnnouncement(engine),
         setLocalShopDone,
         buildOverlayAwards,
       });
@@ -720,8 +737,8 @@ export function useGameSession({
       } else {
         engine.enterInterRoundPhase();
       }
-      if (resumed.wind) {
-        engine.setWindForce(resumed.wind);
+      if (resumed.weather) {
+        engine.setWindForce(0, resumed.weather);
       }
       dispatch({ type: "SET_UI_PLAYERS", players: resumed.uiPlayers });
     } else {
@@ -848,7 +865,7 @@ export function useGameSession({
       catch (error) { endurance.incident("exception", "SESSION_INITIALIZATION_FAILED", 0, String(error)); }
     }, 0);
     return () => { clearTimeout(timer); dispose?.(); };
-  }, [clearCelebrationTimer, clearGustAnnouncement, clearShopAiTimeout, clearZeusAnnouncement, goToSummary, showGustAnnouncement, endurance]); // eslint-disable-line react-hooks/exhaustive-deps -- one engine per mounted game session
+  }, [announceOnlineGust, clearCelebrationTimer, clearGustAnnouncement, clearShopAiTimeout, clearZeusAnnouncement, goToSummary, showGustAnnouncement, endurance]); // eslint-disable-line react-hooks/exhaustive-deps -- one engine per mounted game session
 
   // Global SPACE to skip round celebration fireworks
   useEffect(() => {
@@ -996,6 +1013,7 @@ export function useGameSession({
 
   const handleNewGame = () => {
     advisor.reset();
+    announcedOnlineCyclesRef.current.clear();
     const engine = engineRef.current;
     clearGustAnnouncement(engine ?? undefined);
     if (!engine) return;

@@ -11,6 +11,7 @@ export interface AdvisorHost {
   observe?(event: { requestId: number; status: string; detail: unknown }): void;
   capture(): AdvisorSnapshot | null;
   apply(result: AdvisorResult): boolean;
+  isControlsLocked?(): boolean;
   isFreeAdvisor?(): boolean;
   getTokens?(playerId: string): number;
   debitToken?(playerId: string): boolean;
@@ -273,6 +274,7 @@ export class AdvisorController {
   }
 
   setObjective(objective: AdvisorObjective): void {
+    if (this.host.isControlsLocked?.()) return;
     const snapshot = this.refresh();
     if (!this.view.playerId || objective === this.view.objective || this.isDepletedFor(this.view.playerId)) return;
     this.preferences.set(this.view.playerId, objective);
@@ -290,6 +292,7 @@ export class AdvisorController {
 
   /** One lock per human. A second click on the same target removes it. */
   toggleLock(targetId: string): void {
+    if (this.host.isControlsLocked?.()) return;
     const snapshot = this.refresh();
     const playerId = this.view.playerId;
     if (!playerId || playerId === targetId || this.isDepletedFor(playerId)) return;
@@ -330,6 +333,7 @@ export class AdvisorController {
   }
 
   request(): void {
+    if (this.host.isControlsLocked?.()) return;
     const snapshot = this.refresh();
     const playerId = this.view.playerId;
     if (!snapshot || this.pending || !playerId || this.host.online?.isSettling()) return;

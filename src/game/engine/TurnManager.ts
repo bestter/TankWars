@@ -96,6 +96,10 @@ export class TurnManager {
     this.announcementInputLocked = locked;
   }
 
+  public isAnnouncementInputLocked(): boolean {
+    return this.announcementInputLocked;
+  }
+
   public lockSpecialTurn(): void {
     this.specialTurnLocked = true;
     this.isInputLocked = true;

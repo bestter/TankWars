@@ -5,6 +5,7 @@ import { BALLISTICS_DT, launchFromBarrel } from "../engine/projectileMotion";
 import { TerrainManager } from "../engine/Terrain";
 import { TankManager } from "../entities/TankManager";
 import type { RoundMap } from "../round/prepareRound";
+import type { BallisticWind } from "../wind";
 import type { CombatEvent } from "./combatCatchUp";
 import type { ShotMessage } from "./protocol";
 
@@ -30,11 +31,11 @@ export function cloneRoomScene(scene: RoomPhysicsScene): RoomPhysicsScene {
 type PhysicsShot = Pick<ShotMessage, "ownerId" | "shotId" | "physicsSeed" | "command">;
 
 /** Resolve an actual, already debited SHOT on copies. Never consume decision randomness or award money here. */
-export function resolveRoomShot(scene: RoomPhysicsScene, shot: PhysicsShot, wind: number): ResolvedRoomShot {
+export function resolveRoomShot(scene: RoomPhysicsScene, shot: PhysicsShot, wind: BallisticWind): ResolvedRoomShot {
   return resolveRoomShotInPlace(cloneRoomScene(scene), shot, wind);
 }
 
-function resolveRoomShotInPlace({ terrain, players }: RoomPhysicsScene, shot: PhysicsShot, wind: number): ResolvedRoomShot {
+function resolveRoomShotInPlace({ terrain, players }: RoomPhysicsScene, shot: PhysicsShot, wind: BallisticWind): ResolvedRoomShot {
   const tanks = new TankManager();
   tanks.setPlayers(players);
   const shooter = tanks.getPlayerById(shot.ownerId);
@@ -66,9 +67,9 @@ function resolveRoomShotInPlace({ terrain, players }: RoomPhysicsScene, shot: Ph
 }
 
 /** Replay a committed event on a scene owned exclusively by the reconstruction. */
-export function replayRoomEventInPlace(scene: RoomPhysicsScene, event: CombatEvent, wind: number): void {
+export function replayRoomEventInPlace(scene: RoomPhysicsScene, event: CombatEvent, wind?: BallisticWind): void {
   if (event.type === "SHOT") {
-    resolveRoomShotInPlace(scene, event, wind);
+    resolveRoomShotInPlace(scene, event, wind ?? event.weather);
     return;
   }
   if (event.type !== "ZEUS_STRIKE_APPLIED") return;

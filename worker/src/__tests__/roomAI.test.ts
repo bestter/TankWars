@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AIByProfileStrategy } from "../../../src/game/entities/ai/AIByProfileStrategy";
 import type { AimMemory } from "../../../src/game/entities/ai/aimMemory";
-import { flatTerrain, makeGameState, makePlayer, makeTank, makeRoundMap } from "../../../src/game/__tests__/helpers";
+import { flatTerrain, makeGameState, makeGustV4Weather, makePlayer, makeTank, makeRoundMap } from "../../../src/game/__tests__/helpers";
 import type { GameState } from "../../../src/types/game";
 import type { TerrainManager } from "../../../src/game/engine/Terrain";
 import type { AIObserver } from "../../../src/game/observation";
@@ -121,4 +121,19 @@ describe("persistable room AI decisions", () => {
     });
     expect(previous.currentTargetAttempts).toBe(7);
   });
+
+  it.each(["v2-heuristic", "v3-sniper", "v4-smart"] as const)(
+    "plans %s with the active cycle gust-v4 weather matching the local strategy",
+    async (profile) => {
+      const state = fixture(profile);
+      state.windForce = 0;
+      state.weather = makeGustV4Weather({ baseSpeed: 32, gustSpeed: -165, referenceY: 300 });
+      const { room } = await compareWithObservedLocal(state, terrain, 777, {
+        currentTargetId: "target",
+        currentTargetAttempts: 1,
+        lastRoundNumber: 2,
+      });
+      expect(room?.fallback).toBe(false);
+    },
+  );
 });

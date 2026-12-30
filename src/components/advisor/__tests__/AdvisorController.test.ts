@@ -886,4 +886,82 @@ describe("advisor delayed lifecycle and token billing", () => {
     expect(tokens).toBe(1);
     expect(view).toMatchObject({ status: "calculating", tokens: 1 });
   });
+
+  it("blocks request, setObjective, and toggleLock while announcement controls are locked", () => {
+    let locked = true;
+    const f = fixture({ initialTokens: { human1: 2, human2: 2 } });
+    const create = vi.fn(() => ({
+      onmessage: null,
+      onerror: null,
+      onmessageerror: null,
+      postMessage: vi.fn(),
+      terminate: vi.fn(),
+    }));
+    let view: AdvisorView = { objective: "OPTIMISER_PROFIT", status: "idle" };
+    const controller = new AdvisorController(
+      {
+        capture: () => f.snapshot,
+        apply: vi.fn(() => true),
+        isControlsLocked: () => locked,
+        isFreeAdvisor: () => false,
+        getTokens: (id) => f.tokens.get(id) ?? 0,
+        debitToken: (id) => {
+          const cur = f.tokens.get(id) ?? 0;
+          if (cur < 1) return false;
+          f.tokens.set(id, cur - 1);
+          return true;
+        },
+        refundToken: (id) => {
+          f.tokens.set(id, (f.tokens.get(id) ?? 0) + 1);
+        },
+      },
+      create,
+      (next) => {
+        view = next;
+      },
+    );
+
+    controller.setObjective("SURVIE");
+    controller.toggleLock("human2");
+    controller.request();
+
+    expect(view.objective).toBe("OPTIMISER_PROFIT");
+    expect(view.lockedTargetId).toBeUndefined();
+    expect(view.status).toBe("idle");
+    expect(create).not.toHaveBeenCalled();
+    expect(f.tokens.get("human1")).toBe(2);
+
+    locked = false;
+    controller.setObjective("SURVIE");
+    controller.toggleLock("human2");
+    controller.request();
+    expect(view.objective).toBe("SURVIE");
+    expect(view.lockedTargetId).toBe("human2");
+    expect(view.status).toBe("calculating");
+    expect(create).toHaveBeenCalledOnce();
+    expect(f.tokens.get("human1")).toBe(1);
+  });
+
+  it("cancels and refunds an in-flight advisor calculation when weather changes before apply", () => {
+    const f = fixture({ initialTokens: { human1: 2, human2: 2 } });
+    f.snapshot!.state.weather = { model: "gust-v4", baseSpeed: 10, gustSpeed: -90, referenceY: 300 };
+
+    f.controller.request();
+    expect(f.tokens.get("human1")).toBe(1);
+    expect(f.view.status).toBe("calculating");
+
+    // Weather changes on cycle advance before the worker replies
+    f.snapshot = {
+      ...f.snapshot!,
+      state: {
+        ...f.snapshot!.state,
+        weather: { model: "gust-v4", baseSpeed: 10, gustSpeed: 140, referenceY: 300 },
+      },
+    };
+    f.controller.refresh();
+    expect(f.worker.terminate).toHaveBeenCalledOnce();
+    expect(f.tokens.get("human1")).toBe(2);
+    expect(f.view.status).toBe("idle");
+    expect(f.apply).not.toHaveBeenCalled();
+  });
 });

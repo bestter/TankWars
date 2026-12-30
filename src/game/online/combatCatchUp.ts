@@ -1,6 +1,7 @@
 import type { Player } from "../../types/player";
-import type { RoundMap } from "../round/prepareRound";
+import { ROUND_HEIGHT, type RoundMap } from "../round/prepareRound";
 import { hasSameTankSeats } from "../tankColors";
+import { isGustV4Weather, isSameRoundGustV4Weather, type GustV4Weather } from "../wind";
 import { isStrictOnlineMessage, ONLINE_PROTOCOL_VERSION, type ShotMessage, type ZeusAppointedMessage, type ZeusStrikeMessage, type ZeusStrikeAppliedMessage, type ZeusStateMessage, type ShopFinishMessage, type FireRejectedMessage, type RoomSettings, type RoundReadyStateMessage } from "./protocol";
 import { encodedCombatBytes, MAX_COMBAT_MESSAGE_BYTES } from "./combatTransport";
 
@@ -22,6 +23,8 @@ export interface CombatSnapshot extends RoomSettings {
   freeRoundEnd?: FreeRoundEnd;
   roundNumber: number;
   map: RoundMap;
+  weather: GustV4Weather;
+  weatherCycle: number;
   initialPlayers: Player[];
   players: Player[];
   economicRevision: number;
@@ -78,6 +81,32 @@ export function validateZeusResult(strike: ZeusStrikeMessage | null, result: Zeu
   }
 }
 
+function validateWeatherProgression(
+  roundWeather: GustV4Weather,
+  events: readonly CombatEvent[],
+  initial?: { cycle: number; gustSpeed: number },
+): { cycle: number; gustSpeed: number } {
+  let cycle = initial?.cycle ?? 1;
+  let gustSpeed = initial?.gustSpeed ?? roundWeather.gustSpeed;
+  for (const event of events) {
+    if (event.type !== "SHOT" && event.type !== "ZEUS_STRIKE_APPLIED") continue;
+    if (!isSameRoundGustV4Weather(event.weather, roundWeather, ROUND_HEIGHT)) {
+      throw new Error("Invalid combat weather");
+    }
+    if (event.weatherCycle < cycle) {
+      throw new Error("Weather cycle regressed");
+    }
+    if (event.weatherCycle === cycle && event.weather.gustSpeed !== gustSpeed) {
+      throw new Error("Contradictory cycle weather");
+    }
+    if (event.weatherCycle > cycle) {
+      cycle = event.weatherCycle;
+      gustSpeed = event.weather.gustSpeed;
+    }
+  }
+  return { cycle, gustSpeed };
+}
+
 function validateSnapshot(snapshot: CombatSnapshot, roundNumber: number, boundary: number): void {
   const integer = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
   if (snapshot.roundNumber !== roundNumber || snapshot.events.length !== boundary ||
@@ -87,6 +116,18 @@ function validateSnapshot(snapshot: CombatSnapshot, roundNumber: number, boundar
       !integer(snapshot.economicRevision) || !integer(snapshot.authorityEpoch) ||
       (snapshot.authoritySlot !== null && (!integer(snapshot.authoritySlot) || snapshot.authoritySlot >= snapshot.players.length)) ||
       !snapshot.roundEarningsByPlayer || Object.values(snapshot.roundEarningsByPlayer).some((v) => !integer(v))) throw new Error("Invalid combat snapshot");
+  const roundWeather = snapshot.map.weather;
+  if (!isGustV4Weather(roundWeather, ROUND_HEIGHT) ||
+      !isSameRoundGustV4Weather(snapshot.weather, roundWeather, ROUND_HEIGHT) ||
+      !integer(snapshot.weatherCycle) || snapshot.weatherCycle < 1) {
+    throw new Error("Invalid combat weather");
+  }
+  if (snapshot.zeus.weather !== undefined &&
+      (!isSameRoundGustV4Weather(snapshot.zeus.weather, roundWeather, ROUND_HEIGHT) ||
+        snapshot.zeus.weatherCycle !== snapshot.weatherCycle ||
+        snapshot.zeus.weather.gustSpeed !== snapshot.weather.gustSpeed)) {
+    throw new Error("Invalid combat weather");
+  }
   const ids = new Set(snapshot.initialPlayers.map((p) => p.id));
   if (ids.size !== snapshot.initialPlayers.length || !hasSameTankSeats(snapshot.initialPlayers, snapshot.players) ||
       Object.keys(snapshot.roundEarningsByPlayer).length !== ids.size || [...ids].some((id) => !integer(snapshot.roundEarningsByPlayer[id]))) throw new Error("Invalid combat roster");
@@ -99,6 +140,9 @@ function validateSnapshot(snapshot: CombatSnapshot, roundNumber: number, boundar
   if (active === null) {
     if (snapshot.activeShotId !== null) throw new Error("Missing active shot");
   } else if (!active || !isStrictOnlineMessage({ ...active, type: "SHOT" }) || active.shotId !== snapshot.activeShotId ||
+      !isSameRoundGustV4Weather(active.weather, roundWeather, ROUND_HEIGHT) ||
+      active.weatherCycle !== snapshot.weatherCycle ||
+      active.weather.gustSpeed !== snapshot.weather.gustSpeed ||
       typeof active.shooterSettled !== "boolean" || typeof active.earningsApplied !== "boolean" || typeof active.zeusEvaluated !== "boolean" ||
       (active.releaseAt !== null && !integer(active.releaseAt)) ||
       !snapshot.events.some((e) => e.type === "SHOT" && e.shotId === active.shotId)) throw new Error("Invalid active shot");
@@ -110,6 +154,11 @@ function validateSnapshot(snapshot: CombatSnapshot, roundNumber: number, boundar
     }
   }
   validateEventOrder(snapshot.initialPlayers, ids, snapshot.events);
+  const lastWeather = validateWeatherProgression(roundWeather, snapshot.events);
+  if (snapshot.weatherCycle < lastWeather.cycle ||
+      (snapshot.weatherCycle === lastWeather.cycle && snapshot.weather.gustSpeed !== lastWeather.gustSpeed)) {
+    throw new Error("Invalid combat weather");
+  }
 }
 
 function validateEventOrder(players: readonly Player[], ids: ReadonlySet<string>, events: readonly CombatEvent[], previous?: CombatEvent): void {
@@ -134,7 +183,14 @@ function validateEventOrder(players: readonly Player[], ids: ReadonlySet<string>
 
 /** Verify the entire live continuation before any of its payments can take effect. */
 export function validatedCombatSuffix(
-  snapshot: { roundNumber: number; initialPlayers: readonly Player[]; events: readonly CombatEvent[] },
+  snapshot: {
+    roundNumber: number;
+    map?: RoundMap;
+    weather?: GustV4Weather;
+    weatherCycle?: number;
+    initialPlayers: readonly Player[];
+    events: readonly CombatEvent[];
+  },
   events: readonly CombatEvent[],
 ): CombatEvent[] {
   const bySequence = new Map<number, CombatEvent>();
@@ -150,6 +206,15 @@ export function validatedCombatSuffix(
     ordered.push(event);
   }
   validateEventOrder(snapshot.initialPlayers, new Set(snapshot.initialPlayers.map(p => p.id)), ordered, snapshot.events.at(-1));
+  const roundWeather = snapshot.map?.weather;
+  if (isGustV4Weather(roundWeather, ROUND_HEIGHT)) {
+    const prefixWeather = validateWeatherProgression(roundWeather, snapshot.events);
+    const baseline =
+      snapshot.weather !== undefined && snapshot.weatherCycle !== undefined && snapshot.weatherCycle >= prefixWeather.cycle
+        ? { cycle: snapshot.weatherCycle, gustSpeed: snapshot.weather.gustSpeed }
+        : prefixWeather;
+    validateWeatherProgression(roundWeather, ordered, baseline);
+  }
   return ordered;
 }
 

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GameEngine, type ResolvedShotPreview } from "../../../game/engine/GameEngine";
-import { makePlayer, makeRoundMap, makeOnlineTank, makeTank } from "../../../game/__tests__/helpers";
+import { makeGustV4Weather, makePlayer, makeRoundMap, makeOnlineTank, makeTank } from "../../../game/__tests__/helpers";
 import { fragmentCombat, type CombatSnapshot } from "../../../game/online/combatCatchUp";
 import { MAX_COMBAT_MESSAGE_BYTES, MAX_COMBAT_TEXT_MESSAGE_LENGTH, utf8Bytes } from "../../../game/online/combatTransport";
 import { isStrictOnlineMessage, ONLINE_PROTOCOL_VERSION, type ShopFinishMessage, type ShotEarningsAppliedMessage, type ShotMessage } from "../../../game/online/protocol";
@@ -37,10 +37,10 @@ describe("online authoritative economy updates", () => {
     ];
     if (slot === 2) players.push(makePlayer({ id: "c", name: "Player c", tank: makeOnlineTank(2, 360) }));
     engine.getTankManager().setPlayers(players);
+    engine.setLocalMatch(false);
     if (freeWeapons) {
       const previousRNG = getRNG();
       cleanups.push(() => setRNG(previousRNG));
-      engine.setLocalMatch(false);
       engine.reconstructCombat(makeRoundMap(), players);
     }
     const ws = {
@@ -110,6 +110,8 @@ describe("online authoritative economy updates", () => {
       type: "SHOT", shotId, roundNumber, shotNumberInRound: eventSequence, eventSequence, physicsSeed: shotId,
       isFirstShotOfRound: eventSequence === 1, ownerId: "a", slot: 0, actionId: `shot-${shotId}`,
       command: { angle: 45, power: 50, weaponId: "MISSILE" },
+      weather: makeGustV4Weather(),
+      weatherCycle: 1,
     };
   }
 
@@ -130,7 +132,9 @@ describe("online authoritative economy updates", () => {
   function relaySnapshot(players: CombatSnapshot["players"], events: ShotMessage[]): CombatSnapshot {
     const active = events.at(-1)!;
     return {
-      freeAdvisor: true, freeWeapons: false, roundNumber: 1, map: makeRoundMap(), initialPlayers: structuredClone(players), players,
+      freeAdvisor: true, freeWeapons: false, roundNumber: 1, map: makeRoundMap(),
+      weather: makeGustV4Weather(), weatherCycle: 1,
+      initialPlayers: structuredClone(players), players,
       currentPlayerIndex: 0, economicRevision: 1, roundEarningsByPlayer: { a: 0, b: 0 },
       authoritySlot: 0, authorityEpoch: 2, activeShotId: active.shotId, events,
       activeShot: { ...active, shooterSettled: false, earningsApplied: false, releaseAt: null, zeusEvaluated: false, appointment: null },
@@ -291,7 +295,8 @@ describe("online authoritative economy updates", () => {
     const result = { type: "ZEUS_STRIKE_APPLIED", ...strike, eventSequence: 3, nextPlayerIndex: 2,
       economicRevision: 2, roundEarningsByPlayer: { a: 100, b: 0, c: 0 }, award: { playerId: "a", amount: 100 },
       balances: [{ playerId: "a", money: 1100 }], deadSlots: [false, true, false],
-      roundOutcome: { isRoundEnd: false, isDraw: false, roundWinnerId: null } };
+      roundOutcome: { isRoundEnd: false, isDraw: false, roundWinnerId: null },
+      weather: makeGustV4Weather(), weatherCycle: 1 };
 
     receive(shot(1));
     receive({ type: "ROUND_END", players, roundNumber: 1, roundWinnerId: null, isDraw: true });
@@ -320,7 +325,9 @@ describe("online authoritative economy updates", () => {
 
     dispatch.mockClear();
     const snapshot: CombatSnapshot = {
-      freeAdvisor: true, freeWeapons: false, roundNumber: 2, map: makeRoundMap(2), players, initialPlayers: players,
+      freeAdvisor: true, freeWeapons: false, roundNumber: 2, map: makeRoundMap(2),
+      weather: makeGustV4Weather(), weatherCycle: 1,
+      players, initialPlayers: players,
       authoritySlot: 0, authorityEpoch: 2, economicRevision: 1, roundEarningsByPlayer: { a: 0, b: 0, c: 0 },
       currentPlayerIndex: 0, activeShotId: null, activeShot: null, events: [appointed, start],
       zeus: { type: "ZEUS_STATE", activeZeusId: "a", currentPlayerIndex: 0, rotationSlots: [0, 1, 2],
@@ -355,7 +362,8 @@ describe("online authoritative economy updates", () => {
     const payment = { type: "ZEUS_STRIKE_APPLIED", ...strike, eventSequence: 3, nextPlayerIndex: null,
       economicRevision: 1, roundEarningsByPlayer: { a: 100, b: 0 }, award: { playerId: "a", amount: 100 },
       balances: [{ playerId: "a", money: 1100 }], deadSlots: [false, true],
-      roundOutcome: { isRoundEnd: true, isDraw: false, roundWinnerId: "a" } };
+      roundOutcome: { isRoundEnd: true, isDraw: false, roundWinnerId: "a" },
+      weather: makeGustV4Weather(), weatherCycle: 1 };
     receive(shot(1));
     receive({ type: "ROUND_END", players, roundNumber: 1, roundWinnerId: null, isDraw: true });
     receive(shopFinish(players));
@@ -399,7 +407,8 @@ describe("online authoritative economy updates", () => {
           ...(fault === "future result" ? { roundNumber: 2 } : { targetId: "c" }),
           economicRevision: 2, roundEarningsByPlayer: { a: 300, b: 0 }, award: { playerId: "a", amount: 100 },
           balances: [{ playerId: "a", money: 1300 }], deadSlots: [false, true],
-          roundOutcome: { isRoundEnd: true, isDraw: false, roundWinnerId: "a" } });
+          roundOutcome: { isRoundEnd: true, isDraw: false, roundWinnerId: "a" },
+          weather: makeGustV4Weather(), weatherCycle: 1 });
       }
       expect(engine.getTankManager().getPlayers()[0].money).toBe(1000);
       deliver(parts.at(-1)!);
@@ -442,7 +451,8 @@ describe("online authoritative economy updates", () => {
         receive({ type: "ZEUS_STRIKE_APPLIED", ...strike, roundNumber: 3, eventSequence: 3, nextPlayerIndex: null,
           economicRevision: 2, roundEarningsByPlayer: { a: 300, b: 0 }, award: { playerId: "a", amount: 100 },
           balances: [{ playerId: "a", money: 1300 }], deadSlots: [false, true],
-          roundOutcome: { isRoundEnd: true, isDraw: false, roundWinnerId: "a" } });
+          roundOutcome: { isRoundEnd: true, isDraw: false, roundWinnerId: "a" },
+          weather: makeGustV4Weather(), weatherCycle: 1 });
       }
       deliver(parts.at(-1)!);
       expect(error).toHaveBeenCalledExactlyOnceWith("[Game] invalid WS message", expect.objectContaining({
@@ -704,7 +714,8 @@ describe("online authoritative economy updates", () => {
     const result = { type: "ZEUS_STRIKE_APPLIED", ...pair, roundNumber: 2, eventSequence: first + 2, nextPlayerIndex: null,
       economicRevision: 2, roundEarningsByPlayer: { a: 100, b: 0 }, award: { playerId: "a", amount: 100 },
       balances: [{ playerId: "a", money: 1100 }], deadSlots: [false, true],
-      roundOutcome: { isRoundEnd: true, isDraw: false, roundWinnerId: "a" } };
+      roundOutcome: { isRoundEnd: true, isDraw: false, roundWinnerId: "a" },
+      weather: makeGustV4Weather(), weatherCycle: 1 };
     if (mode === "recovery") {
       const snapshot = relaySnapshot(players, [shot(1)]);
       snapshot.activeShot = null;
@@ -743,7 +754,8 @@ describe("online authoritative economy updates", () => {
     receive({ type: "ZEUS_STRIKE_APPLIED", ...strike, eventSequence: 2, nextPlayerIndex: null,
       economicRevision: 1, roundEarningsByPlayer: { a: 100, b: 0 }, award: { playerId: "a", amount: 100 },
       balances: [{ playerId: "a", money: 1100 }], deadSlots: [false, true],
-      roundOutcome: { isRoundEnd: true, isDraw: false, roundWinnerId: "a" } });
+      roundOutcome: { isRoundEnd: true, isDraw: false, roundWinnerId: "a" },
+      weather: makeGustV4Weather(), weatherCycle: 1 });
     receive({ type: "ROUND_END", players, roundNumber: 1, roundWinnerId: "a", isDraw: false });
     receive(shopFinish(players));
     receive(shot(2, 2, 2));
@@ -1759,12 +1771,14 @@ describe("online authoritative economy updates", () => {
       type: "SHOT", shotId: 1, roundNumber: 1, shotNumberInRound: 1, eventSequence: 1, physicsSeed: 1,
       isFirstShotOfRound: true, ownerId: "a", slot: 0, actionId: "shot-1",
       command: { angle: 45, power: 50, weaponId: "MISSILE" },
+      weather: makeGustV4Weather(), weatherCycle: 1,
     });
     tm.onAuthoritativeShotSettled?.(1, "LIVE_LOCAL");
     receive({
       type: "SHOT", shotId: 2, roundNumber: 1, shotNumberInRound: 2, eventSequence: 2, physicsSeed: 2,
       isFirstShotOfRound: false, ownerId: "b", slot: 1, actionId: "shot-2",
       command: { angle: 135, power: 55, weaponId: "MISSILE" },
+      weather: makeGustV4Weather(), weatherCycle: 1,
     });
     dispatch.mockClear();
 
@@ -2060,6 +2074,8 @@ describe("online authoritative economy updates", () => {
       slot: 1,
       actionId: "ai-shot-1",
       command: { angle: 135, power: 50, weaponId: "MISSILE" },
+      weather: makeGustV4Weather(),
+      weatherCycle: 1,
     };
     const snapshot: CombatSnapshot = {
       ...relaySnapshot(reconnectPlayers, [aiActiveShot]),
@@ -2132,6 +2148,8 @@ describe("online authoritative economy updates", () => {
       slot: 1,
       actionId: "ai-shot-1",
       command: { angle: 135, power: 50, weaponId: "MISSILE" },
+      weather: makeGustV4Weather(),
+      weatherCycle: 1,
     };
     const snapshot: CombatSnapshot = {
       ...relaySnapshot(reconnectPlayers, [ai1ActiveShot]),
@@ -2216,6 +2234,8 @@ describe("online authoritative economy updates", () => {
       slot: 1,
       actionId: "ai-shot-1",
       command: { angle: 135, power: 50, weaponId: "MISSILE" },
+      weather: makeGustV4Weather(),
+      weatherCycle: 1,
     };
     const snapshot: CombatSnapshot = {
       ...relaySnapshot(reconnectPlayers, [ai1ActiveShot]),
@@ -2346,6 +2366,8 @@ describe("online authoritative economy updates", () => {
       slot: 1,
       actionId: "ai-shot-2",
       command: { angle: 135, power: 50, weaponId: "MISSILE" },
+      weather: makeGustV4Weather(),
+      weatherCycle: 1,
     });
     receive({
       ...result([
@@ -2505,6 +2527,7 @@ describe("online authoritative economy updates", () => {
       economicRevision: 2, roundEarningsByPlayer: { a: 100, b: 0 }, award: { playerId: "a", amount: 100 },
       balances: [{ playerId: "a", money: 1100 }], deadSlots: [false, true],
       roundOutcome: { isRoundEnd: true, isDraw: false, roundWinnerId: "a" },
+      weather: makeGustV4Weather(), weatherCycle: 1,
     });
 
     deliver(parts.at(-1)!);
@@ -2641,5 +2664,131 @@ describe("online authoritative economy updates", () => {
     deliver({ type: "STATE_UPDATE", roundNumber: 1, eventSequence: 1, currentPlayerIndex: 0, roundEnded: false });
     expect(error).toHaveBeenCalledWith("[Game] invalid WS message", expect.objectContaining({ message: "Combat buffer overflow" }));
     expect(dispatch).toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
+  });
+
+  it("handles a lagging client receiving a cycle change mid-flight and executes back-to-back multi-cycle shots with each shot's weather", () => {
+    const { engine, players, opts, receive } = setup();
+    const w1 = makeGustV4Weather({ baseSpeed: 12, gustSpeed: -160, referenceY: 300 });
+    const w2 = makeGustV4Weather({ baseSpeed: 12, gustSpeed: 190, referenceY: 300 });
+    const announceOnlineGust = vi.fn();
+    Object.assign(opts, { announceOnlineGust });
+    const tm = engine.getTurnManager();
+
+    // Synchronize on round 1 cycle 1 first
+    const openSnap: CombatSnapshot = {
+      ...relaySnapshot(structuredClone(players), [shot(1, 1, 1)]),
+      map: makeRoundMap(1, 300, w1),
+      weather: w1,
+      weatherCycle: 1,
+      events: [],
+      activeShotId: null,
+      activeShot: null,
+    };
+    for (const part of fragmentCombat(openSnap, "lag-open")) receive(part);
+    expect(announceOnlineGust).toHaveBeenCalledTimes(1);
+    expect(announceOnlineGust).toHaveBeenLastCalledWith(1, 1, w1);
+    announceOnlineGust.mockClear();
+
+    const appliedWeathers: number[] = [];
+    vi.spyOn(tm, "executeRemoteFire").mockImplementation(() => {
+      appliedWeathers.push(engine.getWeather()?.gustSpeed ?? NaN);
+    });
+
+    // Shot 1 starts with cycle 1 weather
+    receive({ ...shot(1, 1, 1), weather: w1, weatherCycle: 1 });
+    expect(appliedWeathers).toEqual([-160]);
+    expect(announceOnlineGust).not.toHaveBeenCalled();
+
+    // While shot 1 is still in flight locally, server advances to cycle 2 and queues shot 2
+    receive({
+      type: "STATE_UPDATE", roundNumber: 1, eventSequence: 1, economicRevision: 1,
+      currentPlayerIndex: 1, roundEnded: false, players, weather: w2, weatherCycle: 2,
+    });
+    // Weather must NOT change on the engine while shot 1 is still in flight (control is deferred)
+    expect(engine.getWeather()?.gustSpeed).toBe(-160);
+
+    receive({ ...shot(2, 1, 2), ownerId: "b", slot: 1, weather: w2, weatherCycle: 2 });
+    // Still queued behind shot 1
+    expect(appliedWeathers).toEqual([-160]);
+
+    // Settle shot 1 -> shot 2 immediately starts with w2 (no premature banner between queued shots)
+    tm.onAuthoritativeShotSettled?.(1, "LIVE_LOCAL");
+    expect(appliedWeathers).toEqual([-160, 190]);
+    expect(engine.getWeather()).toEqual(w2);
+    expect(announceOnlineGust).not.toHaveBeenCalled();
+
+    // Settle shot 2 -> pay receipt & idle, announces only cycle 2 (never skipped cycle 1)
+    tm.onAuthoritativeShotSettled?.(2, "LIVE_REMOTE");
+    receive({
+      ...result([{ playerId: "a", money: 1000 }, { playerId: "b", money: 800 }]),
+      shotId: 2,
+      economicRevision: 2,
+    });
+    receive({
+      type: "STATE_UPDATE", roundNumber: 1, eventSequence: 2, economicRevision: 2,
+      currentPlayerIndex: 0, roundEnded: false, players, weather: w2, weatherCycle: 2,
+    });
+    expect(announceOnlineGust).toHaveBeenCalledWith(1, 2, w2);
+  });
+
+  it("never announces skipped cycles during catch-up and only announces the final active cycle once caught up", () => {
+    const { engine, players, opts, receive } = setup();
+    const w1 = makeGustV4Weather({ baseSpeed: 10, gustSpeed: -100, referenceY: 300 });
+    const w2 = makeGustV4Weather({ baseSpeed: 10, gustSpeed: 0, referenceY: 300 });
+    const w3 = makeGustV4Weather({ baseSpeed: 10, gustSpeed: 210, referenceY: 300 });
+    const announceOnlineGust = vi.fn();
+    Object.assign(opts, { announceOnlineGust });
+    const tm = engine.getTurnManager();
+    vi.spyOn(tm, "executeRemoteFire").mockImplementation((_cmd, options) => {
+      if (options?.identity?.shotId !== undefined && options.mode) {
+        tm.onAuthoritativeShotSettled?.(options.identity.shotId, options.mode);
+      }
+    });
+
+    const snap: CombatSnapshot = {
+      ...relaySnapshot(structuredClone(players), [
+        { ...shot(1, 1, 1), weather: w1, weatherCycle: 1 },
+        { ...shot(2, 1, 2), ownerId: "b", slot: 1, weather: w2, weatherCycle: 2 },
+      ]),
+      map: makeRoundMap(1, 300, w1),
+      weather: w3,
+      weatherCycle: 3,
+      activeShotId: null,
+      activeShot: null,
+    };
+
+    for (const part of fragmentCombat(snap, "skip-cycles")) {
+      receive(part);
+    }
+
+    expect(announceOnlineGust).toHaveBeenCalledTimes(1);
+    expect(announceOnlineGust).toHaveBeenCalledWith(1, 3, w3);
+    expect(engine.getWeather()).toEqual(w3);
+  });
+
+  it("refreshes the online advisor when weather changes on ZEUS_STRIKE_APPLIED and ZEUS_STATE", () => {
+    const advisor = new OnlineAdvisorClient("a");
+    const { engine, players, opts, receive } = setup(advisor);
+    const w1 = makeGustV4Weather({ baseSpeed: 15, gustSpeed: -80, referenceY: 300 });
+    const w2 = makeGustV4Weather({ baseSpeed: 15, gustSpeed: 140, referenceY: 300 });
+    const refreshAdvisor = vi.fn();
+    Object.assign(opts, { refreshAdvisor });
+    engine.reconstructCombat(makeRoundMap(1, 300, w1), players);
+    engine.getTurnManager().unlockAfterCatchUp();
+
+    refreshAdvisor.mockClear();
+    receive({
+      type: "ZEUS_STATE",
+      activeZeusId: null,
+      currentPlayerIndex: 0,
+      rotationSlots: [0, 1],
+      deadSlots: [false, false],
+      activeStrike: null,
+      lastAppliedStrikeId: 0,
+      weather: w2,
+      weatherCycle: 2,
+    });
+    expect(engine.getWeather()).toEqual(w2);
+    expect(refreshAdvisor).toHaveBeenCalled();
   });
 });
