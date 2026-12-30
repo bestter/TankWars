@@ -231,9 +231,16 @@ export function validatedCombatSuffix(
       snapshot.weather !== undefined && snapshot.weatherCycle !== undefined && snapshot.weatherCycle >= prefixWeather.cycle
         ? { cycle: snapshot.weatherCycle, gustSpeed: snapshot.weather.gustSpeed }
         : prefixWeather;
+    const maxSequence = snapshot.events.length + ordered.length;
     const timeline: (CombatEvent | CombatControl)[] = [...(controls.get(snapshot.events.length) ?? [])];
     for (const event of ordered) {
       timeline.push(event, ...(controls.get(event.eventSequence) ?? []));
+    }
+    const extraSequences = [...controls.keys()]
+      .filter((sequence) => sequence > maxSequence)
+      .sort((a, b) => a - b);
+    for (const sequence of extraSequences) {
+      timeline.push(...(controls.get(sequence) ?? []));
     }
     validateWeatherProgression(roundWeather, timeline, baseline);
   }

@@ -115,6 +115,45 @@ describe('GameEngine online multiplayer', () => {
     expect(mutated.currentWeather).toEqual(nextCycleWeather);
   });
 
+  it('keeps an in-flight scalar-wind projectile unaffected by setWindForce and clones weather in getCombatMap', () => {
+    const map = makeRoundMap(1, 300, makeGustV4Weather({ baseSpeed: 18, gustSpeed: -140, referenceY: 300 }));
+    const players = [
+      makePlayer({ id: 'host', tank: makeTank('host-tank', 140, map.heights[140]) }),
+      makePlayer({ id: 'guest', tank: makeTank('guest-tank', 660, map.heights[660]) }),
+    ];
+    const runSingleShot = (mutateMidFlight: boolean) => {
+      const target = new GameEngine(800, 480, { headless: true, gravity: 220 });
+      target.setLocalMatch(true);
+      target.restoreRoundTerrain({ ...map, wind: 25, weather: undefined });
+      target.getTankManager().setPlayers(structuredClone(players));
+      target.getTurnManager().executeRemoteFire(
+        { angle: 55, power: 45, weaponId: 'MISSILE' },
+        { fromSlot: 0, ownerId: 'host', mode: 'LIVE_LOCAL', identity: { shotId: 1, isFirstShotOfRound: true, physicsSeed: 1 } },
+      );
+      const update = Reflect.get(target, 'update') as (dt: number) => void;
+      update.call(target, 1 / 120);
+      if (mutateMidFlight) {
+        target.setWindForce(0, makeGustV4Weather({ baseSpeed: -30, gustSpeed: 220, referenceY: 300 }));
+      }
+      for (let step = 0; step < 30; step++) {
+        update.call(target, 1 / 120);
+      }
+      const p = target.getActiveProjectiles()[0];
+      return { x: p.x, y: p.y, vx: p.vx, vy: p.vy };
+    };
+
+    const baseline = runSingleShot(false);
+    const mutated = runSingleShot(true);
+    expect(mutated).toEqual(baseline);
+
+    const cloned = new GameEngine(800, 480, { headless: true, gravity: 220 });
+    cloned.setLocalMatch(false);
+    cloned.reconstructCombat(map, structuredClone(players));
+    const snapshotMap = cloned.getCombatMap(1);
+    expect(snapshotMap.weather).toEqual(map.weather);
+    expect(snapshotMap.weather).not.toBe(cloned.getWeather());
+  });
+
   it('isRoundCombatActive is true after setPlayers and false after enterInterRoundPhase', () => {
     twoPlayerSetup();
     expect(engine.isRoundCombatActive()).toBe(true);

@@ -1523,6 +1523,7 @@ export class GameRoom extends DurableObject {
     if (!isGustV4Weather(roundWeather, ROUND_HEIGHT) ||
       !isSameRoundGustV4Weather(this.state.currentWeather, roundWeather, ROUND_HEIGHT) ||
       !isSafeNonNegativeInteger(this.state.weatherCycle) || this.state.weatherCycle < 1 ||
+      (this.state.weatherCycle === 1 && this.state.currentWeather.gustSpeed !== roundWeather.gustSpeed) ||
       !Array.isArray(this.state.weatherCyclePassages) ||
       !this.state.weatherCyclePassages.every((id) => typeof id === 'string')) return null;
     if (!this.hasValidFreeRoundEnd(this.state)) return null;
@@ -3259,7 +3260,7 @@ export class GameRoom extends DurableObject {
     const nextRoundNumber = ready.roundNumber + 1;
     const prepared = this.prepareRoomRound(this.state.players, nextRoundNumber);
     try {
-      if (!prepared.ok) {
+      if (!prepared.ok || !isGustV4Weather(prepared.map.weather, ROUND_HEIGHT)) {
         this.freeRoundTransitionWriteFailureRound = null;
         delete ready.writeFailure;
         ready.preparationFailed = true;
@@ -3298,7 +3299,7 @@ export class GameRoom extends DurableObject {
     const shopEpoch = session.shopEpoch;
     const nextRoundNumber = completedRoundNumber + 1;
     const prepared = this.prepareRoomRound(this.state.players, nextRoundNumber);
-    if (!prepared.ok) {
+    if (!prepared.ok || !isGustV4Weather(prepared.map.weather, ROUND_HEIGHT)) {
       await this.preparationFailed(nextRoundNumber);
       return;
     }

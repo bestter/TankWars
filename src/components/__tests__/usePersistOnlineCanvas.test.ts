@@ -21,7 +21,7 @@ it("saves the engine's new round despite stale React weather and retains the las
   const opts: Parameters<typeof usePersistOnlineCanvas>[0] = {
     gameMode: "online", freeWeapons: false, roomId: "room-test", slot: 0, token: "token", localPlayerId: "a",
     gamePhase: "COMBAT", currentManche: 1, uiPlayers: players, shopPlayers: [], currentShopIndex: 0,
-    roundResult: null, lastRoundOutcome: null, canvasWind: 0, canvasWeather: initialMap.weather, initialMap,
+    roundResult: null, lastRoundOutcome: null, canvasWeather: initialMap.weather, initialMap,
     earningsOverlay: null, shopSession: createEmptyShopSession(), lastAppliedShopEpoch: 0,
     lastCompletedRoundNumber: 0, lastSeenShotId: 0, pendingFireIntent: null, fireRejection: null,
     engineRef: { current: engine }, authoritySlotRef: { current: 0 }, authorityEpochRef: { current: 1 },

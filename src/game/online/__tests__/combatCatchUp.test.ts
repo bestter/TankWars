@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { makeGustV4Weather, makePlayer, makeRoundMap, makeTank } from "../../__tests__/helpers";
-import { CombatCatchUpAssembler, fragmentCombat, type CombatSnapshot } from "../combatCatchUp";
+import { CombatCatchUpAssembler, fragmentCombat, validatedCombatSuffix, type CombatSnapshot } from "../combatCatchUp";
 import { encodedCombatBytes, MAX_COMBAT_MESSAGE_BYTES } from "../combatTransport";
 import { isStrictOnlineMessage, type ShotMessage } from "../protocol";
 
@@ -283,4 +283,56 @@ describe("coherent bounded combat transport", () => {
     const legacyAssembler = new CombatCatchUpAssembler();
     expect(() => { for (const p of fragmentCombat(legacy as unknown as CombatSnapshot, "legacy")) legacyAssembler.accept(p); }).toThrow();
   });
+
+  it.each(["STATE_UPDATE", "ZEUS_STATE"] as const)(
+    "rejects a future-sequence %s with invalid weather in validatedCombatSuffix",
+    (type) => {
+      const base = snapshot(0);
+      const opening = makeGustV4Weather({ baseSpeed: 12, gustSpeed: 80, referenceY: 300 });
+      base.map = makeRoundMap(1, 300, opening);
+      base.weather = opening;
+      const firstShot: ShotMessage = {
+        type: "SHOT",
+        actionId: "shot-1",
+        shotId: 1,
+        eventSequence: 1,
+        roundNumber: 1,
+        physicsSeed: 1,
+        shotNumberInRound: 1,
+        isFirstShotOfRound: true,
+        ownerId: "a",
+        slot: 0,
+        command: { angle: 45, power: 50, weaponId: "MISSILE" },
+        weather: opening,
+        weatherCycle: 1,
+      };
+      const badWeather = makeGustV4Weather({ baseSpeed: -12, gustSpeed: 80, referenceY: 300 });
+      const futureControl = type === "STATE_UPDATE"
+        ? {
+            type,
+            roundNumber: 1,
+            eventSequence: 2,
+            economicRevision: 12,
+            currentPlayerIndex: 1,
+            roundEnded: false,
+            weather: badWeather,
+            weatherCycle: 1,
+          }
+        : {
+            type,
+            roundNumber: 1,
+            eventSequence: 2,
+            activeZeusId: null,
+            currentPlayerIndex: 1,
+            rotationSlots: [],
+            deadSlots: [false, false],
+            activeStrike: null,
+            lastAppliedStrikeId: 0,
+            weather: badWeather,
+            weatherCycle: 1,
+          };
+
+      expect(() => validatedCombatSuffix(base, [firstShot, futureControl])).toThrow("Invalid combat weather");
+    },
+  );
 });

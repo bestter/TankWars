@@ -34,7 +34,6 @@ export function usePersistOnlineCanvas(opts: {
   readonly currentShopIndex: number;
   readonly roundResult: RoundResult | null;
   readonly lastRoundOutcome: { isDraw: boolean; winner: Player | null } | null;
-  readonly canvasWind: number;
   readonly canvasWeather?: LocalWeather;
   readonly initialPlayers?: Player[];
   readonly initialMap?: RoundMap;
@@ -68,7 +67,6 @@ export function usePersistOnlineCanvas(opts: {
     currentShopIndex,
     roundResult,
     lastRoundOutcome,
-    canvasWind,
     canvasWeather,
     initialPlayers,
     initialMap,
@@ -175,7 +173,6 @@ export function usePersistOnlineCanvas(opts: {
     currentShopIndex,
     roundResult,
     lastRoundOutcome,
-    canvasWind,
     canvasWeather,
     initialPlayers,
     initialMap,

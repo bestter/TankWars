@@ -3209,4 +3209,117 @@ describe("online authoritative economy updates", () => {
     expect(engine.getWeather()).toEqual(w2);
     expect(refreshAdvisor).toHaveBeenCalled();
   });
+
+  it("rejects a buffered future-sequence STATE_UPDATE with invalid weather before applying round earnings", () => {
+    const { engine, players, opts, receive, dispatch } = setup();
+    mockAppliedShopFinish(engine, opts);
+    const logError = vi.spyOn(console, "error").mockImplementation(() => {});
+    const w1 = makeGustV4Weather({ baseSpeed: 10, gustSpeed: 80, referenceY: 300 });
+    const round2Map = makeRoundMap(2, 300, w1);
+    const round2Shot: ShotMessage = {
+      ...shot(1, 2, 1),
+      weather: w1,
+      weatherCycle: 1,
+    };
+    const round2Receipt: ShotEarningsAppliedMessage = {
+      ...result([{ playerId: "a", money: 1500 }, { playerId: "b", money: 700 }]),
+      shotId: 1,
+      economicRevision: 5,
+    };
+    const invalidFutureControl = {
+      type: "STATE_UPDATE",
+      roundNumber: 2,
+      eventSequence: 2,
+      economicRevision: 5,
+      currentPlayerIndex: 1,
+      roundEnded: false,
+      weather: makeGustV4Weather({ baseSpeed: -20, gustSpeed: 80, referenceY: 300 }),
+      weatherCycle: 1,
+    };
+
+    const finish: ShopFinishMessage = {
+      type: "SHOP_FINISH",
+      shopEpoch: 1,
+      completedRoundNumber: 1,
+      nextRoundNumber: 2,
+      players,
+      map: round2Map,
+    };
+    // Queue a shot in round 1 so SHOP_FINISH stays deferred while round 2 messages buffer.
+    vi.spyOn(engine.getTurnManager(), "executeRemoteFire").mockImplementation(() => {});
+    receive(shot(1, 1, 1));
+    receive(finish);
+    receive(round2Shot);
+    receive(round2Receipt);
+    receive(invalidFutureControl);
+
+    // Finish round 1 to drain SHOP_FINISH and call startNextRoundJournal(2).
+    engine.getTurnManager().onAuthoritativeShotSettled?.(1, "LIVE_LOCAL");
+
+    expect(logError).toHaveBeenCalledWith("[Game] invalid WS message", expect.objectContaining({ message: "Invalid combat weather" }));
+    expect(dispatch).toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
+    expect(engine.getTankManager().getPlayers()[0].money).toBe(1000);
+  });
+
+  it("locks controls if REQUEST_GAME_START fails to send and clears awaitingCatchUpResponse on close", () => {
+    class MockReconnectSocket {
+      static readonly OPEN = 1;
+      static readonly CONNECTING = 0;
+      readyState = MockReconnectSocket.OPEN;
+      send = vi.fn();
+      close = vi.fn();
+      onopen: ((ev: Event) => void) | null = null;
+      onmessage: ((ev: MessageEvent<unknown>) => void) | null = null;
+      onclose: ((ev: CloseEvent) => void) | null = null;
+      onerror: ((ev: Event) => void) | null = null;
+    }
+    vi.stubGlobal("WebSocket", MockReconnectSocket);
+    const { engine, opts, handle, send, receive, players } = setup();
+    mockAppliedShopFinish(engine, opts);
+    const tm = engine.getTurnManager();
+    const clearGustAnnouncement = vi.fn();
+    Object.assign(opts, { clearGustAnnouncement });
+    const ws = opts.gameWsRef.current!;
+    const closeSpy = vi.spyOn(ws, "close");
+    send.mockImplementationOnce(() => {
+      throw new Error("socket send failed");
+    });
+
+    handle.send({
+      type: "REQUEST_GAME_START",
+      protocolVersion: ONLINE_PROTOCOL_VERSION,
+      roundNumber: 1,
+      lastSeenShotId: 0,
+      lastAppliedShopEpoch: 0,
+    });
+
+    expect(clearGustAnnouncement).toHaveBeenCalledWith("catch-up");
+    expect(tm.getCurrentTurnInfo()?.isCatchUp).toBe(true);
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+
+    // Closing the socket resets awaitingCatchUpResponse so settling the next round's shot unlocks cleanly.
+    ws.onclose?.call(ws, { code: 1006, reason: "" } as CloseEvent);
+    vi.advanceTimersByTime(2_000);
+    expect(opts.gameWsRef.current).not.toBeNull();
+    expect(opts.gameWsRef.current).not.toBe(ws);
+    vi.spyOn(tm, "executeRemoteFire").mockImplementation(() => {});
+    receive(shopFinish(players, 1, 2));
+    receive(shot(1, 2, 1));
+    tm.onAuthoritativeShotSettled?.(1, "LIVE_LOCAL");
+    expect(tm.getCurrentTurnInfo()?.isCatchUp).toBe(false);
+  });
+
+  it("clears gust announcement banner and lock timers on NEW_GAME_REQUIRED", () => {
+    const { opts, receive } = setup();
+    const clearGustAnnouncement = vi.fn();
+    Object.assign(opts, { clearGustAnnouncement });
+
+    receive({
+      type: "ROUND_PREPARATION_FAILED",
+      reason: "NEW_GAME_REQUIRED",
+      roundNumber: 1,
+    });
+
+    expect(clearGustAnnouncement).toHaveBeenCalledWith();
+  });
 });

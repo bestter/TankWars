@@ -302,13 +302,11 @@ export function attachOnlineCombat(
     // Never queue a second request that could cancel the new round's announcement.
     const requestsCatchUp = "type" in obj && obj.type === "REQUEST_GAME_START";
     if (ws && ws.readyState === WebSocket.OPEN) {
+      // The Worker can broadcast the next turn before it answers this request.
+      if (requestsCatchUp && opts.gamePhaseRef.current === "COMBAT") lockForCatchUp();
       try {
         ws.send(payload);
-        if (requestsCatchUp) {
-          awaitingCatchUpResponse = true;
-          // The Worker can broadcast the next turn before it answers this request.
-          if (opts.gamePhaseRef.current === "COMBAT") lockForCatchUp();
-        }
+        if (requestsCatchUp) awaitingCatchUpResponse = true;
         return;
       } catch (e) {
         if (requestsCatchUp) {
@@ -1165,6 +1163,8 @@ export function attachOnlineCombat(
     if (strict?.type === "ROUND_PREPARATION_FAILED" && strict.reason === "NEW_GAME_REQUIRED") {
       recovery = "new-game-required";
       synchronized = false;
+      awaitingCatchUpResponse = false;
+      opts.clearGustAnnouncement?.();
       reconstructionGeneration++;
       receivingBatch = null;
       snapshotPending = null;
@@ -1547,6 +1547,7 @@ export function attachOnlineCombat(
       if (gameWsRef.current === ws) {
         gameWsRef.current = null;
         synchronized = false;
+        awaitingCatchUpResponse = false;
         nextRound = null;
         if (opts.freeWeapons) {
           transitionBuffer.drain();

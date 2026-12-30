@@ -7710,5 +7710,56 @@ describe('GameRoom Durable Object', () => {
       expect(lobbyState.currentWeather).toEqual(lobbyState.map?.weather);
       expect(lobbyState.weatherCycle).toBe(1);
     });
+
+    it('marks a started room incompatible when weatherCycle is 1 but currentWeather.gustSpeed differs from map.weather', async () => {
+      const started = await createStartedRoom({ roomId: 'v10-cycle1-mismatch', numPlayers: 2 });
+      const persisted = structuredClone(started.setup.mockStorage.storageData.get('state') as Record<string, unknown>);
+      const mapWeather = (persisted.map as { weather: GustV4Weather }).weather;
+      persisted.weatherCycle = 1;
+      persisted.currentWeather = { ...mapWeather, gustSpeed: mapWeather.gustSpeed === 0 ? 120 : 0 };
+      started.setup.mockStorage.storageData.set('state', persisted);
+
+      const restored = new GameRoom(started.setup.ctx as DurableObjectState, {});
+      Object.defineProperty(restored, 'ctx', { value: started.setup.ctx, writable: true });
+      const init = started.setup.blockConcurrencyWhile.mock.results.at(-1)?.value;
+      if (init instanceof Promise) await init;
+
+      const ws = new MockWebSocket();
+      (Reflect.get(restored, 'sockets') as Map<number, WebSocket>).set(0, ws as unknown as WebSocket);
+      const handle = Reflect.get(restored, 'handleClientMessage') as (slot: number, raw: string) => Promise<void>;
+      await handle.call(restored, 0, JSON.stringify({
+        type: 'REQUEST_GAME_START', protocolVersion: ONLINE_PROTOCOL_VERSION, roundNumber: 1,
+        lastSeenShotId: 0, lastAppliedShopEpoch: 0,
+      }));
+      expect(ws.getAllMessages()).toContainEqual({
+        type: 'ROUND_PREPARATION_FAILED', roundNumber: 1, reason: 'NEW_GAME_REQUIRED',
+      });
+    });
+
+    it('fails completeShopPhase cleanly without mutating shopSession or lastCompletedShop when prepared map lacks gust-v4 weather', async () => {
+      const { room, sockets, handleClientMessage } = await createStartedRoom({ roomId: 'v10-shop-missing-gust', numPlayers: 2 });
+      const state = Reflect.get(room, 'state') as { roundEnded: boolean; map: RoundMap | null; players: Player[] };
+      state.roundEnded = true;
+      const enter = Reflect.get(room, 'handleShopEnter') as (slot: number, round: number) => Promise<void>;
+      await enter.call(room, 0, 1);
+      await handleClientMessage.call(room, 0, JSON.stringify({ type: 'SHOP_READY', shopEpoch: 1, actionId: 'ready-0' }));
+
+      const prepareSpy = vi.spyOn(room as unknown as { prepareRoomRound: (players: Player[], round: number) => unknown }, 'prepareRoomRound')
+        .mockReturnValueOnce({
+          ok: true,
+          map: { ...state.map!, roundNumber: 2, wind: 10, weather: undefined },
+          players: structuredClone(state.players),
+        });
+
+      await handleClientMessage.call(room, 1, JSON.stringify({ type: 'SHOP_READY', shopEpoch: 1, actionId: 'ready-1' }));
+      expect(prepareSpy).toHaveBeenCalledTimes(1);
+      const after = room.getRoster()!;
+      expect(after.shopSession).not.toBeNull();
+      expect(after.lastCompletedShop).toBeNull();
+      expect(after.roundNumber).toBe(1);
+      expect(sockets[0].getAllMessages()).toContainEqual({
+        type: 'ROUND_PREPARATION_FAILED', reason: 'EXHAUSTED', roundNumber: 2,
+      });
+    });
   });
 });
