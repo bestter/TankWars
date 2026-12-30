@@ -810,6 +810,25 @@ describe("CombatStatusAnnouncer", () => {
     expect(region.textContent).toBe("Tour 2, CPU 2, vent EST force 40");
   });
 
+  it("waits for STATE_UPDATE after recovered shot earnings before announcing the player and gust", () => {
+    const recovered = {
+      ...baseTurnInfo, playerId: "p2", playerName: "Guest", isInputLocked: true, isResolving: false,
+    };
+    const status = (turnInfo: CurrentTurnInfo, gustSpeed: number) => (
+      <CombatStatusAnnouncer round={1} turnInfo={turnInfo} wind={20} gustSpeed={gustSpeed} weatherModel="gust-v4" />
+    );
+    const { rerender } = render(status({ ...recovered, isCatchUp: true, isResolving: true }, -120));
+    const region = screen.getByRole("status");
+    expect(region.textContent).toBe("");
+
+    // SHOT_EARNINGS_APPLIED ends catch-up, but the player and weather still belong to the settled shot.
+    rerender(status({ ...recovered, isCatchUp: false, isAwaitingServerTurn: true }, -120));
+    expect(region.textContent).toBe("");
+
+    rerender(status({ ...baseTurnInfo, isAwaitingServerTurn: false }, 120));
+    expect(region.textContent).toBe("Tour 1, Player 1. Vent de base EST, 20 px/s. Bourrasque EST, 75–149 px/s");
+  });
+
   it("announces online gust-v4 bands, gust ended once when turn stays 1 across players, and stays silent during catch-up", () => {
     const p1: CurrentTurnInfo = { ...baseTurnInfo, playerId: "p1", playerName: "Host", turn: 1 };
     const p2: CurrentTurnInfo = { ...baseTurnInfo, playerId: "p2", playerName: "Guest", turn: 1 };
@@ -832,6 +851,12 @@ describe("CombatStatusAnnouncer", () => {
       <CombatStatusAnnouncer round={1} turnInfo={p1} wind={20} gustSpeed={-120} weatherModel="gust-v4" />,
     );
     expect(region.textContent).toBe("Tour 1, Host. Vent de base EST, 20 px/s. Bourrasque OUEST, 75–149 px/s");
+
+    // Waiting alone must clear the region without losing the last announced gust.
+    rerender(
+      <CombatStatusAnnouncer round={1} turnInfo={{ ...p1, isAwaitingServerTurn: true }} wind={20} gustSpeed={-120} weatherModel="gust-v4" />,
+    );
+    expect(region.textContent).toBe("");
 
     // Same turn=1, next player p2, cycle becomes calm -> announces gust ended once
     rerender(

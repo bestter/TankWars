@@ -2778,6 +2778,90 @@ describe("online authoritative economy updates", () => {
     expect(dispatch).toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
   });
 
+  it.each(["STATE_UPDATE", "ZEUS_STATE"] as const)("uses deferred %s weather to validate the next shot before firing", type => {
+    const { engine, players, receive, deliver, dispatch } = setup();
+    const tm = engine.getTurnManager();
+    const fire = vi.spyOn(tm, "executeRemoteFire").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const snapshot = relaySnapshot(players, [shot(1)]);
+    engine.reconstructCombat(snapshot.map, players);
+    receive(shot(1));
+    const weather = makeGustV4Weather({ gustSpeed: 120 });
+    const control = type === "STATE_UPDATE" ? { type, roundEnded: false } : snapshot.zeus;
+    receive({ ...control, roundNumber: 1, eventSequence: 1, currentPlayerIndex: 1, weather, weatherCycle: 2 });
+    expect(engine.getWeather()).toEqual(shot(1).weather);
+    deliver({ ...shot(2), ownerId: "b", slot: 1 });
+    expect(dispatch).toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
+    tm.onAuthoritativeShotSettled?.(1, "LIVE_LOCAL");
+    expect(fire).toHaveBeenCalledTimes(1);
+    expect(tm.getCurrentTurnInfo()?.isCatchUp).toBe(true);
+  });
+
+  it.each(["STATE_UPDATE", "ZEUS_STATE"] as const)("validates buffered %s weather before a catch-up can change the scene or pay a shot", type => {
+    const { engine, players, receive, deliver, dispatch } = setup();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const reconstruct = vi.spyOn(engine, "reconstructCombat");
+    const confirm = vi.spyOn(engine, "confirmOnlineShotDamage");
+    const snapshot = { ...relaySnapshot(players, [shot(1)]), activeShot: null, activeShotId: null };
+    const parts = fragmentCombat(snapshot, "buffered-weather");
+    for (const part of parts.slice(0, -1)) receive(part);
+    const control = type === "STATE_UPDATE" ? { type, roundEnded: false, economicRevision: 1 } : snapshot.zeus;
+    receive({ ...control, roundNumber: 1, eventSequence: 1, currentPlayerIndex: 1,
+      weather: makeGustV4Weather({ gustSpeed: 120 }), weatherCycle: 2 });
+    receive({ ...shot(2), ownerId: "b", slot: 1, weatherCycle: 2, weather: makeGustV4Weather({ gustSpeed: -120 }) });
+    receive({ ...result([{ playerId: "a", money: 1200 }, { playerId: "b", money: 800 }]), shotId: 2, economicRevision: 2 });
+    deliver(parts.at(-1)!);
+    expect(dispatch).toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
+    expect(reconstruct).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it.each(["STATE_UPDATE", "ZEUS_STATE"] as const)("keeps the latest buffered %s through replay and ignores older controls", type => {
+    const { engine, players, receive } = setup();
+    const tm = engine.getTurnManager();
+    vi.spyOn(tm, "executeRemoteFire").mockImplementation(() => {});
+    const snapshot = { ...relaySnapshot(players, [shot(1)]), activeShot: null, activeShotId: null };
+    const parts = fragmentCombat(snapshot, "buffered-turn");
+    for (const part of parts.slice(0, -1)) receive(part);
+    const control = type === "STATE_UPDATE" ? { type, roundEnded: false, economicRevision: 1 } : snapshot.zeus;
+    const weather = makeGustV4Weather({ gustSpeed: 120 });
+    const next = { ...control, roundNumber: 1, eventSequence: 2, currentPlayerIndex: 1, weather, weatherCycle: 2 };
+    const stale = { ...next, eventSequence: 1, currentPlayerIndex: 0, weather: snapshot.weather, weatherCycle: 1 };
+    receive(shot(2));
+    receive(next);
+    receive(stale);
+    receive(parts.at(-1)!);
+    receive(stale);
+    receive({ ...stale, roundNumber: 2, eventSequence: 2 });
+    tm.onAuthoritativeShotSettled?.(1, "CATCH_UP");
+    expect(engine.getWeather()).toEqual(snapshot.weather);
+    tm.onAuthoritativeShotSettled?.(2, "LIVE_REMOTE");
+    expect(engine.getWeather()).toEqual(weather);
+    expect(tm.getCurrentTurnInfo()?.playerId).toBe("b");
+  });
+
+  it("blocks payments and turn changes after a SHOT with missing weather until a valid catch-up", () => {
+    const { engine, players, deliverRaw, deliver, dispatch, receive } = setup();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    engine.reconstructCombat(makeRoundMap(), players);
+    const tm = engine.getTurnManager();
+    const confirm = vi.spyOn(engine, "confirmOnlineShotDamage");
+    const fire = vi.spyOn(tm, "executeRemoteFire").mockImplementation(() => {});
+    deliverRaw(JSON.stringify({ ...shot(1), weather: undefined }));
+    deliver(result([{ playerId: "a", money: 1200 }, { playerId: "b", money: 800 }]));
+    deliver({ type: "STATE_UPDATE", roundNumber: 1, eventSequence: 1, currentPlayerIndex: 1, roundEnded: false });
+    expect(dispatch).toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(tm.getCurrentTurnInfo()).toMatchObject({ playerId: "a", isCatchUp: true });
+    expect(engine.getTankManager().getPlayers()[0].money).toBe(1000);
+    dispatch.mockClear();
+    const snapshot = { ...relaySnapshot(players, [shot(1)]), activeShot: null, activeShotId: null, currentPlayerIndex: 1 };
+    for (const part of fragmentCombat(snapshot, "repair-missing-weather")) receive(part);
+    expect(fire).toHaveBeenCalledTimes(1);
+    tm.onAuthoritativeShotSettled?.(1, "CATCH_UP");
+    expect(tm.getCurrentTurnInfo()).toMatchObject({ playerId: "b", isCatchUp: false });
+  });
+
   it("handles a lagging client receiving a cycle change mid-flight and executes back-to-back multi-cycle shots with each shot's weather", () => {
     const { engine, players, opts, receive } = setup();
     const w1 = makeGustV4Weather({ baseSpeed: 12, gustSpeed: -160, referenceY: 300 });

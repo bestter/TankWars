@@ -2,10 +2,11 @@ import type { Player } from "../../types/player";
 import { ROUND_HEIGHT, type RoundMap } from "../round/prepareRound";
 import { hasSameTankSeats } from "../tankColors";
 import { isGustV4Weather, isSameRoundGustV4Weather, type GustV4Weather } from "../wind";
-import { isStrictOnlineMessage, ONLINE_PROTOCOL_VERSION, type ShotMessage, type ZeusAppointedMessage, type ZeusStrikeMessage, type ZeusStrikeAppliedMessage, type ZeusStateMessage, type ShopFinishMessage, type FireRejectedMessage, type RoomSettings, type RoundReadyStateMessage } from "./protocol";
+import { isStrictOnlineMessage, ONLINE_PROTOCOL_VERSION, type ShotMessage, type StateUpdateMessage, type ZeusAppointedMessage, type ZeusStrikeMessage, type ZeusStrikeAppliedMessage, type ZeusStateMessage, type ShopFinishMessage, type FireRejectedMessage, type RoomSettings, type RoundReadyStateMessage } from "./protocol";
 import { encodedCombatBytes, MAX_COMBAT_MESSAGE_BYTES } from "./combatTransport";
 
 export type CombatEvent = ShotMessage | ZeusAppointedMessage | ZeusStrikeMessage | ZeusStrikeAppliedMessage;
+type CombatControl = StateUpdateMessage | ZeusStateMessage;
 export interface ActiveCombatShot extends Omit<ShotMessage, "type"> {
   shooterSettled: boolean;
   earningsApplied: boolean;
@@ -83,13 +84,14 @@ export function validateZeusResult(strike: ZeusStrikeMessage | null, result: Zeu
 
 function validateWeatherProgression(
   roundWeather: GustV4Weather,
-  events: readonly CombatEvent[],
+  events: readonly (CombatEvent | CombatControl)[],
   initial?: { cycle: number; gustSpeed: number },
 ): { cycle: number; gustSpeed: number } {
   let cycle = initial?.cycle ?? 1;
   let gustSpeed = initial?.gustSpeed ?? roundWeather.gustSpeed;
   for (const event of events) {
-    if (event.type !== "SHOT" && event.type !== "ZEUS_STRIKE_APPLIED") continue;
+    if (event.type === "ZEUS_APPOINTED" || event.type === "ZEUS_STRIKE" ||
+        event.weather === undefined || event.weatherCycle === undefined) continue;
     if (!isSameRoundGustV4Weather(event.weather, roundWeather, ROUND_HEIGHT)) {
       throw new Error("Invalid combat weather");
     }
@@ -145,7 +147,8 @@ function validateSnapshot(snapshot: CombatSnapshot, roundNumber: number, boundar
       active.weather.gustSpeed !== snapshot.weather.gustSpeed ||
       typeof active.shooterSettled !== "boolean" || typeof active.earningsApplied !== "boolean" || typeof active.zeusEvaluated !== "boolean" ||
       (active.releaseAt !== null && !integer(active.releaseAt)) ||
-      !snapshot.events.some((e) => e.type === "SHOT" && e.shotId === active.shotId)) throw new Error("Invalid active shot");
+      !snapshot.events.some((e) => e.type === "SHOT" && e.shotId === active.shotId &&
+        e.weatherCycle === active.weatherCycle && e.weather.gustSpeed === active.weather.gustSpeed)) throw new Error("Invalid active shot");
   if (snapshot.abandonedShotId !== undefined) {
     const finalEvent = snapshot.events.at(-1);
     if (active !== null || finalEvent?.type !== "SHOT" || finalEvent.shotId !== snapshot.abandonedShotId ||
@@ -191,10 +194,22 @@ export function validatedCombatSuffix(
     initialPlayers: readonly Player[];
     events: readonly CombatEvent[];
   },
-  events: readonly CombatEvent[],
+  messages: readonly (CombatEvent | CombatControl)[],
 ): CombatEvent[] {
   const bySequence = new Map<number, CombatEvent>();
-  for (const event of events) {
+  const controls = new Map<number, CombatControl[]>();
+  let latestSequence = snapshot.events.length;
+  for (const event of messages) {
+    if (event.type === "STATE_UPDATE" || event.type === "ZEUS_STATE") {
+      // A control describes the turn after this event, without occupying a journal position.
+      const sequence = event.eventSequence ?? latestSequence;
+      if (sequence < latestSequence || event.weather === undefined) continue;
+      const atSequence = controls.get(sequence) ?? [];
+      atSequence.push(event);
+      controls.set(sequence, atSequence);
+      continue;
+    }
+    latestSequence = Math.max(latestSequence, event.eventSequence);
     const previous = bySequence.get(event.eventSequence);
     if (previous && JSON.stringify(previous) !== JSON.stringify(event)) throw new Error("Contradictory combat event");
     bySequence.set(event.eventSequence, event);
@@ -213,7 +228,11 @@ export function validatedCombatSuffix(
       snapshot.weather !== undefined && snapshot.weatherCycle !== undefined && snapshot.weatherCycle >= prefixWeather.cycle
         ? { cycle: snapshot.weatherCycle, gustSpeed: snapshot.weather.gustSpeed }
         : prefixWeather;
-    validateWeatherProgression(roundWeather, ordered, baseline);
+    const timeline: (CombatEvent | CombatControl)[] = [...(controls.get(snapshot.events.length) ?? [])];
+    for (const event of ordered) {
+      timeline.push(event, ...(controls.get(event.eventSequence) ?? []));
+    }
+    validateWeatherProgression(roundWeather, timeline, baseline);
   }
   return ordered;
 }

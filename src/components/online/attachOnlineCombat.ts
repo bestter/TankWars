@@ -40,6 +40,7 @@ import {
   type ShotMessage,
   type StateUpdateMessage,
   type StrictOnlineMessage,
+  type ZeusStateMessage,
 } from "../../game/online/protocol";
 import { getOnlineWsBase } from "../../utils/onlineApi";
 import type {
@@ -150,7 +151,7 @@ export function attachOnlineCombat(
   let roundOpeningRevision = -1;
   let reconstructionGeneration = 0;
   let deferredControl: unknown[] = [];
-  let liveBuffered: (CombatEvent | ShotEarningsAppliedMessage | StateUpdateMessage)[] = [];
+  let liveBuffered: (CombatEvent | ShotEarningsAppliedMessage | StateUpdateMessage | ZeusStateMessage)[] = [];
   let nextRound: { roundNumber: number; shopEpoch?: number; messages: StrictOnlineMessage[] } | null = null;
   let receivingBatch: { catchUpId: string; roundNumber: number } | null = null;
   let recovery: "awaiting-snapshot" | "new-game-required" | null = null;
@@ -180,6 +181,7 @@ export function attachOnlineCombat(
   })();
   let journalWeatherCycle = activeWeatherCycle;
   let journalWeatherGustSpeed = activeWeather?.gustSpeed;
+  let journalEventSequence = 0;
   const shotQueueRef: { current: AuthoritativeShotQueue | null } = {
     current: null,
   };
@@ -196,6 +198,7 @@ export function attachOnlineCombat(
     activeWeather = { ...map.weather };
     journalWeatherCycle = 1;
     journalWeatherGustSpeed = map.weather.gustSpeed;
+    journalEventSequence = 0;
   };
 
   const assertValidOnlineWeather = (
@@ -223,6 +226,12 @@ export function attachOnlineCombat(
     ) {
       throw new Error("Invalid combat weather");
     }
+  };
+
+  const trackJournalWeather = (weather: GustV4Weather, weatherCycle: number): void => {
+    assertValidOnlineWeather(weather, weatherCycle, journalWeatherCycle, journalWeatherGustSpeed);
+    journalWeatherCycle = weatherCycle;
+    journalWeatherGustSpeed = weather.gustSpeed;
   };
 
   const applyOnlineWeather = (weather: GustV4Weather, weatherCycle: number): void => {
@@ -633,7 +642,7 @@ export function attachOnlineCombat(
       map: engine.getInitialRoundMap() ?? undefined,
       initialPlayers: engine.getTankManager().getPlayers(),
       events: [],
-    }, buffered.filter(isCombatEvent));
+    }, buffered.filter(message => isCombatEvent(message) || message.type === "STATE_UPDATE" || message.type === "ZEUS_STATE"));
     const payments = new Map<number, "pending" | "paid">();
     for (const message of buffered) {
       if (message.type === "SHOT" && !payments.has(message.shotId)) payments.set(message.shotId, "pending");
@@ -1105,6 +1114,15 @@ export function attachOnlineCombat(
   function dispatchMessage(parsed: unknown): void {
     const strict = isStrictOnlineMessage(parsed) ? parsed : null;
     if (recovery === "new-game-required") return;
+    // Silently skipping a broken journal entry would let its receipt advance the game.
+    if (!strict && parsed && typeof parsed === "object" && "type" in parsed &&
+        (parsed.type === "SHOT" || parsed.type === "ZEUS_APPOINTED" ||
+          parsed.type === "ZEUS_STRIKE" || parsed.type === "ZEUS_STRIKE_APPLIED")) {
+      if ("roundNumber" in parsed && typeof parsed.roundNumber === "number" &&
+          Number.isSafeInteger(parsed.roundNumber) && parsed.roundNumber > 0 &&
+          parsed.roundNumber <= opts.lastCompletedRoundNumberRef.current) return;
+      throw new Error("Invalid combat event");
+    }
     // A terminal refusal also applies to a shop transition that never started.
     // It must reach the UI immediately, before any round-specific buffering.
     if (strict?.type === "ROUND_PREPARATION_FAILED" && strict.reason === "NEW_GAME_REQUIRED") {
@@ -1129,7 +1147,7 @@ export function attachOnlineCombat(
     // Reconstructing this round replaces its shop buffer. Keep the live
     // continuation (including contradictory future Zeus results) with its
     // receipts and turn updates until the batch is complete.
-    if (receivingBatch && (strict?.type === "SHOT_EARNINGS_APPLIED" || strict?.type === "STATE_UPDATE" ||
+    if (receivingBatch && (strict?.type === "SHOT_EARNINGS_APPLIED" || strict?.type === "STATE_UPDATE" || strict?.type === "ZEUS_STATE" ||
         isCombatEvent(strict))) {
       if (strict.type === "STATE_UPDATE" && strict.players) assertSameSeats(strict.players);
       if (!isCombatEvent(strict) ||
@@ -1209,12 +1227,9 @@ export function attachOnlineCombat(
       // An identical event can arrive again after its weather cycle has ended.
       if (shotQueue.isDuplicateEvent(strict)) return;
       if (strict.type === "SHOT" || strict.type === "ZEUS_STRIKE_APPLIED") {
-        assertValidOnlineWeather(strict.weather, strict.weatherCycle, journalWeatherCycle, journalWeatherGustSpeed);
-        if (strict.weatherCycle > journalWeatherCycle) {
-          journalWeatherCycle = strict.weatherCycle;
-          journalWeatherGustSpeed = strict.weather.gustSpeed;
-        }
+        trackJournalWeather(strict.weather, strict.weatherCycle);
       }
+      journalEventSequence = Math.max(journalEventSequence, strict.eventSequence);
     }
     dispatchCombatMessage({
       advisor: opts.advisor,
@@ -1227,7 +1242,15 @@ export function attachOnlineCombat(
       applyEconomicResult,
       applyOnlineWeather,
       onOnlineTurnReady: maybeAnnounceCurrentOnlineCycle,
-      deferControl: (message) => pushBounded(deferredControl, message),
+      deferControl: (message) => {
+        // Validate the next shot against this turn now, but leave in-flight physics alone.
+        if (message.type !== "GAME_START" && message.eventSequence !== undefined &&
+            message.eventSequence < journalEventSequence) return;
+        if (message.type !== "GAME_START" && message.weather && message.weatherCycle !== undefined) {
+          trackJournalWeather(message.weather, message.weatherCycle);
+        }
+        pushBounded(deferredControl, message);
+      },
       buildOverlayAwards: opts.buildOverlayAwards,
     }, parsed);
   }
@@ -1236,9 +1259,15 @@ export function attachOnlineCombat(
   // the batch changes any local state, so a broken suffix leaves it untouched.
   const validatedLiveSuffix = (snapshot: CombatSnapshot): CombatEvent[] => {
     const boundary = snapshot.events.length;
-    const suffix = validatedCombatSuffix(snapshot, liveBuffered.filter((event): event is CombatEvent =>
-      event.type !== "SHOT_EARNINGS_APPLIED" && event.type !== "STATE_UPDATE" &&
-      event.roundNumber === snapshot.roundNumber && event.eventSequence > boundary));
+    const suffix = validatedCombatSuffix(snapshot, liveBuffered.filter((event): event is CombatEvent | StateUpdateMessage | ZeusStateMessage => {
+      if (event.type === "SHOT_EARNINGS_APPLIED" || event.roundNumber !== snapshot.roundNumber) return false;
+      if (event.type === "STATE_UPDATE" || event.type === "ZEUS_STATE") {
+        return event.eventSequence !== undefined && event.eventSequence >= boundary &&
+          (event.type === "ZEUS_STATE" || (event.economicRevision !== undefined &&
+            event.economicRevision >= Math.max(snapshot.economicRevision, latestEconomicRevision)));
+      }
+      return event.eventSequence > boundary;
+    }));
     // Same rule as checkZeusResultRound, against the journal the queue will hold:
     // a future result for the strike that ends it would leave the queue waiting.
     const last = suffix.at(-1) ?? snapshot.events.at(-1);
@@ -1256,6 +1285,7 @@ export function attachOnlineCombat(
     const latest = suffix.findLast(event => event.type === "SHOT" || event.type === "ZEUS_STRIKE_APPLIED") ?? snapshot;
     journalWeatherCycle = latest.weatherCycle;
     journalWeatherGustSpeed = latest.weather.gustSpeed;
+    journalEventSequence = boundary + suffix.length;
     shotQueue.enqueueCombat(suffix, "LIVE_REMOTE");
     // Apply concurrent confirmations only after validating their journal. Keep
     // the queue locked until replay has also finished locally.
@@ -1267,11 +1297,11 @@ export function attachOnlineCombat(
         if (message.economicRevision <= snapshot.economicRevision || !unpaid.delete(message.shotId)) continue;
         if (snapshotPending?.snapshot.activeShotId === message.shotId) snapshotPending.activeShotPaid = true;
         dispatchMessage(message);
-      } else if (message.type === "STATE_UPDATE") {
-        if (message.roundNumber === snapshot.roundNumber && message.eventSequence !== undefined &&
-            message.eventSequence >= boundary && message.eventSequence <= boundary + suffix.length &&
-            message.economicRevision !== undefined &&
-            message.economicRevision >= latestEconomicRevision) dispatchMessage(message);
+      } else if ((message.type === "STATE_UPDATE" || message.type === "ZEUS_STATE") &&
+          message.roundNumber === snapshot.roundNumber && message.eventSequence === journalEventSequence &&
+          (message.type === "ZEUS_STATE" || (message.economicRevision !== undefined &&
+            message.economicRevision >= latestEconomicRevision))) {
+        dispatchMessage(message);
       }
     }
     liveBuffered = [];

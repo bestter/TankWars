@@ -7401,8 +7401,8 @@ describe('GameRoom Durable Object', () => {
       expect((Reflect.get(room, 'state') as { weatherCycle: number }).weatherCycle).toBe(1);
     });
 
-    it('rolls back weather cycle and broadcasts nothing when saveState fails on cycle change', async () => {
-      const { setup, room, sockets, handleClientMessage, fireAndSettle } = await createStartedRoom({
+    it('restores the committed turn and withholds STATE_UPDATE when persisting cycle 2 fails', async () => {
+      const { setup, room, sockets, handleClientMessage, fireAndSettle, nextWeatherRandomSpy } = await createStartedRoom({
         roomId: 'rollback-cycle',
         numPlayers: 2,
         weatherDraws: [0.1, 0.9, 0.8, 0.8],
@@ -7420,37 +7420,33 @@ describe('GameRoom Durable Object', () => {
         type: 'SHOT_SETTLED', shotId: shot2.shotId, slot: 1, deadSlots: [false, false],
       }));
 
-      const state = Reflect.get(room, 'state') as {
-        currentWeather: GustV4Weather;
-        weatherCycle: number;
-        weatherCyclePassages: number[];
-        currentPlayerIndex: number;
-        authorityEpoch: number;
-        earningsAuthoritySlot: number;
+      const { currentWeather, authorityEpoch, earningsAuthoritySlot } = room.getRoster()!;
+      if (earningsAuthoritySlot === null) throw new Error('Expected an earnings authority');
+      const before = {
+        currentWeather: structuredClone(currentWeather),
+        weatherCycle: 1,
+        weatherCyclePassages: ['player-1'],
+        currentPlayerIndex: 1,
       };
-      const beforeWeather = structuredClone(state.currentWeather);
-      const beforeCycle = state.weatherCycle;
-      const beforePassages = [...state.weatherCyclePassages];
-      const beforeIndex = state.currentPlayerIndex;
+      expect(room.getRoster()).toMatchObject(before);
+      nextWeatherRandomSpy.mockClear();
       sockets[0].sent.length = 0;
       sockets[1].sent.length = 0;
 
-      // Fail saveState on the advanceTurnAndNotify transaction (2nd transaction in applyShotEarnings: 1st commits earnings, 2nd advances turn)
-      const txnSpy = setup.storage.transaction;
-      let calls = 0;
-      const origImpl = txnSpy.getMockImplementation()!;
-      txnSpy.mockImplementation(async (cb) => {
-        calls += 1;
-        if (calls === 2) throw new Error('cycle storage failure');
-        return origImpl(cb);
-      });
+      // Let earnings and Zeus evaluation commit. Fail only after the new cycle has been staged.
+      const transaction = setup.storage.transaction.getMockImplementation()!;
+      setup.storage.transaction.mockImplementation((callback) => transaction(async (txn) => {
+        await callback(txn);
+        const staged = await txn.get('state') as { weatherCycle: number };
+        if (staged.weatherCycle === 2) throw new Error('cycle storage failure');
+      }));
 
       await expect(
-        handleClientMessage.call(room, state.earningsAuthoritySlot, JSON.stringify({
+        handleClientMessage.call(room, earningsAuthoritySlot, JSON.stringify({
           type: 'SHOT_EARNINGS',
           players: reportPlayers(room, [false, false]),
           shotId: shot2.shotId,
-          authorityEpoch: state.authorityEpoch,
+          authorityEpoch,
           awards: [],
           deadSlots: [false, false],
           directHitVictimIds: [],
@@ -7458,11 +7454,18 @@ describe('GameRoom Durable Object', () => {
         })),
       ).rejects.toThrow('cycle storage failure');
 
-      expect(state.currentWeather).toEqual(beforeWeather);
-      expect(state.weatherCycle).toBe(beforeCycle);
-      expect(state.weatherCyclePassages).toEqual(beforePassages);
-      expect(state.currentPlayerIndex).toBe(beforeIndex);
-      expect(sockets[0].getAllMessages<{ type: string }>().some((m) => m.type === 'STATE_UPDATE')).toBe(false);
+      expect(nextWeatherRandomSpy).toHaveBeenCalled();
+      const committed = {
+        ...before,
+        activeShot: { shotId: shot2.shotId, earningsApplied: true, zeusEvaluated: true },
+      };
+      expect(room.getRoster()).toMatchObject(committed);
+      expect(setup.mockStorage.storageData.get('state')).toMatchObject(committed);
+      for (const socket of sockets) {
+        const types = socket.getAllMessages<{ type: string }>().map((m) => m.type);
+        expect(types).toContain('SHOT_EARNINGS_APPLIED');
+        expect(types).not.toContain('STATE_UPDATE');
+      }
     });
 
     it('restores exact weather, weatherCycle, and weatherCyclePassages across DO restarts without calling nextWeatherRandom', async () => {
@@ -7522,7 +7525,7 @@ describe('GameRoom Durable Object', () => {
       state.map.weather = gusty;
       state.currentWeather = { ...gusty };
       state.players[0].tank.position = { x: 120, y: 300 };
-      state.players[1].tank.position = { x: 520, y: 300 };
+      state.players[1].tank.position = { x: 300, y: 300 };
       state.initialRoundPlayers = structuredClone(state.players);
       await (Reflect.get(room, 'saveState') as () => Promise<void>).call(room);
 
@@ -7532,39 +7535,34 @@ describe('GameRoom Durable Object', () => {
         command: { angle: 50, power: 55, weaponId: 'MISSILE' },
       }));
       const shot = sockets[0].getAllMessages<ShotMessage>().filter((m) => m.type === 'SHOT').at(-1)!;
-      // Compute wrong outcome using opposite gust (-280 instead of +280)
+      // Replay the exact same shot twice, changing only the gust direction.
       const wrongWeather = makeGustV4Weather({ baseSpeed: 0, gustSpeed: -280, referenceY: 300 });
-      const wrongScene = roomPhysics.resolveRoomShot(
-        roomPhysics.initialRoomScene(state.map, state.players),
-        shot,
-        wrongWeather,
-      );
-      // Ensure wrong players actually differ from true outcome (force a distinct health if flat shot missed both)
-      const trueScene = roomPhysics.resolveRoomShot(
-        roomPhysics.initialRoomScene(state.map, state.players),
-        shot,
-        gusty,
-      );
-      if (JSON.stringify(earningsPlayers(wrongScene.players)) === JSON.stringify(earningsPlayers(trueScene.players))) {
-        wrongScene.players[1].tank.health = Math.max(0, wrongScene.players[1].tank.health - 25);
-      }
+      const scene = roomPhysics.initialRoomScene(state.map, state.players);
+      const wrongScene = actualRoomShot(scene, shot, wrongWeather);
+      const trueScene = actualRoomShot(scene, shot, gusty);
+      expect(wrongScene.players[1].tank.health).not.toBe(trueScene.players[1].tank.health);
       await handleClientMessage.call(room, 0, JSON.stringify({
         type: 'SHOT_SETTLED', shotId: shot.shotId, slot: 0, deadSlots: [false, false],
       }));
       sockets[0].sent.length = 0;
-      await handleClientMessage.call(room, state.earningsAuthoritySlot, JSON.stringify({
+      const report = (result: roomPhysics.ResolvedRoomShot): ShotEarningsMessage => ({
         type: 'SHOT_EARNINGS',
-        players: earningsPlayers(wrongScene.players),
+        players: earningsPlayers(result.players),
         shotId: shot.shotId,
         authorityEpoch: state.authorityEpoch,
         awards: [],
-        deadSlots: wrongScene.players.map((p) => p.tank.isDead),
-        directHitVictimIds: wrongScene.directHitVictimIds,
+        deadSlots: result.players.map((p) => p.tank.isDead),
+        directHitVictimIds: result.directHitVictimIds,
         roundOutcome: { isRoundEnd: false, isDraw: false, roundWinnerId: null },
-      }));
+      });
 
+      await handleClientMessage.call(room, state.earningsAuthoritySlot, JSON.stringify(report(wrongScene)));
       expect(sockets[0].getAllMessages<{ type: string; reason?: string }>()).toContainEqual(
         expect.objectContaining({ type: 'EARNINGS_REJECTED', reason: 'PHYSICS_MISMATCH' }),
+      );
+      await handleClientMessage.call(room, state.earningsAuthoritySlot, JSON.stringify(report(trueScene)));
+      expect(sockets[0].getAllMessages()).toContainEqual(
+        expect.objectContaining({ type: 'SHOT_EARNINGS_APPLIED', shotId: shot.shotId }),
       );
     });
 
@@ -7614,6 +7612,7 @@ describe('GameRoom Durable Object', () => {
       // 2. Started v9 room (persisted scalar wind, no gust-v4 weather) responds NEW_GAME_REQUIRED without erasing stored data
       const started = await createStartedRoom({ roomId: 'v9-started-room', numPlayers: 2 });
       const persistedStarted = structuredClone(started.setup.mockStorage.storageData.get('state') as Record<string, unknown>);
+      persistedStarted.combatSchemaVersion = 9;
       (persistedStarted.map as Record<string, unknown>).wind = 25;
       delete (persistedStarted.map as Record<string, unknown>).weather;
       delete persistedStarted.currentWeather;
@@ -7665,6 +7664,7 @@ describe('GameRoom Durable Object', () => {
 
       // Simulate v9 storage shape (missing currentWeather / weatherCycle / weatherCyclePassages)
       const persistedLobby = structuredClone(setupLobby.mockStorage.storageData.get('state') as Record<string, unknown>);
+      persistedLobby.combatSchemaVersion = 9;
       delete persistedLobby.currentWeather;
       delete persistedLobby.weatherCycle;
       delete persistedLobby.weatherCyclePassages;
@@ -7686,7 +7686,8 @@ describe('GameRoom Durable Object', () => {
         currentWeather: GustV4Weather | null;
         weatherCycle: number;
       };
-      expect(lobbyState.tokens).toHaveLength(2);
+      expect(restoredLobby.getRoster()?.combatSchemaVersion).toBe(9);
+      expect(lobbyState.tokens).toEqual(persistedLobby.tokens);
       expect(lobbyState.freeAdvisor).toBe(false);
       expect(lobbyState.slotConfigs.map((s) => s.color)).toEqual([color0, color1]);
       expect(lobbyState.slotNames[0]).toBe('Alice');
@@ -7699,6 +7700,8 @@ describe('GameRoom Durable Object', () => {
       const restoredClaim = Reflect.get(restoredLobby, 'claimHumanSlot') as (slot: number, name: string) => Promise<void>;
       await restoredClaim.call(restoredLobby, 1, 'Bob');
 
+      expect(restoredLobby.getRoster()?.combatSchemaVersion).toBe(10);
+      expect(setupLobby.mockStorage.storageData.get('state')).toMatchObject({ combatSchemaVersion: 10, freeAdvisor: false });
       expect(lobbyState.started).toBe(true);
       expect(lobbyState.players[0].name).toBe('Alice');
       expect(lobbyState.players[1].name).toBe('Bob');

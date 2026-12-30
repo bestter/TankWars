@@ -9,6 +9,9 @@ import {
   ONLINE_PROTOCOL_VERSION,
   readProtocolVersion,
   type FireRejectedMessage,
+  type GameStartMessage,
+  type StateUpdateMessage,
+  type ZeusStateMessage,
 } from "../../game/online/protocol";
 import type { GamePhase } from "../../types/game";
 import type { Player } from "../../types/player";
@@ -40,7 +43,7 @@ export interface CombatMessageContext {
   readonly applyEconomicResult?: (message: { economicRevision: number; roundEarningsByPlayer: Record<string, number>; balances: Array<{ playerId: string; money: number }> }) => void;
   readonly applyOnlineWeather?: (weather: GustV4Weather, weatherCycle: number) => void;
   readonly onOnlineTurnReady?: () => void;
-  readonly deferControl?: (message: unknown) => void;
+  readonly deferControl?: (message: GameStartMessage | StateUpdateMessage | ZeusStateMessage) => void;
   readonly syncWireEconomy: (value: unknown) => void;
   readonly buildOverlayAwards: (
     awards: ReadonlyArray<{ playerId: string; amount: number }>,

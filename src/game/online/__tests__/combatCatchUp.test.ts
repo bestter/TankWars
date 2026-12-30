@@ -20,6 +20,32 @@ function snapshot(count = 0): CombatSnapshot {
 }
 
 describe("coherent bounded combat transport", () => {
+  it.each([
+    { journalCycle: 1, gustSpeed: 0 },
+    { journalCycle: 1, gustSpeed: 190 },
+    { journalCycle: 2, gustSpeed: 190 },
+  ])("rejects a mismatch between the active shot (cycle 2, gust $gustSpeed) and its calm journal entry (cycle $journalCycle)", ({ journalCycle, gustSpeed }) => {
+    const source = snapshot(1);
+    const event = source.events[0];
+    if (event.type !== "SHOT") throw new Error("Missing shot fixture");
+    event.weatherCycle = journalCycle;
+    const weather = makeGustV4Weather({ gustSpeed });
+    source.weatherCycle = 2;
+    source.weather = weather;
+    source.activeShotId = event.shotId;
+    source.activeShot = {
+      ...event, weather, weatherCycle: 2, shooterSettled: false, earningsApplied: false,
+      releaseAt: null, zeusEvaluated: false, appointment: null,
+    };
+    const restore = () => {
+      const assembler = new CombatCatchUpAssembler();
+      return fragmentCombat(source, "active-weather").map(part => assembler.accept(part)).at(-1);
+    };
+    expect(() => restore()).toThrow("Invalid active shot");
+    source.events = [{ ...event, weather, weatherCycle: 2 }];
+    expect(restore()?.activeShot).toEqual(source.activeShot);
+  });
+
   it.each(["players", "completedShop"])("rejects a different seat color in the recovered %s", (field) => {
     const source = snapshot();
     const changed = structuredClone(source.players);

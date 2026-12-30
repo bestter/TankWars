@@ -45,7 +45,8 @@ function areAnnouncerPropsEqual(
     a.isInputLocked === b.isInputLocked &&
     a.isResolving === b.isResolving &&
     a.tanksAreFalling === b.tanksAreFalling &&
-    a.isCatchUp === b.isCatchUp
+    a.isCatchUp === b.isCatchUp &&
+    a.isAwaitingServerTurn === b.isAwaitingServerTurn
   );
 }
 
@@ -69,6 +70,7 @@ export const CombatStatusAnnouncer = memo(function CombatStatusAnnouncer({
   const isResolvingProp = turnInfo?.isResolving;
   const tanksAreFalling = turnInfo?.tanksAreFalling ?? false;
   const isCatchUp = turnInfo?.isCatchUp ?? false;
+  const isAwaitingServerTurn = turnInfo?.isAwaitingServerTurn ?? false;
 
   useEffect(() => {
     return () => {
@@ -82,6 +84,12 @@ export const CombatStatusAnnouncer = memo(function CombatStatusAnnouncer({
 
     if (!hasTurnInfo || isCatchUp) {
       trackingRef.current = null;
+      el.textContent = "";
+      return;
+    }
+
+    if (isAwaitingServerTurn) {
+      // Keep the last announced gust to detect a transition to calm once the server advances.
       el.textContent = "";
       return;
     }
@@ -179,6 +187,7 @@ export const CombatStatusAnnouncer = memo(function CombatStatusAnnouncer({
     isResolvingProp,
     tanksAreFalling,
     isCatchUp,
+    isAwaitingServerTurn,
     wind,
     gustSpeed,
     weatherModel,
