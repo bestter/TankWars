@@ -1931,6 +1931,50 @@ describe("online authoritative economy updates", () => {
     expect(reconnect.send).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ ...request, lastSeenShotId: 2 }));
   });
 
+  function idleSnapshot(players: CombatSnapshot["players"]): CombatSnapshot {
+    return { ...relaySnapshot(players, [shot(1)]), events: [], activeShot: null, activeShotId: null };
+  }
+
+  it("releases the reconnection lock when the round ends before its old snapshot arrives", () => {
+    const { engine, players, opts, receive } = setup();
+    const tm = engine.getTurnManager();
+    engine.onRoundEnded = () => {
+      opts.gamePhaseRef.current = "SUMMARY";
+      opts.lastCompletedRoundNumberRef.current = 1;
+    };
+    for (const part of fragmentCombat(idleSnapshot(players), "initial")) receive(part);
+    expect(tm.getCurrentTurnInfo()?.isCatchUp).toBe(false);
+
+    const dropped = opts.gameWsRef.current!;
+    const reconnect = { readyState: 1, send: vi.fn(), close: vi.fn() } as unknown as WebSocket;
+    vi.stubGlobal("WebSocket", Object.assign(vi.fn(function () { return reconnect; }), { OPEN: 1, CONNECTING: 0 }));
+    dropped.onclose?.call(dropped, { code: 1006 } as CloseEvent);
+    vi.advanceTimersByTime(2000);
+    reconnect.onopen?.call(reconnect, new Event("open"));
+    expect(tm.getCurrentTurnInfo()?.isCatchUp).toBe(true);
+
+    receive({ type: "ROUND_END", players, roundNumber: 1, roundWinnerId: "a", isDraw: false });
+    expect(opts.gamePhaseRef.current).toBe("SUMMARY");
+    for (const part of fragmentCombat(idleSnapshot(players), "completed")) receive(part);
+    expect(tm.getCurrentTurnInfo()?.isCatchUp).toBe(false);
+  });
+
+  it("does not lock a reconnection outside combat", () => {
+    const { engine, players, opts, receive } = setup();
+    const tm = engine.getTurnManager();
+    for (const part of fragmentCombat(idleSnapshot(players), "initial")) receive(part);
+    opts.gamePhaseRef.current = "SHOP";
+    opts.lastCompletedRoundNumberRef.current = 1;
+    const dropped = opts.gameWsRef.current!;
+    const reconnect = { readyState: 1, send: vi.fn(), close: vi.fn() } as unknown as WebSocket;
+    vi.stubGlobal("WebSocket", Object.assign(vi.fn(function () { return reconnect; }), { OPEN: 1, CONNECTING: 0 }));
+    dropped.onclose?.call(dropped, { code: 1006 } as CloseEvent);
+    vi.advanceTimersByTime(2000);
+    reconnect.onopen?.call(reconnect, new Event("open"));
+    expect(reconnect.send).toHaveBeenCalledOnce();
+    expect(tm.getCurrentTurnInfo()?.isCatchUp).toBe(false);
+  });
+
   it("announces a normal shop transition after reconnecting to an already completed round", () => {
     const { engine, players, opts, receive } = setup();
     const announceOnlineGust = vi.fn();

@@ -849,6 +849,65 @@ describe("CombatStatusAnnouncer", () => {
     expect(region.textContent).toBe("Tour 1, Carlo. Vent de base EST, 40 px/s. Bourrasque CALME, 0 px/s");
   });
 
+  it.each(["Bob", "Carlo"])("skips an online Zeus turn with outdated weather, then announces %s with the current weather", (nextPlayer) => {
+    const status = (playerName: string, wind: number, gustSpeed: number, overrides: Partial<CurrentTurnInfo> = {}) => (
+      <CombatStatusAnnouncer
+        gameMode="online" round={1} wind={wind} gustSpeed={gustSpeed} weatherModel="gust-v4"
+        turnInfo={{
+          ...baseTurnInfo, playerId: playerName, playerName, isInputLocked: playerName !== "Bob",
+          isResolving: false, isCatchUp: false, isSpecialTurn: false, ...overrides,
+        }}
+      />
+    );
+    const { rerender } = render(status("Bob", -20, -120));
+    const region = screen.getByRole("status");
+    expect(region.textContent).toContain("Bourrasque OUEST, 75–149 px/s");
+
+    // The deferred result keeps the previous gust on the HUD while Zeus strikes.
+    rerender(status("Alice", -20, -120, { isSpecialTurn: true }));
+    expect(region.textContent).toBe("");
+    // The next cycle's shot was already queued behind that result.
+    rerender(status("Diane", 40, 0, { isResolving: true }));
+    expect(region.textContent).toBe("");
+    rerender(status("Diane", 40, 0, { isAwaitingServerTurn: true }));
+    expect(region.textContent).toBe("");
+
+    rerender(status(nextPlayer, 40, 0));
+    expect(region.textContent).toBe(`Tour 1, ${nextPlayer}. Vent de base EST, 40 px/s. Bourrasque terminée, 0 px/s`);
+    region.textContent = "unchanged";
+    rerender(status(nextPlayer, 40, 0, { angle: 60 }));
+    expect(region.textContent).toBe("unchanged");
+  });
+
+  it("reacts when only the online Zeus turn starts or ends for the same player", () => {
+    const status = (isSpecialTurn: boolean, gustSpeed: number) => (
+      <CombatStatusAnnouncer
+        gameMode="online" round={1} wind={-20} gustSpeed={gustSpeed} weatherModel="gust-v4"
+        turnInfo={{ ...baseTurnInfo, isInputLocked: true, isResolving: false, isCatchUp: false, isSpecialTurn }}
+      />
+    );
+    const { rerender } = render(status(false, -120));
+    const region = screen.getByRole("status");
+    const announcement = region.textContent;
+    expect(announcement).toContain("Bourrasque OUEST, 75–149 px/s");
+    rerender(status(true, -120));
+    expect(region.textContent).toBe("");
+    rerender(status(false, -120));
+    expect(region.textContent).toBe(announcement);
+  });
+
+  it("still announces a local Zeus turn with its current weather", () => {
+    const status = (turn: number, playerName: string, isSpecialTurn: boolean) => (
+      <CombatStatusAnnouncer
+        gameMode="local" round={1} wind={-20} gustSpeed={-120} weatherModel="gust-v4"
+        turnInfo={{ ...baseTurnInfo, turn, playerId: playerName, playerName, isHuman: false, isInputLocked: true, isSpecialTurn }}
+      />
+    );
+    const { rerender } = render(status(1, "Bob", false));
+    rerender(status(2, "Alice", true));
+    expect(screen.getByRole("status").textContent).toBe("Tour 2, Alice. Vent de base OUEST, 20 px/s. Bourrasque OUEST, 75–149 px/s");
+  });
+
   it("stays silent when mounted in the middle of an online shot and announces the first current player", () => {
     const { rerender } = render(
       <CombatStatusAnnouncer gameMode="online" round={1} turnInfo={{ ...baseTurnInfo, isResolving: true }} wind={-20} />,

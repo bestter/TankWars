@@ -49,6 +49,7 @@ function areAnnouncerPropsEqual(
     a.isResolving === b.isResolving &&
     a.tanksAreFalling === b.tanksAreFalling &&
     a.isCatchUp === b.isCatchUp &&
+    a.isSpecialTurn === b.isSpecialTurn &&
     a.isAwaitingServerTurn === b.isAwaitingServerTurn
   );
 }
@@ -74,6 +75,7 @@ export const CombatStatusAnnouncer = memo(function CombatStatusAnnouncer({
   const isResolvingProp = turnInfo?.isResolving;
   const tanksAreFalling = turnInfo?.tanksAreFalling ?? false;
   const isCatchUp = turnInfo?.isCatchUp ?? false;
+  const isSpecialTurn = turnInfo?.isSpecialTurn ?? false;
   const isAwaitingServerTurn = turnInfo?.isAwaitingServerTurn ?? false;
 
   useEffect(() => {
@@ -106,15 +108,17 @@ export const CombatStatusAnnouncer = memo(function CombatStatusAnnouncer({
       currentTracking.turn !== turn ||
       currentTracking.playerId !== playerId;
 
-    if (isNewTurn) {
-      // A queued LIVE_REMOTE shot can reach the HUD already resolving, outside catch-up.
-      // Keep the last spoken gust, even if the queue returns to the same player and turn.
-      if (gameMode === "online" && isResolvingProp) {
-        if (currentTracking) currentTracking.skippedOnlineTurn = true;
-        el.textContent = "";
-        return;
-      }
+    // A queued LIVE_REMOTE shot can reach the HUD already resolving, outside catch-up.
+    // Zeus can also strike before the queue applies the next cycle's weather; the
+    // appointment has its own live region. Keep the last spoken gust, even if the
+    // queue returns to the same player and turn.
+    if (gameMode === "online" && (isSpecialTurn || (isNewTurn && isResolvingProp))) {
+      if (currentTracking) currentTracking.skippedOnlineTurn = true;
+      el.textContent = "";
+      return;
+    }
 
+    if (isNewTurn) {
       const windInfo = formatWindDisplay(wind);
       let announcement: string;
       let hadActiveGust = false;
@@ -198,6 +202,7 @@ export const CombatStatusAnnouncer = memo(function CombatStatusAnnouncer({
     isResolvingProp,
     tanksAreFalling,
     isCatchUp,
+    isSpecialTurn,
     isAwaitingServerTurn,
     wind,
     gustSpeed,

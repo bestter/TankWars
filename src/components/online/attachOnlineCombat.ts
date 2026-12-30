@@ -281,6 +281,11 @@ export function attachOnlineCombat(
     }
   };
 
+  const lockForCatchUp = (): void => {
+    opts.clearGustAnnouncement?.("catch-up");
+    tm.lockForCatchUp();
+  };
+
   const send = (obj: object): void => {
     if (protocolMismatchRef.current || recovery === "new-game-required") return;
     if (opts.freeWeapons && "type" in obj &&
@@ -299,7 +304,11 @@ export function attachOnlineCombat(
     if (ws && ws.readyState === WebSocket.OPEN) {
       try {
         ws.send(payload);
-        if (requestsCatchUp) awaitingCatchUpResponse = true;
+        if (requestsCatchUp) {
+          awaitingCatchUpResponse = true;
+          // The Worker can broadcast the next turn before it answers this request.
+          if (opts.gamePhaseRef.current === "COMBAT") lockForCatchUp();
+        }
         return;
       } catch (e) {
         if (requestsCatchUp) {
@@ -937,10 +946,7 @@ export function attachOnlineCombat(
       reapplyAuthoritativeEconomy();
       flushDeferredTransitions(shotQueue, transitionBuffer, applyDeferredItem);
     },
-    lockForCatchUp: () => {
-      opts.clearGustAnnouncement?.("catch-up");
-      tm.lockForCatchUp();
-    },
+    lockForCatchUp,
     unlockAfterCatchUp: () => {
       if (awaitingCatchUpResponse) return;
       tm.unlockAfterCatchUp();
@@ -1371,6 +1377,8 @@ export function attachOnlineCombat(
             ? part.roundNumber < lastCompleted || part.roundNumber < (engine.getInitialRoundMap()?.roundNumber ?? 0)
             : part.roundNumber <= abandonedRoundNumber || part.roundNumber <= lastCompleted;
           if (oldBatch) {
+            // The round ended while its snapshot was pending: nothing is left to replay.
+            if (part.type === "COMBAT_CATCH_UP_BEGIN" && opts.gamePhaseRef.current !== "COMBAT") tm.unlockAfterCatchUp();
             if (part.type === "COMBAT_CATCH_UP_FRAGMENT" && part.kind === "EVENTS") {
               for (const event of part.events) {
                 if (event.type === "SHOT") {

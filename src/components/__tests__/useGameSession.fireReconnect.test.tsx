@@ -3,14 +3,19 @@ import { ONLINE_PROTOCOL_VERSION, type ShotMessage } from "../../game/online/pro
 import { makeGustV4Weather, makeRoundMap } from "../../game/__tests__/helpers";
 // @vitest-environment jsdom
 import { useEffect } from "react";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { createInstance } from "i18next";
+import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makePlayer, makeOnlineTank } from "../../game/__tests__/helpers";
 import { TurnManager } from "../../game/engine/TurnManager";
 import { GameEngine } from "../../game/engine/GameEngine";
 import type { Player } from "../../types/player";
 import type { OnlineCanvasSnapshot } from "../../utils/onlineSession";
+import fr from "../../locales/fr.json";
+import { CombatStatusAnnouncer } from "../CombatStatusAnnouncer";
 import { createEmptyShopSession } from "../gameCanvasReducer";
+import { initialRoomScene, replayRoomEventInPlace } from "../../game/online/roomPhysics";
 import { useGameSession } from "../useGameSession";
 
 type SessionApi = ReturnType<typeof useGameSession>;
@@ -63,7 +68,9 @@ function Harness({
   sessionRef,
   slot = 0,
   freeWeapons = false,
+  announcer = false,
 }: {
+  announcer?: boolean;
   slot?: number;
   freeWeapons?: boolean;
   players: Player[];
@@ -88,7 +95,12 @@ function Harness({
   useEffect(() => {
     sessionRef.current = session;
   });
-  return <canvas ref={canvasRef} width={800} height={480} />;
+  const { currentManche, turnInfo, wind, weather } = session.state;
+  return <>
+    <canvas ref={canvasRef} width={800} height={480} />
+    {announcer && <CombatStatusAnnouncer gameMode="online" round={currentManche} turnInfo={turnInfo}
+      wind={weather?.baseSpeed ?? wind} gustSpeed={weather?.gustSpeed} weatherModel={weather?.model} />}
+  </>;
 }
 
 function createPlayers(): Player[] {
@@ -154,6 +166,15 @@ function settleReplayedShot(engine: GameEngine): void {
   tm.update(0.016);
 }
 
+/** Runs the real physics until the shot launched by the client has settled. */
+function flyShot(engine: GameEngine): void {
+  const update = Reflect.get(engine, "update") as (dt: number) => void;
+  const { shotId } = Reflect.get(engine, "activeShotLedger") as { shotId: number };
+  const tm = engine.getTurnManager();
+  for (let step = 0; step < 7_200 && tm.isResolvingAuthoritativeShot(shotId); step++) update.call(engine, 1 / 120);
+  expect(tm.isResolvingAuthoritativeShot(shotId)).toBe(false);
+}
+
 describe("useGameSession FIRE reconnect", () => {
   beforeEach(() => {
     Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
@@ -209,6 +230,223 @@ describe("useGameSession FIRE reconnect", () => {
       expect(tm.tryFire()).toBe(true);
     });
     expect(getSentMessages(ws)).toContainEqual(expect.objectContaining({ type: "FIRE", command }));
+  });
+
+  /** The local player saw shot 1, then lost the socket while the opponent fired shot 2. */
+  function reconnectAfterMissedShot() {
+    const players = createPlayers();
+    const map = makeRoundMap();
+    const gust = makeGustV4Weather({ gustSpeed: 95 });
+    const shots = [0, 1].map((slot): ShotMessage => ({
+      type: "SHOT", shotId: slot + 1, eventSequence: slot + 1, shotNumberInRound: slot + 1, roundNumber: 1,
+      isFirstShotOfRound: slot === 0, physicsSeed: slot + 1, actionId: `shot-${slot + 1}`,
+      slot, ownerId: players[slot].id, command: { angle: slot === 0 ? 70 : 110, power: 40, weaponId: "MISSILE" },
+      weather: makeGustV4Weather(), weatherCycle: 1,
+    }));
+    const earnings = { "player-1": 0, "player-2": 0 };
+    const zeus = { type: "ZEUS_STATE" as const, activeZeusId: null, currentPlayerIndex: 0, rotationSlots: [],
+      deadSlots: [false, false], activeStrike: null, lastAppliedStrikeId: 0 };
+    const scene = initialRoomScene(map, players);
+    const snapshot = (eventCount: number, id: string) => fragmentCombat({
+      freeAdvisor: true, freeWeapons: false, roundNumber: 1, map, initialPlayers: players,
+      players: structuredClone([...scene.players]), currentPlayerIndex: eventCount % 2,
+      weather: eventCount === 2 ? gust : shots[0].weather, weatherCycle: eventCount === 2 ? 2 : 1,
+      economicRevision: eventCount, roundEarningsByPlayer: earnings, activeShot: null, activeShotId: null,
+      authoritySlot: 1, authorityEpoch: 1, events: shots.slice(0, eventCount), zeus,
+    }, id);
+    const turn = { roundNumber: 1, eventSequence: 2, weather: gust, weatherCycle: 2, currentPlayerIndex: 0 };
+    const liveTurn = [
+      { type: "SHOT_EARNINGS_APPLIED", shotId: 2, economicRevision: 2, awards: [], roundEarningsByPlayer: earnings,
+        balances: players.map(({ id, money }) => ({ playerId: id, money })), hasEarnings: false, blockDurationMs: 0,
+        roundOutcome: { isRoundEnd: false, isDraw: false, roundWinnerId: null } },
+      { type: "STATE_UPDATE", ...turn, economicRevision: 2, roundEnded: false },
+      { ...zeus, ...turn },
+    ];
+
+    const initial = new MockCombatWebSocket();
+    const sockets: MockCombatWebSocket[] = [];
+    vi.stubGlobal("WebSocket", Object.assign(vi.fn(function () {
+      const socket = new MockCombatWebSocket();
+      sockets.push(socket);
+      return socket;
+    }), { OPEN: 1, CONNECTING: 0 }));
+    const reconstruct = vi.spyOn(GameEngine.prototype, "reconstructCombat");
+    const sessionRef: { current: SessionApi | null } = { current: null };
+    render(<Harness players={players} resumeCanvas={createResumeCanvas(players)}
+      ws={initial as unknown as WebSocket} sessionRef={sessionRef} />);
+    replayRoomEventInPlace(scene, shots[0], shots[0].weather);
+    act(() => { for (const part of snapshot(1, "before-drop")) initial.receive(part); });
+    const engine = reconstruct.mock.instances[0] as GameEngine;
+    const tm = engine.getTurnManager();
+    act(() => flyShot(engine));
+    act(() => { vi.advanceTimersByTime(3_500); });
+    expect(tm.getCurrentTurnInfo()).toMatchObject({ playerId: "player-2", isCatchUp: false });
+    expect(sessionRef.current?.state.gustAnnouncement).toBeNull();
+    expect(engine.getTerrain().getHeightmap()).toEqual(scene.terrain.getHeightmap());
+
+    replayRoomEventInPlace(scene, shots[1], shots[1].weather);
+    const reconnect = (socket: MockCombatWebSocket): MockCombatWebSocket => {
+      act(() => {
+        socket.onclose?.(new CloseEvent("close", { code: 1006 }));
+        vi.advanceTimersByTime(2_000);
+        sockets.at(-1)?.onopen?.(new Event("open"));
+      });
+      return sockets.at(-1)!;
+    };
+    const expectLocked = (socket: MockCombatWebSocket): void => {
+      const catchingUp = tm.getCurrentTurnInfo()?.isCatchUp;
+      const tank = engine.getTankManager().getPlayers()[0].tank;
+      const { angle, power } = tank;
+      act(() => {
+        tm.adjustAngle(1);
+        tm.adjustPower(1);
+        expect(tm.cycleWeapon(1)).toBe(false);
+        if (catchingUp) expect(tm.captureAdvisorState()).toBeNull();
+        expect(tm.applyAdvisorCommand({ angle: 53, power: 42, weaponId: "MISSILE" })).toBe(false);
+        expect(tm.tryFire()).toBe(false);
+      });
+      expect(tank).toMatchObject({ angle, power });
+      expect(getSentMessages(socket).some(message => message.type === "FIRE")).toBe(false);
+    };
+    return { engine, tm, sessionRef, scene, gust, initial, liveTurn, snapshot, reconnect, expectLocked };
+  }
+
+  it("locks a reconnecting player until the missed shot is rebuilt, then for one second of the new gust", () => {
+    const f = reconnectAfterMissedShot();
+    const ws = f.reconnect(f.initial);
+    expect(getSentMessages(ws)).toEqual([expect.objectContaining({ type: "REQUEST_GAME_START", lastSeenShotId: 1 })]);
+
+    // The Worker already broadcasts to this socket, but it answers the request after these messages.
+    act(() => { for (const message of f.liveTurn) ws.receive(message); });
+    expect(f.tm.getCurrentTurnInfo()).toMatchObject({ playerId: "player-1", isCatchUp: true });
+    expect(f.engine.getTerrain().getHeightmap()).not.toEqual(f.scene.terrain.getHeightmap());
+    f.expectLocked(ws);
+    expect(f.sessionRef.current?.state.gustAnnouncement).toBeNull();
+
+    const [begin, ...rest] = f.snapshot(2, "after-drop");
+    act(() => ws.receive(begin));
+    f.expectLocked(ws);
+    act(() => { for (const part of rest) ws.receive(part); });
+    f.expectLocked(ws);
+    act(() => flyShot(f.engine));
+    f.expectLocked(ws);
+    expect(f.sessionRef.current?.state.gustAnnouncement).toBeNull();
+    act(() => flyShot(f.engine));
+
+    expect(f.engine.getTerrain().getHeightmap()).toEqual(f.scene.terrain.getHeightmap());
+    expect(f.engine.getTankManager().getPlayers().map(({ tank }) => [tank.position, tank.health, tank.shield]))
+      .toEqual(f.scene.players.map(({ tank }) => [tank.position, tank.health, tank.shield]));
+    expect(f.engine.getWeather()).toEqual(f.gust);
+    expect(f.tm.getCurrentTurnInfo()).toMatchObject({ playerId: "player-1", isCatchUp: false });
+    expect(f.sessionRef.current?.state.gustAnnouncement).toMatchObject({ announcementId: 2, gustSpeed: 95 });
+    act(() => { vi.advanceTimersByTime(999); });
+    f.expectLocked(ws);
+    act(() => { vi.advanceTimersByTime(1); });
+    act(() => { expect(f.tm.tryFire()).toBe(true); });
+    expect(getSentMessages(ws).filter(message => message.type === "FIRE")).toHaveLength(1);
+  });
+
+  it("stays locked across a second drop and neither repeats nor extends the same gust", () => {
+    const f = reconnectAfterMissedShot();
+    const unanswered = f.reconnect(f.initial);
+    act(() => { for (const message of f.liveTurn) unanswered.receive(message); });
+    const answered = f.reconnect(unanswered);
+    f.expectLocked(answered);
+    act(() => {
+      for (const part of f.snapshot(2, "second-drop")) answered.receive(part);
+      flyShot(f.engine);
+      flyShot(f.engine);
+    });
+    expect(f.sessionRef.current?.state.gustAnnouncement).toMatchObject({ announcementId: 2, gustSpeed: 95 });
+
+    // The one-second lock ends during the two-second reconnection delay.
+    const resumed = f.reconnect(answered);
+    expect(f.sessionRef.current?.state.gustAnnouncement).toBeNull();
+    f.expectLocked(resumed);
+    act(() => {
+      for (const part of f.snapshot(2, "same-cycle")) resumed.receive(part);
+      flyShot(f.engine);
+      flyShot(f.engine);
+    });
+    expect(f.sessionRef.current?.state.gustAnnouncement).toBeNull();
+    act(() => { expect(f.tm.tryFire()).toBe(true); });
+    expect(getSentMessages(resumed).filter(message => message.type === "FIRE")).toHaveLength(1);
+  });
+
+  it.each([
+    { nextShotQueued: true, nextPlayer: "Local" },
+    { nextShotQueued: false, nextPlayer: "Carla" },
+  ])("keeps the accessible region silent through a late Zeus result, then announces $nextPlayer", async ({ nextShotQueued, nextPlayer }) => {
+    const players = ["Local", "Bruno", "Carla", "Denis"].map((name, slot) => makePlayer({
+      id: `player-${slot + 1}`, name, tank: makeOnlineTank(slot as 0 | 1 | 2 | 3, 120 + slot * 180),
+    }));
+    const gust = makeGustV4Weather({ gustSpeed: 115 });
+    const map = makeRoundMap(1, 300, gust);
+    const earnings = Object.fromEntries(players.map(({ id }) => [id, 0]));
+    const balances = players.map(({ id, money }) => ({ playerId: id, money }));
+    const roundOutcome = { isRoundEnd: false, isDraw: false, roundWinnerId: null };
+    const zeusTurn = { roundNumber: 1, afterShotId: 1, zeusId: "player-2" };
+    const nextCycle = { weather: makeGustV4Weather(), weatherCycle: 2 };
+    const shot = (shotId: number, eventSequence: number, weather: Pick<ShotMessage, "weather" | "weatherCycle">): ShotMessage => ({
+      type: "SHOT", shotId, eventSequence, shotNumberInRound: shotId, roundNumber: 1, isFirstShotOfRound: shotId === 1,
+      physicsSeed: shotId, actionId: `shot-${shotId}`, slot: 2, ownerId: "player-3",
+      command: { angle: 90, power: 30, weaponId: "MISSILE" }, ...weather,
+    });
+    const paid = (shotId: number, economicRevision: number) => ({
+      type: "SHOT_EARNINGS_APPLIED", shotId, economicRevision, awards: [], balances, roundEarningsByPlayer: earnings,
+      hasEarnings: false, blockDurationMs: 0, roundOutcome,
+    });
+    const i18n = createInstance();
+    await i18n.init({ lng: "fr", resources: { fr: { translation: fr } } });
+    const ws = new MockCombatWebSocket();
+    const sessionRef: { current: SessionApi | null } = { current: null };
+    const reconstruct = vi.spyOn(GameEngine.prototype, "reconstructCombat");
+    render(<I18nextProvider i18n={i18n}><Harness players={players} resumeCanvas={createResumeCanvas(players, { map, weather: gust })}
+      ws={ws as unknown as WebSocket} sessionRef={sessionRef} announcer /></I18nextProvider>);
+    const region = screen.getByRole("status");
+    // Each message is its own task, so every published HUD state is rendered.
+    const receive = (message: object): void => { act(() => ws.receive(message)); };
+    act(() => {
+      for (const part of fragmentCombat({
+        freeAdvisor: true, freeWeapons: false, roundNumber: 1, map, initialPlayers: players, players,
+        weather: gust, weatherCycle: 1, currentPlayerIndex: 2, economicRevision: 0, roundEarningsByPlayer: earnings,
+        activeShot: null, activeShotId: null, authoritySlot: 1, authorityEpoch: 1, events: [],
+        zeus: { type: "ZEUS_STATE", activeZeusId: null, currentPlayerIndex: 2, rotationSlots: [],
+          deadSlots: [false, false, false, false], activeStrike: null, lastAppliedStrikeId: 0 },
+      }, "opening")) ws.receive(part);
+    });
+    const engine = reconstruct.mock.instances[0] as GameEngine;
+    expect(region.textContent).toBe("Tour 1, Carla. Vent de base CALME, 0 px/s. Bourrasque EST, 75–149 px/s");
+    receive(shot(1, 1, { weather: gust, weatherCycle: 1 }));
+    expect(region.textContent).toBe("Résolution du tir");
+
+    // The Worker is already past Zeus while this client still animates the first shot.
+    receive(paid(1, 1));
+    receive({ type: "ZEUS_APPOINTED", ...zeusTurn, eventSequence: 2, appointmentId: 1, zeusSlot: 1, rotationSlots: [1, 2, 3, 0] });
+    receive({ type: "ZEUS_STRIKE", ...zeusTurn, eventSequence: 3, strikeId: 1, targetId: "player-4", resolveAt: Date.now() });
+    receive({ type: "ZEUS_STRIKE_APPLIED", ...zeusTurn, ...nextCycle, eventSequence: 4, strikeId: 1, targetId: "player-4",
+      economicRevision: 2, award: { playerId: "player-2", amount: 0 }, balances, roundEarningsByPlayer: earnings,
+      deadSlots: [false, false, false, true], roundOutcome, nextPlayerIndex: 2 });
+    if (nextShotQueued) {
+      receive(shot(2, 5, nextCycle));
+      receive(paid(2, 3));
+      receive({ type: "STATE_UPDATE", roundNumber: 1, eventSequence: 5, economicRevision: 3, currentPlayerIndex: 0,
+        roundEnded: false, ...nextCycle });
+    }
+
+    act(() => flyShot(engine));
+    expect(sessionRef.current?.state.zeusAnnouncement?.playerName).toBe("Bruno");
+    expect(sessionRef.current?.state.turnInfo).toMatchObject({ playerName: "Bruno", isSpecialTurn: true, isResolving: false, isCatchUp: false });
+    expect(sessionRef.current?.state.weather).toEqual(gust);
+    expect(region.textContent).toBe("");
+    act(() => { vi.advanceTimersByTime(150); });
+    if (nextShotQueued) {
+      expect(sessionRef.current?.state.turnInfo).toMatchObject({ playerName: "Carla", isResolving: true });
+      expect(region.textContent).toBe("");
+      act(() => flyShot(engine));
+    }
+    expect(sessionRef.current?.state.turnInfo).toMatchObject({ playerName: nextPlayer, isResolving: false, isSpecialTurn: false });
+    expect(region.textContent).toBe(`Tour 1, ${nextPlayer}. Vent de base CALME, 0 px/s. Bourrasque terminée, 0 px/s`);
   });
 
   it("retries the persisted FIRE and applies only its correlated catch-up rejection", () => {
