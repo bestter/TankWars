@@ -100,13 +100,18 @@ export class AuthoritativeShotQueue {
 
   public get isReceivingCatchUp(): boolean { return this.receivingCatchUp; }
 
+  /** Checks the current round's journal and rejects a conflicting event at the same sequence. */
+  public isDuplicateEvent(message: CombatEvent): boolean {
+    const previous = this.eventIds.get(message.eventSequence);
+    if (previous === undefined) return false;
+    if (previous !== JSON.stringify(message)) throw new Error("Contradictory combat event");
+    return true;
+  }
+
   public enqueueCombat(events: readonly CombatEvent[], mode: AuthoritativeReplayMode | ((event: CombatEvent) => AuthoritativeReplayMode)): void {
     for (const message of events) {
-      const previous = this.eventIds.get(message.eventSequence);
-      const serialized = JSON.stringify(message);
-      if (previous && previous !== serialized) throw new Error("Contradictory combat event");
-      if (previous) continue;
-      this.eventIds.set(message.eventSequence, serialized);
+      if (this.isDuplicateEvent(message)) continue;
+      this.eventIds.set(message.eventSequence, JSON.stringify(message));
       const resolvedMode = typeof mode === "function" ? mode(message) : mode;
       this.queued.push({ message, mode: resolvedMode });
     }

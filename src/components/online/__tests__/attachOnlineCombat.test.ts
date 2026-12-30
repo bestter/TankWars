@@ -2766,6 +2766,53 @@ describe("online authoritative economy updates", () => {
     expect(engine.getWeather()).toEqual(w3);
   });
 
+  it.each([
+    { kind: "identical", power: 50, error: null },
+    { kind: "contradictory", power: 60, error: "Contradictory combat event" },
+  ])("handles a delayed $kind SHOT acknowledgement from the previous weather cycle", ({ power, error }) => {
+    const { engine, players, deliver, receive, dispatch } = setup();
+    const w1 = makeGustV4Weather({ gustSpeed: -100, referenceY: 300 });
+    const w2 = makeGustV4Weather({ gustSpeed: 210, referenceY: 300 });
+    const firstShot = { ...shot(1), weather: w1 };
+    const secondShot = { ...shot(2), ownerId: "b", slot: 1, weather: w1 };
+    const tm = engine.getTurnManager();
+    const logError = vi.spyOn(console, "error").mockImplementation(() => {});
+    const replay = vi.spyOn(tm, "executeRemoteFire").mockImplementation((_command, options) => {
+      if (options?.identity?.shotId !== undefined && options.mode) {
+        tm.onAuthoritativeShotSettled?.(options.identity.shotId, options.mode);
+      }
+    });
+    const snapshot: CombatSnapshot = {
+      ...relaySnapshot(players, [firstShot, secondShot]),
+      map: makeRoundMap(1, 300, w1),
+      weather: w2,
+      weatherCycle: 2,
+      activeShotId: null,
+      activeShot: null,
+    };
+    for (const part of fragmentCombat(snapshot, "delayed-shot")) receive(part);
+    expect(engine.getWeather()).toEqual(w2);
+    expect(replay).toHaveBeenCalledTimes(2);
+    expect(tm.getCurrentTurnInfo()?.isCatchUp).toBe(false);
+    dispatch.mockClear();
+
+    deliver({ ...firstShot, command: { ...firstShot.command, power } });
+
+    expect(replay).toHaveBeenCalledTimes(2);
+    expect(engine.getWeather()).toEqual(w2);
+    const invalid = { type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" };
+    if (error) {
+      expect(logError).toHaveBeenCalledWith("[Game] invalid WS message", expect.objectContaining({ message: error }));
+      expect(dispatch).toHaveBeenCalledWith(invalid);
+      expect(tm.getCurrentTurnInfo()?.isCatchUp).toBe(true);
+    } else {
+      expect(dispatch).not.toHaveBeenCalledWith(invalid);
+      expect(tm.getCurrentTurnInfo()?.isCatchUp).toBe(false);
+      receive({ ...shot(3), weather: w2, weatherCycle: 2 });
+      expect(replay).toHaveBeenCalledTimes(3);
+    }
+  });
+
   it("refreshes the online advisor when weather changes on ZEUS_STRIKE_APPLIED and ZEUS_STATE", () => {
     const advisor = new OnlineAdvisorClient("a");
     const { engine, players, opts, receive } = setup(advisor);

@@ -1202,6 +1202,8 @@ export function attachOnlineCombat(
       if (strict.roundNumber <= opts.lastCompletedRoundNumberRef.current) return;
       // A late event for a superseded transition must never enter the current map's journal.
       if (strict.roundNumber !== activeRound) return;
+      // A retried FIRE can receive its original SHOT after the weather has advanced.
+      if (strict.type === "SHOT" && shotQueue.isDuplicateEvent(strict)) return;
       if (strict.type === "SHOT" || strict.type === "ZEUS_STRIKE_APPLIED") {
         assertValidOnlineWeather(strict.weather, strict.weatherCycle, journalWeatherCycle, journalWeatherGustSpeed);
         if (strict.weatherCycle > journalWeatherCycle) {
