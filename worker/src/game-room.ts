@@ -2048,6 +2048,11 @@ export class GameRoom extends DurableObject {
       return;
     }
 
+    if (!this.state.currentWeather) {
+      throw new Error('Missing authoritative room weather for shot execution');
+    }
+    const shotWeather: GustV4Weather = { ...this.state.currentWeather };
+    const weatherCycle = this.state.weatherCycle;
     console.log('[GameRoom] executeFire: fromSlot=', fromSlot, ', command=', command);
     const ownerId = currentPlayer.id;
 
@@ -2068,11 +2073,6 @@ export class GameRoom extends DurableObject {
     const shotId = this.state.nextShotId++;
     const reportDeadlineAt = Date.now() + REPORT_WINDOW_MS;
     this.state.shotNumberInRound++;
-    if (!this.state.currentWeather) {
-      throw new Error('Missing authoritative room weather for shot execution');
-    }
-    const shotWeather: GustV4Weather = { ...this.state.currentWeather };
-    const weatherCycle = this.state.weatherCycle;
     this.state.activeShot = {
       shotId,
       physicsSeed: seedFromRoomShot(this.state.roomId, this.state.roundNumber, shotId),
@@ -2668,6 +2668,9 @@ export class GameRoom extends DurableObject {
     if (!this.state) return;
     const strike = this.state.activeZeusStrike;
     if (!strike || strike.strikeId !== strikeId) return;
+    if (!this.state.currentWeather) {
+      throw new Error('Missing authoritative room weather for Zeus strike resolution');
+    }
     const target = this.state.players.find((player) => player.id === strike.targetId);
     const zeus = this.state.players.find((player) => player.id === strike.zeusId);
     if (!target || !zeus || target.tank.isDead || zeus.tank.isDead) {
@@ -2701,9 +2704,6 @@ export class GameRoom extends DurableObject {
     } else if (nextPlayerIndex !== null) {
       this.completeWeatherCycle(zeus.id);
       this.state.currentPlayerIndex = nextPlayerIndex;
-    }
-    if (!this.state.currentWeather) {
-      throw new Error('Missing authoritative room weather for Zeus strike resolution');
     }
     const result: ZeusStrikeAppliedMessage = {
       type: 'ZEUS_STRIKE_APPLIED',

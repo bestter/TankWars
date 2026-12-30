@@ -285,7 +285,7 @@ export function useGameSession({
   const gustLockTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const gustAnnouncementIdRef = useRef(0);
   const gustAnnouncementActiveRef = useRef(false);
-  const announcedOnlineCyclesRef = useRef<Set<string>>(new Set());
+  const lastAnnouncedOnlineCycleRef = useRef<{ roundNumber: number; weatherCycle: number } | null>(null);
 
   // Sync refs to avoid stale closures
   useEffect(() => {
@@ -489,9 +489,11 @@ export function useGameSession({
   const announceOnlineGust = useCallback(
     (roundNumber: number, weatherCycle: number, weather: GustV4Weather, targetEngine?: GameEngine): void => {
       if (gameMode !== "online" || endurance) return;
-      const key = `${roundNumber}:${weatherCycle}`;
-      if (announcedOnlineCyclesRef.current.has(key)) return;
-      announcedOnlineCyclesRef.current.add(key);
+      // A replacement snapshot may replay older cycles of the same match.
+      const last = lastAnnouncedOnlineCycleRef.current;
+      if (last && (roundNumber < last.roundNumber ||
+          (roundNumber === last.roundNumber && weatherCycle <= last.weatherCycle))) return;
+      lastAnnouncedOnlineCycleRef.current = { roundNumber, weatherCycle };
       showGustAnnouncement(weather, targetEngine);
     },
     [gameMode, endurance, showGustAnnouncement],
@@ -825,6 +827,7 @@ export function useGameSession({
       stopExecution();
       endurance?.detach(enduranceHost);
       onlineCombat?.detach();
+      lastAnnouncedOnlineCycleRef.current = null;
       if (gameMode === "online") resetRNG();
       combatSendRef.current = () => {};
       confirmFreeRoundRef.current = () => {};
@@ -1013,7 +1016,7 @@ export function useGameSession({
 
   const handleNewGame = () => {
     advisor.reset();
-    announcedOnlineCyclesRef.current.clear();
+    lastAnnouncedOnlineCycleRef.current = null;
     const engine = engineRef.current;
     clearGustAnnouncement(engine ?? undefined);
     if (!engine) return;

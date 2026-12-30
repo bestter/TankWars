@@ -2055,7 +2055,9 @@ describe("online authoritative economy updates", () => {
   });
 
   it("does not re-display AI wait status when SHOT_EARNINGS_APPLIED arrives before STATE_UPDATE after reconnect", () => {
-    const { engine, receive } = setup();
+    const { engine, receive, opts } = setup();
+    const announceOnlineGust = vi.fn();
+    Object.assign(opts, { announceOnlineGust });
     const tm = engine.getTurnManager();
     tm.setLocalPlayerId("a");
     const reconnectPlayers = [
@@ -2098,6 +2100,7 @@ describe("online authoritative economy updates", () => {
     const infoAfterEarnings = tm.getCurrentTurnInfo();
     expect(infoAfterEarnings?.isCatchUp).toBe(false);
     expect(infoAfterEarnings?.isAwaitingServerTurn).toBe(true);
+    expect(announceOnlineGust).not.toHaveBeenCalled();
     expect(getHudWaitCauseKey(infoAfterEarnings, "online")).toBeNull();
     expect(
       getTerrainCursor({
@@ -2110,7 +2113,9 @@ describe("online authoritative economy updates", () => {
     ).toBe("crosshair");
 
     // 2. Deliver STATE_UPDATE separately to confirm turn advancement.
-    receive({ type: "STATE_UPDATE", currentPlayerIndex: 0, roundEnded: false, players: reconnectPlayers });
+    const weather = makeGustV4Weather({ gustSpeed: 120 });
+    receive({ type: "STATE_UPDATE", currentPlayerIndex: 0, roundEnded: false, players: reconnectPlayers, weather, weatherCycle: 2 });
+    expect(announceOnlineGust).toHaveBeenCalledExactlyOnceWith(1, 2, weather);
 
     const infoAfterStateUpdate = tm.getCurrentTurnInfo();
     expect(infoAfterStateUpdate?.playerId).toBe("a");
@@ -2663,6 +2668,113 @@ describe("online authoritative economy updates", () => {
 
     deliver({ type: "STATE_UPDATE", roundNumber: 1, eventSequence: 1, currentPlayerIndex: 0, roundEnded: false });
     expect(error).toHaveBeenCalledWith("[Game] invalid WS message", expect.objectContaining({ message: "Combat buffer overflow" }));
+    expect(dispatch).toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
+  });
+
+  it.each([NaN, 1.5, Number.MAX_SAFE_INTEGER + 1])("ignores unsafe weather cycle %s before applying a turn", weatherCycle => {
+    const { engine, players, deliverRaw } = setup();
+    engine.reconstructCombat(makeRoundMap(), players);
+    const message = { type: "STATE_UPDATE", currentPlayerIndex: 1, roundEnded: false,
+      weather: makeGustV4Weather({ gustSpeed: 75 }), weatherCycle };
+    expect(isStrictOnlineMessage(message)).toBe(false);
+    deliverRaw(JSON.stringify(message));
+    expect(engine.getWeather()).toEqual(makeGustV4Weather());
+    expect(engine.getTurnManager().getCurrentTurnInfo()?.playerId).toBe("a");
+  });
+
+  it("waits for the regular turn after recovering a Zeus appointment before announcing the gust", () => {
+    const { engine, players, opts, receive } = setup();
+    const announceOnlineGust = vi.fn();
+    Object.assign(opts, { announceOnlineGust });
+    const snapshot = relaySnapshot(players, [shot(1)]);
+    const zeus = { ...snapshot.zeus, activeZeusId: "a", rotationSlots: [0, 1] };
+    for (const part of fragmentCombat({
+      ...snapshot, zeus, activeShot: null, activeShotId: null,
+      events: [{ type: "ZEUS_APPOINTED", roundNumber: 1, eventSequence: 1, afterShotId: 0,
+        appointmentId: 1, zeusId: "a", zeusSlot: 0, rotationSlots: [0, 1] }],
+    }, "recover-zeus-turn")) receive(part);
+    expect(engine.getTurnManager().getCurrentTurnInfo()?.isSpecialTurn).toBe(true);
+    expect(announceOnlineGust).not.toHaveBeenCalled();
+
+    receive({ ...zeus, currentPlayerIndex: 1 });
+    expect(announceOnlineGust).toHaveBeenCalledExactlyOnceWith(1, 1, snapshot.weather);
+  });
+
+  it.each([
+    { source: "snapshot", withSuffix: false, cycle: 1, gust: 0 },
+    { source: "snapshot", withSuffix: false, cycle: 2, gust: 95 },
+    { source: "suffix", withSuffix: true, cycle: 2, gust: 80 },
+    { source: "suffix", withSuffix: true, cycle: 3, gust: 95 },
+  ])("rejects live cycle $cycle gust $gust contradicting the $source before replay settles", ({ withSuffix, cycle, gust }) => {
+    const { engine, players, receive, deliver, dispatch } = setup();
+    const tm = engine.getTurnManager();
+    const replay = vi.spyOn(tm, "executeRemoteFire").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const snapshot: CombatSnapshot = {
+      ...relaySnapshot(players, [shot(1)]), activeShot: null, activeShotId: null,
+      weather: makeGustV4Weather({ gustSpeed: 80 }), weatherCycle: 2,
+    };
+    const parts = fragmentCombat(snapshot, "weather-replay");
+    for (const part of parts.slice(0, -1)) receive(part);
+    if (withSuffix) receive({ ...shot(2), weatherCycle: 3, weather: makeGustV4Weather({ gustSpeed: -170 }) });
+    receive(parts.at(-1)!);
+    expect(engine.getWeather()).toEqual(shot(1).weather);
+    expect(replay).toHaveBeenCalledTimes(1);
+
+    deliver({ ...shot(withSuffix ? 3 : 2), weatherCycle: cycle, weather: makeGustV4Weather({ gustSpeed: gust }) });
+    expect(error).toHaveBeenCalledWith("[Game] invalid WS message", expect.objectContaining({ message: "Invalid combat weather" }));
+    expect(dispatch).toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
+    expect(tm.getCurrentTurnInfo()?.isCatchUp).toBe(true);
+    expect(replay).toHaveBeenCalledTimes(1);
+  });
+
+  it("accepts live weather matching the buffered suffix without changing a historical shot in flight", () => {
+    const { engine, players, receive } = setup();
+    const tm = engine.getTurnManager();
+    const winds: number[] = [];
+    vi.spyOn(tm, "executeRemoteFire").mockImplementation(() => { winds.push(engine.getWeather()!.gustSpeed); });
+    const parts = fragmentCombat({
+      ...relaySnapshot(players, [shot(1)]), activeShot: null, activeShotId: null,
+      weather: makeGustV4Weather({ gustSpeed: 80 }), weatherCycle: 2,
+    }, "matching-suffix");
+    const weather = makeGustV4Weather({ gustSpeed: -170 });
+    for (const part of parts.slice(0, -1)) receive(part);
+    receive({ ...shot(2), weather, weatherCycle: 3 });
+    receive(parts.at(-1)!);
+    receive({ ...shot(3), weather, weatherCycle: 3 });
+    expect(winds).toEqual([0]);
+    expect(engine.getWeather()).toEqual(shot(1).weather);
+    tm.onAuthoritativeShotSettled?.(1, "CATCH_UP");
+    tm.onAuthoritativeShotSettled?.(2, "LIVE_REMOTE");
+    expect(winds).toEqual([0, -170, -170]);
+  });
+
+  it("ignores an identical old Zeus result after a cycle change but rejects a conflicting copy", () => {
+    const { engine, players, receive, deliver, dispatch } = setup(undefined, false, undefined, 2);
+    const applied = vi.spyOn(engine, "applyRemoteZeusStrikeResult");
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const strike = { roundNumber: 1, afterShotId: 0, strikeId: 1, zeusId: "a", targetId: "b" };
+    const payment = {
+      type: "ZEUS_STRIKE_APPLIED" as const, ...strike, eventSequence: 2, nextPlayerIndex: 2,
+      economicRevision: 2, roundEarningsByPlayer: { a: 100, b: 0, c: 0 }, award: { playerId: "a", amount: 100 },
+      balances: [{ playerId: "a", money: 1100 }], deadSlots: [false, true, false],
+      roundOutcome: { isRoundEnd: false, isDraw: false, roundWinnerId: null },
+      weather: makeGustV4Weather(), weatherCycle: 1,
+    };
+    const weather = makeGustV4Weather({ gustSpeed: 150 });
+    for (const part of fragmentCombat({
+      ...relaySnapshot(players, [shot(1)]), activeShot: null, activeShotId: null, currentPlayerIndex: 2,
+      events: [{ type: "ZEUS_STRIKE", ...strike, eventSequence: 1, resolveAt: Date.now() + 700 }, payment],
+      economicRevision: 2, roundEarningsByPlayer: payment.roundEarningsByPlayer, weather, weatherCycle: 2,
+    }, "delayed-zeus")) receive(part);
+    vi.advanceTimersByTime(700);
+    expect(engine.getWeather()).toEqual(weather);
+    receive(payment);
+    expect(applied).toHaveBeenCalledTimes(1);
+    expect(engine.getWeather()).toEqual(weather);
+
+    deliver({ ...payment, targetId: "c" });
+    expect(error).toHaveBeenCalledWith("[Game] invalid WS message", expect.objectContaining({ message: "Contradictory combat event" }));
     expect(dispatch).toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
   });
 

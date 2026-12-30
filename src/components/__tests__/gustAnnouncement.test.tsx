@@ -472,6 +472,15 @@ describe("gust announcement lifecycle in useGameSession", () => {
       });
       expect(onlineRef.current?.state.gustControlsLocked).toBe(false);
 
+      // Rebuilding an earlier prefix and catching up again must not re-arm either lock.
+      for (const cycle of [1, 2]) {
+        for (const part of fragmentCombat(makeOpeningSnapshot(cycle1, cycle), `repeat-${cycle}`)) {
+          sendMsg(part);
+        }
+        expect(onlineRef.current?.state.gustAnnouncement).toBeNull();
+        expect(onlineRef.current?.state.gustControlsLocked).toBe(false);
+      }
+
       // Cycle 3 calm announces calm and dismisses immediately on ROUND_END
       sendMsg({
         type: "STATE_UPDATE",

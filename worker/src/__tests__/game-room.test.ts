@@ -7120,6 +7120,47 @@ describe('GameRoom Durable Object', () => {
       return { setup, room, sockets, handleClientMessage, nextWeatherRandomSpy, fireAndSettle };
     }
 
+    it('leaves shot coordination, inventory and counters untouched without authoritative weather', async () => {
+      const { room } = await createStartedRoom({ roomId: 'missing-shot-weather' });
+      const state = Reflect.get(room, 'state') as { currentWeather: GustV4Weather | null; players: Player[] };
+      state.players[0].inventory.GRENADE = 1;
+      state.currentWeather = null;
+      const before = structuredClone(state);
+      const epoch = Reflect.get(room, 'shotEpoch');
+      const fire = Reflect.get(room, 'executeFire') as (
+        slot: number, command: ShotMessage['command'], actionId: string, requesterSlot: number,
+      ) => Promise<void>;
+      await expect(fire.call(room, 0, { weaponId: 'GRENADE', angle: 45, power: 50 }, 'no-weather', 0))
+        .rejects.toThrow('Missing authoritative room weather for shot execution');
+      expect(Reflect.get(room, 'shotInFlight')).toBe(false);
+      expect(Reflect.get(room, 'shotEpoch')).toBe(epoch);
+      expect(state).toEqual(before);
+    });
+
+    it('checks weather before applying Zeus damage, earnings or round end', async () => {
+      const { room, fireAndSettle } = await createStartedRoom({ roomId: 'missing-zeus-weather' });
+      const state = Reflect.get(room, 'state') as {
+        currentWeather: GustV4Weather | null;
+        zeusState: { shotsWithoutEarnings: number };
+        activeZeusStrike: { strikeId: number } | null;
+      };
+      state.zeusState.shotsWithoutEarnings = 9;
+      await fireAndSettle(0, [false, false]);
+      const strike = state.activeZeusStrike;
+      if (!strike) throw new Error('Expected an active strike');
+      // Isolate the resolution guard from the earlier room compatibility check.
+      const buildStart = Reflect.get(room, 'buildGameStartMessage') as () => GameStartMessage | null;
+      const start = buildStart.call(room);
+      expect(start).not.toBeNull();
+      Object.defineProperty(room, 'buildGameStartMessage', { value: () => start });
+      state.currentWeather = null;
+      const before = structuredClone(state);
+      const resolve = Reflect.get(room, 'resolveZeusStrike') as (id: number) => Promise<void>;
+      await expect(resolve.call(room, strike.strikeId))
+        .rejects.toThrow('Missing authoritative room weather for Zeus strike resolution');
+      expect(state).toEqual(before);
+    });
+
     it('prepares opening round with gust-v4 weather (wind=0) while preserving deterministic terrain and spawn positions', async () => {
       const { room, sockets } = await createStartedRoom({ roomId: 'gust-open-1', numPlayers: 2 });
       const state = Reflect.get(room, 'state') as {

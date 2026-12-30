@@ -204,19 +204,21 @@ export function attachOnlineCombat(
     minCycle: number,
     sameCycleGustSpeed: number | undefined,
   ): void => {
-    if (!isGustV4Weather(weather, ROUND_HEIGHT)) {
-      throw new Error("Invalid combat weather");
-    }
     const map = engine.getInitialRoundMap();
     const mapWeather = map ? map.weather : trackedRoundWeather;
-    if (map && !isGustV4Weather(mapWeather, ROUND_HEIGHT)) {
+    const validMapWeather = isGustV4Weather(mapWeather, ROUND_HEIGHT);
+    if (map && !validMapWeather) {
       throw new Error("Invalid combat weather");
     }
-    const referenceWeather = isGustV4Weather(mapWeather, ROUND_HEIGHT) ? mapWeather : activeWeather;
+    const referenceWeather = validMapWeather ? mapWeather : activeWeather;
+    const validWeather = referenceWeather
+      ? isSameRoundGustV4Weather(weather, referenceWeather, ROUND_HEIGHT)
+      : isGustV4Weather(weather, ROUND_HEIGHT);
     if (
-      (referenceWeather && !isSameRoundGustV4Weather(weather, referenceWeather, ROUND_HEIGHT)) ||
+      !validWeather ||
+      !Number.isSafeInteger(weatherCycle) ||
       weatherCycle < minCycle ||
-      (isGustV4Weather(mapWeather, ROUND_HEIGHT) && weatherCycle === 1 && weather.gustSpeed !== mapWeather.gustSpeed) ||
+      (validMapWeather && weatherCycle === 1 && weather.gustSpeed !== mapWeather.gustSpeed) ||
       (weatherCycle === minCycle && sameCycleGustSpeed !== undefined && weather.gustSpeed !== sameCycleGustSpeed)
     ) {
       throw new Error("Invalid combat weather");
@@ -243,7 +245,9 @@ export function attachOnlineCombat(
     if (opts.gamePhaseRef.current !== "COMBAT" || tm.isInterRoundPaused()) return;
     if (receivingBatch !== null || snapshotPending !== null) return;
     if (queue.replayActiveNow || queue.pendingCount > 0 || queue.activeServerShotId !== null) return;
-    if (engine.getActiveProjectiles().length > 0 || tm.getCurrentTurnInfo()?.isResolving) return;
+    const turnInfo = tm.getCurrentTurnInfo();
+    if (engine.getActiveProjectiles().length > 0 || turnInfo?.isResolving ||
+        turnInfo?.isAwaitingServerTurn || turnInfo?.isSpecialTurn) return;
     const roundNumber = engine.getInitialRoundMap()?.roundNumber;
     if (roundNumber === undefined || !activeWeather) return;
     opts.announceOnlineGust?.(roundNumber, activeWeatherCycle, activeWeather);
@@ -1202,8 +1206,8 @@ export function attachOnlineCombat(
       if (strict.roundNumber <= opts.lastCompletedRoundNumberRef.current) return;
       // A late event for a superseded transition must never enter the current map's journal.
       if (strict.roundNumber !== activeRound) return;
-      // A retried FIRE can receive its original SHOT after the weather has advanced.
-      if (strict.type === "SHOT" && shotQueue.isDuplicateEvent(strict)) return;
+      // An identical event can arrive again after its weather cycle has ended.
+      if (shotQueue.isDuplicateEvent(strict)) return;
       if (strict.type === "SHOT" || strict.type === "ZEUS_STRIKE_APPLIED") {
         assertValidOnlineWeather(strict.weather, strict.weatherCycle, journalWeatherCycle, journalWeatherGustSpeed);
         if (strict.weatherCycle > journalWeatherCycle) {
@@ -1247,6 +1251,11 @@ export function attachOnlineCombat(
 
   const finishCatchUpReception = (snapshot: CombatSnapshot, suffix: readonly CombatEvent[]): void => {
     const boundary = snapshot.events.length;
+    // Validate incoming events against the end of the accepted journal, even
+    // while the engine still needs earlier weather to replay its projectiles.
+    const latest = suffix.findLast(event => event.type === "SHOT" || event.type === "ZEUS_STRIKE_APPLIED") ?? snapshot;
+    journalWeatherCycle = latest.weatherCycle;
+    journalWeatherGustSpeed = latest.weather.gustSpeed;
     shotQueue.enqueueCombat(suffix, "LIVE_REMOTE");
     // Apply concurrent confirmations only after validating their journal. Keep
     // the queue locked until replay has also finished locally.
