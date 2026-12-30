@@ -85,7 +85,8 @@ export function wireEngineSessionCallbacks(opts: {
   };
 
   engine.onTurnHudUpdate = (info: CurrentTurnInfo) => {
-    if (info.isResolving) opts.clearGustAnnouncement?.();
+    // Catch-up already hid the banner. Replayed shots must not cancel its input timer.
+    if (info.isResolving && !info.isCatchUp) opts.clearGustAnnouncement?.();
     dispatch({ type: "SET_TURN_INFO", info });
     const visible = isAimingInspectionVisible({
       gamePhase: opts.gamePhaseRef.current,

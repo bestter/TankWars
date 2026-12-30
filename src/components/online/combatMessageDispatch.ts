@@ -181,6 +181,9 @@ export function dispatchCombatMessage(
   }
 
   if (strictMessage?.type === "ZEUS_STATE") {
+    if (strictMessage.weather !== undefined && strictMessage.weatherCycle !== undefined) {
+      ctx.applyOnlineWeather?.(strictMessage.weather, strictMessage.weatherCycle);
+    }
     engine.syncRemoteZeusState(strictMessage.activeZeusId);
     const roster = engine.getTankManager().getPlayers();
     const isReplayingShots =
@@ -196,9 +199,6 @@ export function dispatchCombatMessage(
       }
     }
     if (ctx.gamePhaseRef.current === "COMBAT" && !isReplayingShots) {
-      if (strictMessage.weather !== undefined && strictMessage.weatherCycle !== undefined) {
-        ctx.applyOnlineWeather?.(strictMessage.weather, strictMessage.weatherCycle);
-      }
       if (strictMessage.roundNumber !== undefined) ctx.advisor?.reconcile(strictMessage.roundNumber, roster);
       tm.releaseSpecialTurn();
       tm.syncTurn(
@@ -221,10 +221,10 @@ export function dispatchCombatMessage(
       ctx.gamePhaseRef.current === "COMBAT" &&
       !tm.isInterRoundPaused()
     ) {
-      if (strictMessage.players) ctx.syncWireEconomy(strictMessage.players);
       if (strictMessage.weather !== undefined && strictMessage.weatherCycle !== undefined) {
         ctx.applyOnlineWeather?.(strictMessage.weather, strictMessage.weatherCycle);
       }
+      if (strictMessage.players) ctx.syncWireEconomy(strictMessage.players);
       tm.syncTurn(
         strictMessage.currentPlayerIndex,
         strictMessage.eventSequence !== undefined

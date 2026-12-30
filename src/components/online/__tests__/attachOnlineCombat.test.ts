@@ -1159,6 +1159,8 @@ describe("online authoritative economy updates", () => {
     const f = setup(undefined, true, undefined, 1);
     const tm = f.engine.getTurnManager();
     tm.setLocalPlayerId("b");
+    const announceOnlineGust = vi.fn();
+    Object.assign(f.opts, { announceOnlineGust });
     const execute = vi.spyOn(tm, "executeRemoteFire");
     const finishRound = vi.spyOn(f.engine, "syncRoundEndFromRemote");
     const snapshot = { ...endedFreeSnapshot(f.players, [1]), events: [shot(1)] };
@@ -1202,9 +1204,11 @@ describe("online authoritative economy updates", () => {
       identity: expect.objectContaining({ shotId: 2 }),
     }));
     expect(finishRound).not.toHaveBeenCalled();
+    expect(announceOnlineGust).not.toHaveBeenCalled();
     settleReplay();
 
     if (lethal) {
+      expect(announceOnlineGust).not.toHaveBeenCalled();
       expect(finishRound).toHaveBeenCalledExactlyOnceWith(finalPlayers, "a", false);
       expect(f.dispatch).toHaveBeenCalledWith(expect.objectContaining({
         type: "SET_FREE_ROUND_READY",
@@ -1212,6 +1216,7 @@ describe("online authoritative economy updates", () => {
       }));
     } else {
       expect(tm.getCurrentTurnInfo()).toMatchObject({ playerId: "b", isAwaitingServerTurn: false, isInputLocked: false });
+      expect(announceOnlineGust).toHaveBeenCalledWith(2, 1, openingWeather.weather);
     }
     expect(f.engine.buildRoundResult().earningsByPlayer).toEqual({ a: 50, b: 0 });
     expect(f.opts.lastAppliedShotIdRef.current).toBe(2);
@@ -2704,6 +2709,55 @@ describe("online authoritative economy updates", () => {
     deliver({ type: "STATE_UPDATE", ...openingWeather, roundNumber: 1, eventSequence: 1, currentPlayerIndex: 0, roundEnded: false });
     expect(error).toHaveBeenCalledWith("[Game] invalid WS message", expect.objectContaining({ message: "Combat buffer overflow" }));
     expect(dispatch).toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
+  });
+
+  it.each(["STATE_UPDATE", "ZEUS_STATE"] as const)("rejects inconsistent %s weather before changing the roster or revision", type => {
+    const { engine, players, receive, deliver, dispatch } = setup();
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const snapshot = { ...relaySnapshot(players, [shot(1)]), economicRevision: 0,
+      activeShot: null, activeShotId: null, events: [] };
+    for (const part of fragmentCombat(snapshot, "opening")) receive(part);
+    const roster = structuredClone(players);
+    roster[0].money = 1990;
+    roster[0].inventory.GRENADE = 27;
+    const control = type === "STATE_UPDATE"
+      ? { type, roundEnded: false, economicRevision: 1, players: roster }
+      : { ...snapshot.zeus, activeZeusId: "b", deadSlots: [true, false] };
+    deliver({ ...control, roundNumber: 1, eventSequence: 0, currentPlayerIndex: 1,
+      weather: makeGustV4Weather({ baseSpeed: 18 }), weatherCycle: 1 });
+    expect(error).toHaveBeenCalledWith("[Game] invalid WS message", expect.objectContaining({ message: "Invalid combat weather" }));
+    expect(dispatch).toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
+    const tm = engine.getTurnManager();
+    expect(tm.getCurrentTurnInfo()).toMatchObject({ playerId: "a", isCatchUp: true });
+    const expectUnchanged = () => {
+      expect(engine.getActiveZeusId()).toBeNull();
+      expect(engine.getTankManager().getPlayers()[0]).toMatchObject({
+        money: 1000, inventory: { GRENADE: 3 }, tank: { health: 100, isDead: false },
+      });
+    };
+    expectUnchanged();
+    dispatch.mockClear();
+    for (const part of fragmentCombat(snapshot, "repair")) receive(part);
+    expect(tm.getCurrentTurnInfo()?.isCatchUp).toBe(false);
+    expectUnchanged();
+    // The first legitimate payment at revision 1 must still be accepted.
+    receive(shot(1));
+    receive(result([{ playerId: "a", money: 1200 }]));
+    expect(engine.getTankManager().getPlayers()[0].money).toBe(1200);
+  });
+
+  it("ignores stale opening weather and revision before a valid payment", () => {
+    const { engine, players, receive } = setup();
+    const tm = engine.getTurnManager();
+    vi.spyOn(tm, "executeRemoteFire").mockImplementation(() => {});
+    const snapshot = { ...relaySnapshot(players, [shot(1)]), economicRevision: 0 };
+    for (const part of fragmentCombat(snapshot, "active")) receive(part);
+    tm.onAuthoritativeShotSettled?.(1, "ACTIVE_RECOVERY");
+    receive({ type: "STATE_UPDATE", roundNumber: 1, eventSequence: 0, economicRevision: 5,
+      currentPlayerIndex: 0, roundEnded: false, players, weather: makeGustV4Weather({ baseSpeed: 18 }), weatherCycle: 1 });
+    receive(result([{ playerId: "a", money: 1200 }]));
+    expect(engine.getTankManager().getPlayers()[0].money).toBe(1200);
+    expect(tm.getCurrentTurnInfo()?.isCatchUp).toBe(false);
   });
 
   it.each(["STATE_UPDATE", "ZEUS_STATE"] as const)("never grants the next turn on a standalone %s without cycle weather", type => {

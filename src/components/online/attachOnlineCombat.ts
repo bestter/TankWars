@@ -112,7 +112,7 @@ export interface AttachOnlineCombatOptions {
     weatherCycle: number,
     weather: GustV4Weather,
   ) => void;
-  readonly clearGustAnnouncement?: () => void;
+  readonly clearGustAnnouncement?: (reason?: "catch-up") => void;
   readonly setLocalShopDone: (done: boolean) => void;
   readonly buildOverlayAwards: (
     awards: ReadonlyArray<{ playerId: string; amount: number }>,
@@ -164,6 +164,7 @@ export function attachOnlineCombat(
   let isMounted = true;
   let synchronized = false;
   let awaitingCatchUpResponse = false;
+  let applyingRoundBuffer = false;
   let freeRoundReady: RoundReadyStateMessage | null = null;
   let pendingFreeRound: number | null = null;
   let freeRoundPendingTimer: ReturnType<typeof setTimeout> | null = null;
@@ -253,7 +254,7 @@ export function attachOnlineCombat(
     const queue = shotQueueRef.current;
     if (!isMounted || !synchronized || protocolMismatchRef.current || recovery !== null || !queue) return;
     if (opts.gamePhaseRef.current !== "COMBAT" || tm.isInterRoundPaused()) return;
-    if (receivingBatch !== null || snapshotPending !== null) return;
+    if (applyingRoundBuffer || receivingBatch !== null || snapshotPending !== null) return;
     if (queue.replayActiveNow || queue.pendingCount > 0 || queue.activeServerShotId !== null) return;
     const turnInfo = tm.getCurrentTurnInfo();
     if (engine.getActiveProjectiles().length > 0 || turnInfo?.isResolving ||
@@ -490,7 +491,7 @@ export function attachOnlineCombat(
     dispatch({ type: "SET_UI_PLAYERS", players: [...livePlayers] });
   };
 
-  const syncWireEconomy = (value: unknown): void => {
+  const syncWireEconomy = (value: unknown, openingRevision?: number): void => {
     if (!Array.isArray(value)) return;
     const updates: AuthoritativeEconomyPlayer[] = [];
     for (const entry of value) {
@@ -539,6 +540,11 @@ export function attachOnlineCombat(
         inventory,
         currentWeapon: currentWeapon as WeaponId,
       });
+    }
+    // Only a validated opening turn can raise the floor for receipts and snapshots.
+    if (openingRevision !== undefined) {
+      roundOpeningRevision = openingRevision;
+      latestEconomicRevision = openingRevision;
     }
     authoritativeEconomyRef.current = updates;
     reapplyAuthoritativeEconomy();
@@ -658,14 +664,21 @@ export function attachOnlineCombat(
       initialPlayers: engine.getTankManager().getPlayers(),
       events: [],
     }, buffered.filter(message => isCombatEvent(message) || message.type === "STATE_UPDATE" || message.type === "ZEUS_STATE"));
-    const payments = new Map<number, "pending" | "paid">();
-    for (const message of buffered) {
-      if (message.type === "SHOT" && !payments.has(message.shotId)) payments.set(message.shotId, "pending");
-      if (message.type === "SHOT_EARNINGS_APPLIED") {
-        if (message.economicRevision <= latestEconomicRevision || payments.get(message.shotId) !== "pending") continue;
-        payments.set(message.shotId, "paid");
+    // An opening turn can precede an already received shot. Both transition
+    // paths recheck the announcement once the entire buffer is in the queue.
+    applyingRoundBuffer = true;
+    try {
+      const payments = new Map<number, "pending" | "paid">();
+      for (const message of buffered) {
+        if (message.type === "SHOT" && !payments.has(message.shotId)) payments.set(message.shotId, "pending");
+        if (message.type === "SHOT_EARNINGS_APPLIED") {
+          if (message.economicRevision <= latestEconomicRevision || payments.get(message.shotId) !== "pending") continue;
+          payments.set(message.shotId, "paid");
+        }
+        dispatchMessage(message);
       }
-      dispatchMessage(message);
+    } finally {
+      applyingRoundBuffer = false;
     }
   }
 
@@ -925,7 +938,7 @@ export function attachOnlineCombat(
       flushDeferredTransitions(shotQueue, transitionBuffer, applyDeferredItem);
     },
     lockForCatchUp: () => {
-      opts.clearGustAnnouncement?.();
+      opts.clearGustAnnouncement?.("catch-up");
       tm.lockForCatchUp();
     },
     unlockAfterCatchUp: () => {
@@ -955,10 +968,10 @@ export function attachOnlineCombat(
 
   function rejectCombatMessage(error: unknown): void {
     synchronized = false;
-    opts.clearGustAnnouncement?.();
     // A completed paid round receives shop state instead of a new combat journal.
     recovery = opts.gamePhaseRef.current === "COMBAT" &&
       opts.currentMancheRef.current > opts.lastCompletedRoundNumberRef.current ? "awaiting-snapshot" : null;
+    opts.clearGustAnnouncement?.(recovery === "awaiting-snapshot" ? "catch-up" : undefined);
     nextRound = null;
     pendingFreeRound = null;
     clearFreeRoundPendingTimer();
@@ -1209,12 +1222,9 @@ export function attachOnlineCombat(
       pushBounded(nextRound.messages, strict);
       return;
     }
-    if (strict?.type === "STATE_UPDATE" && strict.roundNumber === activeRound &&
-        strict.eventSequence === 0 && strict.players && strict.economicRevision !== undefined) {
-      if (strict.economicRevision < latestEconomicRevision) return;
-      roundOpeningRevision = strict.economicRevision;
-      latestEconomicRevision = strict.economicRevision;
-    }
+    const openingRevision = strict?.type === "STATE_UPDATE" && strict.roundNumber === activeRound &&
+      strict.eventSequence === 0 && strict.players ? strict.economicRevision : undefined;
+    if (openingRevision !== undefined && openingRevision < latestEconomicRevision) return;
     // An older receipt must not confirm damage or show an award in this round.
     if (strict?.type === "SHOT_EARNINGS_APPLIED" && strict.economicRevision <= roundOpeningRevision) return;
     if (opts.freeWeapons && strict) {
@@ -1256,9 +1266,13 @@ export function attachOnlineCombat(
       lastAppliedShotIdRef: opts.lastAppliedShotIdRef,
       pendingShotPreviewsRef: opts.pendingShotPreviewsRef,
       shopSessionRef: opts.shopSessionRef, gamePhaseRef: opts.gamePhaseRef,
-      applyFireRejection, scheduleTransition, submitShotEarnings, syncWireEconomy,
+      applyFireRejection, scheduleTransition, submitShotEarnings,
+      syncWireEconomy: (players) => syncWireEconomy(players, openingRevision),
       applyEconomicResult,
-      applyOnlineWeather,
+      applyOnlineWeather: (weather, cycle) => {
+        if (opts.gamePhaseRef.current === "COMBAT") applyOnlineWeather(weather, cycle);
+        else assertValidOnlineWeather(weather, cycle, activeWeatherCycle, activeWeather?.gustSpeed);
+      },
       onOnlineTurnReady: maybeAnnounceCurrentOnlineCycle,
       deferControl: (message) => {
         // Validate the next shot against this turn now, but leave in-flight physics alone.

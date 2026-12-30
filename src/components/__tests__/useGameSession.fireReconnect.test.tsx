@@ -61,7 +61,11 @@ function Harness({
   resumeCanvas,
   ws,
   sessionRef,
+  slot = 0,
+  freeWeapons = false,
 }: {
+  slot?: number;
+  freeWeapons?: boolean;
   players: Player[];
   resumeCanvas: OnlineCanvasSnapshot;
   ws: WebSocket;
@@ -71,11 +75,12 @@ function Harness({
     initialPlayers: players,
     gameMode: "online",
     roomId: "room-fire-reconnect",
-    localPlayerId: "player-1",
+    localPlayerId: players[slot].id,
     initialCurrentPlayerIndex: 0,
     resumeCanvas,
     initialMap: resumeCanvas.map,
-    slot: 0,
+    slot,
+    freeWeapons,
     token: "TOKEN1",
     ws,
   });
@@ -142,6 +147,13 @@ function getSentMessages(ws: MockCombatWebSocket): Record<string, unknown>[] {
   );
 }
 
+function settleReplayedShot(engine: GameEngine): void {
+  engine.getPhysicsEngine().clear(false);
+  const tm = engine.getTurnManager();
+  Reflect.set(tm, "awaitingTankStabilization", true);
+  tm.update(0.016);
+}
+
 describe("useGameSession FIRE reconnect", () => {
   beforeEach(() => {
     Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
@@ -156,6 +168,47 @@ describe("useGameSession FIRE reconnect", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it.each([false, true])("keeps the original gust lock through a second snapshot (replay: %s)", replay => {
+    const players = createPlayers();
+    const ws = new MockCombatWebSocket();
+    const sessionRef: { current: SessionApi | null } = { current: null };
+    const reconstruct = vi.spyOn(GameEngine.prototype, "reconstructCombat");
+    render(<Harness players={players} resumeCanvas={createResumeCanvas(players)}
+      ws={ws as unknown as WebSocket} sessionRef={sessionRef} />);
+    const shots: ShotMessage[] = replay ? [{
+      type: "SHOT", physicsSeed: 1, eventSequence: 1, actionId: "previous-shot",
+      shotId: 1, roundNumber: 1, shotNumberInRound: 1, isFirstShotOfRound: true,
+      slot: 0, ownerId: "player-1", command: { angle: 47, power: 63, weaponId: "MISSILE" },
+      weather: makeGustV4Weather(), weatherCycle: 1,
+    }] : [];
+    const receiveSnapshot = () => act(() => {
+      ws.receiveCatchUp(players, { type: "SHOT_CATCH_UP", roundNumber: 1, activeShotId: null, shots, lastFireResult: null });
+      if (replay) settleReplayedShot(reconstruct.mock.instances.at(-1) as GameEngine);
+    });
+
+    receiveSnapshot();
+    const tm = (reconstruct.mock.instances.at(-1) as GameEngine).getTurnManager();
+    expect(sessionRef.current?.state.gustAnnouncement?.announcementId).toBe(1);
+    expect(tm.tryFire()).toBe(false);
+    act(() => { vi.advanceTimersByTime(100); });
+    receiveSnapshot();
+    expect(reconstruct).toHaveBeenCalledTimes(2);
+    expect(tm.getCurrentTurnInfo()?.isCatchUp).toBe(false);
+    expect(sessionRef.current?.state.gustAnnouncement).toBeNull();
+    expect(sessionRef.current?.state.gustControlsLocked).toBe(true);
+    act(() => { vi.advanceTimersByTime(899); });
+    const command = { angle: 53, power: 42, weaponId: "MISSILE" } as const;
+    expect(tm.applyAdvisorCommand(command)).toBe(false);
+    expect(tm.tryFire()).toBe(false);
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(sessionRef.current?.state.gustControlsLocked).toBe(false);
+    act(() => {
+      expect(tm.applyAdvisorCommand(command)).toBe(true);
+      expect(tm.tryFire()).toBe(true);
+    });
+    expect(getSentMessages(ws)).toContainEqual(expect.objectContaining({ type: "FIRE", command }));
   });
 
   it("retries the persisted FIRE and applies only its correlated catch-up rejection", () => {
@@ -758,6 +811,59 @@ describe("useGameSession FIRE reconnect", () => {
       players[0].money - 25,
     );
     expect(shopRetries()).toHaveLength(2);
+  });
+
+  it("starts the free round gust lock only after the buffered opening shot settles", () => {
+    const players = createPlayers();
+    const ws = new MockCombatWebSocket();
+    const sessionRef: { current: SessionApi | null } = { current: null };
+    const reconstruct = vi.spyOn(GameEngine.prototype, "reconstructCombat");
+    render(<Harness players={players} resumeCanvas={createResumeCanvas(players)} slot={1} freeWeapons
+      ws={ws as unknown as WebSocket} sessionRef={sessionRef} />);
+    const shot: ShotMessage = {
+      type: "SHOT", physicsSeed: 1, eventSequence: 1, actionId: "first",
+      shotId: 1, roundNumber: 1, shotNumberInRound: 1, isFirstShotOfRound: true,
+      slot: 0, ownerId: "player-1", command: { angle: 45, power: 50, weaponId: "MISSILE" },
+      weather: makeGustV4Weather(), weatherCycle: 1,
+    };
+    const ended = structuredClone(players);
+    Object.assign(ended[1].tank, { health: 0, shield: 0, isDead: true });
+    const earnings = { "player-1": 0, "player-2": 0 };
+    const map = makeRoundMap(2);
+    act(() => {
+      for (const part of fragmentCombat({
+        freeAdvisor: true, freeWeapons: true, roundNumber: 1, map: makeRoundMap(),
+        weather: shot.weather, weatherCycle: 1, initialPlayers: players, players: ended,
+        currentPlayerIndex: 0, economicRevision: 1, roundEarningsByPlayer: earnings,
+        activeShot: null, activeShotId: null, events: [shot], authoritySlot: 0, authorityEpoch: 1,
+        zeus: { type: "ZEUS_STATE", activeZeusId: null, currentPlayerIndex: 0, rotationSlots: [],
+          deadSlots: [false, true], activeStrike: null, lastAppliedStrikeId: 0 },
+        freeRoundEnd: { roundWinnerId: "player-1", isDraw: false,
+          ready: { type: "ROUND_READY_STATE", roundNumber: 1, humanSlots: [0, 1], readySlots: [1], preparationFailed: false } },
+      }, "free-replay")) ws.receive(part);
+      ws.receive({ type: "FREE_ROUND_START", completedRoundNumber: 1, nextRoundNumber: 2, map, players });
+      const turn = { type: "STATE_UPDATE", roundNumber: 2, roundEnded: false, weather: map.weather, weatherCycle: 1 };
+      ws.receive({ ...turn, currentPlayerIndex: 0, eventSequence: 0, economicRevision: 1, players });
+      ws.receive({ ...shot, shotId: 2, actionId: "second", roundNumber: 2 });
+      ws.receive({ type: "SHOT_EARNINGS_APPLIED", shotId: 2, economicRevision: 2, awards: [],
+        roundEarningsByPlayer: earnings, balances: players.map(({ id, money }) => ({ playerId: id, money })),
+        hasEarnings: false, blockDurationMs: 0, roundOutcome: { isRoundEnd: false, isDraw: false, roundWinnerId: null } });
+      ws.receive({ ...turn, currentPlayerIndex: 1, eventSequence: 1, economicRevision: 2 });
+    });
+    const engine = reconstruct.mock.instances.at(-1) as GameEngine;
+    const tm = engine.getTurnManager();
+    act(() => settleReplayedShot(engine));
+    expect(engine.getInitialRoundMap()?.roundNumber).toBe(2);
+    expect(sessionRef.current?.state.gustAnnouncement).toBeNull();
+    act(() => settleReplayedShot(engine));
+    expect(tm.getCurrentTurnInfo()?.playerId).toBe("player-2");
+    expect(sessionRef.current?.state.gustAnnouncement?.announcementId).toBe(1);
+    act(() => { vi.advanceTimersByTime(999); });
+    expect(sessionRef.current?.state.gustControlsLocked).toBe(true);
+    expect(tm.tryFire()).toBe(false);
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(sessionRef.current?.state.gustControlsLocked).toBe(false);
+    act(() => { expect(tm.tryFire()).toBe(true); });
   });
 
   it.each([1000, 3500])("waits for the journal after a retried READY and accepts a shot at %i ms", fireAt => {

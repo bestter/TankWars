@@ -429,19 +429,23 @@ export function useGameSession({
     dispatch({ type: "HIDE_ZEUS_ANNOUNCEMENT" });
   }, []);
 
-  const clearGustAnnouncement = useCallback((targetEngine?: GameEngine): void => {
+  const clearGustAnnouncement = useCallback((targetEngine?: GameEngine, reason?: "catch-up"): void => {
     if (gustAnnouncementTimerRef.current !== null) {
       clearTimeout(gustAnnouncementTimerRef.current);
       gustAnnouncementTimerRef.current = null;
     }
-    if (gustLockTimerRef.current !== null) {
-      clearTimeout(gustLockTimerRef.current);
+    // A replacement batch hides the banner without changing the original unlock deadline.
+    const keepLock = reason === "catch-up";
+    const lockTimer = gustLockTimerRef.current;
+    const cancelLock = !keepLock && lockTimer !== null;
+    if (cancelLock) {
+      clearTimeout(lockTimer);
       gustLockTimerRef.current = null;
     }
-    (targetEngine ?? engineRef.current)?.getTurnManager().setAnnouncementInputLocked(false);
-    if (gustAnnouncementActiveRef.current) {
+    if (!keepLock) (targetEngine ?? engineRef.current)?.getTurnManager().setAnnouncementInputLocked(false);
+    if (gustAnnouncementActiveRef.current || cancelLock) {
       gustAnnouncementActiveRef.current = false;
-      dispatch({ type: "HIDE_GUST_ANNOUNCEMENT" });
+      dispatch({ type: "HIDE_GUST_ANNOUNCEMENT", keepLock });
     }
   }, []);
 
@@ -492,7 +496,13 @@ export function useGameSession({
       // A replacement snapshot may replay older cycles of the same match.
       const last = lastAnnouncedOnlineCycleRef.current;
       if (last && (roundNumber < last.roundNumber ||
-          (roundNumber === last.roundNumber && weatherCycle <= last.weatherCycle))) return;
+          (roundNumber === last.roundNumber && weatherCycle <= last.weatherCycle))) {
+        // Reconstruction resets TurnManager. Its lock must still match the running timer.
+        if (gustLockTimerRef.current !== null) {
+          (targetEngine ?? engineRef.current)?.getTurnManager().setAnnouncementInputLocked(true);
+        }
+        return;
+      }
       lastAnnouncedOnlineCycleRef.current = { roundNumber, weatherCycle };
       showGustAnnouncement(weather, targetEngine);
     },
@@ -661,7 +671,7 @@ export function useGameSession({
         clearCelebrationTimer,
         announceOnlineGust: (roundNumber, weatherCycle, weather) =>
           announceOnlineGust(roundNumber, weatherCycle, weather, engine),
-        clearGustAnnouncement: () => clearGustAnnouncement(engine),
+        clearGustAnnouncement: (reason) => clearGustAnnouncement(engine, reason),
         setLocalShopDone,
         buildOverlayAwards,
       });

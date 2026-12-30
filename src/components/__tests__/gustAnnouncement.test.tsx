@@ -413,9 +413,9 @@ describe("gust announcement lifecycle in useGameSession", () => {
       });
 
       const { unmount } = render(<OnlineHarness socket={ws as unknown as WebSocket} />);
-      const sendMsg = (msg: object) => {
+      const sendMsg = (msg: object, socket = ws) => {
         act(() => {
-          ws.onmessage?.({ data: JSON.stringify(msg) } as MessageEvent<unknown>);
+          socket.onmessage?.({ data: JSON.stringify(msg) } as MessageEvent<unknown>);
         });
       };
 
@@ -497,13 +497,14 @@ describe("gust announcement lifecycle in useGameSession", () => {
         announcementId: 3,
         gustSpeed: 0,
       });
-      sendMsg({
+      const roundEnd = {
         type: "ROUND_END",
         roundNumber: 1,
         players,
         roundWinnerId: "h1",
         isDraw: false,
-      });
+      };
+      sendMsg(roundEnd);
       expect(onlineRef.current?.state.gustAnnouncement).toBeNull();
       expect(onlineRef.current?.state.gustControlsLocked).toBe(false);
 
@@ -512,15 +513,34 @@ describe("gust announcement lifecycle in useGameSession", () => {
       const ws2 = makeWs();
       render(<OnlineHarness socket={ws2 as unknown as WebSocket} />);
       for (const part of fragmentCombat(makeOpeningSnapshot(cycle2, 2), "reload-c2")) {
-        act(() => {
-          ws2.onmessage?.({ data: JSON.stringify(part) } as MessageEvent<unknown>);
-        });
+        sendMsg(part, ws2);
       }
       expect(onlineRef.current?.state.gustAnnouncement).toMatchObject({
         announcementId: 1,
         gustSpeed: -110,
       });
       expect(onlineRef.current?.state.gustControlsLocked).toBe(true);
+
+      // A newer cycle supersedes the remaining lock even when both banners were hidden.
+      act(() => { vi.advanceTimersByTime(100); });
+      for (const part of fragmentCombat(makeOpeningSnapshot(cycle2, 2), "repeat-before-cycle-change")) {
+        sendMsg(part, ws2);
+      }
+      for (const part of fragmentCombat(makeOpeningSnapshot(cycle3, 3), "reload-c3")) {
+        sendMsg(part, ws2);
+      }
+      expect(onlineRef.current?.state.gustAnnouncement?.announcementId).toBe(2);
+      act(() => { vi.advanceTimersByTime(GUST_ANNOUNCEMENT_LOCK_MS - 100); });
+      expect(onlineRef.current?.state.gustControlsLocked).toBe(true);
+
+      // A round end must release the original lock even after a rebuild hid its banner.
+      for (const part of fragmentCombat(makeOpeningSnapshot(cycle3, 3), "repeat-before-round-end")) {
+        sendMsg(part, ws2);
+      }
+      expect(onlineRef.current?.state.gustAnnouncement).toBeNull();
+      expect(onlineRef.current?.state.gustControlsLocked).toBe(true);
+      sendMsg(roundEnd, ws2);
+      expect(onlineRef.current?.state.gustControlsLocked).toBe(false);
     } finally {
       vi.stubGlobal("WebSocket", origWs);
     }

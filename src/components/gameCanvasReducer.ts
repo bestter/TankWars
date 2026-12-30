@@ -143,7 +143,7 @@ export type GameCanvasAction =
   | { type: "HIDE_ZEUS_ANNOUNCEMENT" }
   | { type: "SHOW_GUST_ANNOUNCEMENT"; announcement: GustAnnouncementState; lockControls: boolean }
   | { type: "UNLOCK_GUST_CONTROLS"; announcementId: number }
-  | { type: "HIDE_GUST_ANNOUNCEMENT" }
+  | { type: "HIDE_GUST_ANNOUNCEMENT"; keepLock?: boolean }
   | { type: "START_CELEBRATION"; payload: { roundWinner: Player | null; roundResult: RoundResult; uiPlayers: Player[] } }
   | { type: "RESTORE_FREE_ROUND_SUMMARY"; roundNumber: number; players: Player[]; roundResult: RoundResult; roundWinner: Player | null; isDraw: boolean }
   | { type: "GO_TO_SUMMARY" }
@@ -311,8 +311,8 @@ export function gameCanvasReducer(
       }
       return { ...state, gustControlsLocked: false };
     case "HIDE_GUST_ANNOUNCEMENT":
-      if (!state.gustAnnouncement && !state.gustControlsLocked) return state;
-      return { ...state, gustAnnouncement: null, gustControlsLocked: false };
+      if (!state.gustAnnouncement && (!state.gustControlsLocked || action.keepLock)) return state;
+      return { ...state, gustAnnouncement: null, gustControlsLocked: action.keepLock ? state.gustControlsLocked : false };
     case "START_CELEBRATION":
       return {
         ...state,
