@@ -209,9 +209,12 @@ export function validatedCombatSuffix(
       controls.set(sequence, atSequence);
       continue;
     }
+    const previous = snapshot.events[event.eventSequence - 1] ?? bySequence.get(event.eventSequence);
+    if (previous) {
+      if (JSON.stringify(previous) !== JSON.stringify(event)) throw new Error("Contradictory combat event");
+      continue;
+    }
     latestSequence = Math.max(latestSequence, event.eventSequence);
-    const previous = bySequence.get(event.eventSequence);
-    if (previous && JSON.stringify(previous) !== JSON.stringify(event)) throw new Error("Contradictory combat event");
     bySequence.set(event.eventSequence, event);
   }
   const ordered: CombatEvent[] = [];

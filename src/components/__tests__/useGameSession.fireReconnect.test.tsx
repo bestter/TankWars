@@ -760,6 +760,69 @@ describe("useGameSession FIRE reconnect", () => {
     expect(shopRetries()).toHaveLength(2);
   });
 
+  it.each([1000, 3500])("waits for the journal after a retried READY and accepts a shot at %i ms", fireAt => {
+    const players = createPlayers();
+    const ready = { type: "SHOP_READY", shopEpoch: 1, actionId: "retry-closing-ready" };
+    const resumeCanvas = createResumeCanvas(players, {
+      gamePhase: "SHOP", currentManche: 2, shopPlayers: players, lastCompletedRoundNumber: 1,
+      shopSession: {
+        ...createEmptyShopSession(), epoch: 1, roundNumber: 1, readySlots: [1],
+        aiShopApplied: true, authoritativeReceived: true,
+        pendingIntent: { kind: "READY", shopEpoch: 1, actionId: ready.actionId },
+      },
+    });
+    const initial = new MockCombatWebSocket();
+    const ws = new MockCombatWebSocket();
+    const sessionRef: { current: SessionApi | null } = { current: null };
+    const syncTurn = vi.spyOn(TurnManager.prototype, "syncTurn");
+    vi.stubGlobal("WebSocket", Object.assign(vi.fn(function () { return ws; }), { OPEN: 1, CONNECTING: 0 }));
+    render(<Harness players={players} resumeCanvas={resumeCanvas}
+      ws={initial as unknown as WebSocket} sessionRef={sessionRef} />);
+    act(() => {
+      initial.onclose?.(new CloseEvent("close", { code: 1006 }));
+      vi.advanceTimersByTime(2000);
+      ws.onopen?.(new Event("open"));
+    });
+    expect(getSentMessages(ws)).toEqual([ready, expect.objectContaining({ type: "REQUEST_GAME_START" })]);
+    const map = makeRoundMap(2);
+    act(() => {
+      ws.receive({ type: "SHOP_FINISH", shopEpoch: 1, completedRoundNumber: 1, nextRoundNumber: 2,
+        players, map, acknowledgedAction: { slot: 0, actionId: ready.actionId } });
+      ws.receive({ type: "STATE_UPDATE", roundNumber: 2, eventSequence: 0, economicRevision: 1,
+        currentPlayerIndex: 0, players, roundEnded: false, weather: map.weather, weatherCycle: 1 });
+    });
+    const tm = syncTurn.mock.instances.at(-1) as TurnManager;
+    expect(sessionRef.current?.state.gustAnnouncement).toBeNull();
+    expect(tm.tryFire()).toBe(false);
+    expect(tm.captureAdvisorState()).toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(50);
+      ws.receive({ type: "GAME_START", protocolVersion: ONLINE_PROTOCOL_VERSION, freeAdvisor: true,
+        freeWeapons: false, currentPlayerIndex: 0, players, map });
+      ws.receiveCatchUp(players, { type: "SHOT_CATCH_UP", roundNumber: 2, activeShotId: null, shots: [], lastFireResult: null });
+    });
+    expect(sessionRef.current?.state.gustAnnouncement).toMatchObject({ announcementId: 1, gustSpeed: 0 });
+    act(() => { vi.advanceTimersByTime(999); });
+    expect(sessionRef.current?.state.gustControlsLocked).toBe(true);
+    const command = { angle: 53, power: 42, weaponId: "MISSILE" } as const;
+    act(() => { sessionRef.current?.advisor.request(); });
+    expect(sessionRef.current?.advisor.view.status).toBe("idle");
+    expect(tm.applyAdvisorCommand(command)).toBe(false);
+    expect(tm.tryFire()).toBe(false);
+    expect(getSentMessages(ws).some(message => message.type === "FIRE")).toBe(false);
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(sessionRef.current?.state.gustControlsLocked).toBe(false);
+    act(() => { expect(tm.applyAdvisorCommand(command)).toBe(true); });
+    if (fireAt === 3500) {
+      act(() => { vi.advanceTimersByTime(2499); });
+      expect(sessionRef.current?.state.gustAnnouncement?.announcementId).toBe(1);
+      act(() => { vi.advanceTimersByTime(1); });
+      expect(sessionRef.current?.state.gustAnnouncement).toBeNull();
+    }
+    act(() => { expect(tm.tryFire()).toBe(true); });
+    expect(getSentMessages(ws)).toContainEqual(expect.objectContaining({ type: "FIRE", command }));
+  });
+
   it.each([true, false])("recovers after preparation failure and lost SHOP_FINISH exactly once (pending READY: %s)", (pendingReady) => {
     const players = createPlayers();
     const ready = { type: 'SHOP_READY', shopEpoch: 1, actionId: 'original-ready' };

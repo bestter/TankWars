@@ -163,6 +163,7 @@ export function attachOnlineCombat(
   const effectGeneration = ++combatWsEffectGen;
   let isMounted = true;
   let synchronized = false;
+  let awaitingCatchUpResponse = false;
   let freeRoundReady: RoundReadyStateMessage | null = null;
   let pendingFreeRound: number | null = null;
   let freeRoundPendingTimer: ReturnType<typeof setTimeout> | null = null;
@@ -291,14 +292,24 @@ export function attachOnlineCombat(
     }
     const payload = JSON.stringify(obj);
     const ws = gameWsRef.current;
+    // Every new socket requests its own snapshot after retrying pending actions.
+    // Never queue a second request that could cancel the new round's announcement.
+    const requestsCatchUp = "type" in obj && obj.type === "REQUEST_GAME_START";
     if (ws && ws.readyState === WebSocket.OPEN) {
       try {
         ws.send(payload);
+        if (requestsCatchUp) awaitingCatchUpResponse = true;
         return;
       } catch (e) {
+        if (requestsCatchUp) {
+          console.warn("[Game] Failed to request combat recovery, reconnecting", e);
+          ws.close();
+          return;
+        }
         console.warn("[Game] WS send failed, queueuing", e);
       }
     }
+    if (requestsCatchUp) return;
     pendingMessages.push(payload);
     console.warn(
       `[Game] Queued combat message type=${"type" in obj ? String(obj.type) : "unknown"} (ws readyState=${ws?.readyState ?? "null"})`,
@@ -635,6 +646,10 @@ export function attachOnlineCombat(
     nextRound = null;
     seenBatchIds.clear();
     shotQueue.resetForNextRound();
+    // A retried READY can start the round before the requested snapshot arrives.
+    // Keep the controls locked and announce only after that snapshot has settled.
+    synchronized = !awaitingCatchUpResponse;
+    if (awaitingCatchUpResponse) tm.lockForCatchUp();
     // The queue checks continuity only as each shot settles. Validate the whole
     // new journal before a later receipt can advance the economic revision.
     validatedCombatSuffix({
@@ -677,7 +692,6 @@ export function attachOnlineCombat(
     freeRoundReady = null;
     pendingFreeRound = null;
     clearFreeRoundPendingTimer();
-    synchronized = true;
     dispatch({
       type: "ADVANCE_ROUND_FREE_WEAPONS",
       uiPlayers: [...engine.getTankManager().getPlayers()],
@@ -794,7 +808,6 @@ export function attachOnlineCombat(
     clearCompletedShot();
     resetRoundWeatherTracking(item.message.map);
     opts.advisor?.reconcile(item.message.nextRoundNumber, item.message.players);
-    synchronized = true;
     rememberAuthoritativeEconomy(item.message.players);
     startNextRoundJournal(item.message.nextRoundNumber);
     if (
@@ -916,6 +929,7 @@ export function attachOnlineCombat(
       tm.lockForCatchUp();
     },
     unlockAfterCatchUp: () => {
+      if (awaitingCatchUpResponse) return;
       tm.unlockAfterCatchUp();
       maybeAnnounceCurrentOnlineCycle();
     },
@@ -1114,6 +1128,10 @@ export function attachOnlineCombat(
   function dispatchMessage(parsed: unknown): void {
     const strict = isStrictOnlineMessage(parsed) ? parsed : null;
     if (recovery === "new-game-required") return;
+    // A snapshot carries its own weather for the embedded Zeus state. A standalone
+    // turn update must supply both fields before it can give the player control.
+    if ((strict?.type === "STATE_UPDATE" || strict?.type === "ZEUS_STATE") &&
+        (strict.weather === undefined || strict.weatherCycle === undefined)) return;
     // Silently skipping a broken journal entry would let its receipt advance the game.
     if (!strict && parsed && typeof parsed === "object" && "type" in parsed &&
         (parsed.type === "SHOT" || parsed.type === "ZEUS_APPOINTED" ||
@@ -1266,7 +1284,7 @@ export function attachOnlineCombat(
           (event.type === "ZEUS_STATE" || (event.economicRevision !== undefined &&
             event.economicRevision >= Math.max(snapshot.economicRevision, latestEconomicRevision)));
       }
-      return event.eventSequence > boundary;
+      return true;
     }));
     // Same rule as checkZeusResultRound, against the journal the queue will hold:
     // a future result for the strike that ends it would leave the queue waiting.
@@ -1310,14 +1328,11 @@ export function attachOnlineCombat(
 
   function bindCombatWsHandlers(ws: WebSocket): void {
     ws.onopen = () => {
+      if (!isMounted || gameWsRef.current !== ws || recovery === "new-game-required") return;
       console.log("[Game] Combat WS connected to server");
       flush();
       retryPendingActions();
-      try {
-        ws.send(JSON.stringify(buildCatchUpRequest()));
-      } catch {
-        // ignore
-      }
+      send(buildCatchUpRequest());
     };
 
     ws.onmessage = (ev) => {
@@ -1336,6 +1351,7 @@ export function attachOnlineCombat(
             throw new Error("Invalid combat envelope");
           }
           const part = parsed;
+          if (part.type === "COMBAT_CATCH_UP_BEGIN") awaitingCatchUpResponse = false;
           const lastCompleted = opts.lastCompletedRoundNumberRef.current;
           const oldBatch = opts.freeWeapons
             ? part.roundNumber < lastCompleted || part.roundNumber < (engine.getInitialRoundMap()?.roundNumber ?? 0)
@@ -1563,11 +1579,7 @@ export function attachOnlineCombat(
     bindCombatWsHandlers(incomingWs);
     flush();
     retryPendingActions();
-    try {
-      incomingWs.send(JSON.stringify(buildCatchUpRequest()));
-    } catch {
-      // ignore
-    }
+    send(buildCatchUpRequest());
   } else {
     console.log(
       "[Game] No existing active WS or not open. Connecting new WebSocket...",

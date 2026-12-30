@@ -14,6 +14,7 @@ import type { RoundResult } from "../../../types/game";
 
 describe("online authoritative economy updates", () => {
   const cleanups: Array<() => void> = [];
+  const openingWeather = { weather: makeGustV4Weather(), weatherCycle: 1 };
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -93,7 +94,7 @@ describe("online authoritative economy updates", () => {
       deliver(message);
       expect(dispatch).not.toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
     };
-    receive({ type: "STATE_UPDATE", currentPlayerIndex: 0, roundEnded: false, players });
+    receive({ type: "STATE_UPDATE", ...openingWeather, currentPlayerIndex: 0, roundEnded: false, players });
     dispatch.mockClear();
 
     // Submission reapplies the private authoritative economy before reading live players.
@@ -177,7 +178,7 @@ describe("online authoritative economy updates", () => {
   it.each([0, 1])("bounds WebSocket text before parsing at the limit + %i UTF-16 units", (extraUnits) => {
     const { players, dispatch, deliverRaw } = setup();
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const json = JSON.stringify({ type: "STATE_UPDATE", currentPlayerIndex: 0, roundEnded: false, players });
+    const json = JSON.stringify({ type: "STATE_UPDATE", ...openingWeather, currentPlayerIndex: 0, roundEnded: false, players });
     const raw = json.padEnd(MAX_COMBAT_TEXT_MESSAGE_LENGTH + extraUnits);
     const parse = vi.spyOn(JSON, "parse");
 
@@ -603,7 +604,7 @@ describe("online authoritative economy updates", () => {
     receive(payment);
     receive(shot(2));
     receive(payment);
-    receive({ type: "STATE_UPDATE", roundNumber: 1, eventSequence: 2, currentPlayerIndex: 1,
+    receive({ type: "STATE_UPDATE", ...openingWeather, roundNumber: 1, eventSequence: 2, currentPlayerIndex: 1,
       roundEnded: false, economicRevision: 2 });
     expect(engine.getTankManager().getPlayers()[0].money).toBe(1000);
     receive(parts.at(-1)!);
@@ -630,7 +631,7 @@ describe("online authoritative economy updates", () => {
     const payment = result([{ playerId: "a", money: 1200 }, { playerId: "b", money: 800 }]);
     const snapshot = relaySnapshot(structuredClone(players), [shot(1)]);
     snapshot.authoritySlot = 1;
-    const advance = { type: "STATE_UPDATE", roundNumber: 1, eventSequence: 1, currentPlayerIndex: 1,
+    const advance = { type: "STATE_UPDATE", ...openingWeather, roundNumber: 1, eventSequence: 1, currentPlayerIndex: 1,
       roundEnded: false, economicRevision: 1 };
     if (timing !== "snapshot only") {
       receive(shot(1));
@@ -815,7 +816,7 @@ describe("online authoritative economy updates", () => {
       receive(shopFinish(roster, round - 1));
       if (fault === "after activation") tm.onAuthoritativeShotSettled?.(1, "LIVE_LOCAL");
       if (fault !== "no opening update") receive({
-        type: "STATE_UPDATE", roundNumber: round, eventSequence: 0, economicRevision: 4,
+        type: "STATE_UPDATE", ...openingWeather, roundNumber: round, eventSequence: 0, economicRevision: 4,
         currentPlayerIndex: 0, roundEnded: false, players: roster,
       });
       if (fault === "stale revision") receive(shot(3, round, 1));
@@ -854,7 +855,7 @@ describe("online authoritative economy updates", () => {
     for (const part of parts.slice(0, -1)) receive(part);
     receive(next);
     receive({ ...result([{ playerId: "a", money: 1200 }]), shotId: 2, economicRevision: 5 });
-    receive({ type: "STATE_UPDATE", roundNumber: 2, eventSequence: 1, economicRevision: 5,
+    receive({ type: "STATE_UPDATE", ...openingWeather, roundNumber: 2, eventSequence: 1, economicRevision: 5,
       currentPlayerIndex: 1, roundEnded: false });
     expect(fire).toHaveBeenCalledTimes(1);
     expect(confirm).not.toHaveBeenCalled();
@@ -881,7 +882,7 @@ describe("online authoritative economy updates", () => {
     receive(shot(1));
     receive({ type: "ROUND_END", players, roundNumber: 1, roundWinnerId: null, isDraw: true });
     receive(shopFinish(players));
-    receive({ type: "STATE_UPDATE", roundNumber: 2, eventSequence: 0, economicRevision: 4,
+    receive({ type: "STATE_UPDATE", ...openingWeather, roundNumber: 2, eventSequence: 0, economicRevision: 4,
       currentPlayerIndex: 0, roundEnded: false, players });
     receive(next);
     if (fault === "gap") receive(shot(4, 2, 3));
@@ -914,7 +915,7 @@ describe("online authoritative economy updates", () => {
     mockAppliedShopFinish(engine, opts).mockImplementationOnce(() => {});
     const finish = shopFinish(players);
     receive(finish);
-    receive({ type: "STATE_UPDATE", roundNumber: 2, eventSequence: 0, economicRevision: 4,
+    receive({ type: "STATE_UPDATE", ...openingWeather, roundNumber: 2, eventSequence: 0, economicRevision: 4,
       currentPlayerIndex: 0, roundEnded: false, players });
     receive(shot(2, 2, 1));
     const payment = { ...result([{ playerId: "a", money: 1200 }]), shotId: 2, economicRevision: 5 };
@@ -1040,7 +1041,7 @@ describe("online authoritative economy updates", () => {
             currentPlayerIndex: 0, freeAdvisor: true, freeWeapons: false });
           break;
         case "STATE_UPDATE":
-          f.deliver({ type, players, currentPlayerIndex: 1, roundEnded: false });
+          f.deliver({ type, ...openingWeather, players, currentPlayerIndex: 1, roundEnded: false });
           break;
         case "ROUND_END":
           f.deliver({ type, players, roundNumber: 1, roundWinnerId: "a", isDraw: false });
@@ -1166,7 +1167,7 @@ describe("online authoritative economy updates", () => {
 
     const players = [{ ...f.players[0], money: 1250 }, f.players[1]];
     f.receive({ type: "FREE_ROUND_START", completedRoundNumber: 1, nextRoundNumber: 2, map: makeRoundMap(2), players });
-    f.receive({ type: "STATE_UPDATE", roundNumber: 2, eventSequence: 0, currentPlayerIndex: 0, roundEnded: false, players });
+    f.receive({ type: "STATE_UPDATE", ...openingWeather, roundNumber: 2, eventSequence: 0, currentPlayerIndex: 0, roundEnded: false, players });
     f.receive(shot(2, 2, 1));
     f.receive({
       ...result([{ playerId: "a", money: 1300 }, { playerId: "b", money: 800 }]),
@@ -1183,7 +1184,7 @@ describe("online authoritative economy updates", () => {
       f.receive({ type: "ROUND_END", roundNumber: 2, players: finalPlayers, roundWinnerId: "a", isDraw: false });
       f.receive({ ...readyState([]), roundNumber: 2 });
     } else {
-      f.receive({ type: "STATE_UPDATE", roundNumber: 2, eventSequence: 1, currentPlayerIndex: 1, roundEnded: false });
+      f.receive({ type: "STATE_UPDATE", ...openingWeather, roundNumber: 2, eventSequence: 1, currentPlayerIndex: 1, roundEnded: false });
     }
     expect(f.engine.getInitialRoundMap()?.roundNumber).toBe(1);
     expect(f.opts.lastAppliedShotIdRef.current).toBe(0);
@@ -1906,6 +1907,40 @@ describe("online authoritative economy updates", () => {
     expect(dispatch).toHaveBeenCalledWith({ type: "SET_FIRE_PENDING", intent: null });
   });
 
+  it("requests just one fresh snapshot when a failed request is retried while disconnected", () => {
+    const { opts, handle, send } = setup();
+    const failed = opts.gameWsRef.current!;
+    const reconnect = { readyState: 1, send: vi.fn(), close: vi.fn() } as unknown as WebSocket;
+    vi.stubGlobal("WebSocket", Object.assign(vi.fn(function () { return reconnect; }), { OPEN: 1, CONNECTING: 0 }));
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const request = { type: "REQUEST_GAME_START", protocolVersion: ONLINE_PROTOCOL_VERSION,
+      roundNumber: 1, lastSeenShotId: 0, lastAppliedShopEpoch: 0 };
+    send.mockImplementationOnce(() => { throw new Error("socket unavailable"); });
+    handle.send(request);
+    expect(failed.close).toHaveBeenCalledOnce();
+    failed.onclose?.call(failed, { code: 1006 } as CloseEvent);
+    handle.send(request);
+    opts.lastSeenShotIdRef.current = 2;
+    vi.advanceTimersByTime(2000);
+    reconnect.onopen?.call(reconnect, new Event("open"));
+    expect(reconnect.send).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ ...request, lastSeenShotId: 2 }));
+  });
+
+  it("announces a normal shop transition after reconnecting to an already completed round", () => {
+    const { engine, players, opts, receive } = setup();
+    const announceOnlineGust = vi.fn();
+    Object.assign(opts, { announceOnlineGust });
+    opts.gamePhaseRef.current = "SHOP";
+    opts.currentMancheRef.current = 2;
+    opts.lastCompletedRoundNumberRef.current = 1;
+    mockAppliedShopFinish(engine, opts);
+    for (const part of fragmentCombat(relaySnapshot(players, [shot(1)]), "completed-shop")) receive(part);
+    const finish = shopFinish(players);
+    receive(finish);
+    expect(announceOnlineGust).toHaveBeenCalledExactlyOnceWith(2, 1, finish.map.weather);
+    expect(engine.getTurnManager().getCurrentTurnInfo()?.isCatchUp).toBe(false);
+  });
+
   it("clears seenBatchIds on SHOP_FINISH so catch-up batch tracking stays bounded per round", () => {
     const { engine, players, receive, opts, handle } = setup();
     const tm = engine.getTurnManager();
@@ -2187,7 +2222,7 @@ describe("online authoritative economy updates", () => {
       roundEarningsByPlayer: { a: 0, b: 200, c: 0 },
     });
     receive({
-      type: "STATE_UPDATE",
+      type: "STATE_UPDATE", ...openingWeather,
       roundNumber: 1,
       eventSequence: 1,
       economicRevision: 2,
@@ -2295,7 +2330,7 @@ describe("online authoritative economy updates", () => {
 
     // 2. Server STATE_UPDATE confirms AI-2 (slot 2) after the replay.
     receive({
-      type: "STATE_UPDATE",
+      type: "STATE_UPDATE", ...openingWeather,
       roundNumber: 1,
       eventSequence: 1,
       economicRevision: 2,
@@ -2351,7 +2386,7 @@ describe("online authoritative economy updates", () => {
       economicRevision: 2,
     });
     receive({
-      type: "STATE_UPDATE",
+      type: "STATE_UPDATE", ...openingWeather,
       roundNumber: 1,
       eventSequence: 1,
       economicRevision: 2,
@@ -2384,7 +2419,7 @@ describe("online authoritative economy updates", () => {
       roundEarningsByPlayer: { a: 200, b: 200 },
     });
     receive({
-      type: "STATE_UPDATE",
+      type: "STATE_UPDATE", ...openingWeather,
       roundNumber: 1,
       eventSequence: 2,
       economicRevision: 3,
@@ -2476,7 +2511,7 @@ describe("online authoritative economy updates", () => {
 
     // A STATE_UPDATE repeating the initial turn at the same sequence must still keep controls locked.
     receive({
-      type: "STATE_UPDATE",
+      type: "STATE_UPDATE", ...openingWeather,
       roundNumber: 1,
       eventSequence: 1,
       economicRevision: 2,
@@ -2492,7 +2527,7 @@ describe("online authoritative economy updates", () => {
 
     // Once the server advances to AI slot 1, the local shot wait clears.
     receive({
-      type: "STATE_UPDATE",
+      type: "STATE_UPDATE", ...openingWeather,
       roundNumber: 1,
       eventSequence: 1,
       economicRevision: 2,
@@ -2662,13 +2697,33 @@ describe("online authoritative economy updates", () => {
 
     receive(shot(1));
     for (let i = 0; i < MAX_BUFFERED_COMBAT_MESSAGES; i++) {
-      receive({ type: "STATE_UPDATE", roundNumber: 1, eventSequence: 1, currentPlayerIndex: 0, roundEnded: false });
+      receive({ type: "STATE_UPDATE", ...openingWeather, roundNumber: 1, eventSequence: 1, currentPlayerIndex: 0, roundEnded: false });
     }
     expect(dispatch).not.toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
 
-    deliver({ type: "STATE_UPDATE", roundNumber: 1, eventSequence: 1, currentPlayerIndex: 0, roundEnded: false });
+    deliver({ type: "STATE_UPDATE", ...openingWeather, roundNumber: 1, eventSequence: 1, currentPlayerIndex: 0, roundEnded: false });
     expect(error).toHaveBeenCalledWith("[Game] invalid WS message", expect.objectContaining({ message: "Combat buffer overflow" }));
     expect(dispatch).toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
+  });
+
+  it.each(["STATE_UPDATE", "ZEUS_STATE"] as const)("never grants the next turn on a standalone %s without cycle weather", type => {
+    const { engine, players, receive } = setup();
+    const tm = engine.getTurnManager();
+    tm.setLocalPlayerId("a");
+    const snapshot = { ...relaySnapshot(players, [shot(1)]), currentPlayerIndex: 1,
+      activeShot: null, activeShotId: null, events: [] };
+    for (const part of fragmentCombat(snapshot, "turn-weather")) receive(part);
+    const control = type === "STATE_UPDATE" ? { type, roundEnded: false } : snapshot.zeus;
+    const turn = { ...control, currentPlayerIndex: 0, roundNumber: 1, eventSequence: 0 };
+    receive(turn);
+    expect(tm.getCurrentTurnInfo()?.playerId).toBe("b");
+    expect(tm.captureAdvisorState()).toBeNull();
+    expect(tm.tryFire()).toBe(false);
+    const weather = makeGustV4Weather({ gustSpeed: 135 });
+    receive({ ...turn, weather, weatherCycle: 2 });
+    expect(tm.getCurrentTurnInfo()?.playerId).toBe("a");
+    expect(engine.getWeather()).toEqual(weather);
+    expect(tm.captureAdvisorState()).not.toBeNull();
   });
 
   it.each([NaN, 1.5, Number.MAX_SAFE_INTEGER + 1])("ignores unsafe weather cycle %s before applying a turn", weatherCycle => {
@@ -2696,7 +2751,7 @@ describe("online authoritative economy updates", () => {
     expect(engine.getTurnManager().getCurrentTurnInfo()?.isSpecialTurn).toBe(true);
     expect(announceOnlineGust).not.toHaveBeenCalled();
 
-    receive({ ...zeus, currentPlayerIndex: 1 });
+    receive({ ...zeus, ...openingWeather, currentPlayerIndex: 1 });
     expect(announceOnlineGust).toHaveBeenCalledExactlyOnceWith(1, 1, snapshot.weather);
   });
 
@@ -2840,6 +2895,28 @@ describe("online authoritative economy updates", () => {
     expect(tm.getCurrentTurnInfo()?.playerId).toBe("b");
   });
 
+  it.each([true, false])("checks duplicates of the catch-up prefix before reconstructing (same weather: %s)", identical => {
+    const { engine, players, receive, deliver, dispatch } = setup();
+    const fire = vi.spyOn(engine.getTurnManager(), "executeRemoteFire").mockImplementation(() => {});
+    const reconstruct = vi.spyOn(engine, "reconstructCombat");
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const snapshot = { ...relaySnapshot(players, [shot(1)]), activeShot: null, activeShotId: null,
+      weatherCycle: 2, weather: makeGustV4Weather({ gustSpeed: 130 }) };
+    const parts = fragmentCombat(snapshot, "prefix-duplicate");
+    for (const part of parts.slice(0, -1)) receive(part);
+    receive(identical ? shot(1) : { ...shot(1), weather: makeGustV4Weather({ baseSpeed: 12 }) });
+    if (identical) {
+      receive(parts.at(-1)!);
+      expect(fire).toHaveBeenCalledTimes(1);
+    } else {
+      deliver(parts.at(-1)!);
+      expect(error).toHaveBeenCalledWith("[Game] invalid WS message", expect.objectContaining({ message: "Contradictory combat event" }));
+      expect(dispatch).toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
+      expect(reconstruct).not.toHaveBeenCalled();
+      expect(fire).not.toHaveBeenCalled();
+    }
+  });
+
   it("blocks payments and turn changes after a SHOT with missing weather until a valid catch-up", () => {
     const { engine, players, deliverRaw, deliver, dispatch, receive } = setup();
     vi.spyOn(console, "error").mockImplementation(() => {});
@@ -2849,7 +2926,7 @@ describe("online authoritative economy updates", () => {
     const fire = vi.spyOn(tm, "executeRemoteFire").mockImplementation(() => {});
     deliverRaw(JSON.stringify({ ...shot(1), weather: undefined }));
     deliver(result([{ playerId: "a", money: 1200 }, { playerId: "b", money: 800 }]));
-    deliver({ type: "STATE_UPDATE", roundNumber: 1, eventSequence: 1, currentPlayerIndex: 1, roundEnded: false });
+    deliver({ type: "STATE_UPDATE", ...openingWeather, roundNumber: 1, eventSequence: 1, currentPlayerIndex: 1, roundEnded: false });
     expect(dispatch).toHaveBeenCalledWith({ type: "SET_NETWORK_ERROR", key: "combat_catch_up_invalid" });
     expect(confirm).not.toHaveBeenCalled();
     expect(tm.getCurrentTurnInfo()).toMatchObject({ playerId: "a", isCatchUp: true });

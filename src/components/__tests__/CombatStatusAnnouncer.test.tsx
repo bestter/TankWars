@@ -810,6 +810,55 @@ describe("CombatStatusAnnouncer", () => {
     expect(region.textContent).toBe("Tour 2, CPU 2, vent EST force 40");
   });
 
+  it.each(["Carlo", "Bob"])("skips queued LIVE_REMOTE turns after %s and announces only the current weather", (lastPlayer) => {
+    const status = (playerName: string, wind: number, gustSpeed: number, overrides: Partial<CurrentTurnInfo> = {}) => (
+      <CombatStatusAnnouncer
+        gameMode="online" round={1} wind={wind} gustSpeed={gustSpeed} weatherModel="gust-v4"
+        turnInfo={{
+          ...baseTurnInfo, playerId: playerName, playerName, isInputLocked: playerName !== "Bob",
+          isResolving: false, isCatchUp: false, ...overrides,
+        }}
+      />
+    );
+    const { rerender } = render(status(lastPlayer, -20, -120));
+    const region = screen.getByRole("status");
+    expect(region.textContent).toContain("Bourrasque OUEST, 75–149 px/s");
+
+    // Only an already announced player gets the regular shot and falling updates.
+    rerender(status("Carlo", -20, -120, { isResolving: true }));
+    expect(region.textContent).toBe(lastPlayer === "Carlo" ? "Résolution du tir" : "");
+    rerender(status("Carlo", -20, -120, { isResolving: true, tanksAreFalling: true }));
+    expect(region.textContent).toBe(lastPlayer === "Carlo" ? "Chute des tanks" : "");
+
+    // Live shots queued while Bob lagged behind span two weather cycles.
+    rerender(status("Diane", -20, -120, { isResolving: true }));
+    expect(region.textContent).toBe("");
+    rerender(status("Diane", -20, -120, { isResolving: true, tanksAreFalling: true }));
+    expect(region.textContent).toBe("");
+    rerender(status("Alice", 40, 0, { isResolving: true }));
+    expect(region.textContent).toBe("");
+    rerender(status("Alice", 40, 0, { isAwaitingServerTurn: true }));
+    expect(region.textContent).toBe("");
+
+    // Online sync can return to the same player with the same turn number.
+    rerender(status("Bob", 40, 0));
+    expect(region.textContent).toBe("Tour 1, Bob. Vent de base EST, 40 px/s. Bourrasque terminée, 0 px/s");
+    rerender(status("Bob", 40, 0, { isInputLocked: true, isResolving: true }));
+    expect(region.textContent).toBe("Résolution du tir");
+    rerender(status("Carlo", 40, 0));
+    expect(region.textContent).toBe("Tour 1, Carlo. Vent de base EST, 40 px/s. Bourrasque CALME, 0 px/s");
+  });
+
+  it("stays silent when mounted in the middle of an online shot and announces the first current player", () => {
+    const { rerender } = render(
+      <CombatStatusAnnouncer gameMode="online" round={1} turnInfo={{ ...baseTurnInfo, isResolving: true }} wind={-20} />,
+    );
+    const region = screen.getByRole("status");
+    expect(region.textContent).toBe("");
+    rerender(<CombatStatusAnnouncer gameMode="online" round={1} turnInfo={{ ...baseTurnInfo, isResolving: false }} wind={40} />);
+    expect(region.textContent).toBe("Tour 1, Player 1, vent EST force 40");
+  });
+
   it("waits for STATE_UPDATE after recovered shot earnings before announcing the player and gust", () => {
     const recovered = {
       ...baseTurnInfo, playerId: "p2", playerName: "Guest", isInputLocked: true, isResolving: false,

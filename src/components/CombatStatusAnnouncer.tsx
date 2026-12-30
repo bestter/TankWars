@@ -6,6 +6,7 @@ import { getWindDirectionKey } from "./windI18n";
 import { gustHudLabel, isGustActive, readGust } from "./gustReading";
 
 export interface CombatStatusAnnouncerProps {
+  readonly gameMode?: "local" | "online";
   readonly round: number;
   readonly turnInfo: CurrentTurnInfo | null;
   readonly wind: number;
@@ -25,13 +26,15 @@ interface TurnTracking {
   hasAnnouncedResolving: boolean;
   hasAnnouncedFalling: boolean;
   hadActiveGust: boolean;
+  skippedOnlineTurn: boolean;
 }
 
 function areAnnouncerPropsEqual(
   prev: CombatStatusAnnouncerProps,
   next: CombatStatusAnnouncerProps,
 ): boolean {
-  if (prev.round !== next.round || prev.wind !== next.wind || prev.gustSpeed !== next.gustSpeed ||
+  if (prev.gameMode !== next.gameMode || prev.round !== next.round ||
+    prev.wind !== next.wind || prev.gustSpeed !== next.gustSpeed ||
     prev.weatherModel !== next.weatherModel) return false;
   const a = prev.turnInfo;
   const b = next.turnInfo;
@@ -51,6 +54,7 @@ function areAnnouncerPropsEqual(
 }
 
 export const CombatStatusAnnouncer = memo(function CombatStatusAnnouncer({
+  gameMode,
   round,
   turnInfo,
   wind,
@@ -97,11 +101,20 @@ export const CombatStatusAnnouncer = memo(function CombatStatusAnnouncer({
     const currentTracking = trackingRef.current;
     const isNewTurn =
       !currentTracking ||
+      currentTracking.skippedOnlineTurn ||
       currentTracking.round !== round ||
       currentTracking.turn !== turn ||
       currentTracking.playerId !== playerId;
 
     if (isNewTurn) {
+      // A queued LIVE_REMOTE shot can reach the HUD already resolving, outside catch-up.
+      // Keep the last spoken gust, even if the queue returns to the same player and turn.
+      if (gameMode === "online" && isResolvingProp) {
+        if (currentTracking) currentTracking.skippedOnlineTurn = true;
+        el.textContent = "";
+        return;
+      }
+
       const windInfo = formatWindDisplay(wind);
       let announcement: string;
       let hadActiveGust = false;
@@ -109,15 +122,11 @@ export const CombatStatusAnnouncer = memo(function CombatStatusAnnouncer({
       if (gustSpeed !== undefined) {
         const gust = readGust(weatherModel, gustSpeed);
         const gustIsActive = isGustActive(gust);
-        const turnAdvanced =
-          currentTracking !== null &&
-          (turn > currentTracking.turn ||
-            (turn === currentTracking.turn && playerId !== currentTracking.playerId));
         const gustEnded =
           !gustIsActive &&
           currentTracking !== null &&
           currentTracking.round === round &&
-          turnAdvanced &&
+          turn >= currentTracking.turn &&
           currentTracking.hadActiveGust;
         hadActiveGust = gustIsActive;
         const base = t("wind_base_label", { label: t(getWindDirectionKey(windInfo)), strength: windInfo.strength });
@@ -157,6 +166,7 @@ export const CombatStatusAnnouncer = memo(function CombatStatusAnnouncer({
         hasAnnouncedResolving: false,
         hasAnnouncedFalling: false,
         hadActiveGust,
+        skippedOnlineTurn: false,
       };
       el.textContent = announcement;
       return;
@@ -177,6 +187,7 @@ export const CombatStatusAnnouncer = memo(function CombatStatusAnnouncer({
       }
     }
   }, [
+    gameMode,
     round,
     hasTurnInfo,
     turn,

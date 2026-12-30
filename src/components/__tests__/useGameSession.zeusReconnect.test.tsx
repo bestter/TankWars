@@ -179,6 +179,7 @@ describe("useGameSession Zeus reconnect", () => {
     };
     const zeusState = {
       type: "ZEUS_STATE",
+      weather: makeGustV4Weather(), weatherCycle: 1,
       eventSequence: 1, roundNumber: 1,
       activeZeusId: "player-2",
       currentPlayerIndex: 1,
