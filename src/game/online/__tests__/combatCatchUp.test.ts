@@ -335,4 +335,19 @@ describe("coherent bounded combat transport", () => {
       expect(() => validatedCombatSuffix(base, [firstShot, futureControl])).toThrow("Invalid combat weather");
     },
   );
+
+  it.each([
+    { label: "weather without weatherCycle", weather: makeGustV4Weather({ baseSpeed: 12, gustSpeed: 80, referenceY: 300 }), weatherCycle: undefined },
+    { label: "weatherCycle without weather", weather: undefined, weatherCycle: 2 },
+    { label: "mismatched baseSpeed vs round map", weather: makeGustV4Weather({ baseSpeed: -12, gustSpeed: 80, referenceY: 300 }), weatherCycle: 2 },
+    { label: "regressed weatherCycle below prefixWeather", weather: makeGustV4Weather({ baseSpeed: 12, gustSpeed: 80, referenceY: 300 }), weatherCycle: 1 },
+    { label: "conflicting gustSpeed on same prefix cycle", weather: makeGustV4Weather({ baseSpeed: 12, gustSpeed: -90, referenceY: 300 }), weatherCycle: 2 },
+  ])("rejects inconsistent snapshot baseline ($label) in validatedCombatSuffix", ({ weather, weatherCycle }) => {
+    const opening = makeGustV4Weather({ baseSpeed: 12, gustSpeed: 80, referenceY: 300 });
+    const cycle2 = makeGustV4Weather({ baseSpeed: 12, gustSpeed: 140, referenceY: 300 });
+    const base = snapshot(1);
+    base.map = makeRoundMap(1, 300, opening);
+    base.events = [{ ...(base.events[0] as ShotMessage), weather: cycle2, weatherCycle: 2 }];
+    expect(() => validatedCombatSuffix({ ...base, weather, weatherCycle }, [])).toThrow("Invalid combat weather");
+  });
 });

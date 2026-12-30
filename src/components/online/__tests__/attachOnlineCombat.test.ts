@@ -3322,4 +3322,49 @@ describe("online authoritative economy updates", () => {
 
     expect(clearGustAnnouncement).toHaveBeenCalledWith();
   });
+
+  it("restores synchronization, unlocks controls, and announces the new cycle if an oldBatch COMBAT_CATCH_UP_BEGIN arrives after transitioning to COMBAT", () => {
+    const { engine, players, opts, handle, receive } = setup();
+    mockAppliedShopFinish(engine, opts);
+    const tm = engine.getTurnManager();
+    const announceOnlineGust = vi.fn();
+    Object.assign(opts, { announceOnlineGust });
+
+    // Request catch-up while still in round 1 combat.
+    handle.send({
+      type: "REQUEST_GAME_START",
+      protocolVersion: ONLINE_PROTOCOL_VERSION,
+      roundNumber: 1,
+      lastSeenShotId: 0,
+      lastAppliedShopEpoch: 0,
+    });
+    expect(tm.getCurrentTurnInfo()?.isCatchUp).toBe(true);
+
+    // Transition to round 2 completes before the old round-1 catch-up begins.
+    const round2Weather = makeGustV4Weather({ baseSpeed: 10, gustSpeed: 150, referenceY: 300 });
+    const round2Map = makeRoundMap(2, 300, round2Weather);
+    opts.lastCompletedRoundNumberRef.current = 1;
+    receive({
+      type: "SHOP_FINISH",
+      shopEpoch: 1,
+      completedRoundNumber: 1,
+      nextRoundNumber: 2,
+      players,
+      map: round2Map,
+    });
+    expect(tm.getCurrentTurnInfo()?.isCatchUp).toBe(true);
+    expect(announceOnlineGust).not.toHaveBeenCalled();
+
+    // Defensive path: round 1 COMBAT_CATCH_UP_BEGIN arrives after round 2 is already in COMBAT.
+    receive({
+      type: "COMBAT_CATCH_UP_BEGIN",
+      catchUpId: "old-round-1-batch",
+      roundNumber: 1,
+      fragmentCount: 2,
+      boundary: 0,
+    });
+
+    expect(tm.getCurrentTurnInfo()?.isCatchUp).toBe(false);
+    expect(announceOnlineGust).toHaveBeenCalledWith(2, 1, round2Weather);
+  });
 });

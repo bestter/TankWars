@@ -1378,7 +1378,17 @@ export function attachOnlineCombat(
             : part.roundNumber <= abandonedRoundNumber || part.roundNumber <= lastCompleted;
           if (oldBatch) {
             // The round ended while its snapshot was pending: nothing is left to replay.
-            if (part.type === "COMBAT_CATCH_UP_BEGIN" && opts.gamePhaseRef.current !== "COMBAT") tm.unlockAfterCatchUp();
+            if (part.type === "COMBAT_CATCH_UP_BEGIN") {
+              if (opts.gamePhaseRef.current !== "COMBAT") {
+                tm.unlockAfterCatchUp();
+              } else if (receivingBatch === null && recovery === null) {
+                synchronized = true;
+                if (!shotQueue.replayActiveNow && shotQueue.pendingCount === 0 && shotQueue.activeServerShotId === null) {
+                  tm.unlockAfterCatchUp();
+                  maybeAnnounceCurrentOnlineCycle();
+                }
+              }
+            }
             if (part.type === "COMBAT_CATCH_UP_FRAGMENT" && part.kind === "EVENTS") {
               for (const event of part.events) {
                 if (event.type === "SHOT") {

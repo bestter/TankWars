@@ -227,10 +227,21 @@ export function validatedCombatSuffix(
   const roundWeather = snapshot.map?.weather;
   if (isGustV4Weather(roundWeather, ROUND_HEIGHT)) {
     const prefixWeather = validateWeatherProgression(roundWeather, snapshot.events);
-    const baseline =
-      snapshot.weather !== undefined && snapshot.weatherCycle !== undefined && snapshot.weatherCycle >= prefixWeather.cycle
-        ? { cycle: snapshot.weatherCycle, gustSpeed: snapshot.weather.gustSpeed }
-        : prefixWeather;
+    let baseline = prefixWeather;
+    if (snapshot.weather !== undefined || snapshot.weatherCycle !== undefined) {
+      if (
+        snapshot.weather === undefined ||
+        snapshot.weatherCycle === undefined ||
+        !isSameRoundGustV4Weather(snapshot.weather, roundWeather, ROUND_HEIGHT) ||
+        !Number.isSafeInteger(snapshot.weatherCycle) ||
+        snapshot.weatherCycle < prefixWeather.cycle ||
+        (snapshot.weatherCycle === prefixWeather.cycle &&
+          snapshot.weather.gustSpeed !== prefixWeather.gustSpeed)
+      ) {
+        throw new Error("Invalid combat weather");
+      }
+      baseline = { cycle: snapshot.weatherCycle, gustSpeed: snapshot.weather.gustSpeed };
+    }
     const maxSequence = snapshot.events.length + ordered.length;
     const timeline: (CombatEvent | CombatControl)[] = [...(controls.get(snapshot.events.length) ?? [])];
     for (const event of ordered) {
