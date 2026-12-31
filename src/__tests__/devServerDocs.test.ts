@@ -33,14 +33,14 @@ describe('Vite dev server documentation routes', () => {
       lang: 'en',
       title: "Player Guide | Bestter's TankWars",
       contentMarker: 'class="doc-steps"',
-      uniqueText: 'Space fires',
+      uniqueText: 'Base wind and gusts',
     },
     {
       path: '/fr/guide/',
       lang: 'fr',
       title: "Guide du joueur | Bestter's TankWars",
       contentMarker: 'class="doc-steps"',
-      uniqueText: 'Espace pour tirer',
+      uniqueText: 'Vent de base et bourrasques',
     },
     {
       path: '/weapons/',
@@ -60,15 +60,15 @@ describe('Vite dev server documentation routes', () => {
       path: '/faq/',
       lang: 'en',
       title: "Frequently Asked Questions (FAQ) | Bestter's TankWars",
-      contentMarker: 'class="doc-faq-item"',
-      uniqueText: 'Scorched Earth',
+      contentMarker: 'id="reserved-names" class="doc-faq-item"',
+      uniqueText: 'href="#reserved-names"',
     },
     {
       path: '/fr/faq/',
       lang: 'fr',
       title: "Foire aux questions (FAQ) | Bestter's TankWars",
-      contentMarker: 'class="doc-faq-item"',
-      uniqueText: 'Kenneth Morse',
+      contentMarker: 'id="reserved-names" class="doc-faq-item"',
+      uniqueText: 'href="#reserved-names"',
     },
   ])('serves $path with rendered HTML, language, title, and route content', async ({
     path,
@@ -88,6 +88,11 @@ describe('Vite dev server documentation routes', () => {
     expect(html).toContain(`<title>${escapedTitle}</title>`);
     expect(html).toContain(contentMarker);
     expect(html).toContain(uniqueText);
+    if (path.endsWith('/faq/')) {
+      expect(html).toContain('class="doc-faq-anchor"');
+      expect(html).toContain('id="offline" class="doc-faq-item"');
+      expect(html).toContain(lang === 'fr' ? 'aria-label="Lien direct vers : ' : 'aria-label="Direct link to: ');
+    }
     expect(html).toContain('href="/docs.css"');
     expect(html).not.toContain('id="root"');
     expect(html).not.toContain('sw-register.js');

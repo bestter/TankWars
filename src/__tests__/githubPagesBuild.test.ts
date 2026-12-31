@@ -4,12 +4,13 @@ import path from 'node:path';
 import { build } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { expectShareCard, shareSelector } from './expectShareCard';
-import { getFaqContent, getGuideContent, getWeaponsContent } from '../staticSite/content';
+import { FAQ_ENTRY_IDS, getFaqContent, getGuideContent, getWeaponsContent } from '../staticSite/content';
 import { version } from '../../package.json';
 import {
   CLUSTER_SUBMUNITION_COUNT,
   THERMONUCLEAR_INSTANT_KILL_RADIUS,
 } from '../game/combatConstants';
+import { getPlayerNameIssue, isReservedPlayerName, PLAYER_NAME_MAX_LENGTH } from '../game/playerNames';
 import { reinforcedShieldCapacity, shieldAtRoundStart, standardShieldCapacity } from '../game/round/shield';
 import { getShopPolicy } from '../game/shop/shopPolicy';
 import {
@@ -17,6 +18,19 @@ import {
   ADVISOR_TOKEN_PRICE,
   REINFORCED_SHIELD_PRICE,
 } from '../game/shop/shopTransaction';
+import {
+  GUST_ANNOUNCEMENT_DURATION_MS,
+  GUST_ANNOUNCEMENT_LOCK_MS,
+} from '../components/gameCanvasReducer';
+import {
+  CALM_CHANCE,
+  GUST_REPEAT_CHANCE,
+  GUST_V4_BANDS,
+  GUST_V4_MAX_REPEAT_SPEED,
+  GUST_V4_MAX_SPEED,
+  GUST_V4_MIN_SPEED,
+  MAX_BASE_WIND_SPEED,
+} from '../game/wind';
 import en from '../locales/en.json';
 import fr from '../locales/fr.json';
 import { GRENADE_MAX_BOUNCES, TERRAIN_MATERIAL } from '../types/terrain';
@@ -243,7 +257,7 @@ function expectScrollableNativeTable(table: HTMLTableElement) {
   }
 }
 
-function expectCoarseTouchTargets(doc: Document) {
+function expectCoarseTouchTargets(doc: Document, faqDoc: Document) {
   const docsCss = readFileSync('public/docs.css', 'utf8');
   const stylesheet = document.createElement('style');
   stylesheet.textContent = docsCss;
@@ -258,15 +272,42 @@ function expectCoarseTouchTargets(doc: Document) {
       );
       expect(hasInlineFlex, `${selector} must not stay display: inline so min-block-size applies`).toBe(true);
     }
+
+    const faqAnchor = faqDoc.querySelector('.doc-faq-anchor');
+    expect(faqAnchor, 'Expected .doc-faq-anchor in rendered FAQ').not.toBeNull();
+    expect(rules.some(
+      (rule) => faqAnchor!.matches(rule.selectorText)
+        && rule.style.getPropertyValue('display') === 'inline-flex'
+        && rule.style.getPropertyValue('flex-shrink') === '0'
+        && rule.style.getPropertyValue('min-block-size') === '24px'
+        && rule.style.getPropertyValue('min-inline-size') === '24px',
+    ), '.doc-faq-anchor must stay inline-flex, non-shrinking, and at least 24x24 px').toBe(true);
+
+    const faqHeader = faqDoc.querySelector('.doc-faq-header');
+    const faqHeading = faqDoc.querySelector('.doc-faq-item h2');
+    expect(faqHeader).not.toBeNull();
+    expect(faqHeading).not.toBeNull();
+    expect(rules.some((rule) => faqHeader!.matches(rule.selectorText) && rule.style.getPropertyValue('display') === 'flex')).toBe(true);
+    expect(rules.some(
+      (rule) => faqHeading!.matches(rule.selectorText)
+        && /^0(?:px)?$/.test(rule.style.getPropertyValue('min-inline-size')),
+    )).toBe(true);
+    expect(docsCss).toMatch(/\.doc-faq-item\s*\{[^}]*scroll-margin-block-start:/);
+    expect(docsCss).toMatch(/\.doc-faq-item:target\s*\{[^}]*padding-inline-start:\s*11px[^}]*border-color:\s*var\(--vga-yellow\)[^}]*border-inline-start-width:\s*4px/);
+
     const coarseBlock = docsCss.match(/@media\s*\(\s*pointer:\s*coarse\s*\)\s*\{([\s\S]*?)\n\}/);
+    expect(coarseBlock?.[1]).toContain('.doc-faq-anchor');
     expect(coarseBlock?.[1]).toContain('.doc-footer a');
     expect(coarseBlock?.[1]).toContain('min-block-size: 44px');
     expect(coarseBlock?.[1]).toContain('min-inline-size: 44px');
 
     const forcedColorsBlock = docsCss.match(/@media\s*\(\s*forced-colors:\s*active\s*\)\s*\{([\s\S]*?)\n\}/);
     const forcedBorderRule = forcedColorsBlock?.[1].match(/([^{]+)\{\s*border-color:\s*CanvasText;\s*\}/);
+    expect(forcedBorderRule?.[1]).toContain('.doc-faq-anchor');
     expect(forcedBorderRule?.[1]).toContain('.doc-nav-link[aria-current="page"]');
     expect(forcedBorderRule?.[1]).toContain('.doc-main .doc-cta');
+    expect(forcedColorsBlock?.[1]).toMatch(/\.doc-faq-item:target\s*\{[^}]*border-color:\s*Highlight[^}]*outline:\s*2px solid Highlight/);
+    expect(forcedColorsBlock?.[1]).toMatch(/\.doc-faq-item:target\s+\.doc-faq-anchor\s*\{[^}]*border-color:\s*Highlight/);
 
     const appCss = readFileSync('src/App.css', 'utf8');
     const retroDocsRule = appCss.match(/\.retro-docs-link\s*\{([^}]*)\}/);
@@ -399,6 +440,26 @@ describe('static client documents', () => {
       sheet.remove();
     }
   });
+  it('keeps stable FAQ entry ids fixed and independent of localized question text', () => {
+    const enFaq = getFaqContent('en');
+    const frFaq = getFaqContent('fr');
+    const enIds = enFaq.entries.map((entry) => entry.id);
+    const frIds = frFaq.entries.map((entry) => entry.id);
+    expect(enIds).toEqual([...FAQ_ENTRY_IDS]);
+    expect(frIds).toEqual(enIds);
+    expect(new Set(enIds).size).toBe(FAQ_ENTRY_IDS.length);
+    for (const id of enIds) {
+      expect(id).toMatch(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
+      expect(id).not.toBe('main-content');
+      expect(id).not.toBe('faq');
+    }
+    // Every id is an explicit English canonical slug, never derived from the localized question wording.
+    for (let idx = 0; idx < enFaq.entries.length; idx += 1) {
+      expect(frFaq.entries[idx].question).not.toBe(enFaq.entries[idx].question);
+      expect(frFaq.entries[idx].id).toBe(enFaq.entries[idx].id);
+    }
+  });
+
   afterEach(() => vi.unstubAllEnvs());
 
   it('builds all ten official documents with reciprocal hreflang, localized graphs, and source-derived facts', async () => {
@@ -446,7 +507,7 @@ describe('static client documents', () => {
     for (const doc of [guideEn, guideFr, weaponsEn, weaponsFr, faqEn, faqFr]) {
       expectDocAssets(doc, '/', true);
     }
-    expectCoarseTouchTargets(guideEn);
+    expectCoarseTouchTargets(guideEn, faqEn);
     expectDocAssets(notFound, '/', false);
 
     expectHreflangReciprocity(docs);
@@ -547,9 +608,59 @@ describe('static client documents', () => {
       for (const ai of [en.ai_name_simple, en.ai_name_ok, en.ai_name_sniper, en.ai_name_expert]) {
         expect(text).toContain(ai);
       }
+      // Unified gust-v4 rules (#517 + #494) and online reserved-name summary (#491)
+      expect(text).toContain(String(MAX_BASE_WIND_SPEED));
+      expect(text).toContain(String(GUST_V4_MIN_SPEED));
+      expect(text).toContain(String(GUST_V4_MAX_SPEED));
+      expect(text).toContain(String(GUST_V4_MAX_REPEAT_SPEED));
+      for (const band of GUST_V4_BANDS) {
+        expect(text).toContain(`${band.min}–${band.max}`);
+      }
+      const calmChancePercent = Math.round(CALM_CHANCE * 100);
+      const gustRepeatChancePercent = Math.round(GUST_REPEAT_CHANCE * 100);
+      const gustBannerSecondsEn = String(GUST_ANNOUNCEMENT_DURATION_MS / 1000);
+      const gustBannerSecondsFr = gustBannerSecondsEn.replace('.', ',');
+      const gustLockSeconds = String(GUST_ANNOUNCEMENT_LOCK_MS / 1000);
+      const step3Text = doc.querySelectorAll('ol.doc-steps li')[2]?.textContent ?? '';
+      if (lang === 'fr') {
+        expect(step3Text).toMatch(/local comme en ligne/i);
+        expect(step3Text).toMatch(/dès le départ et à toute hauteur/i);
+        expect(step3Text).toMatch(/direction et sa plage de force/i);
+        expect(step3Text).toMatch(/lisez ensemble le vent de base et la bourrasque/i);
+        expect(text).toContain('Vent de base et bourrasques');
+        expect(text).toContain('gust-v4');
+        expect(text).toContain(`${calmChancePercent} %`);
+        expect(text).toContain(`${gustRepeatChancePercent} %`);
+        expect(text).toContain(`jusqu’à ${gustBannerSecondsFr} s`);
+        expect(text).toMatch(/disparaît plus tôt dès que le jeu accepte le lancement du premier tir, avant l’impact/i);
+        expect(text).not.toMatch(/dès la résolution du premier tir/i);
+        expect(text).toContain(`${gustLockSeconds} s`);
+        expect(text).toMatch(/sillage.*jaune.*cyan/i);
+        expect(text).toMatch(/auto-dégât/i);
+        expect(text).toMatch(/nom unique réservé pour la durée de la salle/i);
+      } else {
+        expect(step3Text).toMatch(/local and online/i);
+        expect(step3Text).toMatch(/from launch at any height/i);
+        expect(step3Text).toMatch(/direction and strength band/i);
+        expect(step3Text).toMatch(/read base wind and the cycle gust together/i);
+        expect(text).toContain('Base wind and gusts');
+        expect(text).toContain('gust-v4');
+        expect(text).toContain(`${calmChancePercent}%`);
+        expect(text).toContain(`${gustRepeatChancePercent}%`);
+        expect(text).toContain(`up to ${gustBannerSecondsEn} s`);
+        expect(text).toMatch(/disappearing earlier as soon as the game accepts the launch of the first shot, before impact/i);
+        expect(text).not.toMatch(/as soon as the first shot resolves/i);
+        expect(text).toContain(`${gustLockSeconds} s`);
+        expect(text).toMatch(/trail.*yellow.*cyan/i);
+        expect(text).toMatch(/zero self-damage earnings/i);
+        expect(text).toMatch(/unique name reserved for the lifetime of the room/i);
+      }
       const nodes = readJsonLdGraph(doc);
       const howTo = nodes.find((n) => n['@type'] === 'HowTo');
       expect(howTo?.inLanguage).toBe(lang);
+      expect(String(howTo?.url ?? '')).not.toContain('#');
+      expect(doc.querySelector('link[rel="canonical"]')?.getAttribute('href')).not.toContain('#');
+      expect(doc.querySelector('meta[property="og:url"]')?.getAttribute('content')).not.toContain('#');
       const visibleSteps = [...doc.querySelectorAll('ol.doc-steps li')].map((li) => li.textContent ?? '');
       const jsonSteps = (howTo?.step as Record<string, unknown>[]) ?? [];
       expect(jsonSteps.length).toBe(visibleSteps.length);
@@ -642,13 +753,26 @@ describe('static client documents', () => {
       expect(nodes.find((n) => n['@type'] === 'BreadcrumbList')).toBeDefined();
     }
 
-    // FAQ EN & FR: 8-12 questions matching FAQPage JSON-LD + BreadcrumbList
+    // FAQ EN & FR: 8-12 questions matching FAQPage JSON-LD + BreadcrumbList + stable anchors & reserved names (#491)
+    const faqIdsByLang: Record<'en' | 'fr', string[]> = { en: [], fr: [] };
     for (const [doc, lang] of [
       [faqEn, 'en'],
       [faqFr, 'fr'],
     ] as const) {
       const items = [...doc.querySelectorAll('article.doc-faq-item')];
-      const offlineItem = items.find((item) => /hors ligne|offline/i.test(item.querySelector('h2')?.textContent ?? ''));
+      expect(items).toHaveLength(FAQ_ENTRY_IDS.length);
+      const allDocIds = [...doc.querySelectorAll('[id]')].map((el) => el.id);
+      expect(new Set(allDocIds).size).toBe(allDocIds.length);
+      const itemIds = items.map((item) => item.id);
+      faqIdsByLang[lang] = itemIds;
+      expect(itemIds).toEqual([...FAQ_ENTRY_IDS]);
+      for (const id of itemIds) {
+        expect(id).toMatch(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
+        expect(id).not.toBe('main-content');
+        expect(id).not.toBe('faq');
+      }
+
+      const offlineItem = doc.querySelector('article#offline.doc-faq-item');
       const offlineAnswer = offlineItem?.querySelector('p')?.textContent;
       expect(offlineAnswer).toContain(lang === 'fr'
         ? 'faites aussi jouer un tour au profil OK'
@@ -662,6 +786,33 @@ describe('static client documents', () => {
       expect(offlineAnswer).toMatch(lang === 'fr'
         ? /pages absentes du cache.*nécessitent une connexion/i
         : /uncached pages.*require a connection/i);
+
+      const reservedItem = doc.querySelector('article#reserved-names.doc-faq-item');
+      expect(reservedItem).not.toBeNull();
+      const reservedAnswer = reservedItem?.querySelector('p')?.textContent ?? '';
+      expect(isReservedPlayerName('😀'.repeat(8))).toBe(true);
+      expect(getPlayerNameIssue('😀'.repeat(9))).toBe('TOO_LONG');
+      expect(reservedAnswer).toContain(String(PLAYER_NAME_MAX_LENGTH));
+      if (lang === 'fr') {
+        expect(reservedAnswer).toContain(`${PLAYER_NAME_MAX_LENGTH} unités UTF-16`);
+        expect(reservedAnswer).not.toContain(`${PLAYER_NAME_MAX_LENGTH} caractères`);
+        expect(reservedAnswer).toMatch(/8 émojis 😀 respectent la limite, tandis que 9 la dépassent/i);
+        expect(reservedAnswer).toMatch(/jusqu’à la fin de la salle/i);
+        expect(reservedAnswer).toMatch(/sans faire perdre l’invitation/i);
+        expect(reservedAnswer).toMatch(/nom libre modifiable/i);
+        expect(reservedAnswer).toMatch(/ni compte permanent ni profil global/i);
+        expect(doc.querySelector('meta[name="description"]')?.getAttribute('content')).toMatch(/noms réservés/i);
+      } else {
+        expect(reservedAnswer).toContain(`${PLAYER_NAME_MAX_LENGTH} UTF-16 code units`);
+        expect(reservedAnswer).not.toContain(`${PLAYER_NAME_MAX_LENGTH} characters`);
+        expect(reservedAnswer).toMatch(/8 😀 emojis fit within the limit, while 9 exceed it/i);
+        expect(reservedAnswer).toMatch(/until the room ends/i);
+        expect(reservedAnswer).toMatch(/without losing the invitation/i);
+        expect(reservedAnswer).toMatch(/editable free name/i);
+        expect(reservedAnswer).toMatch(/no permanent account or global profile/i);
+        expect(doc.querySelector('meta[name="description"]')?.getAttribute('content')).toMatch(/reserved seat names/i);
+      }
+
       expect(items.length).toBeGreaterThanOrEqual(8);
       expect(items.length).toBeLessThanOrEqual(12);
       expect(doc.querySelector('main')?.textContent).toContain('Kenneth Morse');
@@ -670,17 +821,31 @@ describe('static client documents', () => {
       const nodes = readJsonLdGraph(doc);
       const faqPage = nodes.find((n) => n['@type'] === 'FAQPage');
       expect(faqPage?.inLanguage).toBe(lang);
+      expect(String(faqPage?.url ?? '')).not.toContain('#');
+      expect(doc.querySelector('link[rel="canonical"]')?.getAttribute('href')).not.toContain('#');
+      expect(doc.querySelector('meta[property="og:url"]')?.getAttribute('content')).not.toContain('#');
       const mainEntity = (faqPage?.mainEntity as Record<string, unknown>[]) ?? [];
       expect(mainEntity).toHaveLength(items.length);
+      const expectedPrefix = lang === 'fr' ? 'Lien direct vers : ' : 'Direct link to: ';
       mainEntity.forEach((qa, idx) => {
-        expect(items[idx].querySelector('h2')?.textContent).toBe(qa.name);
+        const item = items[idx];
+        const heading = item.querySelector('h2')!;
+        expect(heading.textContent).toBe(qa.name);
+        expect(heading.querySelector('a')).toBeNull();
+        expect(heading.textContent).not.toContain('#');
+        const anchor = item.querySelector<HTMLAnchorElement>(':scope > .doc-faq-header > a.doc-faq-anchor');
+        expect(anchor).not.toBeNull();
+        expect(anchor!.getAttribute('href')).toBe(`#${item.id}`);
+        expect(anchor!.textContent).toBe('#');
+        expect(anchor!.getAttribute('aria-label')).toBe(`${expectedPrefix}${String(qa.name)}`);
         const accepted = qa.acceptedAnswer as Record<string, unknown>;
-        expect(items[idx].querySelector('p')?.textContent).toBe(accepted.text);
+        expect(item.querySelector('p')?.textContent).toBe(accepted.text);
       });
       expect(nodes.find((n) => n['@type'] === 'BreadcrumbList')).toBeDefined();
       expect(doc.querySelectorAll('.doc-footer span[aria-hidden="true"]')).toHaveLength(3);
       expect(doc.querySelector('.doc-footer')?.innerHTML).not.toMatch(/<\/a>\s*·\s*<a/);
     }
+    expect(faqIdsByLang.fr).toEqual(faqIdsByLang.en);
 
     expect(menuEn.querySelectorAll('main nav span[aria-hidden="true"]')).toHaveLength(3);
     expect(menuFr.querySelectorAll('main nav span[aria-hidden="true"]')).toHaveLength(3);
