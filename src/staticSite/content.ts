@@ -53,6 +53,9 @@ const ROCK_DAMAGE_BONUS_PERCENT = Math.round((ROCK_EXPLOSION_DAMAGE_MULTIPLIER -
 const GUST_CHANCE_PERCENT = Math.round(GUST_CHANCE * 100);
 const GUST_BAND_STEP_PERCENT = Math.round(100 / GUST_V4_BANDS.length);
 const GUST_BAND_RANGES_TEXT = GUST_V4_BANDS.map((band) => `${band.min}–${band.max}`).join(', ');
+const EXAMPLE_EMOJI = '😀';
+const PLAYER_NAME_MAX_EMOJI_COUNT = Math.floor(PLAYER_NAME_MAX_LENGTH / EXAMPLE_EMOJI.length);
+const PLAYER_NAME_OVER_EMOJI_COUNT = PLAYER_NAME_MAX_EMOJI_COUNT + 1;
 
 interface GuideStep {
   readonly name: string;
@@ -271,7 +274,7 @@ export function getGuideContent(lang: AppLanguage): GuidePageContent {
           ],
           bullets: [
             `Plages affichées (${GUST_V4_BANDS.length} plages de ${GUST_V4_MIN_SPEED} à ${GUST_V4_MAX_SPEED} px/s) : la bannière annonce uniquement la direction, une jauge à ${GUST_V4_BANDS.length} paliers de ${GUST_BAND_STEP_PERCENT} % et la plage de force (${GUST_BAND_RANGES_TEXT} px/s); la vitesse exacte reste masquée au joueur.`,
-            'Annonce et verrou de cycle : une bannière temporaire s’affiche pendant 3,5 s au début de chaque cycle (retirée dès la résolution du premier tir) et verrouille localement les commandes ainsi que le conseiller pendant 1 s, même lorsque la bourrasque passe au calme ou reprend le cycle précédent.',
+            'Annonce et verrou de cycle : une bannière temporaire reste visible jusqu’à 3,5 s au début de chaque cycle (elle disparaît plus tôt dès que le jeu accepte le lancement du premier tir, avant l’impact) et verrouille localement les commandes ainsi que le conseiller pendant 1 s, même lorsque la bourrasque passe au calme ou reprend le cycle précédent.',
             'Repères en vol et prudence tactique : en bourrasque active, le sillage du projectile reste jaune sur tout le vol, contre cyan au calme. Lisez ensemble le vent de base fixe et la bourrasque avant de tirer : une bourrasque extrême de face peut ramener un tir en cloche sur son propre tireur, qui subit les dégâts normaux sans recevoir aucun gain d’auto-dégât.',
           ],
         },
@@ -358,7 +361,7 @@ export function getGuideContent(lang: AppLanguage): GuidePageContent {
         ],
         bullets: [
           `Displayed strength bands (${GUST_V4_BANDS.length} bands from ${GUST_V4_MIN_SPEED} to ${GUST_V4_MAX_SPEED} px/s): the banner reveals only the direction, a ${GUST_V4_BANDS.length}-step gauge in ${GUST_BAND_STEP_PERCENT}% increments, and the strength band (${GUST_BAND_RANGES_TEXT} px/s); the exact speed stays hidden from players.`,
-          'Cycle banner and input lock: a temporary banner appears for 3.5 s at the start of each cycle (cleared as soon as the first shot resolves) and locally locks firing controls and the Shot Advisor for 1 s, even when air turns calm or the previous gust repeats.',
+          'Cycle banner and input lock: a temporary banner stays visible for up to 3.5 s at the start of each cycle (disappearing earlier as soon as the game accepts the launch of the first shot, before impact) and locally locks firing controls and the Shot Advisor for 1 s, even when air turns calm or the previous gust repeats.',
           'Flight trail and tactical caution: during an active gust, the projectile trail stays yellow for the entire flight instead of cyan in calm air. Read base wind and the gust together before firing—an extreme headwind gust can push a high-arc shot back onto its own shooter, dealing normal damage with zero self-damage earnings.',
         ],
       },
@@ -482,7 +485,7 @@ const FAQ_ENTRIES_BY_ID: Readonly<Record<AppLanguage, Readonly<Record<FaqEntryId
     },
     'reserved-names': {
       question: 'Comment fonctionne la réservation des noms par siège en ligne?',
-      answer: `À la création de la salle, l’hôte nomme son siège et ceux des IA, puis chaque invité choisit son nom à sa première entrée (de 1 à ${PLAYER_NAME_MAX_LENGTH} caractères après retrait des espaces extérieurs, unique dans toute la salle sans égard à la casse). Une fois accepté, ce nom reste réservé pour ce siège jusqu’à la fin de la salle, même en cas de déconnexion ou de rechargement avant le départ ou en cours de partie : rouvrir le même lien d’invitation retrouve le nom réservé, affiché en lecture seule pour confirmation ou rétabli automatiquement. Si le nom demandé est déjà pris à la première entrée — y compris lors d’une arrivée simultanée — la salle le refuse sans faire perdre l’invitation et propose un nom libre modifiable (ex. Nom-1) pour en choisir un autre. Cette réservation est strictement temporaire, attachée au lien d’invitation secret du siège pour la seule salle en cours, et ne crée ni compte permanent ni profil global.`,
+      answer: `À la création de la salle, l’hôte nomme son siège et ceux des IA, puis chaque invité choisit son nom à sa première entrée (de 1 à ${PLAYER_NAME_MAX_LENGTH} unités UTF-16 après retrait des espaces extérieurs, unique dans toute la salle sans égard à la casse; par exemple, ${PLAYER_NAME_MAX_EMOJI_COUNT} émojis ${EXAMPLE_EMOJI} respectent la limite, tandis que ${PLAYER_NAME_OVER_EMOJI_COUNT} la dépassent). Une fois accepté, ce nom reste réservé pour ce siège jusqu’à la fin de la salle, même en cas de déconnexion ou de rechargement avant le départ ou en cours de partie : rouvrir le même lien d’invitation retrouve le nom réservé, affiché en lecture seule pour confirmation ou rétabli automatiquement. Si le nom demandé est déjà pris à la première entrée — y compris lors d’une arrivée simultanée — la salle le refuse sans faire perdre l’invitation et propose un nom libre modifiable (ex. Nom-1) pour en choisir un autre. Cette réservation est strictement temporaire, attachée au lien d’invitation secret du siège pour la seule salle en cours, et ne crée ni compte permanent ni profil global.`,
     },
     'dos-1990-tank-wars': {
       question: 'Est-ce le même jeu que Tank Wars (1990) sous MS-DOS?',
@@ -528,7 +531,7 @@ const FAQ_ENTRIES_BY_ID: Readonly<Record<AppLanguage, Readonly<Record<FaqEntryId
     },
     'reserved-names': {
       question: 'How do reserved seat names work in online rooms?',
-      answer: `When creating a room, the host names their own seat and any AI seats, and each guest chooses a name on first entry (1 to ${PLAYER_NAME_MAX_LENGTH} characters after trimming outer spaces, unique across the room regardless of case). Once accepted, that name stays reserved for that seat until the room ends, across disconnects and reloads both before launch and mid-match: reopening the same invitation link brings back the reserved name, shown read-only for confirmation or restored automatically. If a chosen name is already taken on first entry—including during simultaneous joins—the room refuses it without losing the invitation and suggests an editable free name (for example Name-1) so the player can pick another. This reservation is strictly temporary, attached to the seat’s secret invitation link for that room only, and creates no permanent account or global profile.`,
+      answer: `When creating a room, the host names their own seat and any AI seats, and each guest chooses a name on first entry (1 to ${PLAYER_NAME_MAX_LENGTH} UTF-16 code units after trimming outer spaces, unique across the room regardless of case; for example, ${PLAYER_NAME_MAX_EMOJI_COUNT} ${EXAMPLE_EMOJI} emojis fit within the limit, while ${PLAYER_NAME_OVER_EMOJI_COUNT} exceed it). Once accepted, that name stays reserved for that seat until the room ends, across disconnects and reloads both before launch and mid-match: reopening the same invitation link brings back the reserved name, shown read-only for confirmation or restored automatically. If a chosen name is already taken on first entry—including during simultaneous joins—the room refuses it without losing the invitation and suggests an editable free name (for example Name-1) so the player can pick another. This reservation is strictly temporary, attached to the seat’s secret invitation link for that room only, and creates no permanent account or global profile.`,
     },
     'dos-1990-tank-wars': {
       question: 'Is this the 1990 MS-DOS game Tank Wars?',

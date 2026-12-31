@@ -10,7 +10,7 @@ import {
   CLUSTER_SUBMUNITION_COUNT,
   THERMONUCLEAR_INSTANT_KILL_RADIUS,
 } from '../game/combatConstants';
-import { PLAYER_NAME_MAX_LENGTH } from '../game/playerNames';
+import { getPlayerNameIssue, isReservedPlayerName, PLAYER_NAME_MAX_LENGTH } from '../game/playerNames';
 import { reinforcedShieldCapacity, shieldAtRoundStart, standardShieldCapacity } from '../game/round/shield';
 import { getShopPolicy } from '../game/shop/shopPolicy';
 import {
@@ -617,7 +617,9 @@ describe('static client documents', () => {
         expect(step3Text).toMatch(/lisez ensemble le vent de base et la bourrasque/i);
         expect(text).toContain('Vent de base et bourrasques');
         expect(text).toContain('gust-v4');
-        expect(text).toContain('3,5 s');
+        expect(text).toContain('jusqu’à 3,5 s');
+        expect(text).toMatch(/disparaît plus tôt dès que le jeu accepte le lancement du premier tir, avant l’impact/i);
+        expect(text).not.toMatch(/dès la résolution du premier tir/i);
         expect(text).toContain('1 s');
         expect(text).toMatch(/sillage.*jaune.*cyan/i);
         expect(text).toMatch(/auto-dégât/i);
@@ -629,7 +631,9 @@ describe('static client documents', () => {
         expect(step3Text).toMatch(/read base wind and the cycle gust together/i);
         expect(text).toContain('Base wind and gusts');
         expect(text).toContain('gust-v4');
-        expect(text).toContain('3.5 s');
+        expect(text).toContain('up to 3.5 s');
+        expect(text).toMatch(/disappearing earlier as soon as the game accepts the launch of the first shot, before impact/i);
+        expect(text).not.toMatch(/as soon as the first shot resolves/i);
         expect(text).toContain('1 s');
         expect(text).toMatch(/trail.*yellow.*cyan/i);
         expect(text).toMatch(/zero self-damage earnings/i);
@@ -770,14 +774,22 @@ describe('static client documents', () => {
       const reservedItem = doc.querySelector('article#reserved-names.doc-faq-item');
       expect(reservedItem).not.toBeNull();
       const reservedAnswer = reservedItem?.querySelector('p')?.textContent ?? '';
+      expect(isReservedPlayerName('😀'.repeat(8))).toBe(true);
+      expect(getPlayerNameIssue('😀'.repeat(9))).toBe('TOO_LONG');
       expect(reservedAnswer).toContain(String(PLAYER_NAME_MAX_LENGTH));
       if (lang === 'fr') {
+        expect(reservedAnswer).toContain(`${PLAYER_NAME_MAX_LENGTH} unités UTF-16`);
+        expect(reservedAnswer).not.toContain(`${PLAYER_NAME_MAX_LENGTH} caractères`);
+        expect(reservedAnswer).toMatch(/8 émojis 😀 respectent la limite, tandis que 9 la dépassent/i);
         expect(reservedAnswer).toMatch(/jusqu’à la fin de la salle/i);
         expect(reservedAnswer).toMatch(/sans faire perdre l’invitation/i);
         expect(reservedAnswer).toMatch(/nom libre modifiable/i);
         expect(reservedAnswer).toMatch(/ni compte permanent ni profil global/i);
         expect(doc.querySelector('meta[name="description"]')?.getAttribute('content')).toMatch(/noms réservés/i);
       } else {
+        expect(reservedAnswer).toContain(`${PLAYER_NAME_MAX_LENGTH} UTF-16 code units`);
+        expect(reservedAnswer).not.toContain(`${PLAYER_NAME_MAX_LENGTH} characters`);
+        expect(reservedAnswer).toMatch(/8 😀 emojis fit within the limit, while 9 exceed it/i);
         expect(reservedAnswer).toMatch(/until the room ends/i);
         expect(reservedAnswer).toMatch(/without losing the invitation/i);
         expect(reservedAnswer).toMatch(/editable free name/i);
