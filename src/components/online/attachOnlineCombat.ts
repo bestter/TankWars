@@ -164,6 +164,7 @@ export function attachOnlineCombat(
   let isMounted = true;
   let synchronized = false;
   let awaitingCatchUpResponse = false;
+  let pendingNextRoundUnlock = false;
   let applyingRoundBuffer = false;
   let freeRoundReady: RoundReadyStateMessage | null = null;
   let pendingFreeRound: number | null = null;
@@ -662,6 +663,7 @@ export function attachOnlineCombat(
     // A retried READY can start the round before the requested snapshot arrives.
     // Keep the controls locked and announce only after that snapshot has settled.
     synchronized = !awaitingCatchUpResponse;
+    pendingNextRoundUnlock = awaitingCatchUpResponse;
     if (awaitingCatchUpResponse) tm.lockForCatchUp();
     // The queue checks continuity only as each shot settles. Validate the whole
     // new journal before a later receipt can advance the economic revision.
@@ -972,6 +974,7 @@ export function attachOnlineCombat(
 
   function rejectCombatMessage(error: unknown): void {
     synchronized = false;
+    pendingNextRoundUnlock = false;
     // A completed paid round receives shop state instead of a new combat journal.
     recovery = opts.gamePhaseRef.current === "COMBAT" &&
       opts.currentMancheRef.current > opts.lastCompletedRoundNumberRef.current ? "awaiting-snapshot" : null;
@@ -1164,6 +1167,7 @@ export function attachOnlineCombat(
       recovery = "new-game-required";
       synchronized = false;
       awaitingCatchUpResponse = false;
+      pendingNextRoundUnlock = false;
       opts.clearGustAnnouncement?.();
       reconstructionGeneration++;
       receivingBatch = null;
@@ -1380,11 +1384,14 @@ export function attachOnlineCombat(
             // The round ended while its snapshot was pending: nothing is left to replay.
             if (part.type === "COMBAT_CATCH_UP_BEGIN") {
               if (opts.gamePhaseRef.current !== "COMBAT") {
+                pendingNextRoundUnlock = false;
                 tm.unlockAfterCatchUp();
-              } else if (receivingBatch === null && recovery === null) {
+              } else if (pendingNextRoundUnlock && receivingBatch === null && recovery === null) {
+                pendingNextRoundUnlock = false;
                 synchronized = true;
                 if (!shotQueue.replayActiveNow && shotQueue.pendingCount === 0 && shotQueue.activeServerShotId === null) {
                   tm.unlockAfterCatchUp();
+                  opts.refreshAdvisor?.();
                   maybeAnnounceCurrentOnlineCycle();
                 }
               }
@@ -1404,6 +1411,7 @@ export function attachOnlineCombat(
           }
           if (part.type === "COMBAT_CATCH_UP_BEGIN" && !seenBatchIds.has(part.catchUpId)) {
             seenBatchIds.add(part.catchUpId); receivingBatch = part;
+            pendingNextRoundUnlock = false;
             shotQueue.startReceiving();
             if (opts.freeWeapons && freeRoundReady) {
               synchronized = false;
@@ -1558,6 +1566,7 @@ export function attachOnlineCombat(
         gameWsRef.current = null;
         synchronized = false;
         awaitingCatchUpResponse = false;
+        pendingNextRoundUnlock = false;
         nextRound = null;
         if (opts.freeWeapons) {
           transitionBuffer.drain();

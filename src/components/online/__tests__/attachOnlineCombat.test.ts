@@ -3328,7 +3328,8 @@ describe("online authoritative economy updates", () => {
     mockAppliedShopFinish(engine, opts);
     const tm = engine.getTurnManager();
     const announceOnlineGust = vi.fn();
-    Object.assign(opts, { announceOnlineGust });
+    const refreshAdvisor = vi.fn();
+    Object.assign(opts, { announceOnlineGust, refreshAdvisor });
 
     // Request catch-up while still in round 1 combat.
     handle.send({
@@ -3354,6 +3355,7 @@ describe("online authoritative economy updates", () => {
     });
     expect(tm.getCurrentTurnInfo()?.isCatchUp).toBe(true);
     expect(announceOnlineGust).not.toHaveBeenCalled();
+    refreshAdvisor.mockClear();
 
     // Defensive path: round 1 COMBAT_CATCH_UP_BEGIN arrives after round 2 is already in COMBAT.
     receive({
@@ -3365,6 +3367,34 @@ describe("online authoritative economy updates", () => {
     });
 
     expect(tm.getCurrentTurnInfo()?.isCatchUp).toBe(false);
+    expect(refreshAdvisor).toHaveBeenCalledTimes(1);
     expect(announceOnlineGust).toHaveBeenCalledWith(2, 1, round2Weather);
+  });
+
+  it("keeps a restored unsynchronized round locked when an oldBatch COMBAT_CATCH_UP_BEGIN arrives without pendingNextRoundUnlock", () => {
+    const { engine, opts, receive } = setup();
+    const tm = engine.getTurnManager();
+    const announceOnlineGust = vi.fn();
+    const refreshAdvisor = vi.fn();
+    Object.assign(opts, { announceOnlineGust, refreshAdvisor });
+
+    // Simulate a restored round-2 session awaiting its own catch-up (no SHOP_FINISH / FREE_ROUND_START on this socket).
+    opts.lastCompletedRoundNumberRef.current = 1;
+    opts.currentMancheRef.current = 2;
+    opts.gamePhaseRef.current = "COMBAT";
+    tm.lockForCatchUp();
+    refreshAdvisor.mockClear();
+
+    receive({
+      type: "COMBAT_CATCH_UP_BEGIN",
+      catchUpId: "stale-round-1-batch",
+      roundNumber: 1,
+      fragmentCount: 2,
+      boundary: 0,
+    });
+
+    expect(tm.getCurrentTurnInfo()?.isCatchUp).toBe(true);
+    expect(refreshAdvisor).not.toHaveBeenCalled();
+    expect(announceOnlineGust).not.toHaveBeenCalled();
   });
 });
