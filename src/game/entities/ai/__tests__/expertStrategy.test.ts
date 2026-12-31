@@ -4,11 +4,11 @@ import { flatTerrain, makePlayer, makeTank } from "../../../__tests__/helpers";
 import { AISmartStrategy } from "../AISmartStrategy";
 import { chooseExpertPlan, type ExpertDecisionTrace } from "../expertPlanner";
 import { createExpertForecastCache, evaluateExpertShot, expertTacticalPoints, forecastPhysicalShot } from "../expertShotEvaluator";
-import type { ExpertEvaluatedAim, ExpertShotResult, ValidExpertShotResult } from "../expertShotEvaluator";
+import type { ExpertEvaluatedAim, ExpertForecastCache, ExpertShotResult, ValidExpertShotResult } from "../expertShotEvaluator";
 import { aggregateExpertConsequences, type ExpertConsequences } from "../expertConsequences";
 import { normalizeDamageToMilli } from "../../../economy/fixedPoint";
 import type { CombatDamageEvent, CombatDestructionEvent } from "../../../economy/shotRewards";
-import { solveExpertAim } from "../expertAim";
+import { solveExpertAim, type ExpertAngleSearchCache } from "../expertAim";
 import * as ballistics from "../BallisticsSimulator";
 import * as random from "../../../../utils/random";
 import { finalizeAdvancedAim } from "../aimCorruption";
@@ -986,5 +986,112 @@ describe("EXPERT survival and profit ordering", () => {
 
     expect(f.state).toEqual(beforeState);
     expect(f.terrain.getMaterials()).toEqual(beforeMaterials);
+  });
+
+  it("memoizes solveExpertAim angles across non-GRENADE own shots while isolating incompatible keys and terrains", () => {
+    const f = fixture();
+    const wind = { model: "gust-v4" as const, baseSpeed: 12, gustSpeed: 40, referenceY: 480 };
+    const ownFull = { variant: "full" as const, penalizeProximity: false, extendOpenFlight: true };
+    const ownLow = { variant: "low" as const, penalizeProximity: false, extendOpenFlight: true };
+    const ownHigh = { variant: "high" as const, penalizeProximity: false, extendOpenFlight: true };
+    const cache: ExpertAngleSearchCache = new WeakMap();
+    const collisionSpy = vi.spyOn(f.terrain, "checkCollision");
+
+    const missileFull = solveExpertAim(f.self, 400, 328.5, wind, 260, f.terrain, "MISSILE", ownFull, cache);
+    const afterFirst = collisionSpy.mock.calls.length;
+    const nukeFull = solveExpertAim(f.self, 400, 328.5, wind, 260, f.terrain, "NUKE", ownFull, cache);
+    expect(collisionSpy.mock.calls.length).toBe(afterFirst);
+    const clusterLow = solveExpertAim(f.self, 400, 328.5, wind, 260, f.terrain, "CLUSTER", ownLow, cache);
+    const missileHigh = solveExpertAim(f.self, 400, 328.5, wind, 260, f.terrain, "MISSILE", ownHigh, cache);
+    const afterShared = collisionSpy.mock.calls.length;
+
+    expect(nukeFull).toEqual(missileFull);
+    expect(clusterLow).toEqual(solveExpertAim(f.self, 400, 328.5, wind, 260, f.terrain, "CLUSTER", ownLow));
+    expect(missileHigh).toEqual(solveExpertAim(f.self, 400, 328.5, wind, 260, f.terrain, "MISSILE", ownHigh));
+    expect(afterFirst).toBeGreaterThan(0);
+    // MISSILE/NUKE full share one exact config entry; CLUSTER low and MISSILE high reuse its evaluated angles.
+    expect(cache.get(f.terrain)?.size).toBe(1);
+    expect(afterShared).toBeLessThan(afterFirst * 2);
+
+    // Distinct physics/policy keys must remain isolated.
+    expect(solveExpertAim(f.self, 400, 328.5, wind, 260, f.terrain, "GRENADE", ownFull, cache))
+      .toEqual(solveExpertAim(f.self, 400, 328.5, wind, 260, f.terrain, "GRENADE", ownFull));
+    expect(solveExpertAim(f.self, 400, 328.5, wind, 260, f.terrain, "MISSILE",
+      { variant: "full", penalizeProximity: true }, cache))
+      .toEqual(solveExpertAim(f.self, 400, 328.5, wind, 260, f.terrain, "MISSILE",
+        { variant: "full", penalizeProximity: true }));
+    expect(solveExpertAim(f.self, 400, 328.5, wind, 260, f.terrain, "NUKE",
+      { variant: "full", penalizeProximity: true }, cache))
+      .toEqual(solveExpertAim(f.self, 400, 328.5, wind, 260, f.terrain, "NUKE",
+        { variant: "full", penalizeProximity: true }));
+    expect(solveExpertAim(f.self, 400, 328.5, wind, 260, f.terrain, "MISSILE",
+      { variant: "full", penalizeProximity: false, extendOpenFlight: false }, cache))
+      .toEqual(solveExpertAim(f.self, 400, 328.5, wind, 260, f.terrain, "MISSILE",
+        { variant: "full", penalizeProximity: false, extendOpenFlight: false }));
+    expect(cache.get(f.terrain)?.size).toBe(5);
+
+    // Non-finite and -0 wind values must never collide inside the config key.
+    solveExpertAim(f.self, 400, 328.5, Number.NaN, 260, f.terrain, "MISSILE", ownFull, cache);
+    solveExpertAim(f.self, 400, 328.5, Number.POSITIVE_INFINITY, 260, f.terrain, "MISSILE", ownFull, cache);
+    solveExpertAim(f.self, 400, 328.5, Number.NEGATIVE_INFINITY, 260, f.terrain, "MISSILE", ownFull, cache);
+    solveExpertAim(f.self, 400, 328.5, -0, 260, f.terrain, "MISSILE", ownFull, cache);
+    solveExpertAim(f.self, 400, 328.5, 0, 260, f.terrain, "MISSILE", ownFull, cache);
+    expect(cache.get(f.terrain)?.size).toBe(10);
+
+    // A different TerrainManager instance must have an isolated cache map.
+    const raisedTerrain = flatTerrain(800, 480);
+    raisedTerrain.loadHeights(Array.from({ length: 800 }, (_, x) => (x > 220 && x < 260 ? 180 : 336)));
+    const raisedCached = solveExpertAim(f.self, 400, 328.5, wind, 260, raisedTerrain, "MISSILE", ownFull, cache);
+    const raisedUncached = solveExpertAim(f.self, 400, 328.5, wind, 260, raisedTerrain, "MISSILE", ownFull);
+    expect(raisedCached).toEqual(raisedUncached);
+    expect(raisedCached).not.toEqual(missileFull);
+    expect(cache.get(raisedTerrain)?.size).toBe(1);
+  });
+
+  it("produces identical chooseExpertPlan decisions with and without angleEvaluations cache", () => {
+    const f = fixture();
+    f.self.inventory = { BULLET: 2, CLUSTER: 1, GRENADE: 1, DRILLER: 1, NUKE: 1 };
+    const other = makePlayer({ id: "other", isHuman: false, aiProfile: "v2-heuristic",
+      tank: makeTank("other", 620, 336), inventory: { MISSILE: 99 } });
+    f.state.players.push(other);
+    f.state.weather = { model: "gust-v4", baseSpeed: 12, gustSpeed: 40, referenceY: 480 };
+    f.state.localShotContext = { playerCountAtMatchStart: 3, isFirstShotOfRound: false };
+
+    const withCache = createExpertForecastCache(false);
+    const withoutCache: ExpertForecastCache = {
+      bulldozer: new Map(),
+      search: new Map(),
+      physics: new Map(),
+      survivors: new WeakMap(),
+    };
+    const summarize = (plan: ReturnType<typeof chooseExpertPlan>) => plan && {
+      weaponId: plan.weaponId,
+      primaryTargetId: plan.primaryTargetId,
+      targetIds: plan.targetIds,
+      point: plan.point,
+      requestedPoint: plan.requestedPoint,
+      rawCommand: plan.rawCommand,
+      command: plan.command,
+      policy: plan.policy,
+      profit: plan.result?.profit,
+      shooterDestroyed: plan.result?.shooterDestroyed,
+      destroyedIds: plan.result ? [...plan.result.destroyedIds].sort() : undefined,
+      aiDamageMilli: plan.result?.aiDamageMilli,
+      humanDamageMilli: plan.result?.humanDamageMilli,
+    };
+
+    const aimMemory = { currentTargetAttempts: 1, currentTargetId: "enemy", lastRoundNumber: 1 };
+    const cachedPlan = chooseExpertPlan(
+      f.self, f.state, f.terrain, createExpertDecisionAim(aimMemory, 1, () => 0.5),
+      undefined, undefined, withCache, undefined, undefined, () => 0.99,
+    );
+    const uncachedPlan = chooseExpertPlan(
+      f.self, f.state, f.terrain, createExpertDecisionAim(aimMemory, 1, () => 0.5),
+      undefined, undefined, withoutCache, undefined, undefined, () => 0.99,
+    );
+
+    expect(cachedPlan).not.toBeNull();
+    expect(withCache.angleEvaluations?.get(f.terrain)?.size ?? 0).toBeGreaterThan(0);
+    expect(summarize(cachedPlan)).toEqual(summarize(uncachedPlan));
   });
 });
