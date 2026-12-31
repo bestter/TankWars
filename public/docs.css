@@ -329,6 +329,7 @@ body {
 }
 
 .doc-faq-item:target {
+  padding-inline-start: 11px;
   border-color: var(--vga-yellow);
   border-inline-start-width: 4px;
   background: var(--vga-panel);
@@ -541,6 +542,12 @@ body {
     border-color: Highlight;
     outline: 2px solid Highlight;
     outline-offset: 2px;
+  }
+
+  .doc-main .doc-faq-anchor:hover,
+  .doc-main .doc-faq-anchor:focus-visible,
+  .doc-faq-item:target .doc-faq-anchor {
+    border-color: Highlight;
   }
 
   .doc-nav-link[aria-current="page"] {

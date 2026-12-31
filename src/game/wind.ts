@@ -8,7 +8,7 @@ export const WIND_ACCEL_MIN = -52;
 export const WIND_ACCEL_MAX = 52;
 
 /** ~10% chance of calm air each round. */
-const CALM_CHANCE = 0.1;
+export const CALM_CHANCE = 0.1;
 
 export interface WindDisplay {
   readonly direction: "CALM" | "WEST" | "EAST";
@@ -46,7 +46,7 @@ export const APEX_GUST_V2_MAX_SPEED = MAX_GUST_WIND_MULTIPLIER * MAX_BASE_WIND_S
 /** Historical apex-gust-v3 absolute gust cap, kept for validation, replay and its HUD gauge. */
 export const MAX_GUST_SPEED = 75;
 export const GUST_CHANCE = 0.5;
-const GUST_REPEAT_CHANCE = 0.5;
+export const GUST_REPEAT_CHANCE = 0.5;
 export const QUADRATIC_DRAG = 0.00055;
 const MIN_GUST_SPEED = 5;
 const MAX_LIGHT_WIND_GUST_SPEED = 25;

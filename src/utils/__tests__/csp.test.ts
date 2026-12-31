@@ -4442,7 +4442,6 @@ describe('Service worker cache strategy', () => {
     expect([...stored.keys()].sort()).toEqual(['/docs.css', '/faq/', '/fr/faq/']);
 
     offline = true;
-    match.mockClear();
 
     for (const [route, expectedBody, expectedCacheKey] of [
       ['/faq/#reserved-names', faqEnHtml, '/faq/'],
@@ -4450,6 +4449,7 @@ describe('Service worker cache strategy', () => {
       ['/fr/faq/#reserved-names', faqFrHtml, '/fr/faq/'],
       ['/fr/faq/#offline', faqFrHtml, '/fr/faq/'],
     ] as const) {
+      match.mockClear();
       const res = await dispatch(route, 'navigate', 'document');
       expect(res?.status, route).toBe(200);
       expect(await res?.text(), route).toBe(expectedBody);

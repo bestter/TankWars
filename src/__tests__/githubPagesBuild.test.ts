@@ -19,6 +19,12 @@ import {
   REINFORCED_SHIELD_PRICE,
 } from '../game/shop/shopTransaction';
 import {
+  GUST_ANNOUNCEMENT_DURATION_MS,
+  GUST_ANNOUNCEMENT_LOCK_MS,
+} from '../components/gameCanvasReducer';
+import {
+  CALM_CHANCE,
+  GUST_REPEAT_CHANCE,
   GUST_V4_BANDS,
   GUST_V4_MAX_REPEAT_SPEED,
   GUST_V4_MAX_SPEED,
@@ -287,7 +293,7 @@ function expectCoarseTouchTargets(doc: Document, faqDoc: Document) {
         && /^0(?:px)?$/.test(rule.style.getPropertyValue('min-inline-size')),
     )).toBe(true);
     expect(docsCss).toMatch(/\.doc-faq-item\s*\{[^}]*scroll-margin-block-start:/);
-    expect(docsCss).toMatch(/\.doc-faq-item:target\s*\{[^}]*border-color:\s*var\(--vga-yellow\)/);
+    expect(docsCss).toMatch(/\.doc-faq-item:target\s*\{[^}]*padding-inline-start:\s*11px[^}]*border-color:\s*var\(--vga-yellow\)[^}]*border-inline-start-width:\s*4px/);
 
     const coarseBlock = docsCss.match(/@media\s*\(\s*pointer:\s*coarse\s*\)\s*\{([\s\S]*?)\n\}/);
     expect(coarseBlock?.[1]).toContain('.doc-faq-anchor');
@@ -301,6 +307,7 @@ function expectCoarseTouchTargets(doc: Document, faqDoc: Document) {
     expect(forcedBorderRule?.[1]).toContain('.doc-nav-link[aria-current="page"]');
     expect(forcedBorderRule?.[1]).toContain('.doc-main .doc-cta');
     expect(forcedColorsBlock?.[1]).toMatch(/\.doc-faq-item:target\s*\{[^}]*border-color:\s*Highlight[^}]*outline:\s*2px solid Highlight/);
+    expect(forcedColorsBlock?.[1]).toMatch(/\.doc-faq-item:target\s+\.doc-faq-anchor\s*\{[^}]*border-color:\s*Highlight/);
 
     const appCss = readFileSync('src/App.css', 'utf8');
     const retroDocsRule = appCss.match(/\.retro-docs-link\s*\{([^}]*)\}/);
@@ -609,6 +616,11 @@ describe('static client documents', () => {
       for (const band of GUST_V4_BANDS) {
         expect(text).toContain(`${band.min}–${band.max}`);
       }
+      const calmChancePercent = Math.round(CALM_CHANCE * 100);
+      const gustRepeatChancePercent = Math.round(GUST_REPEAT_CHANCE * 100);
+      const gustBannerSecondsEn = String(GUST_ANNOUNCEMENT_DURATION_MS / 1000);
+      const gustBannerSecondsFr = gustBannerSecondsEn.replace('.', ',');
+      const gustLockSeconds = String(GUST_ANNOUNCEMENT_LOCK_MS / 1000);
       const step3Text = doc.querySelectorAll('ol.doc-steps li')[2]?.textContent ?? '';
       if (lang === 'fr') {
         expect(step3Text).toMatch(/local comme en ligne/i);
@@ -617,10 +629,12 @@ describe('static client documents', () => {
         expect(step3Text).toMatch(/lisez ensemble le vent de base et la bourrasque/i);
         expect(text).toContain('Vent de base et bourrasques');
         expect(text).toContain('gust-v4');
-        expect(text).toContain('jusqu’à 3,5 s');
+        expect(text).toContain(`${calmChancePercent} %`);
+        expect(text).toContain(`${gustRepeatChancePercent} %`);
+        expect(text).toContain(`jusqu’à ${gustBannerSecondsFr} s`);
         expect(text).toMatch(/disparaît plus tôt dès que le jeu accepte le lancement du premier tir, avant l’impact/i);
         expect(text).not.toMatch(/dès la résolution du premier tir/i);
-        expect(text).toContain('1 s');
+        expect(text).toContain(`${gustLockSeconds} s`);
         expect(text).toMatch(/sillage.*jaune.*cyan/i);
         expect(text).toMatch(/auto-dégât/i);
         expect(text).toMatch(/nom unique réservé pour la durée de la salle/i);
@@ -631,10 +645,12 @@ describe('static client documents', () => {
         expect(step3Text).toMatch(/read base wind and the cycle gust together/i);
         expect(text).toContain('Base wind and gusts');
         expect(text).toContain('gust-v4');
-        expect(text).toContain('up to 3.5 s');
+        expect(text).toContain(`${calmChancePercent}%`);
+        expect(text).toContain(`${gustRepeatChancePercent}%`);
+        expect(text).toContain(`up to ${gustBannerSecondsEn} s`);
         expect(text).toMatch(/disappearing earlier as soon as the game accepts the launch of the first shot, before impact/i);
         expect(text).not.toMatch(/as soon as the first shot resolves/i);
-        expect(text).toContain('1 s');
+        expect(text).toContain(`${gustLockSeconds} s`);
         expect(text).toMatch(/trail.*yellow.*cyan/i);
         expect(text).toMatch(/zero self-damage earnings/i);
         expect(text).toMatch(/unique name reserved for the lifetime of the room/i);

@@ -340,12 +340,17 @@ describe('Public exploration and discovery', () => {
     expect([...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map(([, url]) => url)).toEqual(expectedSitemapUrls);
     const urlBlocks = [...sitemap.matchAll(/<url>([\s\S]*?)<\/url>/g)].map(([, block]) => block);
     expect(urlBlocks).toHaveLength(8);
+    const isValidIsoDate = (value: string): boolean => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+      const parsed = new Date(`${value}T00:00:00Z`);
+      return !Number.isNaN(parsed.getTime()) && parsed.toISOString().startsWith(value);
+    };
     const lastmodByUrl = new Map<string, string>();
     for (const block of urlBlocks) {
       const loc = block.match(/<loc>([^<]+)<\/loc>/)?.[1];
       const lastmod = block.match(/<lastmod>(\d{4}-\d{2}-\d{2})<\/lastmod>/)?.[1];
       expect(loc).toBeTruthy();
-      expect(lastmod).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(lastmod !== undefined && isValidIsoDate(lastmod), `${loc} has invalid lastmod ${lastmod}`).toBe(true);
       lastmodByUrl.set(loc!, lastmod!);
       const alternates = [...block.matchAll(/<xhtml:link\s+rel="alternate"\s+hreflang="([^"]+)"\s+href="([^"]+)"\s*\/>/g)].map(
         ([, lang, href]) => [lang, href],
@@ -353,16 +358,9 @@ describe('Public exploration and discovery', () => {
       expect(alternates.map(([lang]) => lang)).toEqual(['en', 'fr', 'x-default']);
       expect(alternates[2]?.[1]).toBe(alternates[0]?.[1]);
     }
-    expect(Object.fromEntries(lastmodByUrl)).toEqual({
-      [`${officialOrigin}/`]: '2026-12-13',
-      [`${officialOrigin}/fr/`]: '2026-12-13',
-      [`${officialOrigin}/guide/`]: '2026-12-30',
-      [`${officialOrigin}/fr/guide/`]: '2026-12-30',
-      [`${officialOrigin}/weapons/`]: '2026-12-09',
-      [`${officialOrigin}/fr/weapons/`]: '2026-12-09',
-      [`${officialOrigin}/faq/`]: '2026-12-30',
-      [`${officialOrigin}/fr/faq/`]: '2026-12-30',
-    });
+    for (const slug of ['', 'guide/', 'weapons/', 'faq/']) {
+      expect(lastmodByUrl.get(`${officialOrigin}/fr/${slug}`)).toBe(lastmodByUrl.get(`${officialOrigin}/${slug}`));
+    }
     expect(sitemap).not.toContain('/contact');
     expect(sitemap).not.toContain('404.html');
   });

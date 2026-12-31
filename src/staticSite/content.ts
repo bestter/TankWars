@@ -30,7 +30,9 @@ import {
 } from '../types/weapon.ts';
 import { PLAYER_NAME_MAX_LENGTH } from '../game/playerNames.ts';
 import {
+  CALM_CHANCE,
   GUST_CHANCE,
+  GUST_REPEAT_CHANCE,
   GUST_V4_BANDS,
   GUST_V4_MAX_REPEAT_SPEED,
   GUST_V4_MAX_SPEED,
@@ -50,7 +52,9 @@ export const GAME_VERSION = pkg.version;
 const STANDARD_SHIELD = standardShieldCapacity({ maxHealth: 100, maxShield: 40 });
 const REINFORCED_SHIELD_TOTAL = reinforcedShieldCapacity(STANDARD_SHIELD);
 const ROCK_DAMAGE_BONUS_PERCENT = Math.round((ROCK_EXPLOSION_DAMAGE_MULTIPLIER - 1) * 100);
+const CALM_CHANCE_PERCENT = Math.round(CALM_CHANCE * 100);
 const GUST_CHANCE_PERCENT = Math.round(GUST_CHANCE * 100);
+const GUST_REPEAT_CHANCE_PERCENT = Math.round(GUST_REPEAT_CHANCE * 100);
 const GUST_BAND_STEP_PERCENT = Math.round(100 / GUST_V4_BANDS.length);
 const GUST_BAND_RANGES_TEXT = GUST_V4_BANDS.map((band) => `${band.min}–${band.max}`).join(', ');
 const EXAMPLE_EMOJI = '😀';
@@ -269,8 +273,8 @@ export function getGuideContent(lang: AppLanguage): GuidePageContent {
         {
           title: 'Vent de base et bourrasques',
           paragraphs: [
-            `En local comme en ligne, chaque manche combine un vent de base fixe (calme 10 % du temps, jusqu’à ${MAX_BASE_WIND_SPEED} px/s) et une bourrasque par cycle (modèle gust-v4) qui dévie tout projectile dès le départ du tir et à toute hauteur, y compris sur un tir rasant.`,
-            `Une même bourrasque s’applique à tous les tanks survivants durant un tour complet. Au cycle suivant, elle a ${GUST_CHANCE_PERCENT} % de chances de souffler (avec reprise possible une fois sur deux de la vitesse exacte précédente jusqu’à ${GUST_V4_MAX_REPEAT_SPEED} px/s), indépendamment du vent de base : une bourrasque peut donc souffler même lorsque le vent de base est calme.`,
+            `En local comme en ligne, chaque manche combine un vent de base fixe (calme ${CALM_CHANCE_PERCENT} % du temps, jusqu’à ${MAX_BASE_WIND_SPEED} px/s) et une bourrasque par cycle (modèle gust-v4) qui dévie tout projectile dès le départ du tir et à toute hauteur, y compris sur un tir rasant.`,
+            `Une même bourrasque s’applique à tous les tanks survivants durant un tour complet. Au cycle suivant, elle a ${GUST_CHANCE_PERCENT} % de chances de souffler (avec ${GUST_REPEAT_CHANCE_PERCENT} % de chances de reprendre la vitesse exacte précédente jusqu’à ${GUST_V4_MAX_REPEAT_SPEED} px/s), indépendamment du vent de base : une bourrasque peut donc souffler même lorsque le vent de base est calme.`,
           ],
           bullets: [
             `Plages affichées (${GUST_V4_BANDS.length} plages de ${GUST_V4_MIN_SPEED} à ${GUST_V4_MAX_SPEED} px/s) : la bannière annonce uniquement la direction, une jauge à ${GUST_V4_BANDS.length} paliers de ${GUST_BAND_STEP_PERCENT} % et la plage de force (${GUST_BAND_RANGES_TEXT} px/s); la vitesse exacte reste masquée au joueur.`,
@@ -356,8 +360,8 @@ export function getGuideContent(lang: AppLanguage): GuidePageContent {
       {
         title: 'Base wind and gusts',
         paragraphs: [
-          `In both local and online play, each round combines a fixed base wind (calm 10% of the time, up to ${MAX_BASE_WIND_SPEED} px/s) with a per-cycle gust (gust-v4 model) that pushes every shell from launch at any height, including flat, low shots.`,
-          `The same gust applies to every surviving tank for a full turn cycle. On the next cycle, a gust has a ${GUST_CHANCE_PERCENT}% chance to blow (half the time, a consecutive gust reuses the previous cycle’s exact speed up to ${GUST_V4_MAX_REPEAT_SPEED} px/s), independently of base wind—so a gust can blow even when base wind is calm.`,
+          `In both local and online play, each round combines a fixed base wind (calm ${CALM_CHANCE_PERCENT}% of the time, up to ${MAX_BASE_WIND_SPEED} px/s) with a per-cycle gust (gust-v4 model) that pushes every shell from launch at any height, including flat, low shots.`,
+          `The same gust applies to every surviving tank for a full turn cycle. On the next cycle, a gust has a ${GUST_CHANCE_PERCENT}% chance to blow (with a ${GUST_REPEAT_CHANCE_PERCENT}% chance for a consecutive gust to reuse the previous cycle’s exact speed up to ${GUST_V4_MAX_REPEAT_SPEED} px/s), independently of base wind—so a gust can blow even when base wind is calm.`,
         ],
         bullets: [
           `Displayed strength bands (${GUST_V4_BANDS.length} bands from ${GUST_V4_MIN_SPEED} to ${GUST_V4_MAX_SPEED} px/s): the banner reveals only the direction, a ${GUST_V4_BANDS.length}-step gauge in ${GUST_BAND_STEP_PERCENT}% increments, and the strength band (${GUST_BAND_RANGES_TEXT} px/s); the exact speed stays hidden from players.`,
