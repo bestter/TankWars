@@ -340,13 +340,26 @@ describe('Public exploration and discovery', () => {
     expect([...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map(([, url]) => url)).toEqual(expectedSitemapUrls);
     const urlBlocks = [...sitemap.matchAll(/<url>([\s\S]*?)<\/url>/g)].map(([, block]) => block);
     expect(urlBlocks).toHaveLength(8);
+    const isValidIsoDate = (value: string): boolean => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+      const parsed = new Date(`${value}T00:00:00Z`);
+      return !Number.isNaN(parsed.getTime()) && parsed.toISOString().startsWith(value);
+    };
+    const lastmodByUrl = new Map<string, string>();
     for (const block of urlBlocks) {
-      expect(block).toMatch(/<lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/);
+      const loc = block.match(/<loc>([^<]+)<\/loc>/)?.[1];
+      const lastmod = block.match(/<lastmod>(\d{4}-\d{2}-\d{2})<\/lastmod>/)?.[1];
+      expect(loc).toBeTruthy();
+      expect(lastmod !== undefined && isValidIsoDate(lastmod), `${loc} has invalid lastmod ${lastmod}`).toBe(true);
+      lastmodByUrl.set(loc!, lastmod!);
       const alternates = [...block.matchAll(/<xhtml:link\s+rel="alternate"\s+hreflang="([^"]+)"\s+href="([^"]+)"\s*\/>/g)].map(
         ([, lang, href]) => [lang, href],
       );
       expect(alternates.map(([lang]) => lang)).toEqual(['en', 'fr', 'x-default']);
       expect(alternates[2]?.[1]).toBe(alternates[0]?.[1]);
+    }
+    for (const slug of ['', 'guide/', 'weapons/', 'faq/']) {
+      expect(lastmodByUrl.get(`${officialOrigin}/fr/${slug}`)).toBe(lastmodByUrl.get(`${officialOrigin}/${slug}`));
     }
     expect(sitemap).not.toContain('/contact');
     expect(sitemap).not.toContain('404.html');
@@ -357,11 +370,13 @@ describe('Public exploration and discovery', () => {
     expect(content).toMatch(/^# Bestter's TankWars\r?\n\r?\n> A free, MIT-licensed, turn-based artillery game by Martin Labelle\./);
     for (const fact of [
       'English or French', 'desktop or mobile', 'installable PWA', 'JavaScript', 'no account',
-      'two to four slots', 'local hotseat', 'play solo against the local AI', 'invitation-only online room',
+      'two to four slots', 'local hotseat', 'play solo against the local AI',
+      'invitation-only online room where each seat reserves a unique name for the lifetime of the room without creating an account',
       'Simple, OK, Sniper and Expert', 'Shot Advisor',
       'Only Baby Nuke and Thermonuclear Bomb can carve `ROCK`.',
       'Between rounds', 'reinforced shield for the next round', 'advisor token',
-      'Wind and temporary per-cycle gusts affect shots in both local and online play.', 'Zeus Lightning',
+      'Wind and temporary per-cycle gusts affect shots in both local and online play: an active gust pushes projectiles from launch at any height and is announced only by direction and strength band.',
+      'Zeus Lightning',
       "Kenneth Morse's 1990 MS-DOS game [*Tank Wars*](https://www.mobygames.com/game/67542/tank-wars/)",
       ...Object.values(WEAPON_REGISTRY).map(({ name }) => name),
       ...Object.values(TERRAIN_MATERIAL).map((material) => `\`${material}\``),

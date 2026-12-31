@@ -28,6 +28,17 @@ import {
   WEAPON_REGISTRY,
   type WeaponId,
 } from '../types/weapon.ts';
+import { PLAYER_NAME_MAX_LENGTH } from '../game/playerNames.ts';
+import {
+  CALM_CHANCE,
+  GUST_CHANCE,
+  GUST_REPEAT_CHANCE,
+  GUST_V4_BANDS,
+  GUST_V4_MAX_REPEAT_SPEED,
+  GUST_V4_MAX_SPEED,
+  GUST_V4_MIN_SPEED,
+  MAX_BASE_WIND_SPEED,
+} from '../game/wind.ts';
 import {
   officialDocUrl,
   officialHomeUrl,
@@ -41,6 +52,14 @@ export const GAME_VERSION = pkg.version;
 const STANDARD_SHIELD = standardShieldCapacity({ maxHealth: 100, maxShield: 40 });
 const REINFORCED_SHIELD_TOTAL = reinforcedShieldCapacity(STANDARD_SHIELD);
 const ROCK_DAMAGE_BONUS_PERCENT = Math.round((ROCK_EXPLOSION_DAMAGE_MULTIPLIER - 1) * 100);
+const CALM_CHANCE_PERCENT = Math.round(CALM_CHANCE * 100);
+const GUST_CHANCE_PERCENT = Math.round(GUST_CHANCE * 100);
+const GUST_REPEAT_CHANCE_PERCENT = Math.round(GUST_REPEAT_CHANCE * 100);
+const GUST_BAND_STEP_PERCENT = Math.round(100 / GUST_V4_BANDS.length);
+const GUST_BAND_RANGES_TEXT = GUST_V4_BANDS.map((band) => `${band.min}–${band.max}`).join(', ');
+const EXAMPLE_EMOJI = '😀';
+const PLAYER_NAME_MAX_EMOJI_COUNT = Math.floor(PLAYER_NAME_MAX_LENGTH / EXAMPLE_EMOJI.length);
+const PLAYER_NAME_OVER_EMOJI_COUNT = PLAYER_NAME_MAX_EMOJI_COUNT + 1;
 
 interface GuideStep {
   readonly name: string;
@@ -99,7 +118,29 @@ interface WeaponsPageContent {
   readonly rulesNote: string;
 }
 
-interface FaqEntry {
+export const FAQ_ENTRY_IDS = [
+  'free-to-play',
+  'no-account',
+  'online-multiplayer',
+  'reserved-names',
+  'dos-1990-tank-wars',
+  'mobile-and-tablet',
+  'install-pwa',
+  'offline',
+  'online-ai-and-advisor',
+  'license',
+  'contact',
+] as const;
+
+export type FaqEntryId = (typeof FAQ_ENTRY_IDS)[number];
+
+export interface FaqEntry {
+  readonly id: FaqEntryId;
+  readonly question: string;
+  readonly answer: string;
+}
+
+interface FaqEntryCopy {
   readonly question: string;
   readonly answer: string;
 }
@@ -195,7 +236,7 @@ export function getGuideContent(lang: AppLanguage): GuidePageContent {
         },
         {
           name: 'Compenser le vent et les bourrasques',
-          text: 'Observez la bannière de vent avant chaque tir : le vent de base dévie tous les projectiles durant la manche, et des bourrasques temporaires par cycle peuvent se lever autant en local qu’en ligne, annoncées à l’écran.',
+          text: 'En local comme en ligne, le vent de base reste fixe toute la manche tandis qu’une bourrasque active par cycle dévie chaque projectile dès le départ et à toute hauteur (même sur un tir rasant), avec seulement sa direction et sa plage de force annoncées à la bannière, jamais sa vitesse exacte. Avant de tirer, lisez ensemble le vent de base et la bourrasque après la brève annonce de changement de cycle, corrigez dès la sortie du canon et évitez les tirs trop hauts face à une bourrasque forte ou extrême.',
         },
         {
           name: 'Tirer et exploiter les trois matériaux du terrain',
@@ -226,7 +267,19 @@ export function getGuideContent(lang: AppLanguage): GuidePageContent {
           title: 'Modes de jeu : local et en ligne sur invitation',
           paragraphs: [
             'En local, jouez en solo contre l’IA ou partagez un même appareil entre 2 et 4 joueurs. Vous pouvez activer le conseiller gratuit (actif par défaut en local) ou le mode armes gratuites qui complète les munitions à chaque manche et saute la boutique.',
-            'En ligne, l’hôte crée une salle de 2 à 4 emplacements et partage un lien d’invitation secret par joueur humain. L’hôte choisit le conseiller gratuit ou payant et le mode d’armes; une fois tous les humains connectés, la partie démarre automatiquement avec validation serveur.',
+            'En ligne, l’hôte crée une salle de 2 à 4 emplacements, nomme son siège et les IA, et partage un lien d’invitation secret par joueur humain. Chaque siège reçoit un nom unique réservé pour la durée de la salle. L’hôte choisit le conseiller gratuit ou payant et le mode d’armes; une fois tous les humains connectés, la partie démarre automatiquement avec validation serveur.',
+          ],
+        },
+        {
+          title: 'Vent de base et bourrasques',
+          paragraphs: [
+            `En local comme en ligne, chaque manche combine un vent de base fixe (calme ${CALM_CHANCE_PERCENT} % du temps, jusqu’à ${MAX_BASE_WIND_SPEED} px/s) et une bourrasque par cycle (modèle gust-v4) qui dévie tout projectile dès le départ du tir et à toute hauteur, y compris sur un tir rasant.`,
+            `Une même bourrasque s’applique à tous les tanks survivants durant un tour complet. Au cycle suivant, elle a ${GUST_CHANCE_PERCENT} % de chances de souffler (avec ${GUST_REPEAT_CHANCE_PERCENT} % de chances de reprendre la vitesse exacte précédente jusqu’à ${GUST_V4_MAX_REPEAT_SPEED} px/s), indépendamment du vent de base : une bourrasque peut donc souffler même lorsque le vent de base est calme.`,
+          ],
+          bullets: [
+            `Plages affichées (${GUST_V4_BANDS.length} plages de ${GUST_V4_MIN_SPEED} à ${GUST_V4_MAX_SPEED} px/s) : la bannière annonce uniquement la direction, une jauge à ${GUST_V4_BANDS.length} paliers de ${GUST_BAND_STEP_PERCENT} % et la plage de force (${GUST_BAND_RANGES_TEXT} px/s); la vitesse exacte reste masquée au joueur.`,
+            'Annonce et verrou de cycle : une bannière temporaire reste visible jusqu’à 3,5 s au début de chaque cycle (elle disparaît plus tôt dès que le jeu accepte le lancement du premier tir, avant l’impact) et verrouille localement les commandes ainsi que le conseiller pendant 1 s, même lorsque la bourrasque passe au calme ou reprend le cycle précédent.',
+            'Repères en vol et prudence tactique : en bourrasque active, le sillage du projectile reste jaune sur tout le vol, contre cyan au calme. Lisez ensemble le vent de base fixe et la bourrasque avant de tirer : une bourrasque extrême de face peut ramener un tir en cloche sur son propre tireur, qui subit les dégâts normaux sans recevoir aucun gain d’auto-dégât.',
           ],
         },
         {
@@ -270,7 +323,7 @@ export function getGuideContent(lang: AppLanguage): GuidePageContent {
       },
       {
         name: 'Read base wind and gusts',
-        text: 'Check the wind banner before firing: base wind pushes shells throughout the round, and temporary per-cycle gusts can trigger in both local and online matches and are announced on screen.',
+        text: 'In both local and online matches, base wind stays fixed for the round while an active per-cycle gust pushes every shot from launch at any height (including flat, low shots), with the banner showing only its direction and strength band—never the exact speed. Before firing, read base wind and the cycle gust together after the brief cycle-change announcement, compensate right out of the barrel, and avoid high-arc shots into a strong or extreme headwind gust.',
       },
       {
         name: 'Fire across three terrain materials',
@@ -301,7 +354,19 @@ export function getGuideContent(lang: AppLanguage): GuidePageContent {
         title: 'Local play vs. invitation-only online rooms',
         paragraphs: [
           'In local mode, play solo against AI or share a single device with 2 to 4 players. You can toggle Easy mode (free advisor, enabled by default locally) or Free weapons mode to replenish ammo every round and skip the shop.',
-          'Online, a host creates a 2–4 slot room and shares one private invitation URL per human seat. The host configures free or paid advice and weapon mode; once every human joins, the match starts with authoritative server turn and shop validation.',
+          'Online, a host creates a 2–4 slot room, names their seat and any AI slots, and shares one private invitation URL per human seat. Each seat receives a unique name reserved for the lifetime of the room. The host configures free or paid advice and weapon mode; once every human joins, the match starts with authoritative server turn and shop validation.',
+        ],
+      },
+      {
+        title: 'Base wind and gusts',
+        paragraphs: [
+          `In both local and online play, each round combines a fixed base wind (calm ${CALM_CHANCE_PERCENT}% of the time, up to ${MAX_BASE_WIND_SPEED} px/s) with a per-cycle gust (gust-v4 model) that pushes every shell from launch at any height, including flat, low shots.`,
+          `The same gust applies to every surviving tank for a full turn cycle. On the next cycle, a gust has a ${GUST_CHANCE_PERCENT}% chance to blow (with a ${GUST_REPEAT_CHANCE_PERCENT}% chance for a consecutive gust to reuse the previous cycle’s exact speed up to ${GUST_V4_MAX_REPEAT_SPEED} px/s), independently of base wind—so a gust can blow even when base wind is calm.`,
+        ],
+        bullets: [
+          `Displayed strength bands (${GUST_V4_BANDS.length} bands from ${GUST_V4_MIN_SPEED} to ${GUST_V4_MAX_SPEED} px/s): the banner reveals only the direction, a ${GUST_V4_BANDS.length}-step gauge in ${GUST_BAND_STEP_PERCENT}% increments, and the strength band (${GUST_BAND_RANGES_TEXT} px/s); the exact speed stays hidden from players.`,
+          'Cycle banner and input lock: a temporary banner stays visible for up to 3.5 s at the start of each cycle (disappearing earlier as soon as the game accepts the launch of the first shot, before impact) and locally locks firing controls and the Shot Advisor for 1 s, even when air turns calm or the previous gust repeats.',
+          'Flight trail and tactical caution: during an active gust, the projectile trail stays yellow for the entire flight instead of cyan in calm air. Read base wind and the gust together before firing—an extreme headwind gust can push a high-arc shot back onto its own shooter, dealing normal damage with zero self-damage earnings.',
         ],
       },
       {
@@ -408,105 +473,125 @@ export function getWeaponsContent(lang: AppLanguage): WeaponsPageContent {
   };
 }
 
+const FAQ_ENTRIES_BY_ID: Readonly<Record<AppLanguage, Readonly<Record<FaqEntryId, FaqEntryCopy>>>> = {
+  fr: {
+    'free-to-play': {
+      question: 'Bestter\'s TankWars est-il gratuit?',
+      answer: 'Oui, Bestter\'s TankWars est entièrement gratuit, sans publicité ni achat en argent réel. Le jeu complet et ses modes solo, local et en ligne sont accessibles sans frais.',
+    },
+    'no-account': {
+      question: 'Faut-il créer un compte pour jouer?',
+      answer: 'Non, aucun compte ni inscription n’est requis. Choisissez simplement les joueurs et lancez une partie locale ou créez une salle en ligne sur invitation.',
+    },
+    'online-multiplayer': {
+      question: 'Comment fonctionne le mode multijoueur en ligne?',
+      answer: 'Le mode en ligne fonctionne par salles privées sur invitation pour 2 à 4 emplacements (humains ou IA). L’hôte génère des liens secrets à partager; la partie démarre dès que tous les participants humains ont rejoint.',
+    },
+    'reserved-names': {
+      question: 'Comment fonctionne la réservation des noms par siège en ligne?',
+      answer: `À la création de la salle, l’hôte nomme son siège et ceux des IA, puis chaque invité choisit son nom à sa première entrée (de 1 à ${PLAYER_NAME_MAX_LENGTH} unités UTF-16 après retrait des espaces extérieurs, unique dans toute la salle sans égard à la casse; par exemple, ${PLAYER_NAME_MAX_EMOJI_COUNT} émojis ${EXAMPLE_EMOJI} respectent la limite, tandis que ${PLAYER_NAME_OVER_EMOJI_COUNT} la dépassent). Une fois accepté, ce nom reste réservé pour ce siège jusqu’à la fin de la salle, même en cas de déconnexion ou de rechargement avant le départ ou en cours de partie : rouvrir le même lien d’invitation retrouve le nom réservé, affiché en lecture seule pour confirmation ou rétabli automatiquement. À la première entrée, si le formulaire sait déjà que le nom saisi est pris, il affiche une erreur, conserve le nom saisi et bloque l’envoi : l’invité doit alors modifier son nom lui-même. Si la salle détecte plutôt le doublon après l’envoi — par exemple lorsque deux invités choisissent le même nom presque en même temps — elle le refuse sans faire perdre l’invitation et revient au formulaire avec un nom libre modifiable (ex. Nom-1), que l’invité peut confirmer ou modifier. Cette réservation est strictement temporaire, attachée au lien d’invitation secret du siège pour la seule salle en cours, et ne crée ni compte permanent ni profil global.`,
+    },
+    'dos-1990-tank-wars': {
+      question: 'Est-ce le même jeu que Tank Wars (1990) sous MS-DOS?',
+      answer: 'Non, Bestter\'s TankWars est un jeu Web moderne créé par Martin Labelle, distinct du Tank Wars MS-DOS de Kenneth Morse (1990). Comme lui et comme Scorched Earth, il s’inspire du combat d’artillerie au tour par tour avec terrain destructible et boutique entre les manches.',
+    },
+    'mobile-and-tablet': {
+      question: 'Peut-on jouer sur mobile ou tablette?',
+      answer: 'Oui, le jeu fonctionne sur téléphone et tablette en mode portrait ou paysage dès 320 px de large. Des boutons tactiles apparaissent sous le champ de bataille pour régler l’angle, la puissance, l’arme et tirer.',
+    },
+    'install-pwa': {
+      question: 'Peut-on installer TankWars comme application (PWA)?',
+      answer: 'Oui, le site officiel tankwars-game.com peut être installé comme application Web progressive (PWA) sur les navigateurs compatibles. L’icône et le manifeste permettent de le lancer comme une application autonome.',
+    },
+    offline: {
+      question: 'Le jeu fonctionne-t-il hors ligne?',
+      answer: 'Oui, lorsque les ressources nécessaires sont en cache. Sur tankwars-game.com, ouvrez le jeu avec une connexion. Avant de vous déconnecter, laissez chaque profil d’IA que vous voulez utiliser jouer un tour en partie locale. Pour jouer avec SIMPLE, faites aussi jouer un tour au profil OK pendant que vous êtes en ligne. OK charge le module de visée que SIMPLE peut sauter si son premier tir est une gaffe. Pour utiliser le conseiller de tir hors ligne, demandez aussi une suggestion pendant que vous êtes en ligne afin de mettre en cache son module de calcul. Le site tente de mettre en cache le guide, le catalogue d’armes et la FAQ en français et en anglais. Vous pouvez lire hors ligne toute version en cache, même si vous ne l’avez jamais ouverte. Les pages absentes du cache, les salles en ligne et le formulaire de contact nécessitent une connexion.',
+    },
+    'online-ai-and-advisor': {
+      question: 'Les profils IA et le conseiller de tir fonctionnent-ils aussi en ligne?',
+      answer: 'Oui, les salles en ligne utilisent les quatre mêmes profils d’IA (Simple, OK, Sniper et Expert) et offrent le conseiller de tir en mode gratuit ou payant par jetons.',
+    },
+    license: {
+      question: 'Sous quelle licence le code source est-il publié?',
+      answer: `Bestter's TankWars est un logiciel libre publié sous licence MIT sur GitHub (${REPO_URL}).`,
+    },
+    contact: {
+      question: 'Comment contacter l’équipe de TankWars?',
+      answer: `Vous pouvez écrire à l’équipe depuis le bouton « ${fr.contact_title} » du menu principal sur ${officialHomeUrl('fr')}. Le formulaire envoie votre message sans exposer de compte ni nécessiter d’inscription.`,
+    },
+  },
+  en: {
+    'free-to-play': {
+      question: "Is Bestter's TankWars free to play?",
+      answer: "Yes, Bestter's TankWars is completely free to play with no ads or real-money purchases. Solo, local hotseat, and online invitation modes are all included at no cost.",
+    },
+    'no-account': {
+      question: 'Do I need an account to play?',
+      answer: 'No, no account or sign-up is required. Configure your players and start a local match immediately, or create a private online room by invitation.',
+    },
+    'online-multiplayer': {
+      question: 'How does online multiplayer work?',
+      answer: 'Online multiplayer uses private invitation-only rooms for 2 to 4 human or AI slots. The host creates a room and shares secret invitation URLs with each human player.',
+    },
+    'reserved-names': {
+      question: 'How do reserved seat names work in online rooms?',
+      answer: `When creating a room, the host names their own seat and any AI seats, and each guest chooses a name on first entry (1 to ${PLAYER_NAME_MAX_LENGTH} UTF-16 code units after trimming outer spaces, unique across the room regardless of case; for example, ${PLAYER_NAME_MAX_EMOJI_COUNT} ${EXAMPLE_EMOJI} emojis fit within the limit, while ${PLAYER_NAME_OVER_EMOJI_COUNT} exceed it). Once accepted, that name stays reserved for that seat until the room ends, across disconnects and reloads both before launch and mid-match: reopening the same invitation link brings back the reserved name, shown read-only for confirmation or restored automatically. On first entry, if the join form already knows the entered name is taken, it displays an error, keeps the entered name, and blocks submission: the guest must then edit their name themselves. If the room instead detects the duplicate after submission—for example when two guests choose the same name nearly at the same time—it refuses it without losing the invitation and returns to the form with an editable free name (for example Name-1) that the guest can confirm or edit. This reservation is strictly temporary, attached to the seat’s secret invitation link for that room only, and creates no permanent account or global profile.`,
+    },
+    'dos-1990-tank-wars': {
+      question: 'Is this the 1990 MS-DOS game Tank Wars?',
+      answer: "No, Bestter's TankWars is a modern web game created by Martin Labelle, distinct from Kenneth Morse's 1990 MS-DOS game Tank Wars. Like classic Scorched Earth-style artillery games, it features turn-based ballistic combat, destructible terrain, and a between-round weapon shop.",
+    },
+    'mobile-and-tablet': {
+      question: 'Can I play on mobile or tablet?',
+      answer: 'Yes, TankWars plays on mobile phones and tablets in both portrait and landscape down to 320 px wide. Touch controls appear below the battlefield for adjusting angle, power, weapon selection, and firing.',
+    },
+    'install-pwa': {
+      question: 'Can I install TankWars as a PWA?',
+      answer: 'Yes, the official site at tankwars-game.com can be installed as a Progressive Web App (PWA) on supported desktop and mobile browsers.',
+    },
+    offline: {
+      question: 'Does TankWars work offline?',
+      answer: 'Yes, once the required resources are cached. On tankwars-game.com, open the game while connected. Before disconnecting, let each AI profile you plan to use take a turn in a local match. To play with SIMPLE, also let the OK profile take a turn while online. OK loads the aiming module that SIMPLE can skip if its first shot is a blunder. To use the Shot Advisor offline, also request one shot suggestion while online so its calculation worker is cached. The site tries to cache the guide, weapons catalog, and FAQ in English and French. You can read any cached version offline, even if you’ve never opened it. Uncached pages, online rooms, and the contact form require a connection.',
+    },
+    'online-ai-and-advisor': {
+      question: 'Are AI profiles and the Shot Advisor available online too?',
+      answer: 'Yes, online rooms run the same Simple, OK, Sniper, and Expert AI profiles and support the Shot Advisor in either free or paid-token mode.',
+    },
+    license: {
+      question: 'What license covers TankWars?',
+      answer: `Bestter's TankWars is open source under the MIT License on GitHub (${REPO_URL}).`,
+    },
+    contact: {
+      question: 'How can I contact the TankWars team?',
+      answer: `You can reach the team via the "${en.contact_title}" button on the main menu at ${officialHomeUrl('en')}. No account is needed to send a message.`,
+    },
+  },
+};
+
 export function getFaqContent(lang: AppLanguage): FaqPageContent {
+  const entriesById = FAQ_ENTRIES_BY_ID[lang];
+  const entries: FaqEntry[] = FAQ_ENTRY_IDS.map((id) => ({
+    id,
+    question: entriesById[id].question,
+    answer: entriesById[id].answer,
+  }));
+
   if (lang === 'fr') {
     return {
       title: `Foire aux questions (FAQ) | ${GAME_NAME}`,
-      description: 'Réponses directes sur Bestter\'s TankWars : gratuité, absence de compte, multijoueur sur invitation, différence avec le jeu DOS de 1990, mobile, PWA, hors ligne, licence MIT et contact.',
+      description: 'Réponses directes sur Bestter\'s TankWars : gratuité, sans compte, salles sur invitation et noms réservés, différence avec Tank Wars (1990), mobile, PWA, hors ligne, licence MIT et contact.',
       heading: 'Foire aux questions — TankWars',
       lead: 'Réponses rapides aux questions les plus fréquentes sur Bestter\'s TankWars.',
-      entries: [
-        {
-          question: 'Bestter\'s TankWars est-il gratuit?',
-          answer: 'Oui, Bestter\'s TankWars est entièrement gratuit, sans publicité ni achat en argent réel. Le jeu complet et ses modes solo, local et en ligne sont accessibles sans frais.',
-        },
-        {
-          question: 'Faut-il créer un compte pour jouer?',
-          answer: 'Non, aucun compte ni inscription n’est requis. Choisissez simplement les joueurs et lancez une partie locale ou créez une salle en ligne sur invitation.',
-        },
-        {
-          question: 'Comment fonctionne le mode multijoueur en ligne?',
-          answer: 'Le mode en ligne fonctionne par salles privées sur invitation pour 2 à 4 emplacements (humains ou IA). L’hôte génère des liens secrets à partager; la partie démarre dès que tous les participants humains ont rejoint.',
-        },
-        {
-          question: 'Est-ce le même jeu que Tank Wars (1990) sous MS-DOS?',
-          answer: 'Non, Bestter\'s TankWars est un jeu Web moderne créé par Martin Labelle, distinct du Tank Wars MS-DOS de Kenneth Morse (1990). Comme lui et comme Scorched Earth, il s’inspire du combat d’artillerie au tour par tour avec terrain destructible et boutique entre les manches.',
-        },
-        {
-          question: 'Peut-on jouer sur mobile ou tablette?',
-          answer: 'Oui, le jeu fonctionne sur téléphone et tablette en mode portrait ou paysage dès 320 px de large. Des boutons tactiles apparaissent sous le champ de bataille pour régler l’angle, la puissance, l’arme et tirer.',
-        },
-        {
-          question: 'Peut-on installer TankWars comme application (PWA)?',
-          answer: 'Oui, le site officiel tankwars-game.com peut être installé comme application Web progressive (PWA) sur les navigateurs compatibles. L’icône et le manifeste permettent de le lancer comme une application autonome.',
-        },
-        {
-          question: 'Le jeu fonctionne-t-il hors ligne?',
-          answer: 'Oui, lorsque les ressources nécessaires sont en cache. Sur tankwars-game.com, ouvrez le jeu avec une connexion. Avant de vous déconnecter, laissez chaque profil d’IA que vous voulez utiliser jouer un tour en partie locale. Pour jouer avec SIMPLE, faites aussi jouer un tour au profil OK pendant que vous êtes en ligne. OK charge le module de visée que SIMPLE peut sauter si son premier tir est une gaffe. Pour utiliser le conseiller de tir hors ligne, demandez aussi une suggestion pendant que vous êtes en ligne afin de mettre en cache son module de calcul. Le site tente de mettre en cache le guide, le catalogue d’armes et la FAQ en français et en anglais. Vous pouvez lire hors ligne toute version en cache, même si vous ne l’avez jamais ouverte. Les pages absentes du cache, les salles en ligne et le formulaire de contact nécessitent une connexion.',
-        },
-        {
-          question: 'Les profils IA et le conseiller de tir fonctionnent-ils aussi en ligne?',
-          answer: 'Oui, les salles en ligne utilisent les quatre mêmes profils d’IA (Simple, OK, Sniper et Expert) et offrent le conseiller de tir en mode gratuit ou payant par jetons.',
-        },
-        {
-          question: 'Sous quelle licence le code source est-il publié?',
-          answer: `Bestter's TankWars est un logiciel libre publié sous licence MIT sur GitHub (${REPO_URL}).`,
-        },
-        {
-          question: 'Comment contacter l’équipe de TankWars?',
-          answer: `Vous pouvez écrire à l’équipe depuis le bouton « ${fr.contact_title} » du menu principal sur ${officialHomeUrl('fr')}. Le formulaire envoie votre message sans exposer de compte ni nécessiter d’inscription.`,
-        },
-      ],
+      entries,
     };
   }
 
   return {
     title: `Frequently Asked Questions (FAQ) | ${GAME_NAME}`,
-    description: 'Direct answers about Bestter\'s TankWars: free play, no account required, invitation-only multiplayer, distinction from the 1990 DOS Tank Wars, mobile play, PWA installation, offline limits, MIT license, and contact.',
+    description: 'Direct answers about Bestter\'s TankWars: free play, no account, invitation-only rooms and reserved seat names, distinction from 1990 DOS Tank Wars, mobile, PWA, offline play, MIT license, and contact.',
     heading: 'TankWars FAQ',
     lead: 'Quick answers to common questions about Bestter\'s TankWars.',
-    entries: [
-      {
-        question: "Is Bestter's TankWars free to play?",
-        answer: "Yes, Bestter's TankWars is completely free to play with no ads or real-money purchases. Solo, local hotseat, and online invitation modes are all included at no cost.",
-      },
-      {
-        question: 'Do I need an account to play?',
-        answer: 'No, no account or sign-up is required. Configure your players and start a local match immediately, or create a private online room by invitation.',
-      },
-      {
-        question: 'How does online multiplayer work?',
-        answer: 'Online multiplayer uses private invitation-only rooms for 2 to 4 human or AI slots. The host creates a room and shares secret invitation URLs with each human player.',
-      },
-      {
-        question: 'Is this the 1990 MS-DOS game Tank Wars?',
-        answer: "No, Bestter's TankWars is a modern web game created by Martin Labelle, distinct from Kenneth Morse's 1990 MS-DOS game Tank Wars. Like classic Scorched Earth-style artillery games, it features turn-based ballistic combat, destructible terrain, and a between-round weapon shop.",
-      },
-      {
-        question: 'Can I play on mobile or tablet?',
-        answer: 'Yes, TankWars plays on mobile phones and tablets in both portrait and landscape down to 320 px wide. Touch controls appear below the battlefield for adjusting angle, power, weapon selection, and firing.',
-      },
-      {
-        question: 'Can I install TankWars as a PWA?',
-        answer: 'Yes, the official site at tankwars-game.com can be installed as a Progressive Web App (PWA) on supported desktop and mobile browsers.',
-      },
-      {
-        question: 'Does TankWars work offline?',
-        answer: 'Yes, once the required resources are cached. On tankwars-game.com, open the game while connected. Before disconnecting, let each AI profile you plan to use take a turn in a local match. To play with SIMPLE, also let the OK profile take a turn while online. OK loads the aiming module that SIMPLE can skip if its first shot is a blunder. To use the Shot Advisor offline, also request one shot suggestion while online so its calculation worker is cached. The site tries to cache the guide, weapons catalog, and FAQ in English and French. You can read any cached version offline, even if you’ve never opened it. Uncached pages, online rooms, and the contact form require a connection.',
-      },
-      {
-        question: 'Are AI profiles and the Shot Advisor available online too?',
-        answer: 'Yes, online rooms run the same Simple, OK, Sniper, and Expert AI profiles and support the Shot Advisor in either free or paid-token mode.',
-      },
-      {
-        question: 'What license covers TankWars?',
-        answer: `Bestter's TankWars is open source under the MIT License on GitHub (${REPO_URL}).`,
-      },
-      {
-        question: 'How can I contact the TankWars team?',
-        answer: `You can reach the team via the "${en.contact_title}" button on the main menu at ${officialHomeUrl('en')}. No account is needed to send a message.`,
-      },
-    ],
+    entries,
   };
 }
 

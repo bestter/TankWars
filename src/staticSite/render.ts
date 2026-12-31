@@ -428,12 +428,16 @@ ${content.equipment.map((item) => `            <article class="doc-card">
 function renderFaqBody(lang: AppLanguage, base: string): string {
   const content = getFaqContent(lang);
   const pageLabel = lang === 'fr' ? fr.doc_nav_faq : en.doc_nav_faq;
+  const anchorLabelPrefix = lang === 'fr' ? 'Lien direct vers : ' : 'Direct link to: ';
   return `      <main id="main-content" tabindex="-1" class="doc-main">
         ${renderDocBreadcrumb(lang, pageLabel, base)}
         <h1>${htmlText(content.heading)}</h1>
         <p class="doc-lead">${htmlText(content.lead)}</p>
-${content.entries.map((entry) => `        <article class="doc-faq-item">
-          <h2>${htmlText(entry.question)}</h2>
+${content.entries.map((entry) => `        <article id="${htmlText(entry.id)}" class="doc-faq-item">
+          <div class="doc-faq-header">
+            <h2>${htmlText(entry.question)}</h2>
+            <a class="doc-faq-anchor" href="#${htmlText(entry.id)}" aria-label="${htmlText(`${anchorLabelPrefix}${entry.question}`)}">#</a>
+          </div>
           <p>${htmlText(entry.answer)}</p>
         </article>`).join('\n')}
         ${renderDocCtaRow('faq', lang, base)}
