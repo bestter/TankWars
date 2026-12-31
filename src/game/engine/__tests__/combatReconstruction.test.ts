@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GameEngine } from "../GameEngine";
-import { makePlayer, makeRoundMap, makeTank } from "../../__tests__/helpers";
+import { makeGustV4Weather, makePlayer, makeRoundMap, makeTank } from "../../__tests__/helpers";
 import { seedFromRoomShot } from "../../../utils/random";
 import type { WeaponId } from "../../../types/weapon";
 import { PhysicsEngine } from "../PhysicsEngine";
@@ -38,8 +38,8 @@ describe("deterministic v3 scene reconstruction", () => {
   }
 
   it.each(["GRENADE", "CLUSTER", "NUKE", "THERMONUCLEAR"] as const)("matches a real network %s, deformed ROCK, falls and Zeus after rebuilding the room", weaponId => {
-    const map = makeRoundMap();
-    map.wind = 9;
+    const weather = makeGustV4Weather({ baseSpeed: 35, gustSpeed: -90, referenceY: 300 });
+    const map = makeRoundMap(1, 300, weather);
     if (weaponId === "NUKE" || weaponId === "THERMONUCLEAR") map.materials.fill(TERRAIN_MATERIAL.ROCK);
     const players = [120, 300, 650].map((x, i) =>
       makePlayer({ id: String(i), tank: makeTank(String(i), x, 300, { maxShield: 40, shield: 40 }) }));
@@ -49,7 +49,8 @@ describe("deterministic v3 scene reconstruction", () => {
     engine.reconstructCombat(map, players);
     const shot: ShotMessage = { type: "SHOT", ownerId: "0", slot: 0, shotId: 17,
       eventSequence: 1, roundNumber: 1, actionId: "actual", shotNumberInRound: 1,
-      isFirstShotOfRound: true, physicsSeed: 73, command: { angle: 35, power: 40, weaponId } };
+      isFirstShotOfRound: true, physicsSeed: 73, command: { angle: 35, power: 40, weaponId },
+      weather, weatherCycle: 1 };
     const manager = engine.getTurnManager();
     const resolved = vi.fn();
     engine.onShotResolved = resolved;
@@ -59,7 +60,7 @@ describe("deterministic v3 scene reconstruction", () => {
     expect(resolved).toHaveBeenCalledTimes(1);
     const initial = initialRoomScene(map, players);
     const clone = vi.spyOn(TerrainManager.prototype, "clone");
-    const scene = resolveRoomShot(initial, shot, map.wind);
+    const scene = resolveRoomShot(initial, shot, weather);
     expect(clone).toHaveBeenCalledTimes(1);
     expect(initial.terrain.getHeightmap()).toEqual(map.heights);
     expect(initial.players).toEqual(players);
@@ -76,11 +77,12 @@ describe("deterministic v3 scene reconstruction", () => {
       eventSequence: 4, strikeId: 1, zeusId: "0", targetId: "2", economicRevision: 2,
       award: { playerId: "0", amount: 0 }, balances: [], roundEarningsByPlayer: {}, nextPlayerIndex: null,
       deadSlots: scene.players.map(p => p.id === "2" || p.tank.isDead),
-      roundOutcome: { isRoundEnd: survivors.length <= 1, isDraw: survivors.length === 0, roundWinnerId: survivors.length === 1 ? survivors[0].id : null } };
+      roundOutcome: { isRoundEnd: survivors.length <= 1, isDraw: survivors.length === 0, roundWinnerId: survivors.length === 1 ? survivors[0].id : null },
+      weather, weatherCycle: 1 };
     const rebuilt = initialRoomScene(map, players);
     clone.mockClear();
-    replayRoomEventInPlace(rebuilt, shot, map.wind);
-    replayRoomEventInPlace(rebuilt, zeus, map.wind);
+    replayRoomEventInPlace(rebuilt, shot, weather);
+    replayRoomEventInPlace(rebuilt, zeus, weather);
     expect(clone).not.toHaveBeenCalled();
     expect(earningsPlayers(scene.players)).toEqual(earningsPlayers(engine.getTankManager().getPlayers()));
     engine.applyRemoteZeusStrikeResult(zeus);
@@ -182,8 +184,8 @@ describe("deterministic v3 scene reconstruction", () => {
         ...makeRoundMap(1, 300),
         materials: new Array<TerrainMaterial>(800).fill(TERRAIN_MATERIAL.ROCK),
       };
-      // Narrow tall ROCK wall at 320..324 between impact (~358) and target b (300)
-      for (let x = 320; x <= 324; x++) rockMap.heights[x] = 260;
+      // Narrow tall ROCK wall at 350..354 between impact (~388) and target b (330)
+      for (let x = 350; x <= 354; x++) rockMap.heights[x] = 260;
 
       const initialPlayers = [
         makePlayer({
@@ -195,7 +197,7 @@ describe("deterministic v3 scene reconstruction", () => {
         makePlayer({
           id: "b",
           money: 400,
-          tank: makeTank("b", 300, 300, { shield: 40, maxShield: 40 }),
+          tank: makeTank("b", 330, 300, { shield: 40, maxShield: 40 }),
         }),
       ];
 
@@ -244,7 +246,7 @@ describe("deterministic v3 scene reconstruction", () => {
       const baseline = runCatchUp();
       const midFlightRebuilt = runCatchUp(20);
       expect(midFlightRebuilt).toEqual(baseline);
-      expect(baseline.map.heights[322]).toBeGreaterThan(260);
+      expect(baseline.map.heights[352]).toBeGreaterThan(260);
       expect(baseline.map.materials.every((m) => m === TERRAIN_MATERIAL.ROCK)).toBe(true);
       expect(baseline.players[0].inventory[weapon]).toBe(1);
       expect(baseline.players[0].money).toBe(400);
@@ -317,4 +319,80 @@ describe("deterministic v3 scene reconstruction", () => {
       expect(runAtCadence(1)).toEqual(run0Hz);
     },
   );
+
+  it.each([
+    { weapon: "GRENADE" as const, gustSpeed: 0 },
+    { weapon: "GRENADE" as const, gustSpeed: -145 },
+    { weapon: "CLUSTER" as const, gustSpeed: 0 },
+    { weapon: "CLUSTER" as const, gustSpeed: 180 },
+  ])("produces identical outcomes across two clients and server for $weapon with gustSpeed=$gustSpeed", ({ weapon, gustSpeed }) => {
+    const weather = makeGustV4Weather({ baseSpeed: 24, gustSpeed, referenceY: 300 });
+    const map = makeRoundMap(1, 300, weather);
+    const players = [
+      makePlayer({ id: "a", tank: makeTank("a", 120, 300) }),
+      makePlayer({ id: "b", tank: makeTank("b", 540, 300) }),
+    ];
+    const shot: ShotMessage = {
+      type: "SHOT", ownerId: "a", slot: 0, shotId: 1, eventSequence: 1, roundNumber: 1,
+      actionId: "parity", shotNumberInRound: 1, isFirstShotOfRound: true, physicsSeed: 101,
+      command: { angle: 48, power: 46, weaponId: weapon }, weather, weatherCycle: 1,
+    };
+
+    const runClient = () => {
+      const eng = new GameEngine(800, 480, { gravity: COMBAT_GRAVITY, headless: true });
+      eng.setLocalMatch(false);
+      eng.setLocalPlayerId("a");
+      eng.reconstructCombat(structuredClone(map), structuredClone(players));
+      const tm = eng.getTurnManager();
+      let settled = false;
+      tm.onAuthoritativeShotSettled = () => { settled = true; };
+      tm.executeRemoteFire(shot.command, { fromSlot: 0, mode: "ACTIVE_RECOVERY", identity: shot });
+      const update = Reflect.get(eng, "update") as (dt: number) => void;
+      for (let step = 0; step < 7200 && !settled; step++) update.call(eng, 1 / 120);
+      expect(settled).toBe(true);
+      return {
+        heights: eng.getCombatMap(1).heights,
+        materials: eng.getCombatMap(1).materials,
+        players: earningsPlayers(eng.getTankManager().getPlayers()),
+      };
+    };
+
+    const client1 = runClient();
+    const client2 = runClient();
+    const server = resolveRoomShot(initialRoomScene(map, players), shot, weather);
+    expect(client2).toEqual(client1);
+    expect(server.terrain.getHeightmap()).toEqual(client1.heights);
+    expect(server.terrain.getMaterials()).toEqual(client1.materials);
+    expect(earningsPlayers(server.players)).toEqual(client1.players);
+  });
+
+  it("replays a multi-cycle journal using each shot's own gust-v4 weather", () => {
+    const w1 = makeGustV4Weather({ baseSpeed: 10, gustSpeed: -220, referenceY: 300 });
+    const w2 = makeGustV4Weather({ baseSpeed: 10, gustSpeed: 220, referenceY: 300 });
+    const map = makeRoundMap(1, 300, w1);
+    const players = [
+      makePlayer({ id: "a", tank: makeTank("a", 120, 300) }),
+      makePlayer({ id: "b", tank: makeTank("b", 640, 300) }),
+    ];
+    const shot1: ShotMessage = {
+      type: "SHOT", ownerId: "a", slot: 0, shotId: 1, eventSequence: 1, roundNumber: 1,
+      actionId: "mc-1", shotNumberInRound: 1, isFirstShotOfRound: true, physicsSeed: 11,
+      command: { angle: 55, power: 40, weaponId: "MISSILE" }, weather: w1, weatherCycle: 1,
+    };
+    const shot2: ShotMessage = {
+      type: "SHOT", ownerId: "b", slot: 1, shotId: 2, eventSequence: 2, roundNumber: 1,
+      actionId: "mc-2", shotNumberInRound: 2, isFirstShotOfRound: false, physicsSeed: 12,
+      command: { angle: 125, power: 40, weaponId: "MISSILE" }, weather: w2, weatherCycle: 2,
+    };
+
+    const scene = initialRoomScene(map, players);
+    replayRoomEventInPlace(scene, shot1);
+    replayRoomEventInPlace(scene, shot2);
+
+    const wrongScene = initialRoomScene(map, players);
+    replayRoomEventInPlace(wrongScene, shot1, w1);
+    replayRoomEventInPlace(wrongScene, shot2, w1);
+
+    expect(scene.terrain.getHeightmap()).not.toEqual(wrongScene.terrain.getHeightmap());
+  });
 });

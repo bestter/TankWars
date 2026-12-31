@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import { act, cleanup, render } from "@testing-library/react";
 import { useGameSession } from "../useGameSession";
 import { GUST_ANNOUNCEMENT_DURATION_MS, GUST_ANNOUNCEMENT_LOCK_MS } from "../gameCanvasReducer";
-import { makePlayer, makeRoundMap, makeTank } from "../../game/__tests__/helpers";
+import { makeGustV4Weather, makeOnlineTank, makePlayer, makeRoundMap, makeTank } from "../../game/__tests__/helpers";
 import type { Player } from "../../types/player";
 import { AIByProfileStrategy } from "../../game/entities/ai/AIByProfileStrategy";
 import { TerrainManager } from "../../game/engine/Terrain";
@@ -14,6 +14,7 @@ import { TurnManager } from "../../game/engine/TurnManager";
 import { createSeededRNG, resetRNG, setRNG } from "../../utils/random";
 import { fixture } from "../../game/endurance/__tests__/helpers";
 import type { EnduranceSession } from "../../game/endurance/session";
+import { fragmentCombat, type CombatSnapshot } from "../../game/online/combatCatchUp";
 import * as wind from "../../game/wind";
 
 vi.mock("../../utils/analytics", () => ({ trackEvent: vi.fn() }));
@@ -305,7 +306,7 @@ describe("gust announcement lifecycle in useGameSession", () => {
     expect(sessionRef.current?.state.gustControlsLocked).toBe(false);
   });
 
-  it("does not show gust banner or lock controls in online or endurance modes", () => {
+  it("keeps endurance silent while online mode waits for server synchronization before announcing", () => {
     const onlineRef: { current: SessionApi | null } = { current: null };
     render(
       <Harness
@@ -315,6 +316,7 @@ describe("gust announcement lifecycle in useGameSession", () => {
         initialMap={makeRoundMap(1)}
       />,
     );
+    // Online mode does not show a premature banner before attachOnlineCombat confirms synchronization.
     expect(onlineRef.current?.state.gustAnnouncement).toBeNull();
     expect(onlineRef.current?.state.gustControlsLocked).toBe(false);
 
@@ -334,6 +336,214 @@ describe("gust announcement lifecycle in useGameSession", () => {
     });
     expect(enduranceRef.current?.state.gustAnnouncement).toBeNull();
     expect(enduranceRef.current?.state.gustControlsLocked).toBe(false);
+  });
+
+  it("announces online cycles once per (round, cycle), locks for 1s, skips duplicates, and re-announces on fresh reload", () => {
+    const cycle1 = makeGustV4Weather({ baseSpeed: 20, gustSpeed: -110, referenceY: 300 });
+    const cycle2 = makeGustV4Weather({ baseSpeed: 20, gustSpeed: -110, referenceY: 300 });
+    const cycle3 = makeGustV4Weather({ baseSpeed: 20, gustSpeed: 0, referenceY: 300 });
+    const map = makeRoundMap(1, 300, cycle1);
+
+    const makeWs = () => {
+      const ws = {
+        readyState: 1,
+        send: vi.fn(),
+        close: vi.fn(),
+        onopen: null as (() => void) | null,
+        onmessage: null as ((ev: MessageEvent<unknown>) => void) | null,
+        onclose: null as ((ev: CloseEvent) => void) | null,
+      };
+      return ws;
+    };
+    const origWs = globalThis.WebSocket;
+    vi.stubGlobal("WebSocket", Object.assign(vi.fn(), { OPEN: 1, CONNECTING: 0 }));
+
+    try {
+      const ws = makeWs();
+      const players: Player[] = [
+        makePlayer({ id: "h1", name: "Alice", isHuman: true, inventory: { GRENADE: 2 }, tank: makeOnlineTank(0, 120, 300) }),
+        makePlayer({ id: "h2", name: "Bob", isHuman: true, inventory: { GRENADE: 2 }, tank: makeOnlineTank(1, 620, 300) }),
+      ];
+      const onlineRef: { current: SessionApi | null } = { current: null };
+      function OnlineHarness({ socket }: { socket: WebSocket }) {
+        const session = useGameSession({
+          initialPlayers: players,
+          gameMode: "online",
+          roomId: "room-gust",
+          localPlayerId: "h1",
+          slot: 0,
+          token: "tok-1",
+          initialMap: map,
+          initialCurrentPlayerIndex: 0,
+          ws: socket,
+        });
+        const { canvasRef } = session;
+        useEffect(() => {
+          onlineRef.current = session;
+        });
+        return <canvas ref={canvasRef} width={800} height={480} />;
+      }
+
+      const makeOpeningSnapshot = (weather: typeof cycle1, weatherCycle: number): CombatSnapshot => ({
+        freeAdvisor: true,
+        freeWeapons: false,
+        roundNumber: 1,
+        map,
+        weather,
+        weatherCycle,
+        initialPlayers: structuredClone(players),
+        players: structuredClone(players),
+        currentPlayerIndex: 0,
+        economicRevision: 0,
+        roundEarningsByPlayer: { h1: 0, h2: 0 },
+        authoritySlot: 0,
+        authorityEpoch: 1,
+        activeShotId: null,
+        activeShot: null,
+        events: [],
+        zeus: {
+          type: "ZEUS_STATE",
+          activeZeusId: null,
+          currentPlayerIndex: 0,
+          rotationSlots: [],
+          deadSlots: [false, false],
+          activeStrike: null,
+          lastAppliedStrikeId: 0,
+        },
+      });
+
+      const { unmount } = render(<OnlineHarness socket={ws as unknown as WebSocket} />);
+      const sendMsg = (msg: object, socket = ws) => {
+        act(() => {
+          socket.onmessage?.({ data: JSON.stringify(msg) } as MessageEvent<unknown>);
+        });
+      };
+
+      // Synchronize cycle 1 via initial catch-up: banner visible + 1s lock
+      for (const part of fragmentCombat(makeOpeningSnapshot(cycle1, 1), "open-c1")) {
+        sendMsg(part);
+      }
+      expect(onlineRef.current?.state.gustAnnouncement).toMatchObject({
+        announcementId: 1,
+        model: "gust-v4",
+        gustSpeed: -110,
+      });
+      expect(onlineRef.current?.state.gustControlsLocked).toBe(true);
+
+      // Duplicate STATE_UPDATE for same (round 1, cycle 1) must NOT re-announce or re-lock
+      act(() => {
+        vi.advanceTimersByTime(GUST_ANNOUNCEMENT_DURATION_MS);
+      });
+      expect(onlineRef.current?.state.gustAnnouncement).toBeNull();
+      expect(onlineRef.current?.state.gustControlsLocked).toBe(false);
+      sendMsg({
+        type: "STATE_UPDATE",
+        roundNumber: 1,
+        eventSequence: 0,
+        economicRevision: 0,
+        currentPlayerIndex: 0,
+        roundEnded: false,
+        players,
+        weather: cycle1,
+        weatherCycle: 1,
+      });
+      expect(onlineRef.current?.state.gustAnnouncement).toBeNull();
+      expect(onlineRef.current?.state.gustControlsLocked).toBe(false);
+
+      // Cycle 2 with identical gustSpeed announces again and re-arms 1s lock
+      sendMsg({
+        type: "STATE_UPDATE",
+        roundNumber: 1,
+        eventSequence: 0,
+        economicRevision: 0,
+        currentPlayerIndex: 0,
+        roundEnded: false,
+        players,
+        weather: cycle2,
+        weatherCycle: 2,
+      });
+      expect(onlineRef.current?.state.gustAnnouncement).toMatchObject({
+        announcementId: 2,
+        gustSpeed: -110,
+      });
+      expect(onlineRef.current?.state.gustControlsLocked).toBe(true);
+      act(() => {
+        vi.advanceTimersByTime(GUST_ANNOUNCEMENT_LOCK_MS);
+      });
+      expect(onlineRef.current?.state.gustControlsLocked).toBe(false);
+
+      // Rebuilding an earlier prefix and catching up again must not re-arm either lock.
+      for (const cycle of [1, 2]) {
+        for (const part of fragmentCombat(makeOpeningSnapshot(cycle1, cycle), `repeat-${cycle}`)) {
+          sendMsg(part);
+        }
+        expect(onlineRef.current?.state.gustAnnouncement).toBeNull();
+        expect(onlineRef.current?.state.gustControlsLocked).toBe(false);
+      }
+
+      // Cycle 3 calm announces calm and dismisses immediately on ROUND_END
+      sendMsg({
+        type: "STATE_UPDATE",
+        roundNumber: 1,
+        eventSequence: 0,
+        economicRevision: 0,
+        currentPlayerIndex: 0,
+        roundEnded: false,
+        players,
+        weather: cycle3,
+        weatherCycle: 3,
+      });
+      expect(onlineRef.current?.state.gustAnnouncement).toMatchObject({
+        announcementId: 3,
+        gustSpeed: 0,
+      });
+      const roundEnd = {
+        type: "ROUND_END",
+        roundNumber: 1,
+        players,
+        roundWinnerId: "h1",
+        isDraw: false,
+      };
+      sendMsg(roundEnd);
+      expect(onlineRef.current?.state.gustAnnouncement).toBeNull();
+      expect(onlineRef.current?.state.gustControlsLocked).toBe(false);
+
+      // Fresh mount (page reload): announces the active cycle once
+      unmount();
+      const ws2 = makeWs();
+      render(<OnlineHarness socket={ws2 as unknown as WebSocket} />);
+      for (const part of fragmentCombat(makeOpeningSnapshot(cycle2, 2), "reload-c2")) {
+        sendMsg(part, ws2);
+      }
+      expect(onlineRef.current?.state.gustAnnouncement).toMatchObject({
+        announcementId: 1,
+        gustSpeed: -110,
+      });
+      expect(onlineRef.current?.state.gustControlsLocked).toBe(true);
+
+      // A newer cycle supersedes the remaining lock even when both banners were hidden.
+      act(() => { vi.advanceTimersByTime(100); });
+      for (const part of fragmentCombat(makeOpeningSnapshot(cycle2, 2), "repeat-before-cycle-change")) {
+        sendMsg(part, ws2);
+      }
+      for (const part of fragmentCombat(makeOpeningSnapshot(cycle3, 3), "reload-c3")) {
+        sendMsg(part, ws2);
+      }
+      expect(onlineRef.current?.state.gustAnnouncement?.announcementId).toBe(2);
+      act(() => { vi.advanceTimersByTime(GUST_ANNOUNCEMENT_LOCK_MS - 100); });
+      expect(onlineRef.current?.state.gustControlsLocked).toBe(true);
+
+      // A round end must release the original lock even after a rebuild hid its banner.
+      for (const part of fragmentCombat(makeOpeningSnapshot(cycle3, 3), "repeat-before-round-end")) {
+        sendMsg(part, ws2);
+      }
+      expect(onlineRef.current?.state.gustAnnouncement).toBeNull();
+      expect(onlineRef.current?.state.gustControlsLocked).toBe(true);
+      sendMsg(roundEnd, ws2);
+      expect(onlineRef.current?.state.gustControlsLocked).toBe(false);
+    } finally {
+      vi.stubGlobal("WebSocket", origWs);
+    }
   });
 
   it("re-announces the gust and re-arms the 1s lock when starting a new local game via handleNewGame", () => {

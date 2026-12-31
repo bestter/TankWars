@@ -296,7 +296,7 @@ describe("single-shot archives against the real local engine", () => {
     const previous = getRNG(); setRNG({ next: () => 0.01 });
     const engine = new GameEngine(800, 480, { headless: true }); const recorder = new ShotRecorder("sniper-regression");
     try {
-      const map = makeRoundMap(); for (let x = 141; x <= 170; x++) map.heights[x] = 100;
+      const map = { ...makeRoundMap(), weather: undefined }; for (let x = 141; x <= 170; x++) map.heights[x] = 100;
       engine.setPlayers([makePlayer({ id: "s", inventory: {}, tank: makeTank("ts", 120, 300) }), makePlayer({ id: "b", tank: makeTank("tb", 420, 300) })], map);
       const actor = engine.getTankManager().getPlayers()[0]; actor.isHuman = false; actor.aiProfile = "v3-sniper"; actor.tank.hitReaction = { wasDirectHit: true, fallDistance: 120 };
       const observer = { emit: (event: import("../../endurance/types").EnduranceEvent) => { recorder.record({ kind: "combat", event }); return true; } };

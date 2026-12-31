@@ -1,7 +1,8 @@
 import { CombatCatchUpAssembler, type CombatCatchUpMessage, type CombatSnapshot } from "../../../src/game/online/combatCatchUp";
 import type { RoundMap } from "../../../src/game/round/prepareRound";
 import { hasValidSpawnRoster, prepareRound, ROUND_HEIGHT, ROUND_WIDTH, type PreparedRound } from "../../../src/game/round/prepareRound";
-import { ONLINE_PROTOCOL_VERSION, type FreeRoundStartMessage, type GameStartMessage, type RoundReadyStateMessage, type ShopFinishMessage, type ShopActionAcknowledgement, type ShopStateMessage, type ShopRejectedMessage } from "../../../src/game/online/protocol";
+import { ONLINE_PROTOCOL_VERSION, type FreeRoundStartMessage, type GameStartMessage, type RoundReadyStateMessage, type ShopFinishMessage, type ShopActionAcknowledgement, type ShopStateMessage, type ShopRejectedMessage, type StateUpdateMessage, type ZeusStateMessage, type ZeusStrikeAppliedMessage } from "../../../src/game/online/protocol";
+import { isGustV4Weather, type GustV4Weather } from "../../../src/game/wind";
 import { describe, it, expect, expectTypeOf, vi, beforeEach, afterEach } from 'vitest';
 import { GameRoom } from '../game-room';
 import * as roomPhysics from '../../../src/game/online/roomPhysics';
@@ -19,6 +20,7 @@ import { normalizeInventoryAtShopOpen } from '../../../src/game/shop/shopTransac
 import { createSeededRNG, getRNG, seedFromRoomRound, setRNG, type RNG } from '../../../src/utils/random';
 import { TANK_COLOR_POOL, type TankColor } from '../../../src/game/tankColors';
 import * as terrainTypes from '../../../src/types/terrain';
+import { makeGustV4Weather } from '../../../src/game/__tests__/helpers';
 import type { CreateRoomResponse, ServerRosterUpdate } from '../../../src/types/room';
 
 // Node adapter for Cloudflare's extension; the workerd smoke test uses the real API.
@@ -164,6 +166,7 @@ describe('GameRoom combat persistence comparisons', () => {
       shotNumberInRound: id, isFirstShotOfRound: id === 1, physicsSeed: id,
       eventSequence: id, slot: 0, ownerId: 'player-0',
       command: { angle: 45, power: 60, weaponId: 'MISSILE' },
+      weather: makeGustV4Weather(), weatherCycle: 1,
     }));
     const key = (id: number) => `combat:1:event:${id}`;
     const wrap = (event: ShotMessage) => ({ kind: 'event', key: String(event.eventSequence), value: event });
@@ -681,7 +684,7 @@ describe('Zeus v3 durable settlement', () => {
     const beforeStock = room.getRoster()!.players[0].inventory.GRENADE!;
     const shot = await fire('GRENADE');
     const state = room.getRoster()!;
-    const predicted = actualRoomShot(roomPhysics.initialRoomScene(state.map!, state.players), shot, state.map!.wind);
+    const predicted = actualRoomShot(roomPhysics.initialRoomScene(state.map!, state.players), shot, shot.weather);
     const players = earningsPlayers(predicted.players);
     expect(players.every(p => !p.tank.isDead)).toBe(true);
     const correct: ShotEarningsMessage = {
@@ -2532,22 +2535,16 @@ describe('Authoritative safe round preparation', () => {
     const first0 = sockets[0].getAllMessages<GameStartMessage>().find((m) => m.type === 'GAME_START')!;
     const first1 = sockets[1].getAllMessages<GameStartMessage>().find((m) => m.type === 'GAME_START')!;
     expect(first0).toEqual(first1);
-    expect(first0.map).not.toHaveProperty('weather');
+    expect(first0.map.wind).toBe(0);
+    expect(first0.map.weather?.model).toBe('gust-v4');
     expect(hasValidSpawnRoster(first0.map, first0.players)).toBe(true);
 
-    const round1LocalRng = createSeededRNG(seedFromRoomRound('safe-round:preparation:0', 1));
-    const expectedLocalRound1 = prepareRound(first0.players, ROUND_WIDTH, ROUND_HEIGHT, 1, true, () => round1LocalRng.next());
-    expect(expectedLocalRound1.ok).toBe(true);
-    if (!expectedLocalRound1.ok) throw new Error(expectedLocalRound1.reason);
-    expect(first0.map.heights).toEqual(expectedLocalRound1.map.heights);
-    expect(first0.map.materials).toEqual(expectedLocalRound1.map.materials);
-    expect(first0.players.map((p) => p.tank.position)).toEqual(expectedLocalRound1.players.map((p) => p.tank.position));
-
     const round1Rng = createSeededRNG(seedFromRoomRound('safe-round:preparation:0', 1));
-    const expectedRound1 = prepareRound(first0.players, ROUND_WIDTH, ROUND_HEIGHT, 1, false, () => round1Rng.next());
+    const expectedRound1 = prepareRound(first0.players, ROUND_WIDTH, ROUND_HEIGHT, 1, () => round1Rng.next());
     expect(expectedRound1.ok).toBe(true);
     if (!expectedRound1.ok) throw new Error(expectedRound1.reason);
     expect(first0.map).toEqual(expectedRound1.map);
+    expect(first0.players.map((p) => p.tank.position)).toEqual(expectedRound1.players.map((p) => p.tank.position));
 
     spawnMaterialSpy.mockClear();
     state.roundEnded = true;
@@ -2559,23 +2556,17 @@ describe('Authoritative safe round preparation', () => {
     const finish0 = sockets[0].getAllMessages<ShopFinishMessage>().find((m) => m.type === 'SHOP_FINISH')!;
     const finish1 = sockets[1].getAllMessages<ShopFinishMessage>().find((m) => m.type === 'SHOP_FINISH')!;
     expect(finish0.map).toEqual(finish1.map);
-    expect(finish0.map).not.toHaveProperty('weather');
+    expect(finish0.map.wind).toBe(0);
+    expect(finish0.map.weather?.model).toBe('gust-v4');
     expect(finish0.players.map((p) => p.tank.position)).toEqual(finish1.players.map((p) => p.tank.position));
     expect(hasValidSpawnRoster(finish0.map, finish0.players)).toBe(true);
 
-    const round2LocalRng = createSeededRNG(seedFromRoomRound('safe-round:preparation:0', 2));
-    const expectedLocalRound2 = prepareRound(finish0.players, ROUND_WIDTH, ROUND_HEIGHT, 2, true, () => round2LocalRng.next());
-    expect(expectedLocalRound2.ok).toBe(true);
-    if (!expectedLocalRound2.ok) throw new Error(expectedLocalRound2.reason);
-    expect(finish0.map.heights).toEqual(expectedLocalRound2.map.heights);
-    expect(finish0.map.materials).toEqual(expectedLocalRound2.map.materials);
-    expect(finish0.players.map((p) => p.tank.position)).toEqual(expectedLocalRound2.players.map((p) => p.tank.position));
-
     const round2Rng = createSeededRNG(seedFromRoomRound('safe-round:preparation:0', 2));
-    const expectedRound2 = prepareRound(finish0.players, ROUND_WIDTH, ROUND_HEIGHT, 2, false, () => round2Rng.next());
+    const expectedRound2 = prepareRound(finish0.players, ROUND_WIDTH, ROUND_HEIGHT, 2, () => round2Rng.next());
     expect(expectedRound2.ok).toBe(true);
     if (!expectedRound2.ok) throw new Error(expectedRound2.reason);
     expect(finish0.map).toEqual(expectedRound2.map);
+    expect(finish0.players.map((p) => p.tank.position)).toEqual(expectedRound2.players.map((p) => p.tank.position));
 
     const livePrepareSpy = vi.spyOn(
       room as unknown as { prepareRoomRound: (players: Player[], round: number) => PreparedRound },
@@ -3994,6 +3985,8 @@ describe('GameRoom Durable Object', () => {
             slot: 1,
             ownerId: 'player-2',
             command: { angle: 135, power: 50, weaponId: 'MISSILE' },
+            weather: makeGustV4Weather(),
+            weatherCycle: 1,
           },
         },
         'legacy-rejected-action': {
@@ -5787,9 +5780,11 @@ describe('GameRoom Durable Object', () => {
       expect(types).toContain('COMBAT_CATCH_UP_END');
 
       const state = Reflect.get(room, 'state') as {
+        map: RoundMap;
         shotHistory: ShotMessage[];
         activeShot: { shotId: number } | null;
       };
+      const weather = state.map.weather as import('../../../src/game/wind').GustV4Weather;
       const createShot = (shotId: number): ShotMessage => ({
         type: 'SHOT',
         physicsSeed: 1, eventSequence: shotId,
@@ -5801,6 +5796,8 @@ describe('GameRoom Durable Object', () => {
         slot: shotId % 2,
         ownerId: `player-${(shotId % 2) + 1}`,
         command: { angle: 45, power: 50, weaponId: 'MISSILE' },
+        weather,
+        weatherCycle: 1,
       });
       state.shotHistory = [createShot(1), createShot(2), createShot(3)];
       Reflect.set(state, "combatJournal", state.shotHistory);
@@ -7043,6 +7040,726 @@ describe('GameRoom Durable Object', () => {
       } finally {
         vi.unstubAllGlobals();
       }
+    });
+  });
+
+  describe('online gust-v4 weather cycles and v10 protocol (#494)', () => {
+    async function createStartedRoom(options: {
+      roomId: string;
+      numPlayers?: number;
+      freeWeapons?: boolean;
+      weatherDraws?: number[];
+    }) {
+      const numPlayers = options.numPlayers ?? 2;
+      const setup = createMockCtx();
+      const room = new GameRoom(setup.ctx as DurableObjectState, {});
+      Object.defineProperty(room, 'ctx', { value: setup.ctx, writable: true });
+      const draws = [...(options.weatherDraws ?? [])];
+      const nextWeatherRandomSpy = vi.fn(() => (draws.length > 0 ? draws.shift()! : 0.75));
+      Object.defineProperty(room, 'nextWeatherRandom', { value: nextWeatherRandomSpy, configurable: true, writable: true });
+
+      const slotConfigs = Array.from({ length: numPlayers }, () => ({ type: 'human' as const }));
+      await room.fetchCreate(new Request('http://localhost/internal/create', {
+        method: 'POST',
+        body: JSON.stringify({
+          roomId: options.roomId,
+          numPlayers,
+          slotConfigs,
+          freeWeapons: options.freeWeapons ?? false,
+          origin: 'http://localhost:5173',
+        }),
+      }));
+
+      const sockets = Array.from({ length: numPlayers }, () => new MockWebSocket());
+      const roomSockets = Reflect.get(room, 'sockets') as Map<number, WebSocket>;
+      const handleClientMessage = Reflect.get(room, 'handleClientMessage') as (slot: number, raw: string) => Promise<void>;
+      const claimHumanSlot = Reflect.get(room, 'claimHumanSlot') as (slot: number, name: string) => Promise<void>;
+      for (let slot = 0; slot < numPlayers; slot++) {
+        roomSockets.set(slot, sockets[slot] as unknown as WebSocket);
+      }
+      for (let slot = 0; slot < numPlayers; slot++) {
+        await claimHumanSlot.call(room, slot, `P${slot}`);
+      }
+
+      let actionSeq = 0;
+      const fireAndSettle = async (
+        slot: number,
+        deadSlots: boolean[],
+        opts?: { awards?: Array<{ playerId: string; amount: number }>; isRoundEnd?: boolean; isDraw?: boolean; roundWinnerId?: string | null },
+      ) => {
+        const ws = sockets[slot];
+        await handleClientMessage.call(room, slot, JSON.stringify({
+          type: 'FIRE',
+          actionId: `act-${slot}-${++actionSeq}`,
+          command: { angle: 45, power: 50, weaponId: 'MISSILE' },
+        }));
+        const shot = ws.getAllMessages<ShotMessage>().filter((m) => m.type === 'SHOT').at(-1)!;
+        const aliveIds = (Reflect.get(room, 'state') as { players: Player[] }).players
+          .filter((_, idx) => !deadSlots[idx])
+          .map((p) => p.id);
+        const isRoundEnd = opts?.isRoundEnd ?? aliveIds.length <= 1;
+        const isDraw = opts?.isDraw ?? aliveIds.length === 0;
+        const roundWinnerId = opts?.roundWinnerId !== undefined ? opts.roundWinnerId : (aliveIds.length === 1 ? aliveIds[0] : null);
+        await handleClientMessage.call(room, slot, JSON.stringify({
+          type: 'SHOT_SETTLED', shotId: shot.shotId, slot, deadSlots,
+        }));
+        const state = Reflect.get(room, 'state') as { authorityEpoch: number; earningsAuthoritySlot: number };
+        await handleClientMessage.call(room, state.earningsAuthoritySlot, JSON.stringify({
+          type: 'SHOT_EARNINGS',
+          players: reportPlayers(room, deadSlots),
+          shotId: shot.shotId,
+          authorityEpoch: state.authorityEpoch,
+          awards: opts?.awards ?? [],
+          deadSlots,
+          directHitVictimIds: [],
+          roundOutcome: { isRoundEnd, isDraw, roundWinnerId },
+        }));
+        return shot;
+      };
+
+      return { setup, room, sockets, handleClientMessage, nextWeatherRandomSpy, fireAndSettle };
+    }
+
+    it('leaves shot coordination, inventory and counters untouched without authoritative weather', async () => {
+      const { room } = await createStartedRoom({ roomId: 'missing-shot-weather' });
+      const state = Reflect.get(room, 'state') as { currentWeather: GustV4Weather | null; players: Player[] };
+      state.players[0].inventory.GRENADE = 1;
+      state.currentWeather = null;
+      const before = structuredClone(state);
+      const epoch = Reflect.get(room, 'shotEpoch');
+      const fire = Reflect.get(room, 'executeFire') as (
+        slot: number, command: ShotMessage['command'], actionId: string, requesterSlot: number,
+      ) => Promise<void>;
+      await expect(fire.call(room, 0, { weaponId: 'GRENADE', angle: 45, power: 50 }, 'no-weather', 0))
+        .rejects.toThrow('Missing authoritative room weather for shot execution');
+      expect(Reflect.get(room, 'shotInFlight')).toBe(false);
+      expect(Reflect.get(room, 'shotEpoch')).toBe(epoch);
+      expect(state).toEqual(before);
+    });
+
+    it('checks weather before applying Zeus damage, earnings or round end', async () => {
+      const { room, fireAndSettle } = await createStartedRoom({ roomId: 'missing-zeus-weather' });
+      const state = Reflect.get(room, 'state') as {
+        currentWeather: GustV4Weather | null;
+        zeusState: { shotsWithoutEarnings: number };
+        activeZeusStrike: { strikeId: number } | null;
+      };
+      state.zeusState.shotsWithoutEarnings = 9;
+      await fireAndSettle(0, [false, false]);
+      const strike = state.activeZeusStrike;
+      if (!strike) throw new Error('Expected an active strike');
+      // Isolate the resolution guard from the earlier room compatibility check.
+      const buildStart = Reflect.get(room, 'buildGameStartMessage') as () => GameStartMessage | null;
+      const start = buildStart.call(room);
+      expect(start).not.toBeNull();
+      Object.defineProperty(room, 'buildGameStartMessage', { value: () => start });
+      state.currentWeather = null;
+      const before = structuredClone(state);
+      const resolve = Reflect.get(room, 'resolveZeusStrike') as (id: number) => Promise<void>;
+      await expect(resolve.call(room, strike.strikeId))
+        .rejects.toThrow('Missing authoritative room weather for Zeus strike resolution');
+      expect(state).toEqual(before);
+    });
+
+    it('prepares opening round with gust-v4 weather (wind=0) while preserving deterministic terrain and spawn positions', async () => {
+      const { room, sockets } = await createStartedRoom({ roomId: 'gust-open-1', numPlayers: 2 });
+      const state = Reflect.get(room, 'state') as {
+        map: RoundMap;
+        currentWeather: GustV4Weather;
+        weatherCycle: number;
+        weatherCyclePassages: number[];
+        players: Player[];
+      };
+
+      expect(state.map.wind).toBe(0);
+      expect(isGustV4Weather(state.map.weather, ROUND_HEIGHT)).toBe(true);
+      expect(state.currentWeather).toEqual(state.map.weather);
+      expect(state.weatherCycle).toBe(1);
+      expect(state.weatherCyclePassages).toEqual([]);
+
+      // Verify identical terrain heights, materials and spawn positions against direct prepareRound with same room seed
+      const directRng = createSeededRNG(seedFromRoomRound('gust-open-1:preparation:0', 1));
+      const direct = prepareRound(structuredClone(state.players), ROUND_WIDTH, ROUND_HEIGHT, 1, () => directRng.next());
+      expect(direct.ok).toBe(true);
+      if (!direct.ok) throw new Error(direct.reason);
+      expect(state.map.heights).toEqual(direct.map.heights);
+      expect(state.map.materials).toEqual(direct.map.materials);
+      expect(state.map.weather).toEqual(direct.map.weather);
+      for (let i = 0; i < state.players.length; i++) {
+        expect(state.players[i].tank.position).toEqual(direct.players[i].tank.position);
+      }
+
+      const startMsg = sockets[0].getAllMessages<GameStartMessage>().find((m) => m.type === 'GAME_START');
+      expect(startMsg?.map.wind).toBe(0);
+      expect(startMsg?.map.weather).toEqual(state.map.weather);
+    });
+
+    it('advances weather cycles after all surviving players act (2 and 4 players, including mid-cycle and shooter self-elimination)', async () => {
+      // 2-player cycle: draws [0.1, 0.2, 0.8] -> active gust (new) on cycle 2
+      const twoP = await createStartedRoom({
+        roomId: 'cycle-2p',
+        numPlayers: 2,
+        weatherDraws: [0.1, 0.8, 0.9, 0.9, 0.6],
+      });
+      const st2 = () => Reflect.get(twoP.room, 'state') as {
+        currentWeather: GustV4Weather;
+        weatherCycle: number;
+        weatherCyclePassages: string[];
+      };
+      const openingWeather = { ...st2().currentWeather };
+      const shot1 = await twoP.fireAndSettle(0, [false, false]);
+      expect(shot1.weatherCycle).toBe(1);
+      expect(shot1.weather).toEqual(openingWeather);
+      expect(st2().weatherCycle).toBe(1);
+      expect(st2().weatherCyclePassages).toEqual(['player-1']);
+
+      const shot2 = await twoP.fireAndSettle(1, [false, false]);
+      expect(shot2.weatherCycle).toBe(1);
+      expect(st2().weatherCycle).toBe(2);
+      expect(st2().weatherCyclePassages).toEqual([]);
+      expect(st2().currentWeather.baseSpeed).toBe(openingWeather.baseSpeed);
+      expect(st2().currentWeather.referenceY).toBe(openingWeather.referenceY);
+      expect(st2().currentWeather.gustSpeed).not.toBe(0);
+
+      // Next STATE_UPDATE carries cycle 2 weather
+      const lastUpdate = twoP.sockets[0].getAllMessages<StateUpdateMessage>()
+        .filter((m) => m.type === 'STATE_UPDATE')
+        .at(-1);
+      expect(lastUpdate?.weatherCycle).toBe(2);
+      expect(lastUpdate?.weather).toEqual(st2().currentWeather);
+
+      // 4-player cycle with mid-cycle elimination and shooter self-elimination:
+      // Alive slots: 0, 1, 2, 3. Slot 0 eliminates slot 2 -> alive: 0, 1, 3.
+      // Slot 1 acts -> passages [0, 1]. Slot 3 self-eliminates -> alive: 0, 1 -> cycle completes immediately!
+      const fourP = await createStartedRoom({
+        roomId: 'cycle-4p',
+        numPlayers: 4,
+        weatherDraws: [0.6], // calm cycle 2
+      });
+      const st4 = () => Reflect.get(fourP.room, 'state') as {
+        currentWeather: GustV4Weather;
+        weatherCycle: number;
+        weatherCyclePassages: number[];
+      };
+      await fourP.fireAndSettle(0, [false, false, true, false]);
+      expect(st4().weatherCycle).toBe(1);
+      await fourP.fireAndSettle(1, [false, false, true, false]);
+      expect(st4().weatherCycle).toBe(1);
+      await fourP.fireAndSettle(3, [false, false, true, true]);
+      expect(st4().weatherCycle).toBe(2);
+      expect(st4().weatherCyclePassages).toEqual([]);
+      expect(st4().currentWeather.gustSpeed).toBe(0);
+    });
+
+    it('supports repeated gust -> calm and resets repeat memory on new round via SHOP_FINISH and FREE_ROUND_START', async () => {
+      // Paid shop room: force opening weather to have active gust, then repeat (0.1, 0.2), then calm (0.7)
+      const paid = await createStartedRoom({
+        roomId: 'repeat-paid',
+        numPlayers: 2,
+        weatherDraws: [0.1, 0.2, 0.7],
+      });
+      const pState = Reflect.get(paid.room, 'state') as {
+        map: RoundMap;
+        currentWeather: GustV4Weather;
+        weatherCycle: number;
+      };
+      const activeOpening = makeGustV4Weather({ baseSpeed: pState.map.weather!.baseSpeed, gustSpeed: -140, referenceY: pState.map.weather!.referenceY });
+      pState.map.weather = activeOpening;
+      pState.currentWeather = { ...activeOpening };
+
+      // Cycle 1 -> 2: draw 0.1 (presence), 0.2 (repeat) => identical gustSpeed -140
+      await paid.fireAndSettle(0, [false, false]);
+      await paid.fireAndSettle(1, [false, false]);
+      expect(pState.weatherCycle).toBe(2);
+      expect(pState.currentWeather.gustSpeed).toBe(-140);
+
+      // Cycle 2 -> 3: draw 0.7 => calm (0)
+      await paid.fireAndSettle(0, [false, false]);
+      await paid.fireAndSettle(1, [false, false]);
+      expect(pState.weatherCycle).toBe(3);
+      expect(pState.currentWeather.gustSpeed).toBe(0);
+
+      // End round 1 and complete shop -> round 2 resets to cycle 1 with fresh round map weather
+      await paid.fireAndSettle(0, [false, true], { isRoundEnd: true, roundWinnerId: 'player-1' });
+      await paid.handleClientMessage.call(paid.room, 0, JSON.stringify({ type: 'SHOP_ENTER', roundNumber: 1 }));
+      await paid.handleClientMessage.call(paid.room, 0, JSON.stringify({ type: 'SHOP_READY', shopEpoch: 1, actionId: 'r0' }));
+      await paid.handleClientMessage.call(paid.room, 1, JSON.stringify({ type: 'SHOP_READY', shopEpoch: 1, actionId: 'r1' }));
+      const shopFinish = paid.sockets[0].getAllMessages<ShopFinishMessage>().find((m) => m.type === 'SHOP_FINISH');
+      expect(shopFinish?.nextRoundNumber).toBe(2);
+      expect(isGustV4Weather(shopFinish?.map.weather, ROUND_HEIGHT)).toBe(true);
+      expect(pState.weatherCycle).toBe(1);
+      expect(pState.currentWeather).toEqual(shopFinish?.map.weather);
+
+      // Free-weapons room: end round 1 -> READY -> FREE_ROUND_START resets to cycle 1 with fresh map weather
+      const free = await createStartedRoom({
+        roomId: 'repeat-free',
+        numPlayers: 2,
+        freeWeapons: true,
+        weatherDraws: [0.6],
+      });
+      const fState = Reflect.get(free.room, 'state') as {
+        currentWeather: GustV4Weather;
+        weatherCycle: number;
+      };
+      await free.fireAndSettle(0, [false, false]);
+      await free.fireAndSettle(1, [false, false]);
+      expect(fState.weatherCycle).toBe(2);
+      await free.fireAndSettle(0, [false, true], { isRoundEnd: true, roundWinnerId: 'player-1' });
+      await free.handleClientMessage.call(free.room, 0, JSON.stringify({ type: 'ROUND_READY', roundNumber: 1, actionId: 'fr0' }));
+      await free.handleClientMessage.call(free.room, 1, JSON.stringify({ type: 'ROUND_READY', roundNumber: 1, actionId: 'fr1' }));
+      const freeStart = free.sockets[0].getAllMessages<FreeRoundStartMessage>().find((m) => m.type === 'FREE_ROUND_START');
+      expect(freeStart?.nextRoundNumber).toBe(2);
+      expect(isGustV4Weather(freeStart?.map.weather, ROUND_HEIGHT)).toBe(true);
+      expect(fState.weatherCycle).toBe(1);
+      expect(fState.currentWeather).toEqual(freeStart?.map.weather);
+    });
+
+    it('defers cycle change on Zeus appointment until strike resolves, rolls if round continues, and skips roll if strike ends round', async () => {
+      // 3-player room: Zeus strikes player 2 while players 0 and 1 survive -> cycle completes on strike resolution
+      const cont = await createStartedRoom({
+        roomId: 'zeus-cycle-continue',
+        numPlayers: 3,
+        weatherDraws: [0.1, 0.9, 0.8, 0.8], // active new gust for cycle 2
+      });
+      const cState = Reflect.get(cont.room, 'state') as {
+        currentWeather: GustV4Weather;
+        weatherCycle: number;
+        weatherCyclePassages: string[];
+        zeusState: { shotsWithoutEarnings: number; activeZeusId: string | null };
+        players: Player[];
+      };
+      // Set shotsWithoutEarnings to threshold - 1 right before the last passage of cycle 1 (5 rotations * 3 alive - 1 = 14)
+      await cont.fireAndSettle(0, [false, false, false]);
+      await cont.fireAndSettle(1, [false, false, false]);
+      cState.zeusState.shotsWithoutEarnings = 3 * 5 - 1;
+      const beforeZeusWeather = { ...cState.currentWeather };
+      cont.nextWeatherRandomSpy.mockClear();
+
+      // Slot 2 fires the last passage of cycle 1 with 0 earnings -> triggers Zeus appointment!
+      await cont.fireAndSettle(2, [false, false, false]);
+      expect(cState.zeusState.activeZeusId).not.toBeNull();
+      // Cycle must NOT advance yet before the Zeus strike executes
+      expect(cState.weatherCycle).toBe(1);
+      expect(cState.currentWeather).toEqual(beforeZeusWeather);
+      expect(cont.nextWeatherRandomSpy).not.toHaveBeenCalled();
+
+      // Now Zeus strike resolves -> 2 survivors remain -> cycle 2 rolls!
+      const strikeId = (Reflect.get(cont.room, 'state') as { activeZeusStrike: { strikeId: number } | null }).activeZeusStrike?.strikeId;
+      expect(strikeId).toBeDefined();
+      const completeZeusStrike = Reflect.get(cont.room, 'completeZeusStrike') as (id: number) => Promise<void>;
+      await completeZeusStrike.call(cont.room, strikeId!);
+
+      expect(cState.weatherCycle).toBe(2);
+      expect(cState.weatherCyclePassages).toEqual([]);
+      expect(cState.currentWeather.gustSpeed).not.toBe(0);
+      const applied = cont.sockets[0].getAllMessages<ZeusStrikeAppliedMessage>().find((m) => m.type === 'ZEUS_STRIKE_APPLIED');
+      expect(applied?.weatherCycle).toBe(2);
+      expect(applied?.weather).toEqual(cState.currentWeather);
+      const zeusStateMsg = cont.sockets[0].getAllMessages<ZeusStateMessage>().filter((m) => m.type === 'ZEUS_STATE').at(-1);
+      expect(zeusStateMsg?.weatherCycle).toBe(2);
+      expect(zeusStateMsg?.weather).toEqual(cState.currentWeather);
+
+      // 2-player room: Zeus strike ends the round -> NO weather roll
+      const endRoom = await createStartedRoom({ roomId: 'zeus-cycle-end', numPlayers: 2 });
+      const eState = Reflect.get(endRoom.room, 'state') as {
+        currentWeather: GustV4Weather;
+        weatherCycle: number;
+        zeusState: { shotsWithoutEarnings: number; activeZeusId: string | null };
+        activeZeusStrike: { strikeId: number } | null;
+        players: Player[];
+      };
+      await endRoom.fireAndSettle(0, [false, false]);
+      eState.zeusState.shotsWithoutEarnings = 2 * 5 - 1;
+      endRoom.nextWeatherRandomSpy.mockClear();
+      await endRoom.fireAndSettle(1, [false, false]);
+      expect(eState.zeusState.activeZeusId).not.toBeNull();
+      expect(eState.activeZeusStrike).not.toBeNull();
+      await completeZeusStrike.call(endRoom.room, eState.activeZeusStrike!.strikeId);
+      expect(endRoom.nextWeatherRandomSpy).not.toHaveBeenCalled();
+      expect(eState.weatherCycle).toBe(1);
+    });
+
+    it('does not roll weather when an active shot is abandoned without report', async () => {
+      const { room, handleClientMessage, nextWeatherRandomSpy, fireAndSettle } = await createStartedRoom({
+        roomId: 'abandoned-no-roll',
+        numPlayers: 2,
+      });
+      await fireAndSettle(0, [false, false]);
+      nextWeatherRandomSpy.mockClear();
+      await handleClientMessage.call(room, 1, JSON.stringify({
+        type: 'FIRE',
+        actionId: 'abandoned-shot',
+        command: { angle: 45, power: 50, weaponId: 'MISSILE' },
+      }));
+      // Disconnect all sockets and expire report recovery so the room closes the round without report (abandonedShotId)
+      (Reflect.get(room, 'sockets') as Map<number, WebSocket>).clear();
+      const activeShot = (Reflect.get(room, 'state') as { activeShot: { reportRecovery?: { deadlineAt: number } } }).activeShot;
+      activeShot.reportRecovery = { deadlineAt: Date.now() - 1 };
+      const recoverShotReport = Reflect.get(room, 'recoverShotReport') as () => Promise<void>;
+      await recoverShotReport.call(room);
+      expect(nextWeatherRandomSpy).not.toHaveBeenCalled();
+      expect((Reflect.get(room, 'state') as { weatherCycle: number }).weatherCycle).toBe(1);
+    });
+
+    it('restores the committed turn and withholds STATE_UPDATE when persisting cycle 2 fails', async () => {
+      const { setup, room, sockets, handleClientMessage, fireAndSettle, nextWeatherRandomSpy } = await createStartedRoom({
+        roomId: 'rollback-cycle',
+        numPlayers: 2,
+        weatherDraws: [0.1, 0.9, 0.8, 0.8],
+      });
+      await fireAndSettle(0, [false, false]);
+
+      // Slot 1 fires and settles; fail storage transaction when SHOT_EARNINGS tries to advance cycle
+      await handleClientMessage.call(room, 1, JSON.stringify({
+        type: 'FIRE',
+        actionId: 'fail-cycle-shot',
+        command: { angle: 45, power: 50, weaponId: 'MISSILE' },
+      }));
+      const shot2 = sockets[1].getAllMessages<ShotMessage>().filter((m) => m.type === 'SHOT').at(-1)!;
+      await handleClientMessage.call(room, 1, JSON.stringify({
+        type: 'SHOT_SETTLED', shotId: shot2.shotId, slot: 1, deadSlots: [false, false],
+      }));
+
+      const { currentWeather, authorityEpoch, earningsAuthoritySlot } = room.getRoster()!;
+      if (earningsAuthoritySlot === null) throw new Error('Expected an earnings authority');
+      const before = {
+        currentWeather: structuredClone(currentWeather),
+        weatherCycle: 1,
+        weatherCyclePassages: ['player-1'],
+        currentPlayerIndex: 1,
+      };
+      expect(room.getRoster()).toMatchObject(before);
+      nextWeatherRandomSpy.mockClear();
+      sockets[0].sent.length = 0;
+      sockets[1].sent.length = 0;
+
+      // Let earnings and Zeus evaluation commit. Fail only after the new cycle has been staged.
+      const transaction = setup.storage.transaction.getMockImplementation()!;
+      setup.storage.transaction.mockImplementation((callback) => transaction(async (txn) => {
+        await callback(txn);
+        const staged = await txn.get('state') as { weatherCycle: number };
+        if (staged.weatherCycle === 2) throw new Error('cycle storage failure');
+      }));
+
+      await expect(
+        handleClientMessage.call(room, earningsAuthoritySlot, JSON.stringify({
+          type: 'SHOT_EARNINGS',
+          players: reportPlayers(room, [false, false]),
+          shotId: shot2.shotId,
+          authorityEpoch,
+          awards: [],
+          deadSlots: [false, false],
+          directHitVictimIds: [],
+          roundOutcome: { isRoundEnd: false, isDraw: false, roundWinnerId: null },
+        })),
+      ).rejects.toThrow('cycle storage failure');
+
+      expect(nextWeatherRandomSpy).toHaveBeenCalled();
+      const committed = {
+        ...before,
+        activeShot: { shotId: shot2.shotId, earningsApplied: true, zeusEvaluated: true },
+      };
+      expect(room.getRoster()).toMatchObject(committed);
+      expect(setup.mockStorage.storageData.get('state')).toMatchObject(committed);
+      for (const socket of sockets) {
+        const types = socket.getAllMessages<{ type: string }>().map((m) => m.type);
+        expect(types).toContain('SHOT_EARNINGS_APPLIED');
+        expect(types).not.toContain('STATE_UPDATE');
+      }
+    });
+
+    it('restores exact weather, weatherCycle, and weatherCyclePassages across DO restarts without calling nextWeatherRandom', async () => {
+      const { setup, room, fireAndSettle } = await createStartedRoom({
+        roomId: 'do-restart-weather',
+        numPlayers: 2,
+        weatherDraws: [0.1, 0.9, 0.85, 0.85],
+      });
+      // Complete cycle 1 -> cycle 2, then record 1 passage in cycle 2 (mid-cycle)
+      await fireAndSettle(0, [false, false]);
+      await fireAndSettle(1, [false, false]);
+      await fireAndSettle(0, [false, false]);
+
+      const before = Reflect.get(room, 'state') as {
+        currentWeather: GustV4Weather;
+        weatherCycle: number;
+        weatherCyclePassages: string[];
+      };
+      expect(before.weatherCycle).toBe(2);
+      expect(before.weatherCyclePassages).toEqual(['player-1']);
+
+      const restored = new GameRoom(setup.ctx as DurableObjectState, {});
+      Object.defineProperty(restored, 'ctx', { value: setup.ctx, writable: true });
+      const restartRng = vi.fn(() => { throw new Error('must not roll on restart'); });
+      Object.defineProperty(restored, 'nextWeatherRandom', { value: restartRng, configurable: true });
+      const initPromise = setup.blockConcurrencyWhile.mock.results.at(-1)?.value;
+      if (initPromise instanceof Promise) await initPromise;
+
+      const after = Reflect.get(restored, 'state') as {
+        currentWeather: GustV4Weather;
+        weatherCycle: number;
+        weatherCyclePassages: string[];
+      };
+      expect(after.currentWeather).toEqual(before.currentWeather);
+      expect(after.weatherCycle).toBe(2);
+      expect(after.weatherCyclePassages).toEqual(['player-1']);
+      expect(restartRng).not.toHaveBeenCalled();
+    });
+
+    it('rejects SHOT_EARNINGS with PHYSICS_MISMATCH when client simulated with a different cycle weather', async () => {
+      const { room, sockets, handleClientMessage } = await createStartedRoom({
+        roomId: 'physics-mismatch-weather',
+        numPlayers: 2,
+      });
+      const state = Reflect.get(room, 'state') as {
+        map: RoundMap;
+        currentWeather: GustV4Weather;
+        players: Player[];
+        initialRoundPlayers: Player[];
+        authorityEpoch: number;
+        earningsAuthoritySlot: number;
+      };
+      // Configure a strong gust on active cycle 1 and flat terrain so impact clearly depends on gustSpeed
+      const gusty = makeGustV4Weather({ baseSpeed: 0, gustSpeed: 280, referenceY: 300 });
+      state.map.heights.fill(300);
+      state.map.materials.fill(terrainTypes.TERRAIN_MATERIAL.DIRT);
+      state.map.weather = gusty;
+      state.currentWeather = { ...gusty };
+      state.players[0].tank.position = { x: 120, y: 300 };
+      state.players[1].tank.position = { x: 300, y: 300 };
+      state.initialRoundPlayers = structuredClone(state.players);
+      await (Reflect.get(room, 'saveState') as () => Promise<void>).call(room);
+
+      await handleClientMessage.call(room, 0, JSON.stringify({
+        type: 'FIRE',
+        actionId: 'mismatch-gust',
+        command: { angle: 50, power: 55, weaponId: 'MISSILE' },
+      }));
+      const shot = sockets[0].getAllMessages<ShotMessage>().filter((m) => m.type === 'SHOT').at(-1)!;
+      // Replay the exact same shot twice, changing only the gust direction.
+      const wrongWeather = makeGustV4Weather({ baseSpeed: 0, gustSpeed: -280, referenceY: 300 });
+      const scene = roomPhysics.initialRoomScene(state.map, state.players);
+      const wrongScene = actualRoomShot(scene, shot, wrongWeather);
+      const trueScene = actualRoomShot(scene, shot, gusty);
+      expect(wrongScene.players[1].tank.health).not.toBe(trueScene.players[1].tank.health);
+      await handleClientMessage.call(room, 0, JSON.stringify({
+        type: 'SHOT_SETTLED', shotId: shot.shotId, slot: 0, deadSlots: [false, false],
+      }));
+      sockets[0].sent.length = 0;
+      const report = (result: roomPhysics.ResolvedRoomShot): ShotEarningsMessage => ({
+        type: 'SHOT_EARNINGS',
+        players: earningsPlayers(result.players),
+        shotId: shot.shotId,
+        authorityEpoch: state.authorityEpoch,
+        awards: [],
+        deadSlots: result.players.map((p) => p.tank.isDead),
+        directHitVictimIds: result.directHitVictimIds,
+        roundOutcome: { isRoundEnd: false, isDraw: false, roundWinnerId: null },
+      });
+
+      await handleClientMessage.call(room, state.earningsAuthoritySlot, JSON.stringify(report(wrongScene)));
+      expect(sockets[0].getAllMessages<{ type: string; reason?: string }>()).toContainEqual(
+        expect.objectContaining({ type: 'EARNINGS_REJECTED', reason: 'PHYSICS_MISMATCH' }),
+      );
+      await handleClientMessage.call(room, state.earningsAuthoritySlot, JSON.stringify(report(trueScene)));
+      expect(sockets[0].getAllMessages()).toContainEqual(
+        expect.objectContaining({ type: 'SHOT_EARNINGS_APPLIED', shotId: shot.shotId }),
+      );
+    });
+
+    it('handles v9 compatibility: rejects v9 clients with 4402, returns NEW_GAME_REQUIRED for started v9 rooms, and starts waiting v9 lobbies in v10', async () => {
+      // 1. v9 client connecting to v10 room gets PROTOCOL_MISMATCH(10, 9) and close 4402
+      const setup1 = createMockCtx();
+      const room1 = new GameRoom(setup1.ctx as DurableObjectState, {});
+      Object.defineProperty(room1, 'ctx', { value: setup1.ctx, writable: true });
+      await room1.fetchCreate(new Request('http://localhost/internal/create', {
+        method: 'POST',
+        body: JSON.stringify({
+          roomId: 'v9-client-reject',
+          numPlayers: 2,
+          slotConfigs: [{ type: 'human' }, { type: 'human' }],
+          origin: 'http://localhost:5173',
+        }),
+      }));
+      const token1 = (Reflect.get(room1, 'state') as { tokens: string[] }).tokens[0];
+      class CompatSocket extends MockWebSocket {
+        public accept = vi.fn();
+      }
+      let serverSocket!: CompatSocket;
+      class CompatPair {
+        public 0 = new CompatSocket();
+        public 1 = new CompatSocket();
+        constructor() { serverSocket = this[1]; }
+      }
+      const OrigResponse = globalThis.Response;
+      vi.stubGlobal('WebSocketPair', CompatPair);
+      vi.stubGlobal('Response', function (body?: BodyInit | null, init?: ResponseInit & { webSocket?: unknown }) {
+        if (init?.status === 101) return { status: 101, webSocket: init.webSocket } as unknown as Response;
+        return new OrigResponse(body, init);
+      } as unknown as typeof Response);
+      try {
+        await room1.fetch(new Request(
+          `http://localhost/ws?room=v9-client-reject&slot=0&protocolVersion=9&token=${encodeURIComponent(token1)}`,
+          { headers: { Upgrade: 'WebSocket' } },
+        ));
+        expect(serverSocket.getAllMessages()).toEqual([
+          { type: 'PROTOCOL_MISMATCH', requiredVersion: 10, receivedVersion: 9 },
+        ]);
+        expect(serverSocket.closeCode).toBe(4402);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+
+      // 2. Started v9 room (persisted scalar wind, no gust-v4 weather) responds NEW_GAME_REQUIRED without erasing stored data
+      const started = await createStartedRoom({ roomId: 'v9-started-room', numPlayers: 2 });
+      const persistedStarted = structuredClone(started.setup.mockStorage.storageData.get('state') as Record<string, unknown>);
+      persistedStarted.combatSchemaVersion = 9;
+      (persistedStarted.map as Record<string, unknown>).wind = 25;
+      delete (persistedStarted.map as Record<string, unknown>).weather;
+      delete persistedStarted.currentWeather;
+      delete persistedStarted.weatherCycle;
+      delete persistedStarted.weatherCyclePassages;
+      started.setup.mockStorage.storageData.set('state', structuredClone(persistedStarted));
+
+      const restoredStarted = new GameRoom(started.setup.ctx as DurableObjectState, {});
+      Object.defineProperty(restoredStarted, 'ctx', { value: started.setup.ctx, writable: true });
+      const initStarted = started.setup.blockConcurrencyWhile.mock.results.at(-1)?.value;
+      if (initStarted instanceof Promise) await initStarted;
+
+      const wsStarted = new MockWebSocket();
+      (Reflect.get(restoredStarted, 'sockets') as Map<number, WebSocket>).set(0, wsStarted as unknown as WebSocket);
+      const handleStarted = Reflect.get(restoredStarted, 'handleClientMessage') as (slot: number, raw: string) => Promise<void>;
+      await handleStarted.call(restoredStarted, 0, JSON.stringify({
+        type: 'REQUEST_GAME_START', protocolVersion: ONLINE_PROTOCOL_VERSION, roundNumber: 1,
+        lastSeenShotId: 0, lastAppliedShopEpoch: 0,
+      }));
+      expect(wsStarted.getAllMessages()).toContainEqual({
+        type: 'ROUND_PREPARATION_FAILED', roundNumber: 1, reason: 'NEW_GAME_REQUIRED',
+      });
+      // Stored data remains intact
+      expect(started.setup.mockStorage.storageData.get('state')).toEqual(persistedStarted);
+
+      // 3. Waiting v9 lobby preserves invitations, settings, colors, reserved names and starts in v10 with gust-v4
+      const setupLobby = createMockCtx();
+      const lobbyRoom = new GameRoom(setupLobby.ctx as DurableObjectState, {});
+      Object.defineProperty(lobbyRoom, 'ctx', { value: setupLobby.ctx, writable: true });
+      const color0 = TANK_COLOR_POOL[0];
+      const color1 = TANK_COLOR_POOL[4];
+      await lobbyRoom.fetchCreate(new Request('http://localhost/internal/create', {
+        method: 'POST',
+        body: JSON.stringify({
+          roomId: 'v9-waiting-lobby',
+          numPlayers: 2,
+          freeAdvisor: false,
+          slotConfigs: [
+            { type: 'human', name: 'Alice', color: color0 },
+            { type: 'human', color: color1 },
+          ],
+          origin: 'http://localhost:5173',
+        }),
+      }));
+      const lobbyWs0 = new MockWebSocket();
+      (Reflect.get(lobbyRoom, 'sockets') as Map<number, WebSocket>).set(0, lobbyWs0 as unknown as WebSocket);
+      const lobbyClaim = Reflect.get(lobbyRoom, 'claimHumanSlot') as (slot: number, name: string) => Promise<void>;
+      await lobbyClaim.call(lobbyRoom, 0, 'Alice');
+
+      // Simulate v9 storage shape (missing currentWeather / weatherCycle / weatherCyclePassages)
+      const persistedLobby = structuredClone(setupLobby.mockStorage.storageData.get('state') as Record<string, unknown>);
+      persistedLobby.combatSchemaVersion = 9;
+      delete persistedLobby.currentWeather;
+      delete persistedLobby.weatherCycle;
+      delete persistedLobby.weatherCyclePassages;
+      setupLobby.mockStorage.storageData.set('state', persistedLobby);
+
+      const restoredLobby = new GameRoom(setupLobby.ctx as DurableObjectState, {});
+      Object.defineProperty(restoredLobby, 'ctx', { value: setupLobby.ctx, writable: true });
+      const initLobby = setupLobby.blockConcurrencyWhile.mock.results.at(-1)?.value;
+      if (initLobby instanceof Promise) await initLobby;
+
+      const lobbyState = Reflect.get(restoredLobby, 'state') as {
+        tokens: string[];
+        freeAdvisor: boolean;
+        slotConfigs: Array<{ color?: string }>;
+        slotNames: Record<number, string>;
+        players: Player[];
+        started: boolean;
+        map: RoundMap | null;
+        currentWeather: GustV4Weather | null;
+        weatherCycle: number;
+      };
+      expect(restoredLobby.getRoster()?.combatSchemaVersion).toBe(9);
+      expect(lobbyState.tokens).toEqual(persistedLobby.tokens);
+      expect(lobbyState.freeAdvisor).toBe(false);
+      expect(lobbyState.slotConfigs.map((s) => s.color)).toEqual([color0, color1]);
+      expect(lobbyState.slotNames[0]).toBe('Alice');
+
+      const wsA = new MockWebSocket();
+      const wsB = new MockWebSocket();
+      const restoredSockets = Reflect.get(restoredLobby, 'sockets') as Map<number, WebSocket>;
+      restoredSockets.set(0, wsA as unknown as WebSocket);
+      restoredSockets.set(1, wsB as unknown as WebSocket);
+      const restoredClaim = Reflect.get(restoredLobby, 'claimHumanSlot') as (slot: number, name: string) => Promise<void>;
+      await restoredClaim.call(restoredLobby, 1, 'Bob');
+
+      expect(restoredLobby.getRoster()?.combatSchemaVersion).toBe(10);
+      expect(setupLobby.mockStorage.storageData.get('state')).toMatchObject({ combatSchemaVersion: 10, freeAdvisor: false });
+      expect(lobbyState.started).toBe(true);
+      expect(lobbyState.players[0].name).toBe('Alice');
+      expect(lobbyState.players[1].name).toBe('Bob');
+      expect(lobbyState.map?.wind).toBe(0);
+      expect(isGustV4Weather(lobbyState.map?.weather, ROUND_HEIGHT)).toBe(true);
+      expect(lobbyState.currentWeather).toEqual(lobbyState.map?.weather);
+      expect(lobbyState.weatherCycle).toBe(1);
+    });
+
+    it('marks a started room incompatible when weatherCycle is 1 but currentWeather.gustSpeed differs from map.weather', async () => {
+      const started = await createStartedRoom({ roomId: 'v10-cycle1-mismatch', numPlayers: 2 });
+      const persisted = structuredClone(started.setup.mockStorage.storageData.get('state') as Record<string, unknown>);
+      const mapWeather = (persisted.map as { weather: GustV4Weather }).weather;
+      persisted.weatherCycle = 1;
+      persisted.currentWeather = { ...mapWeather, gustSpeed: mapWeather.gustSpeed === 0 ? 120 : 0 };
+      started.setup.mockStorage.storageData.set('state', persisted);
+
+      const restored = new GameRoom(started.setup.ctx as DurableObjectState, {});
+      Object.defineProperty(restored, 'ctx', { value: started.setup.ctx, writable: true });
+      const init = started.setup.blockConcurrencyWhile.mock.results.at(-1)?.value;
+      if (init instanceof Promise) await init;
+
+      const ws = new MockWebSocket();
+      (Reflect.get(restored, 'sockets') as Map<number, WebSocket>).set(0, ws as unknown as WebSocket);
+      const handle = Reflect.get(restored, 'handleClientMessage') as (slot: number, raw: string) => Promise<void>;
+      await handle.call(restored, 0, JSON.stringify({
+        type: 'REQUEST_GAME_START', protocolVersion: ONLINE_PROTOCOL_VERSION, roundNumber: 1,
+        lastSeenShotId: 0, lastAppliedShopEpoch: 0,
+      }));
+      expect(ws.getAllMessages()).toContainEqual({
+        type: 'ROUND_PREPARATION_FAILED', roundNumber: 1, reason: 'NEW_GAME_REQUIRED',
+      });
+    });
+
+    it('fails completeShopPhase cleanly without mutating shopSession or lastCompletedShop when prepared map lacks gust-v4 weather', async () => {
+      const { room, sockets, handleClientMessage } = await createStartedRoom({ roomId: 'v10-shop-missing-gust', numPlayers: 2 });
+      const state = Reflect.get(room, 'state') as { roundEnded: boolean; map: RoundMap | null; players: Player[] };
+      state.roundEnded = true;
+      const enter = Reflect.get(room, 'handleShopEnter') as (slot: number, round: number) => Promise<void>;
+      await enter.call(room, 0, 1);
+      await handleClientMessage.call(room, 0, JSON.stringify({ type: 'SHOP_READY', shopEpoch: 1, actionId: 'ready-0' }));
+
+      const prepareSpy = vi.spyOn(room as unknown as { prepareRoomRound: (players: Player[], round: number) => unknown }, 'prepareRoomRound')
+        .mockReturnValueOnce({
+          ok: true,
+          map: { ...state.map!, roundNumber: 2, wind: 10, weather: undefined },
+          players: structuredClone(state.players),
+        });
+
+      await handleClientMessage.call(room, 1, JSON.stringify({ type: 'SHOP_READY', shopEpoch: 1, actionId: 'ready-1' }));
+      expect(prepareSpy).toHaveBeenCalledTimes(1);
+      const after = room.getRoster()!;
+      expect(after.shopSession).not.toBeNull();
+      expect(after.lastCompletedShop).toBeNull();
+      expect(after.roundNumber).toBe(1);
+      expect(sockets[0].getAllMessages()).toContainEqual({
+        type: 'ROUND_PREPARATION_FAILED', reason: 'EXHAUSTED', roundNumber: 2,
+      });
     });
   });
 });

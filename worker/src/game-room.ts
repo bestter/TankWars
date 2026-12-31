@@ -11,6 +11,7 @@ import { fragmentCombat, type ActiveCombatShot, type CombatEvent, type CombatSna
 import { confirmShotPhysics, validateEarnings } from "../../src/game/online/earningsValidation";
 import { cloneRoomScene, initialRoomScene, replayRoomEventInPlace, resolveRoomShot, type ResolvedRoomShot, type RoomPhysicsScene } from "../../src/game/online/roomPhysics";
 import { prepareRound, isRoundMap, ROUND_WIDTH, ROUND_HEIGHT, type RoundMap } from '../../src/game/round/prepareRound';
+import { isGustV4Weather, isSameRoundGustV4Weather, rollCycleWeather, type GustV4Weather } from '../../src/game/wind';
 import { createSeededRNG, seedFromRoomRound, seedFromRoomShot } from '../../src/utils/random';
 import { replenishRosterFreeWeapons, resolveAiProfileForFreeWeapons } from '../../src/game/shop/freeWeapons';
 import { isTankColor, resolveTankColors, TANK_COLOR_POOL, type TankColor } from '../../src/game/tankColors';
@@ -231,6 +232,9 @@ interface RoomState {
   // Authoritative game state (MVP single round)
   players: Player[];
   map: RoundMap | null;
+  currentWeather: GustV4Weather | null;
+  weatherCycle: number;
+  weatherCyclePassages: string[];
   initialRoundPlayers: Player[];
   preparationAttempt: number;
   currentPlayerIndex: number;
@@ -437,6 +441,9 @@ export class GameRoom extends DurableObject {
         this.state.lastResolvedShotId ??= 0;
         let shouldPersistMigration = false;
         this.state.map ??= null;
+        this.state.currentWeather ??= null;
+        this.state.weatherCycle ??= 1;
+        this.state.weatherCyclePassages ??= [];
         this.state.initialRoundPlayers ??= [];
         this.state.preparationAttempt ??= 0;
         this.state.authorityOrder ??= [];
@@ -754,6 +761,7 @@ export class GameRoom extends DurableObject {
         },
       } : {}),
       roundNumber: this.state.roundNumber, map: this.state.map!,
+      weather: this.state.currentWeather!, weatherCycle: this.state.weatherCycle,
       initialPlayers: this.state.initialRoundPlayers, players: this.state.players,
       economicRevision: this.state.economicRevision, roundEarningsByPlayer: this.state.roundEarningsByPlayer,
       currentPlayerIndex: this.state.currentPlayerIndex, zeus: this.buildZeusStateMessage(),
@@ -815,6 +823,9 @@ export class GameRoom extends DurableObject {
       deadSlots: this.state.players.map((player) => player.tank.isDead),
       activeStrike: this.state.activeZeusStrike,
       lastAppliedStrikeId: this.state.lastAppliedZeusStrike?.strikeId ?? 0,
+      ...(this.state.currentWeather
+        ? { weather: { ...this.state.currentWeather }, weatherCycle: this.state.weatherCycle }
+        : {}),
     };
   }
 
@@ -876,6 +887,9 @@ export class GameRoom extends DurableObject {
       lastActivityAt: Date.now(),
       players: [],
       map: null,
+      currentWeather: null,
+      weatherCycle: 1,
+      weatherCyclePassages: [],
       initialRoundPlayers: [],
       preparationAttempt: 0,
       currentPlayerIndex: 0,
@@ -1505,6 +1519,13 @@ export class GameRoom extends DurableObject {
     if (this.state?.started && this.state.combatSchemaVersion !== ONLINE_PROTOCOL_VERSION) return null;
     if (!this.state?.started || !isRoundMap(this.state.map) ||
       this.state.map.roundNumber !== this.state.roundNumber) return null;
+    const roundWeather = this.state.map.weather;
+    if (!isGustV4Weather(roundWeather, ROUND_HEIGHT) ||
+      !isSameRoundGustV4Weather(this.state.currentWeather, roundWeather, ROUND_HEIGHT) ||
+      !isSafeNonNegativeInteger(this.state.weatherCycle) || this.state.weatherCycle < 1 ||
+      (this.state.weatherCycle === 1 && this.state.currentWeather.gustSpeed !== roundWeather.gustSpeed) ||
+      !Array.isArray(this.state.weatherCyclePassages) ||
+      !this.state.weatherCyclePassages.every((id) => typeof id === 'string')) return null;
     if (!this.hasValidFreeRoundEnd(this.state)) return null;
     const message = {
       type: 'GAME_START',
@@ -1539,7 +1560,7 @@ export class GameRoom extends DurableObject {
     const roster = this.state!.freeWeapons
       ? replenishRosterFreeWeapons(players, this.state!.numPlayers)
       : players;
-    return prepareRound(roster, ROUND_WIDTH, ROUND_HEIGHT, roundNumber, false, () => rng.next());
+    return prepareRound(roster, ROUND_WIDTH, ROUND_HEIGHT, roundNumber, () => rng.next());
   }
 
   private async preparationFailed(roundNumber: number): Promise<void> {
@@ -1696,7 +1717,7 @@ export class GameRoom extends DurableObject {
     });
 
     const prepared = this.prepareRoomRound(players, 1);
-    if (!prepared.ok) {
+    if (!prepared.ok || !isGustV4Weather(prepared.map.weather, ROUND_HEIGHT)) {
       await this.preparationFailed(1);
       return;
     }
@@ -1707,6 +1728,9 @@ export class GameRoom extends DurableObject {
         [slot, createAdvisorAccount(this.state!.numPlayers)]));
     }
     this.state.map = prepared.map;
+    this.state.currentWeather = { ...prepared.map.weather };
+    this.state.weatherCycle = 1;
+    this.state.weatherCyclePassages = [];
     this.state.currentPlayerIndex = 0;
     this.state.started = true;
     this.state.combatSchemaVersion = ONLINE_PROTOCOL_VERSION;
@@ -2025,6 +2049,11 @@ export class GameRoom extends DurableObject {
       return;
     }
 
+    if (!this.state.currentWeather) {
+      throw new Error('Missing authoritative room weather for shot execution');
+    }
+    const shotWeather: GustV4Weather = { ...this.state.currentWeather };
+    const weatherCycle = this.state.weatherCycle;
     console.log('[GameRoom] executeFire: fromSlot=', fromSlot, ', command=', command);
     const ownerId = currentPlayer.id;
 
@@ -2056,6 +2085,8 @@ export class GameRoom extends DurableObject {
       slot: fromSlot,
       command,
       ownerId,
+      weather: shotWeather,
+      weatherCycle,
       shooterSettled: false,
       earningsApplied: false,
       releaseAt: null,
@@ -2076,6 +2107,8 @@ export class GameRoom extends DurableObject {
       slot: fromSlot,
       command,
       ownerId,
+      weather: { ...shotWeather },
+      weatherCycle,
     };
     this.appendCombatEvent(shotEvent);
     this.state.shotHistory.push(shotEvent);
@@ -2322,6 +2355,7 @@ export class GameRoom extends DurableObject {
 
     const prev = this.state.currentPlayerIndex;
     const players = this.state.players;
+    this.completeWeatherCycle(players[prev]?.id);
     const next = nextLivingPlayerIndex(
       this.state.currentPlayerIndex,
       this.state.numPlayers,
@@ -2338,6 +2372,9 @@ export class GameRoom extends DurableObject {
       roundNumber: this.state.roundNumber, eventSequence: this.state.nextEventSequence - 1, economicRevision: this.state.economicRevision,
       currentPlayerIndex: this.state.currentPlayerIndex,
       roundEnded: false,
+      ...(this.state.currentWeather
+        ? { weather: { ...this.state.currentWeather }, weatherCycle: this.state.weatherCycle }
+        : {}),
     };
     this.broadcast(update);
     this.sendAdvisorStates();
@@ -2362,7 +2399,7 @@ export class GameRoom extends DurableObject {
     for (let index = cached.through; index < through; index++) {
       const event = state.combatJournal[index];
       if (!event || event.eventSequence !== index + 1) throw new Error("Incomplete room combat journal");
-      replayRoomEventInPlace(cached.scene, event, state.map.wind);
+      replayRoomEventInPlace(cached.scene, event, event.type === "SHOT" ? event.weather : undefined);
       cached.through = event.eventSequence;
     }
     this.physicsCache = cached;
@@ -2373,7 +2410,7 @@ export class GameRoom extends DurableObject {
   private resolveActiveShotPhysics(shot: ActiveCombatShot): ResolvedRoomShot {
     if (this.pendingPhysics?.round === shot.roundNumber && this.pendingPhysics.shotId === shot.shotId) return this.pendingPhysics.result;
     if (!this.state?.map) throw new Error("Missing room map for shot resolution");
-    const result = resolveRoomShot(this.getCombatPhysicsForDecision(), shot, this.state.map.wind);
+    const result = resolveRoomShot(this.getCombatPhysicsForDecision(), shot, shot.weather);
     this.pendingPhysics = { round: shot.roundNumber, shotId: shot.shotId, result };
     return result;
   }
@@ -2508,6 +2545,31 @@ export class GameRoom extends DurableObject {
     return secureRandom();
   }
 
+  private nextWeatherRandom(): number {
+    return secureRandom();
+  }
+
+  private recordWeatherCyclePassage(playerId: string | undefined): void {
+    if (!this.state || !playerId) return;
+    if (!this.state.weatherCyclePassages.includes(playerId)) {
+      this.state.weatherCyclePassages.push(playerId);
+    }
+  }
+
+  private completeWeatherCycle(playerId: string | undefined): void {
+    const state = this.state;
+    if (!state || !state.currentWeather) return;
+    this.recordWeatherCyclePassage(playerId);
+    const alive = state.players.filter((player) => !player.tank.isDead && player.tank.health > 0);
+    const passages = new Set(state.weatherCyclePassages);
+    if (alive.length < 2 || !alive.every((player) => passages.has(player.id))) {
+      return;
+    }
+    state.weatherCyclePassages = [];
+    state.weatherCycle++;
+    state.currentWeather = rollCycleWeather(state.currentWeather, () => this.nextWeatherRandom());
+  }
+
   private async applyZeusAppointment(
     appointment: import('../../src/game/zeus/zeusDomain').ZeusAppointment,
   ): Promise<void> {
@@ -2515,6 +2577,7 @@ export class GameRoom extends DurableObject {
     const zeusSlot = this.state.players.findIndex((player) => player.id === appointment.zeusId);
     if (zeusSlot < 0) return;
 
+    this.recordWeatherCyclePassage(this.state.players[this.state.currentPlayerIndex]?.id);
     this.clearShotSettledTimeout();
     this.awaitingShotFromSlot = null;
     this.shotInFlight = false;
@@ -2545,6 +2608,9 @@ export class GameRoom extends DurableObject {
       roundNumber: this.state.roundNumber, eventSequence: this.state.nextEventSequence - 1, economicRevision: this.state.economicRevision,
       currentPlayerIndex: zeusSlot,
       roundEnded: false,
+      ...(this.state.currentWeather
+        ? { weather: { ...this.state.currentWeather }, weatherCycle: this.state.weatherCycle }
+        : {}),
     });
     this.sendAdvisorStates();
     this.maybeRunAIServerTurn();
@@ -2603,6 +2669,9 @@ export class GameRoom extends DurableObject {
     if (!this.state) return;
     const strike = this.state.activeZeusStrike;
     if (!strike || strike.strikeId !== strikeId) return;
+    if (!this.state.currentWeather) {
+      throw new Error('Missing authoritative room weather for Zeus strike resolution');
+    }
     const target = this.state.players.find((player) => player.id === strike.targetId);
     const zeus = this.state.players.find((player) => player.id === strike.zeusId);
     if (!target || !zeus || target.tank.isDead || zeus.tank.isDead) {
@@ -2631,6 +2700,12 @@ export class GameRoom extends DurableObject {
           this.state.numPlayers,
           (index) => !!this.state?.players[index]?.tank.isDead,
         );
+    if (reward.roundOutcome.isRoundEnd) {
+      this.markRoundEnded(reward.roundOutcome.roundWinnerId, reward.roundOutcome.isDraw);
+    } else if (nextPlayerIndex !== null) {
+      this.completeWeatherCycle(zeus.id);
+      this.state.currentPlayerIndex = nextPlayerIndex;
+    }
     const result: ZeusStrikeAppliedMessage = {
       type: 'ZEUS_STRIKE_APPLIED',
       roundNumber: this.state.roundNumber, eventSequence: 0, afterShotId: this.state.lastResolvedShotId,
@@ -2643,15 +2718,12 @@ export class GameRoom extends DurableObject {
       deadSlots: this.state.players.map((player) => player.tank.isDead),
       roundOutcome: reward.roundOutcome,
       nextPlayerIndex,
+      weather: { ...this.state.currentWeather },
+      weatherCycle: this.state.weatherCycle,
     };
     this.state.activeZeusStrike = null;
     this.appendCombatEvent(result);
     this.state.lastAppliedZeusStrike = result;
-    if (reward.roundOutcome.isRoundEnd) {
-      this.markRoundEnded(reward.roundOutcome.roundWinnerId, reward.roundOutcome.isDraw);
-    } else if (nextPlayerIndex !== null) {
-      this.state.currentPlayerIndex = nextPlayerIndex;
-    }
     await this.saveState();
     this.broadcast(result);
     this.broadcast(this.buildZeusStateMessage());
@@ -2674,6 +2746,8 @@ export class GameRoom extends DurableObject {
       roundNumber: this.state.roundNumber, eventSequence: this.state.nextEventSequence - 1, economicRevision: this.state.economicRevision,
       currentPlayerIndex: this.state.currentPlayerIndex,
       roundEnded: false,
+      weather: { ...this.state.currentWeather },
+      weatherCycle: this.state.weatherCycle,
     });
     this.maybeRunAIServerTurn();
   }
@@ -2717,7 +2791,8 @@ export class GameRoom extends DurableObject {
     const round = this.state.roundNumber;
     const shotId = this.state.nextShotId;
     const epoch = this.shotEpoch;
-    const turnKey = `${round}:${idx}:${shotId}:${epoch}`;
+    const weatherCycle = this.state.weatherCycle;
+    const turnKey = `${round}:${idx}:${shotId}:${epoch}:${weatherCycle}`;
     if (this.scheduledAITurn === turnKey) return true;
     this.scheduledAITurn = turnKey;
     this.aiRetryAt = undefined;
@@ -2725,6 +2800,7 @@ export class GameRoom extends DurableObject {
       const state = this.state;
       return !!state && state.started && state.combatSchemaVersion === ONLINE_PROTOCOL_VERSION &&
         state.roundNumber === round && state.nextShotId === shotId && epoch === this.shotEpoch &&
+        state.weatherCycle === weatherCycle &&
         this.sockets.size > 0 &&
         !state.roundEnded && !state.shopSession && !this.shotInFlight && !state.activeShot &&
         !state.activeZeusStrike && state.currentPlayerIndex === idx && state.slotConfigs[idx]?.type === "ai" &&
@@ -2734,14 +2810,16 @@ export class GameRoom extends DurableObject {
     const pause = new Promise<void>((resolve) => setTimeout(resolve, AI_TURN_PAUSE_MS));
     this.ctx.waitUntil(pause.then(() => this.runShotOperation(async () => {
       const state = this.state;
-      if (!state?.map || !isCurrent()) return;
+      if (!state?.map || !state.currentWeather || !isCurrent()) return;
       const { players, terrain } = this.getCombatPhysicsForDecision();
       const playerId = players[idx].id;
       const rngState = state.aiRngState ?? seedFromRoomRound(state.roomId + "/ai", 1);
       const zeusTurns = state.combatJournal.filter(event => event.type === "ZEUS_STRIKE_APPLIED").length;
       const decision = await planRoomAITurn({
         phase: "COMBAT", players, currentPlayerIndex: idx, roundNumber: round,
-        turn: 1 + state.shotNumberInRound + zeusTurns, gravity: COMBAT_GRAVITY, windForce: state.map.wind,
+        turn: 1 + state.shotNumberInRound + zeusTurns, gravity: COMBAT_GRAVITY,
+        windForce: 0,
+        weather: { ...state.currentWeather },
         localShotContext: { playerCountAtMatchStart: state.numPlayers, isFirstShotOfRound: state.shotNumberInRound === 0 },
       }, terrain, rngState, state.aiMemories?.[playerId], isCurrent);
       if (!decision || !isCurrent()) return;
@@ -3182,7 +3260,7 @@ export class GameRoom extends DurableObject {
     const nextRoundNumber = ready.roundNumber + 1;
     const prepared = this.prepareRoomRound(this.state.players, nextRoundNumber);
     try {
-      if (!prepared.ok) {
+      if (!prepared.ok || !isGustV4Weather(prepared.map.weather, ROUND_HEIGHT)) {
         this.freeRoundTransitionWriteFailureRound = null;
         delete ready.writeFailure;
         ready.preparationFailed = true;
@@ -3221,7 +3299,7 @@ export class GameRoom extends DurableObject {
     const shopEpoch = session.shopEpoch;
     const nextRoundNumber = completedRoundNumber + 1;
     const prepared = this.prepareRoomRound(this.state.players, nextRoundNumber);
-    if (!prepared.ok) {
+    if (!prepared.ok || !isGustV4Weather(prepared.map.weather, ROUND_HEIGHT)) {
       await this.preparationFailed(nextRoundNumber);
       return;
     }
@@ -3268,11 +3346,17 @@ export class GameRoom extends DurableObject {
   }
 
   private installNextRound(state: RoomState, map: RoundMap, players: Player[]): void {
+    if (!isGustV4Weather(map.weather, ROUND_HEIGHT)) {
+      throw new Error('Prepared online round is missing gust-v4 weather');
+    }
     this.freeRoundTransitionWriteFailureRound = null;
     state.players = players;
     state.economicRevision++;
     state.initialRoundPlayers = structuredClone(players);
     state.map = map;
+    state.currentWeather = { ...map.weather };
+    state.weatherCycle = 1;
+    state.weatherCyclePassages = [];
     this.resetShotCoordination();
     state.roundEnded = false;
     delete state.roundClosedWithoutReport;
@@ -3302,6 +3386,9 @@ export class GameRoom extends DurableObject {
       currentPlayerIndex: 0,
       roundEnded: false,
       players: this.state.players,
+      ...(this.state.currentWeather
+        ? { weather: { ...this.state.currentWeather }, weatherCycle: this.state.weatherCycle }
+        : {}),
     });
     this.maybeRunAIServerTurn();
   }

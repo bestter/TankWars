@@ -128,8 +128,8 @@ describe('Worker Entrypoint', () => {
       };
       expect(data.ok).toBe(true);
       expect(data.service).toBe('tankwars-api');
-      expect(data.protocolVersion).toBe(9);
-      expect(data.minimumClientProtocolVersion).toBe(9);
+      expect(data.protocolVersion).toBe(10);
+      expect(data.minimumClientProtocolVersion).toBe(10);
       expectSecurityHeaders(response);
     });
   });

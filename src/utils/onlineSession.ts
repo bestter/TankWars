@@ -1,4 +1,5 @@
-import { isRoundMap, hasValidCombatRoster, type RoundMap } from "../game/round/prepareRound";
+import { isRoundMap, hasValidCombatRoster, ROUND_HEIGHT, type RoundMap } from "../game/round/prepareRound";
+import { isGustV4Weather, isSameRoundGustV4Weather, type GustV4Weather } from "../game/wind";
 /**
  * Persists an in-progress online match in sessionStorage so a tab refresh or
  * accidental return to the menu can resume instead of dropping back into the lobby.
@@ -63,6 +64,7 @@ export interface OnlineCanvasSnapshot {
   roundResult: RoundResult | null;
   lastRoundOutcome: { isDraw: boolean; winner: Player | null } | null;
   wind: number;
+  weather: GustV4Weather;
   authoritySlot: number | null;
   authorityEpoch: number;
   lastAppliedShotId: number;
@@ -237,7 +239,11 @@ export function readOnlineSession(): PersistedOnlineSession | null {
       token: meta.token,
     };
     if (!isRoundMap(meta.initialMap) || !isRoundMap(canvas.map) ||
-      meta.initialMap.roundNumber !== canvas.map.roundNumber) return null;
+      meta.initialMap.roundNumber !== canvas.map.roundNumber ||
+      canvas.wind !== 0 ||
+      !isGustV4Weather(meta.initialMap.weather, ROUND_HEIGHT) ||
+      !isSameRoundGustV4Weather(canvas.map.weather, meta.initialMap.weather, ROUND_HEIGHT) ||
+      !isSameRoundGustV4Weather(canvas.weather, meta.initialMap.weather, ROUND_HEIGHT)) return null;
     const players = parsed.players;
     const uiPlayers = canvas.uiPlayers;
     // Names stay valid, unique and fixed per seat for the whole game (#491).
@@ -277,7 +283,8 @@ export function readOnlineSession(): PersistedOnlineSession | null {
         lastRoundOutcome: isLastRoundOutcome(canvas.lastRoundOutcome)
           ? canvas.lastRoundOutcome
           : null,
-        wind: canvas.wind,
+        wind: 0,
+        weather: { ...canvas.weather },
         authoritySlot:
           isSafeNonNegativeInteger(canvas.authoritySlot) &&
           canvas.authoritySlot < parsed.players.length

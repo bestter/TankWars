@@ -10,7 +10,7 @@ The eight weapons are Missile, Grenade, Cluster Bomb, Driller, Bullet, Bulldozer
 
 Between rounds, the shop lets players spend in-game earnings on ammunition and a reinforced shield for the next round. In paid advisor mode, one advisor token pays for a shot suggestion, and the shop sells more tokens. Easy mode makes advice free.
 
-Wind affects shots. Local play can also have temporary gusts. When consecutive shots earn nothing, Zeus Lightning can break the stalemate by eliminating an opponent on a special turn.
+Wind and temporary per-cycle gusts affect shots in both local and online play. When consecutive shots earn nothing, Zeus Lightning can break the stalemate by eliminating an opponent on a special turn.
 
 ## Identity
 

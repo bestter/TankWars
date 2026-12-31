@@ -161,7 +161,7 @@ describe("v3 earnings authority", () => {
   });
 
   it("accepts the actual CLUSTER reward when individual impacts round up", () => {
-    const map = makeRoundMap(1, 240);
+    const map = { ...makeRoundMap(1, 240), weather: undefined };
     map.materials.fill("ROCK");
     const rows = [120, 169.811, 500, 690].map((x, index) => {
       const id = `player-${index}`;
@@ -171,8 +171,9 @@ describe("v3 earnings authority", () => {
     const engine = new GameEngine(map.width, map.height, { headless: true });
     vi.stubGlobal("window", { addEventListener: vi.fn(), removeEventListener: vi.fn() });
     try {
-      engine.setLocalMatch(false);
+      engine.setLocalMatch(true);
       engine.reconstructCombat(map, rows);
+      engine.setLocalMatch(false);
       engine.setLocalPlayerId(rows[0].id);
       const roster = earningsPlayers(engine.getTankManager().getPlayers());
       const accepted = consumeWeaponForFire(roster[0], "CLUSTER");

@@ -160,7 +160,7 @@ function CombatHudOverlay({
   if (!active) return null;
   return (
     <>
-      <CombatStatusAnnouncer round={round} turnInfo={turnInfo} wind={weather?.baseSpeed ?? wind}
+      <CombatStatusAnnouncer gameMode={gameMode} round={round} turnInfo={turnInfo} wind={weather?.baseSpeed ?? wind}
         gustSpeed={weather?.gustSpeed} weatherModel={weather?.model} />
       <div className="combat-hud-stack">
         <WindBanner windForce={wind} weather={weather} />

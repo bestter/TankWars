@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { GameEngine, type ResolvedShotPreview } from '../GameEngine';
 import * as random from '../../../utils/random';
-import { makePlayer, makeRoundMap, makeTank } from '../../__tests__/helpers';
+import { makeGustV4Weather, makePlayer, makeRoundMap, makeTank } from '../../__tests__/helpers';
+import { advanceProjectile } from '../projectileMotion';
 import { TERRAIN_MATERIAL, type TerrainMaterial } from '../../../types/terrain';
 import type { WeaponId } from '../../../types/weapon';
 
@@ -37,10 +38,11 @@ describe('GameEngine online multiplayer', () => {
     return { host, guest };
   }
 
-  it('reconstructs the authoritative wind without rerolling and repeats the historical projectile step', () => {
+  it('reconstructs the authoritative gust-v4 weather without rerolling and repeats the quadratic projectile step', () => {
     const sim = new GameEngine(800, 480, { headless: true, gravity: 220 });
     sim.setLocalMatch(false);
-    const map = { ...makeRoundMap(), wind: 28 };
+    const weather = makeGustV4Weather({ baseSpeed: 28, gustSpeed: -80, referenceY: 300 });
+    const map = makeRoundMap(1, 300, weather);
     const y = map.heights[140];
     const players = [
       makePlayer({ id: 'host', tank: makeTank('host-tank', 140, y) }),
@@ -50,20 +52,106 @@ describe('GameEngine online multiplayer', () => {
       const physics = sim.getPhysicsEngine();
       physics.launchProjectile(200, 150, 30, 50, 'MISSILE');
       const dt = 1 / 120;
-      physics.updateProjectiles(dt, 220, sim.getWindForce(), sim.getTerrain(), sim.getTankManager());
+      physics.updateProjectiles(dt, 220, sim.getWeather() ?? sim.getWindForce(), sim.getTerrain(), sim.getTankManager());
       const { x, y, vx, vy } = sim.getActiveProjectiles()[0];
       return { x, y, vx, vy };
     };
     sim.setPlayers(players, map);
     const first = sample();
     const dt = 1 / 120;
-    expect(first.x).toBeCloseTo(200 + (Math.cos(Math.PI / 6) * 300 + 28 * dt) * (1 - 0.28 * dt) * dt, 12);
-    expect(first.y).toBeCloseTo(150 + (-150 + 220 * dt) * (1 - 0.28 * dt) * dt, 12);
+    const expected = {
+      x: 200,
+      y: 150,
+      vx: Math.cos(Math.PI / 6) * 300,
+      vy: -Math.sin(Math.PI / 6) * 300,
+    };
+    advanceProjectile(expected, dt, 220, weather);
+    expect(first.x).toBeCloseTo(expected.x, 12);
+    expect(first.y).toBeCloseTo(expected.y, 12);
     vi.mocked(random.secureRandom).mockClear();
     sim.reconstructCombat(map, players);
     expect(random.secureRandom).not.toHaveBeenCalled();
     expect(sim.getCombatMap(1)).toEqual(map);
+    expect(sim.getWeather()).toEqual(weather);
     expect(sample()).toEqual(first);
+  });
+
+  it('keeps an in-flight online projectile on its launch weather when setWindForce updates mid-flight', () => {
+    const sim = new GameEngine(800, 480, { headless: true, gravity: 220 });
+    sim.setLocalMatch(false);
+    const launchWeather = makeGustV4Weather({ baseSpeed: 18, gustSpeed: -140, referenceY: 300 });
+    const nextCycleWeather = makeGustV4Weather({ baseSpeed: 18, gustSpeed: 220, referenceY: 300 });
+    const map = makeRoundMap(1, 300, launchWeather);
+    const players = [
+      makePlayer({ id: 'host', tank: makeTank('host-tank', 140, map.heights[140]) }),
+      makePlayer({ id: 'guest', tank: makeTank('guest-tank', 660, map.heights[660]) }),
+    ];
+    const runSingleShot = (mutateMidFlight: boolean) => {
+      const target = new GameEngine(800, 480, { headless: true, gravity: 220 });
+      target.setLocalMatch(false);
+      target.reconstructCombat(map, structuredClone(players));
+      target.getTurnManager().executeRemoteFire(
+        { angle: 55, power: 45, weaponId: 'MISSILE' },
+        { fromSlot: 0, ownerId: 'host', mode: 'LIVE_LOCAL', identity: { shotId: 1, isFirstShotOfRound: true, physicsSeed: 1 } },
+      );
+      const update = Reflect.get(target, 'update') as (dt: number) => void;
+      update.call(target, 1 / 120);
+      if (mutateMidFlight) {
+        target.setWindForce(0, nextCycleWeather);
+      }
+      for (let step = 0; step < 30; step++) {
+        update.call(target, 1 / 120);
+      }
+      const p = target.getActiveProjectiles()[0];
+      return { x: p.x, y: p.y, vx: p.vx, vy: p.vy, currentWeather: target.getWeather() };
+    };
+
+    const baseline = runSingleShot(false);
+    const mutated = runSingleShot(true);
+    expect(mutated.x).toBe(baseline.x);
+    expect(mutated.y).toBe(baseline.y);
+    expect(mutated.vx).toBe(baseline.vx);
+    expect(mutated.vy).toBe(baseline.vy);
+    expect(mutated.currentWeather).toEqual(nextCycleWeather);
+  });
+
+  it('keeps an in-flight scalar-wind projectile unaffected by setWindForce and clones weather in getCombatMap', () => {
+    const map = makeRoundMap(1, 300, makeGustV4Weather({ baseSpeed: 18, gustSpeed: -140, referenceY: 300 }));
+    const players = [
+      makePlayer({ id: 'host', tank: makeTank('host-tank', 140, map.heights[140]) }),
+      makePlayer({ id: 'guest', tank: makeTank('guest-tank', 660, map.heights[660]) }),
+    ];
+    const runSingleShot = (mutateMidFlight: boolean) => {
+      const target = new GameEngine(800, 480, { headless: true, gravity: 220 });
+      target.setLocalMatch(true);
+      target.restoreRoundTerrain({ ...map, wind: 25, weather: undefined });
+      target.getTankManager().setPlayers(structuredClone(players));
+      target.getTurnManager().executeRemoteFire(
+        { angle: 55, power: 45, weaponId: 'MISSILE' },
+        { fromSlot: 0, ownerId: 'host', mode: 'LIVE_LOCAL', identity: { shotId: 1, isFirstShotOfRound: true, physicsSeed: 1 } },
+      );
+      const update = Reflect.get(target, 'update') as (dt: number) => void;
+      update.call(target, 1 / 120);
+      if (mutateMidFlight) {
+        target.setWindForce(0, makeGustV4Weather({ baseSpeed: -30, gustSpeed: 220, referenceY: 300 }));
+      }
+      for (let step = 0; step < 30; step++) {
+        update.call(target, 1 / 120);
+      }
+      const p = target.getActiveProjectiles()[0];
+      return { x: p.x, y: p.y, vx: p.vx, vy: p.vy };
+    };
+
+    const baseline = runSingleShot(false);
+    const mutated = runSingleShot(true);
+    expect(mutated).toEqual(baseline);
+
+    const cloned = new GameEngine(800, 480, { headless: true, gravity: 220 });
+    cloned.setLocalMatch(false);
+    cloned.reconstructCombat(map, structuredClone(players));
+    const snapshotMap = cloned.getCombatMap(1);
+    expect(snapshotMap.weather).toEqual(map.weather);
+    expect(snapshotMap.weather).not.toBe(cloned.getWeather());
   });
 
   it('isRoundCombatActive is true after setPlayers and false after enterInterRoundPhase', () => {

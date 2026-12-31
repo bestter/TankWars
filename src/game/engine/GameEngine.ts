@@ -40,7 +40,7 @@ import type { Vector2, FireCommand, RoundResult, GamePhase } from "../../types/g
 import type { RoundEndPayload } from "../../types/round";
 import type { AIEngine } from "../entities/ai/AIEngine";
 import i18n from "../../i18n";
-import { rollCycleWeather, type LocalWeather } from "../wind";
+import { rollCycleWeather, type BallisticWind, type LocalWeather } from "../wind";
 import {
   calculateShotRewards,
   type CombatDamageEvent,
@@ -89,6 +89,7 @@ interface ActiveShotLedger {
   isFirstShotOfRound: boolean;
   suppressEconomyReport: boolean;
   countReplayDamage: boolean;
+  wind: BallisticWind;
   aliveBeforeShot: string[];
   damageEvents: CombatDamageEvent[];
   destructionEvents: CombatDestructionEvent[];
@@ -462,7 +463,7 @@ export class GameEngine {
 
   public setWindForce(force: number, weather?: LocalWeather): void {
     this.windForce = force;
-    this.weather = this.localMatch && weather ? { ...weather } : undefined;
+    this.weather = weather ? { ...weather } : undefined;
     this.turnManager.setEnvironment(this.windForce, this.config.gravity, this.weather);
     this.onWindChange?.(this.windForce, this.weather);
   }
@@ -515,6 +516,7 @@ export class GameEngine {
       isFirstShotOfRound,
       suppressEconomyReport: identity?.suppressEconomyReport === true,
       countReplayDamage: identity?.countReplayDamage === true,
+      wind: this.weather ? { ...this.weather } : this.windForce,
       aliveBeforeShot,
       damageEvents: [],
       destructionEvents: [],
@@ -1201,7 +1203,7 @@ export class GameEngine {
     this.updateZeusStrike(dt);
 
     const gravity = this.config.gravity;
-    const wind = this.weather ?? this.windForce;
+    const wind = this.activeShotLedger?.wind ?? this.weather ?? this.windForce;
 
     // Délégation complète au nouveau PhysicsEngine + TankManager
     this.physicsEngine.updateProjectiles(
@@ -1304,7 +1306,10 @@ export class GameEngine {
     this.terrain.draw(ctx);
 
     // Projectiles (délégué au PhysicsEngine)
-    this.physicsEngine.draw(ctx, undefined, projectileTrailMode(this.weather));
+    const trailWeather = this.activeShotLedger
+      ? (typeof this.activeShotLedger.wind === "number" ? undefined : this.activeShotLedger.wind)
+      : this.weather;
+    this.physicsEngine.draw(ctx, undefined, projectileTrailMode(trailWeather));
 
     // Tanks (avec canon, jauge de vie et couleurs VGA)
     // Noms masqués dynamiquement si un projectile est en vol (phase de tir/résolution)
@@ -1513,7 +1518,7 @@ export class GameEngine {
       }
       return { ok: true, map, players };
     }
-    const result = prepareRound(players, this.width, this.height, roundNumber, this.localMatch, secureRandom);
+    const result = prepareRound(players, this.width, this.height, roundNumber, secureRandom);
     if (!result.ok) {
       this.enterInterRoundPhase();
       throw new Error(result.reason);
@@ -1568,7 +1573,7 @@ export class GameEngine {
   }
 
   public getCombatMap(roundNumber: number): RoundMap {
-    return { width: this.width, height: this.height, roundNumber, wind: this.windForce, ...(this.weather ? { weather: this.weather } : {}),
+    return { width: this.width, height: this.height, roundNumber, wind: this.windForce, ...(this.weather ? { weather: { ...this.weather } } : {}),
       heights: [...this.terrain.getHeightmap()], materials: [...this.terrain.getMaterials()] };
   }
 

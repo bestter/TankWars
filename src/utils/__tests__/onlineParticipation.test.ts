@@ -3,7 +3,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { captureOnlineEntry, cleanParticipationUrl, clearParticipation, isParticipation,
   persistParticipation, readOnlineEntry, readParticipation, type OnlineParticipation } from '../onlineParticipation';
 import { persistOnlineSession, readOnlineSession, type PersistedOnlineSession } from '../onlineSession';
-import { makePlayer, makeRoundMap, makeOnlineTank } from '../../game/__tests__/helpers';
+import { makeGustV4Weather, makePlayer, makeRoundMap, makeOnlineTank } from '../../game/__tests__/helpers';
 import { createEmptyShopSession } from '../../components/gameCanvasReducer';
 
 const guest: OnlineParticipation = { version: 1, room: 'synthetic-room', slot: 1,
@@ -13,7 +13,7 @@ function saveCombat(gamePhase: 'COMBAT' | 'GAME_OVER' = 'COMBAT'): PersistedOnli
   const session: PersistedOnlineSession = {
     meta: { roomId: guest.room, slot: 1, token: guest.token, localPlayerId: 'p2', initialMap: makeRoundMap() }, players,
     canvas: { map: makeRoundMap(), gamePhase, currentManche: 1, uiPlayers: players, shopPlayers: players,
-      currentShopIndex: 0, roundResult: null, lastRoundOutcome: null, wind: 0, authoritySlot: 0,
+      currentShopIndex: 0, roundResult: null, lastRoundOutcome: null, wind: 0, weather: makeGustV4Weather(), authoritySlot: 0,
       authorityEpoch: 1, lastAppliedShotId: 0, lastAppliedZeusStrikeId: 0, roundEarningsByPlayer: {},
       earningsOverlay: null, shopSession: createEmptyShopSession(), lastAppliedShopEpoch: 0,
       lastCompletedRoundNumber: 0, lastSeenShotId: 0, pendingFireIntent: null, fireRejection: null },

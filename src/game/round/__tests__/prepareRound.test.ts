@@ -4,7 +4,6 @@ import { createSeededRNG, resetRNG, setRNG } from "../../../utils/random";
 import { generateTerrain } from "../generateTerrain";
 import { hasSafeRockBase, selectSpawnPositions } from "../spawnPlacement";
 import { isRoundMap, prepareRound, spawnTerrain, hasValidSpawnRoster, MAX_ROUND_MAP_CANDIDATES } from "../prepareRound";
-import { WIND_ACCEL_MAX, WIND_ACCEL_MIN } from "../../wind";
 import type { AiProfile } from "../../../types/player";
 
 function roster(count = 4, profile: AiProfile = "v1-random") {
@@ -29,14 +28,14 @@ describe("complete bounded round preparation", () => {
     const players = [buyer, survivor, destroyed, standard];
     const impossible = makeRoundMap();
     impossible.materials = impossible.materials.map((_, x) => x % 2 === 0 ? "ROCK" : "DIRT");
-    expect(prepareRound(players, 800, 480, 2, true, () => 0.5, () => impossible).ok).toBe(false);
+    expect(prepareRound(players, 800, 480, 2, () => 0.5, () => impossible).ok).toBe(false);
     expect(buyer.reinforcedShieldPending).toBe(true);
-    const ready = prepareRound(players, 800, 480, 2, true, () => 0.5, () => makeRoundMap());
+    const ready = prepareRound(players, 800, 480, 2, () => 0.5, () => makeRoundMap());
     if (!ready.ok) throw new Error(ready.reason);
     expect(ready.players.map(({ tank }) => [tank.shield, tank.maxShield])).toEqual([[160, 40], [75, 40], [40, 40], [40, 40]]);
     expect(ready.players[0]).not.toHaveProperty("reinforcedShieldPending");
     ready.players[0].tank.shield = 75;
-    const next = prepareRound(ready.players, 800, 480, 3, true, () => 0.5, () => makeRoundMap());
+    const next = prepareRound(ready.players, 800, 480, 3, () => 0.5, () => makeRoundMap());
     expect(next.ok && next.players[0].tank.shield).toBe(75);
   });
   it("preserves the extracted generator's values and draw order", () => {
@@ -50,12 +49,12 @@ describe("complete bounded round preparation", () => {
     expect(next).toHaveBeenCalledTimes(33);
   });
 
-  it.each(["v1-random", "v2-heuristic", "v3-sniper", "v4-smart"] as const)("seed 18: all counts and both modes with %s", (profile) => {
-    for (const local of [true, false]) for (const count of [2, 3, 4]) {
+  it.each(["v1-random", "v2-heuristic", "v3-sniper", "v4-smart"] as const)("seed 18: all counts with %s", (profile) => {
+    for (const count of [2, 3, 4]) {
       const players = roster(count, profile);
       const before = structuredClone(players);
       const rng = createSeededRNG(18);
-      const result = prepareRound(players, 800, 480, 1, local, () => rng.next());
+      const result = prepareRound(players, 800, 480, 1, () => rng.next());
       expect(result.ok).toBe(true);
       if (!result.ok) throw new Error(result.reason);
       expect(hasValidSpawnRoster(result.map, result.players)).toBe(true);
@@ -148,7 +147,7 @@ describe("complete bounded round preparation", () => {
     const impossible = makeRoundMap();
     impossible.materials = impossible.materials.map((_, x) => x % 2 === 0 ? "ROCK" : "DIRT");
     const generate = vi.fn().mockReturnValueOnce(impossible).mockReturnValue(makeRoundMap());
-    const result = prepareRound(players, 800, 480, 3, true, () => 0.5, generate);
+    const result = prepareRound(players, 800, 480, 3, () => 0.5, generate);
     expect(result.ok).toBe(true);
     expect(generate).toHaveBeenCalledTimes(2);
     expect(players).toEqual(before);
@@ -160,38 +159,47 @@ describe("complete bounded round preparation", () => {
     const impossible = makeRoundMap();
     impossible.materials = impossible.materials.map((_, x) => x % 2 === 0 ? "ROCK" : "DIRT");
     const generate = vi.fn().mockReturnValue(impossible);
-    expect(prepareRound(players, 800, 480, 1, false, () => 0.5, generate)).toEqual({ ok: false, reason: "ROUND_PREPARATION_FAILED" });
+    expect(prepareRound(players, 800, 480, 1, () => 0.5, generate)).toEqual({ ok: false, reason: "ROUND_PREPARATION_FAILED" });
     expect(generate).toHaveBeenCalledTimes(MAX_ROUND_MAP_CANDIDATES);
     expect(players).toEqual(before);
   });
 
-  it("records local weather from each initial surface without changing the online map format", () => {
+  it("records gust-v4 weather from each initial surface and keeps legacy local maps valid only for local mode", () => {
     const rng = createSeededRNG(18);
-    const round = (number: number, local: boolean) => {
-      const result = prepareRound(roster(), 800, 480, number, local, () => rng.next());
+    const round = (number: number) => {
+      const result = prepareRound(roster(), 800, 480, number, () => rng.next());
       if (!result.ok) throw new Error(result.reason);
       return result.map;
     };
-    const first = round(1, true);
-    const second = round(2, true);
+    const first = round(1);
+    const second = round(2);
+    expect(first.wind).toBe(0);
+    expect(first.weather?.model).toBe("gust-v4");
     expect(first.weather?.referenceY).toBe(Math.max(...first.heights));
     expect(second.weather?.referenceY).toBe(Math.max(...second.heights));
     expect(first.weather).not.toEqual(second.weather);
     expect(isRoundMap(first, true)).toBe(true);
-    expect(isRoundMap(first)).toBe(false);
-    const online = round(1, false);
-    expect(isRoundMap(online)).toBe(true);
-    expect(online).not.toHaveProperty("weather");
+    expect(isRoundMap(first)).toBe(true);
+    const legacyScalar = { ...first, wind: 18, weather: undefined };
+    expect(isRoundMap(legacyScalar)).toBe(false);
+    expect(isRoundMap(legacyScalar, true)).toBe(true);
+    const legacyHistorical = {
+      ...first,
+      wind: 0,
+      weather: { model: "apex-gust-v3" as const, baseSpeed: 20, gustSpeed: 30, referenceY: first.weather!.referenceY },
+    };
+    expect(isRoundMap(legacyHistorical)).toBe(false);
+    expect(isRoundMap(legacyHistorical, true)).toBe(true);
   });
 
-  it.each([true, false])("is deterministic with a private RNG for local=%s", (local) => {
-    const run = () => { const rng = createSeededRNG(18); return prepareRound(roster(), 800, 480, 2, local, () => rng.next()); };
+  it("is deterministic with a private RNG", () => {
+    const run = () => { const rng = createSeededRNG(18); return prepareRound(roster(), 800, 480, 2, () => rng.next()); };
     const first = run();
     setRNG({ next: () => { throw new Error("Global RNG used"); } });
     try { expect(run()).toEqual(first); } finally { resetRNG(); }
   });
 
-  it("applies human SOFT preference with localMode=false without enabling local weather", () => {
+  it("applies human SOFT preference and prepares gust-v4 weather", () => {
     const map = makeRoundMap(1, 200);
     map.materials.fill("SOFT", 300, 501);
     map.heights.fill(420, 300, 501);
@@ -210,20 +218,20 @@ describe("complete bounded round preparation", () => {
       if (n <= 201) return 0.1; // player 0 DIRT at 163.2
       return 0.9; // player 1 DIRT at 636.8
     };
-    const result = prepareRound(players, 800, 480, 1, false, rng, () => map);
+    const result = prepareRound(players, 800, 480, 1, rng, () => map);
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(result.reason);
-    expect(result.map).not.toHaveProperty("weather");
+    expect(result.map.wind).toBe(0);
+    expect(result.map.weather?.model).toBe("gust-v4");
+    expect(result.map.weather?.referenceY).toBe(420);
     expect(isRoundMap(result.map)).toBe(true);
-    expect(result.map.wind).toBeGreaterThanOrEqual(WIND_ACCEL_MIN);
-    expect(result.map.wind).toBeLessThanOrEqual(WIND_ACCEL_MAX);
     expect(result.players[0].tank.position.x).toBeCloseTo(163.2, 6);
     expect(result.players[1].tank.position.x).toBeCloseTo(636.8, 6);
     expect(result.players.every((p) => result.map.materials[Math.floor(p.tank.position.x)] === "DIRT")).toBe(true);
     expect(hasValidSpawnRoster(result.map, result.players)).toBe(true);
   });
 
-  it("uses deterministic fallback with localMode=false when all SOFT samples for humans are rejected", () => {
+  it("uses deterministic fallback when all SOFT samples for humans are rejected", () => {
     const map = makeRoundMap(1, 300);
     map.materials.fill("SOFT");
     const players = [
@@ -238,12 +246,42 @@ describe("complete bounded round preparation", () => {
       if (n === 0) return 0.5;
       return n % 2 === 1 ? 0.8 : 0.1;
     };
-    const result = prepareRound(players, 800, 480, 1, false, rng, () => map);
+    const result = prepareRound(players, 800, 480, 1, rng, () => map);
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(result.reason);
-    expect(result.map).not.toHaveProperty("weather");
+    expect(result.map.wind).toBe(0);
+    expect(result.map.weather?.model).toBe("gust-v4");
     expect(isRoundMap(result.map)).toBe(true);
     expect(result.players.map((p) => p.tank.position.x)).toEqual([104, 204]);
     expect(hasValidSpawnRoster(result.map, result.players)).toBe(true);
+  });
+
+  it("requires gust-v4 (wind=0) for online maps while keeping scalar wind and historical weather valid locally", () => {
+    const onlineValid = makeRoundMap(1, 300);
+    expect(isRoundMap(onlineValid)).toBe(true);
+    expect(isRoundMap(onlineValid, true)).toBe(true);
+
+    const scalarOnly = { ...makeRoundMap(1, 300), wind: 25, weather: undefined };
+    expect(isRoundMap(scalarOnly)).toBe(false);
+    expect(isRoundMap(scalarOnly, true)).toBe(true);
+
+    const apexV3 = {
+      ...makeRoundMap(1, 300),
+      wind: 0,
+      weather: { model: "apex-gust-v3" as const, baseSpeed: 20, gustSpeed: -60, referenceY: 300 },
+    };
+    expect(isRoundMap(apexV3)).toBe(false);
+    expect(isRoundMap(apexV3, true)).toBe(true);
+
+    const quadraticV1 = {
+      ...makeRoundMap(1, 300),
+      wind: 0,
+      weather: { model: "quadratic-v1" as const, baseSpeed: 20, gustSpeed: 40, referenceY: 300 },
+    };
+    expect(isRoundMap(quadraticV1)).toBe(false);
+    expect(isRoundMap(quadraticV1, true)).toBe(true);
+
+    const nonZeroWindWithGust = { ...makeRoundMap(1, 300), wind: 5 };
+    expect(isRoundMap(nonZeroWindWithGust)).toBe(false);
   });
 });

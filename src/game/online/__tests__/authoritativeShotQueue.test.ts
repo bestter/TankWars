@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { makeGustV4Weather } from "../../__tests__/helpers";
 import type { GamePhase } from "../../../types/game";
 import type { AuthoritativeReplayMode } from "../../engine/TurnManager";
 import type { ShotMessage, ZeusStrikeAppliedMessage } from "../protocol";
@@ -22,6 +23,8 @@ function shot(id: number, roundNumber = 1): ShotMessage {
     slot: 0,
     ownerId: "p1",
     command,
+    weather: makeGustV4Weather(),
+    weatherCycle: 1,
   };
 }
 
@@ -71,6 +74,7 @@ describe("AuthoritativeShotQueue", () => {
     type: "ZEUS_STRIKE_APPLIED", roundNumber: 1, eventSequence, afterShotId, strikeId: id, zeusId: "p1", targetId: "p2", nextPlayerIndex: 1,
     economicRevision: id, roundEarningsByPlayer: { p1: id * 100, p2: 0 }, award: { playerId: "p1", amount: 100 },
     balances: [{ playerId: "p1", money: 1000 }], deadSlots: [false, true], roundOutcome: { isRoundEnd: false, isDraw: false, roundWinnerId: null },
+    weather: makeGustV4Weather(), weatherCycle: 1,
   });
 
   it.each(["live", "queued"] as const)("rejects mismatched %s Zeus results before applying them", delivery => {

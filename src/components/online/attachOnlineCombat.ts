@@ -4,7 +4,8 @@ import { earningsPlayers } from "../../game/online/earningsValidation";
 import { hasSameTankSeats } from "../../game/tankColors";
 import { randomUUID } from "../../utils/randomUUID";
 import { createSeededRNG, seedFromRoomRound, setRNG } from "../../utils/random";
-import type { RoundMap } from "../../game/round/prepareRound";
+import { ROUND_HEIGHT, type RoundMap } from "../../game/round/prepareRound";
+import { isGustV4Weather, isSameRoundGustV4Weather, type GustV4Weather } from "../../game/wind";
 import type { Dispatch, MutableRefObject } from "react";
 import type { GameEngine, ResolvedShotPreview } from "../../game/engine/GameEngine";
 import type { FireCommand, GamePhase, RoundResult } from "../../types/game";
@@ -39,6 +40,7 @@ import {
   type ShotMessage,
   type StateUpdateMessage,
   type StrictOnlineMessage,
+  type ZeusStateMessage,
 } from "../../game/online/protocol";
 import { getOnlineWsBase } from "../../utils/onlineApi";
 import type {
@@ -105,6 +107,12 @@ export interface AttachOnlineCombatOptions {
     map: RoundMap,
   ) => void;
   readonly clearCelebrationTimer: () => void;
+  readonly announceOnlineGust?: (
+    roundNumber: number,
+    weatherCycle: number,
+    weather: GustV4Weather,
+  ) => void;
+  readonly clearGustAnnouncement?: (reason?: "catch-up") => void;
   readonly setLocalShopDone: (done: boolean) => void;
   readonly buildOverlayAwards: (
     awards: ReadonlyArray<{ playerId: string; amount: number }>,
@@ -143,7 +151,7 @@ export function attachOnlineCombat(
   let roundOpeningRevision = -1;
   let reconstructionGeneration = 0;
   let deferredControl: unknown[] = [];
-  let liveBuffered: (CombatEvent | ShotEarningsAppliedMessage | StateUpdateMessage)[] = [];
+  let liveBuffered: (CombatEvent | ShotEarningsAppliedMessage | StateUpdateMessage | ZeusStateMessage)[] = [];
   let nextRound: { roundNumber: number; shopEpoch?: number; messages: StrictOnlineMessage[] } | null = null;
   let receivingBatch: { catchUpId: string; roundNumber: number } | null = null;
   let recovery: "awaiting-snapshot" | "new-game-required" | null = null;
@@ -155,6 +163,9 @@ export function attachOnlineCombat(
   const effectGeneration = ++combatWsEffectGen;
   let isMounted = true;
   let synchronized = false;
+  let awaitingCatchUpResponse = false;
+  let pendingNextRoundUnlock = false;
+  let applyingRoundBuffer = false;
   let freeRoundReady: RoundReadyStateMessage | null = null;
   let pendingFreeRound: number | null = null;
   let freeRoundPendingTimer: ReturnType<typeof setTimeout> | null = null;
@@ -162,11 +173,96 @@ export function attachOnlineCombat(
   let combatStartTimer: ReturnType<typeof setTimeout> | null = null;
   let shopActionRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let gameWs: WebSocket | null = null;
+  const initialEngineWeather = engine.getWeather();
+  let activeWeatherCycle = 1;
+  let activeWeather: GustV4Weather | undefined = isGustV4Weather(initialEngineWeather, ROUND_HEIGHT)
+    ? { ...initialEngineWeather }
+    : undefined;
+  let trackedRoundWeather: GustV4Weather | undefined = (() => {
+    const initialMapWeather = engine.getInitialRoundMap()?.weather;
+    return isGustV4Weather(initialMapWeather, ROUND_HEIGHT) ? { ...initialMapWeather } : undefined;
+  })();
+  let journalWeatherCycle = activeWeatherCycle;
+  let journalWeatherGustSpeed = activeWeather?.gustSpeed;
+  let journalEventSequence = 0;
   const shotQueueRef: { current: AuthoritativeShotQueue | null } = {
     current: null,
   };
   const transitionBufferRef: { current: DeferredTransitionBuffer | null } = {
     current: null,
+  };
+
+  const resetRoundWeatherTracking = (map: RoundMap): void => {
+    if (!isGustV4Weather(map.weather, ROUND_HEIGHT)) {
+      throw new Error("Invalid combat weather");
+    }
+    trackedRoundWeather = { ...map.weather };
+    activeWeatherCycle = 1;
+    activeWeather = { ...map.weather };
+    journalWeatherCycle = 1;
+    journalWeatherGustSpeed = map.weather.gustSpeed;
+    journalEventSequence = 0;
+  };
+
+  const assertValidOnlineWeather = (
+    weather: GustV4Weather,
+    weatherCycle: number,
+    minCycle: number,
+    sameCycleGustSpeed: number | undefined,
+  ): void => {
+    const map = engine.getInitialRoundMap();
+    const mapWeather = map ? map.weather : trackedRoundWeather;
+    const validMapWeather = isGustV4Weather(mapWeather, ROUND_HEIGHT);
+    if (map && !validMapWeather) {
+      throw new Error("Invalid combat weather");
+    }
+    const referenceWeather = validMapWeather ? mapWeather : activeWeather;
+    const validWeather = referenceWeather
+      ? isSameRoundGustV4Weather(weather, referenceWeather, ROUND_HEIGHT)
+      : isGustV4Weather(weather, ROUND_HEIGHT);
+    if (
+      !validWeather ||
+      !Number.isSafeInteger(weatherCycle) ||
+      weatherCycle < minCycle ||
+      (validMapWeather && weatherCycle === 1 && weather.gustSpeed !== mapWeather.gustSpeed) ||
+      (weatherCycle === minCycle && sameCycleGustSpeed !== undefined && weather.gustSpeed !== sameCycleGustSpeed)
+    ) {
+      throw new Error("Invalid combat weather");
+    }
+  };
+
+  const trackJournalWeather = (weather: GustV4Weather, weatherCycle: number): void => {
+    assertValidOnlineWeather(weather, weatherCycle, journalWeatherCycle, journalWeatherGustSpeed);
+    journalWeatherCycle = weatherCycle;
+    journalWeatherGustSpeed = weather.gustSpeed;
+  };
+
+  const applyOnlineWeather = (weather: GustV4Weather, weatherCycle: number): void => {
+    assertValidOnlineWeather(weather, weatherCycle, activeWeatherCycle, activeWeather?.gustSpeed);
+    activeWeather = { ...weather };
+    activeWeatherCycle = weatherCycle;
+    if (weatherCycle > journalWeatherCycle) {
+      journalWeatherCycle = weatherCycle;
+      journalWeatherGustSpeed = weather.gustSpeed;
+    } else if (weatherCycle === journalWeatherCycle && journalWeatherGustSpeed === undefined) {
+      journalWeatherGustSpeed = weather.gustSpeed;
+    }
+    engine.setWindForce(0, activeWeather);
+    opts.refreshAdvisor?.();
+  };
+
+  const maybeAnnounceCurrentOnlineCycle = (): void => {
+    const queue = shotQueueRef.current;
+    if (!isMounted || !synchronized || protocolMismatchRef.current || recovery !== null || !queue) return;
+    if (opts.gamePhaseRef.current !== "COMBAT" || tm.isInterRoundPaused()) return;
+    if (applyingRoundBuffer || receivingBatch !== null || snapshotPending !== null) return;
+    if (queue.replayActiveNow || queue.pendingCount > 0 || queue.activeServerShotId !== null) return;
+    const turnInfo = tm.getCurrentTurnInfo();
+    if (engine.getActiveProjectiles().length > 0 || turnInfo?.isResolving ||
+        turnInfo?.isAwaitingServerTurn || turnInfo?.isSpecialTurn) return;
+    const roundNumber = engine.getInitialRoundMap()?.roundNumber;
+    if (roundNumber === undefined || !activeWeather) return;
+    opts.announceOnlineGust?.(roundNumber, activeWeatherCycle, activeWeather);
   };
 
   const flush = (): void => {
@@ -186,6 +282,11 @@ export function attachOnlineCombat(
     }
   };
 
+  const lockForCatchUp = (): void => {
+    opts.clearGustAnnouncement?.("catch-up");
+    tm.lockForCatchUp();
+  };
+
   const send = (obj: object): void => {
     if (protocolMismatchRef.current || recovery === "new-game-required") return;
     if (opts.freeWeapons && "type" in obj &&
@@ -198,14 +299,26 @@ export function attachOnlineCombat(
     }
     const payload = JSON.stringify(obj);
     const ws = gameWsRef.current;
+    // Every new socket requests its own snapshot after retrying pending actions.
+    // Never queue a second request that could cancel the new round's announcement.
+    const requestsCatchUp = "type" in obj && obj.type === "REQUEST_GAME_START";
     if (ws && ws.readyState === WebSocket.OPEN) {
+      // The Worker can broadcast the next turn before it answers this request.
+      if (requestsCatchUp && opts.gamePhaseRef.current === "COMBAT") lockForCatchUp();
       try {
         ws.send(payload);
+        if (requestsCatchUp) awaitingCatchUpResponse = true;
         return;
       } catch (e) {
+        if (requestsCatchUp) {
+          console.warn("[Game] Failed to request combat recovery, reconnecting", e);
+          ws.close();
+          return;
+        }
         console.warn("[Game] WS send failed, queueuing", e);
       }
     }
+    if (requestsCatchUp) return;
     pendingMessages.push(payload);
     console.warn(
       `[Game] Queued combat message type=${"type" in obj ? String(obj.type) : "unknown"} (ws readyState=${ws?.readyState ?? "null"})`,
@@ -386,7 +499,7 @@ export function attachOnlineCombat(
     dispatch({ type: "SET_UI_PLAYERS", players: [...livePlayers] });
   };
 
-  const syncWireEconomy = (value: unknown): void => {
+  const syncWireEconomy = (value: unknown, openingRevision?: number): void => {
     if (!Array.isArray(value)) return;
     const updates: AuthoritativeEconomyPlayer[] = [];
     for (const entry of value) {
@@ -435,6 +548,11 @@ export function attachOnlineCombat(
         inventory,
         currentWeapon: currentWeapon as WeaponId,
       });
+    }
+    // Only a validated opening turn can raise the floor for receipts and snapshots.
+    if (openingRevision !== undefined) {
+      roundOpeningRevision = openingRevision;
+      latestEconomicRevision = openingRevision;
     }
     authoritativeEconomyRef.current = updates;
     reapplyAuthoritativeEconomy();
@@ -487,6 +605,7 @@ export function attachOnlineCombat(
   const applyRoundEndMessage = (message: RoundEndMessage): void => {
     if (message.roundNumber <= opts.lastCompletedRoundNumberRef.current) return;
     if (opts.gamePhaseRef.current !== "COMBAT") return;
+    opts.clearGustAnnouncement?.();
     opts.advisor?.reconcile(message.roundNumber, message.players, true);
     clearCompletedShot();
     rememberAuthoritativeEconomy(message.players);
@@ -509,6 +628,7 @@ export function attachOnlineCombat(
   const restoreFreeRoundSummary = (snapshot: CombatSnapshot, displayedResult?: RoundResult): void => {
     const ended = snapshot.freeRoundEnd;
     if (!ended) return;
+    opts.clearGustAnnouncement?.();
     clearCompletedShot();
     opts.clearCelebrationTimer();
     engine.clearRoundCelebration();
@@ -540,18 +660,34 @@ export function attachOnlineCombat(
     nextRound = null;
     seenBatchIds.clear();
     shotQueue.resetForNextRound();
+    // A retried READY can start the round before the requested snapshot arrives.
+    // Keep the controls locked and announce only after that snapshot has settled.
+    synchronized = !awaitingCatchUpResponse;
+    pendingNextRoundUnlock = awaitingCatchUpResponse;
+    if (awaitingCatchUpResponse) tm.lockForCatchUp();
     // The queue checks continuity only as each shot settles. Validate the whole
     // new journal before a later receipt can advance the economic revision.
-    validatedCombatSuffix({ roundNumber, initialPlayers: engine.getTankManager().getPlayers(), events: [] },
-      buffered.filter(isCombatEvent));
-    const payments = new Map<number, "pending" | "paid">();
-    for (const message of buffered) {
-      if (message.type === "SHOT" && !payments.has(message.shotId)) payments.set(message.shotId, "pending");
-      if (message.type === "SHOT_EARNINGS_APPLIED") {
-        if (message.economicRevision <= latestEconomicRevision || payments.get(message.shotId) !== "pending") continue;
-        payments.set(message.shotId, "paid");
+    validatedCombatSuffix({
+      roundNumber,
+      map: engine.getInitialRoundMap() ?? undefined,
+      initialPlayers: engine.getTankManager().getPlayers(),
+      events: [],
+    }, buffered.filter(message => isCombatEvent(message) || message.type === "STATE_UPDATE" || message.type === "ZEUS_STATE"));
+    // An opening turn can precede an already received shot. Both transition
+    // paths recheck the announcement once the entire buffer is in the queue.
+    applyingRoundBuffer = true;
+    try {
+      const payments = new Map<number, "pending" | "paid">();
+      for (const message of buffered) {
+        if (message.type === "SHOT" && !payments.has(message.shotId)) payments.set(message.shotId, "pending");
+        if (message.type === "SHOT_EARNINGS_APPLIED") {
+          if (message.economicRevision <= latestEconomicRevision || payments.get(message.shotId) !== "pending") continue;
+          payments.set(message.shotId, "paid");
+        }
+        dispatchMessage(message);
       }
-      dispatchMessage(message);
+    } finally {
+      applyingRoundBuffer = false;
     }
   }
 
@@ -568,6 +704,7 @@ export function attachOnlineCombat(
     if (!engine.startNextRound(message.map, message.players, message.nextRoundNumber)) {
       throw new Error("Invalid authoritative free round");
     }
+    resetRoundWeatherTracking(message.map);
     opts.advisor?.reconcile(message.nextRoundNumber, message.players);
     rememberAuthoritativeEconomy(message.players);
     setRNG(createSeededRNG(seedFromRoomRound(roomId, message.nextRoundNumber)));
@@ -577,17 +714,18 @@ export function attachOnlineCombat(
     freeRoundReady = null;
     pendingFreeRound = null;
     clearFreeRoundPendingTimer();
-    synchronized = true;
     dispatch({
       type: "ADVANCE_ROUND_FREE_WEAPONS",
       uiPlayers: [...engine.getTankManager().getPlayers()],
       nextRoundNumber: message.nextRoundNumber,
     });
     startNextRoundJournal(message.nextRoundNumber);
+    maybeAnnounceCurrentOnlineCycle();
   };
 
   const applyShopStateMessage = (message: ShopStateMessage): void => {
     if (message.shopEpoch <= opts.lastAppliedShopEpochRef.current) return;
+    opts.clearGustAnnouncement?.();
     clearCompletedShot();
     rememberAuthoritativeEconomy(message.players);
     const pending = opts.shopSessionRef.current.pendingIntent;
@@ -690,8 +828,8 @@ export function attachOnlineCombat(
     schedulePendingShopRetry();
     if (opts.lastAppliedShopEpochRef.current < item.message.shopEpoch) return;
     clearCompletedShot();
+    resetRoundWeatherTracking(item.message.map);
     opts.advisor?.reconcile(item.message.nextRoundNumber, item.message.players);
-    synchronized = true;
     rememberAuthoritativeEconomy(item.message.players);
     startNextRoundJournal(item.message.nextRoundNumber);
     if (
@@ -700,6 +838,7 @@ export function attachOnlineCombat(
     ) {
       shotQueue.drain();
     }
+    maybeAnnounceCurrentOnlineCycle();
   }
 
   function applyEconomicResult(message: { economicRevision: number; roundEarningsByPlayer: Record<string, number>; balances: Array<{ playerId: string; money: number }> }): void {
@@ -755,6 +894,7 @@ export function attachOnlineCombat(
           if (!isMounted || generation !== reconstructionGeneration) return;
           resumeReplay(() => {
             engine.applyRemoteZeusStrikeResult(message);
+            applyOnlineWeather(message.weather, message.weatherCycle);
             opts.advisor?.reconcile(message.roundNumber, engine.getTankManager().getPlayers());
             if (message.nextPlayerIndex !== null) tm.syncTurn(message.nextPlayerIndex, { eventSequence: message.eventSequence });
             done();
@@ -763,6 +903,7 @@ export function attachOnlineCombat(
       }
     },
     executeRemoteFire: (message, mode) => {
+      applyOnlineWeather(message.weather, message.weatherCycle);
       tm.executeRemoteFire(message.command, {
         fromSlot: message.slot,
         ownerId: message.ownerId,
@@ -790,6 +931,7 @@ export function attachOnlineCombat(
           restoreFreeRoundSummary(snapshot);
         } else if (shotQueue.processedEventSequence === snapshot.events.length) {
           if (snapshot.activeShotId === null) shotQueue.clearActiveServerShotId();
+          applyOnlineWeather(snapshot.weather, snapshot.weatherCycle);
           engine.syncRemoteZeusState(snapshot.zeus.activeZeusId);
           tm.releaseSpecialTurn();
           tm.syncTurn(snapshot.currentPlayerIndex, {
@@ -804,8 +946,12 @@ export function attachOnlineCombat(
       reapplyAuthoritativeEconomy();
       flushDeferredTransitions(shotQueue, transitionBuffer, applyDeferredItem);
     },
-    lockForCatchUp: () => tm.lockForCatchUp(),
-    unlockAfterCatchUp: () => tm.unlockAfterCatchUp(),
+    lockForCatchUp,
+    unlockAfterCatchUp: () => {
+      if (awaitingCatchUpResponse) return;
+      tm.unlockAfterCatchUp();
+      maybeAnnounceCurrentOnlineCycle();
+    },
   });
   shotQueueRef.current = shotQueue;
   opts.advisor?.bind({
@@ -828,9 +974,11 @@ export function attachOnlineCombat(
 
   function rejectCombatMessage(error: unknown): void {
     synchronized = false;
+    pendingNextRoundUnlock = false;
     // A completed paid round receives shop state instead of a new combat journal.
     recovery = opts.gamePhaseRef.current === "COMBAT" &&
       opts.currentMancheRef.current > opts.lastCompletedRoundNumberRef.current ? "awaiting-snapshot" : null;
+    opts.clearGustAnnouncement?.(recovery === "awaiting-snapshot" ? "catch-up" : undefined);
     nextRound = null;
     pendingFreeRound = null;
     clearFreeRoundPendingTimer();
@@ -1000,11 +1148,27 @@ export function attachOnlineCombat(
   function dispatchMessage(parsed: unknown): void {
     const strict = isStrictOnlineMessage(parsed) ? parsed : null;
     if (recovery === "new-game-required") return;
+    // A snapshot carries its own weather for the embedded Zeus state. A standalone
+    // turn update must supply both fields before it can give the player control.
+    if ((strict?.type === "STATE_UPDATE" || strict?.type === "ZEUS_STATE") &&
+        (strict.weather === undefined || strict.weatherCycle === undefined)) return;
+    // Silently skipping a broken journal entry would let its receipt advance the game.
+    if (!strict && parsed && typeof parsed === "object" && "type" in parsed &&
+        (parsed.type === "SHOT" || parsed.type === "ZEUS_APPOINTED" ||
+          parsed.type === "ZEUS_STRIKE" || parsed.type === "ZEUS_STRIKE_APPLIED")) {
+      if ("roundNumber" in parsed && typeof parsed.roundNumber === "number" &&
+          Number.isSafeInteger(parsed.roundNumber) && parsed.roundNumber > 0 &&
+          parsed.roundNumber <= opts.lastCompletedRoundNumberRef.current) return;
+      throw new Error("Invalid combat event");
+    }
     // A terminal refusal also applies to a shop transition that never started.
     // It must reach the UI immediately, before any round-specific buffering.
     if (strict?.type === "ROUND_PREPARATION_FAILED" && strict.reason === "NEW_GAME_REQUIRED") {
       recovery = "new-game-required";
       synchronized = false;
+      awaitingCatchUpResponse = false;
+      pendingNextRoundUnlock = false;
+      opts.clearGustAnnouncement?.();
       reconstructionGeneration++;
       receivingBatch = null;
       snapshotPending = null;
@@ -1024,7 +1188,7 @@ export function attachOnlineCombat(
     // Reconstructing this round replaces its shop buffer. Keep the live
     // continuation (including contradictory future Zeus results) with its
     // receipts and turn updates until the batch is complete.
-    if (receivingBatch && (strict?.type === "SHOT_EARNINGS_APPLIED" || strict?.type === "STATE_UPDATE" ||
+    if (receivingBatch && (strict?.type === "SHOT_EARNINGS_APPLIED" || strict?.type === "STATE_UPDATE" || strict?.type === "ZEUS_STATE" ||
         isCombatEvent(strict))) {
       if (strict.type === "STATE_UPDATE" && strict.players) assertSameSeats(strict.players);
       if (!isCombatEvent(strict) ||
@@ -1068,12 +1232,9 @@ export function attachOnlineCombat(
       pushBounded(nextRound.messages, strict);
       return;
     }
-    if (strict?.type === "STATE_UPDATE" && strict.roundNumber === activeRound &&
-        strict.eventSequence === 0 && strict.players && strict.economicRevision !== undefined) {
-      if (strict.economicRevision < latestEconomicRevision) return;
-      roundOpeningRevision = strict.economicRevision;
-      latestEconomicRevision = strict.economicRevision;
-    }
+    const openingRevision = strict?.type === "STATE_UPDATE" && strict.roundNumber === activeRound &&
+      strict.eventSequence === 0 && strict.players ? strict.economicRevision : undefined;
+    if (openingRevision !== undefined && openingRevision < latestEconomicRevision) return;
     // An older receipt must not confirm damage or show an award in this round.
     if (strict?.type === "SHOT_EARNINGS_APPLIED" && strict.economicRevision <= roundOpeningRevision) return;
     if (opts.freeWeapons && strict) {
@@ -1101,6 +1262,12 @@ export function attachOnlineCombat(
       if (strict.roundNumber <= opts.lastCompletedRoundNumberRef.current) return;
       // A late event for a superseded transition must never enter the current map's journal.
       if (strict.roundNumber !== activeRound) return;
+      // An identical event can arrive again after its weather cycle has ended.
+      if (shotQueue.isDuplicateEvent(strict)) return;
+      if (strict.type === "SHOT" || strict.type === "ZEUS_STRIKE_APPLIED") {
+        trackJournalWeather(strict.weather, strict.weatherCycle);
+      }
+      journalEventSequence = Math.max(journalEventSequence, strict.eventSequence);
     }
     dispatchCombatMessage({
       advisor: opts.advisor,
@@ -1109,8 +1276,23 @@ export function attachOnlineCombat(
       lastAppliedShotIdRef: opts.lastAppliedShotIdRef,
       pendingShotPreviewsRef: opts.pendingShotPreviewsRef,
       shopSessionRef: opts.shopSessionRef, gamePhaseRef: opts.gamePhaseRef,
-      applyFireRejection, scheduleTransition, submitShotEarnings, syncWireEconomy,
-      applyEconomicResult, deferControl: (message) => pushBounded(deferredControl, message),
+      applyFireRejection, scheduleTransition, submitShotEarnings,
+      syncWireEconomy: (players) => syncWireEconomy(players, openingRevision),
+      applyEconomicResult,
+      applyOnlineWeather: (weather, cycle) => {
+        if (opts.gamePhaseRef.current === "COMBAT") applyOnlineWeather(weather, cycle);
+        else assertValidOnlineWeather(weather, cycle, activeWeatherCycle, activeWeather?.gustSpeed);
+      },
+      onOnlineTurnReady: maybeAnnounceCurrentOnlineCycle,
+      deferControl: (message) => {
+        // Validate the next shot against this turn now, but leave in-flight physics alone.
+        if (message.type !== "GAME_START" && message.eventSequence !== undefined &&
+            message.eventSequence < journalEventSequence) return;
+        if (message.type !== "GAME_START" && message.weather && message.weatherCycle !== undefined) {
+          trackJournalWeather(message.weather, message.weatherCycle);
+        }
+        pushBounded(deferredControl, message);
+      },
       buildOverlayAwards: opts.buildOverlayAwards,
     }, parsed);
   }
@@ -1119,9 +1301,15 @@ export function attachOnlineCombat(
   // the batch changes any local state, so a broken suffix leaves it untouched.
   const validatedLiveSuffix = (snapshot: CombatSnapshot): CombatEvent[] => {
     const boundary = snapshot.events.length;
-    const suffix = validatedCombatSuffix(snapshot, liveBuffered.filter((event): event is CombatEvent =>
-      event.type !== "SHOT_EARNINGS_APPLIED" && event.type !== "STATE_UPDATE" &&
-      event.roundNumber === snapshot.roundNumber && event.eventSequence > boundary));
+    const suffix = validatedCombatSuffix(snapshot, liveBuffered.filter((event): event is CombatEvent | StateUpdateMessage | ZeusStateMessage => {
+      if (event.type === "SHOT_EARNINGS_APPLIED" || event.roundNumber !== snapshot.roundNumber) return false;
+      if (event.type === "STATE_UPDATE" || event.type === "ZEUS_STATE") {
+        return event.eventSequence !== undefined && event.eventSequence >= boundary &&
+          (event.type === "ZEUS_STATE" || (event.economicRevision !== undefined &&
+            event.economicRevision >= Math.max(snapshot.economicRevision, latestEconomicRevision)));
+      }
+      return true;
+    }));
     // Same rule as checkZeusResultRound, against the journal the queue will hold:
     // a future result for the strike that ends it would leave the queue waiting.
     const last = suffix.at(-1) ?? snapshot.events.at(-1);
@@ -1134,6 +1322,12 @@ export function attachOnlineCombat(
 
   const finishCatchUpReception = (snapshot: CombatSnapshot, suffix: readonly CombatEvent[]): void => {
     const boundary = snapshot.events.length;
+    // Validate incoming events against the end of the accepted journal, even
+    // while the engine still needs earlier weather to replay its projectiles.
+    const latest = suffix.findLast(event => event.type === "SHOT" || event.type === "ZEUS_STRIKE_APPLIED") ?? snapshot;
+    journalWeatherCycle = latest.weatherCycle;
+    journalWeatherGustSpeed = latest.weather.gustSpeed;
+    journalEventSequence = boundary + suffix.length;
     shotQueue.enqueueCombat(suffix, "LIVE_REMOTE");
     // Apply concurrent confirmations only after validating their journal. Keep
     // the queue locked until replay has also finished locally.
@@ -1145,11 +1339,11 @@ export function attachOnlineCombat(
         if (message.economicRevision <= snapshot.economicRevision || !unpaid.delete(message.shotId)) continue;
         if (snapshotPending?.snapshot.activeShotId === message.shotId) snapshotPending.activeShotPaid = true;
         dispatchMessage(message);
-      } else if (message.type === "STATE_UPDATE") {
-        if (message.roundNumber === snapshot.roundNumber && message.eventSequence !== undefined &&
-            message.eventSequence >= boundary && message.eventSequence <= boundary + suffix.length &&
-            message.economicRevision !== undefined &&
-            message.economicRevision >= latestEconomicRevision) dispatchMessage(message);
+      } else if ((message.type === "STATE_UPDATE" || message.type === "ZEUS_STATE") &&
+          message.roundNumber === snapshot.roundNumber && message.eventSequence === journalEventSequence &&
+          (message.type === "ZEUS_STATE" || (message.economicRevision !== undefined &&
+            message.economicRevision >= latestEconomicRevision))) {
+        dispatchMessage(message);
       }
     }
     liveBuffered = [];
@@ -1158,14 +1352,11 @@ export function attachOnlineCombat(
 
   function bindCombatWsHandlers(ws: WebSocket): void {
     ws.onopen = () => {
+      if (!isMounted || gameWsRef.current !== ws || recovery === "new-game-required") return;
       console.log("[Game] Combat WS connected to server");
       flush();
       retryPendingActions();
-      try {
-        ws.send(JSON.stringify(buildCatchUpRequest()));
-      } catch {
-        // ignore
-      }
+      send(buildCatchUpRequest());
     };
 
     ws.onmessage = (ev) => {
@@ -1184,11 +1375,27 @@ export function attachOnlineCombat(
             throw new Error("Invalid combat envelope");
           }
           const part = parsed;
+          if (part.type === "COMBAT_CATCH_UP_BEGIN") awaitingCatchUpResponse = false;
           const lastCompleted = opts.lastCompletedRoundNumberRef.current;
           const oldBatch = opts.freeWeapons
             ? part.roundNumber < lastCompleted || part.roundNumber < (engine.getInitialRoundMap()?.roundNumber ?? 0)
             : part.roundNumber <= abandonedRoundNumber || part.roundNumber <= lastCompleted;
           if (oldBatch) {
+            // The round ended while its snapshot was pending: nothing is left to replay.
+            if (part.type === "COMBAT_CATCH_UP_BEGIN") {
+              if (opts.gamePhaseRef.current !== "COMBAT") {
+                pendingNextRoundUnlock = false;
+                tm.unlockAfterCatchUp();
+              } else if (pendingNextRoundUnlock && receivingBatch === null && recovery === null) {
+                pendingNextRoundUnlock = false;
+                synchronized = true;
+                if (!shotQueue.replayActiveNow && shotQueue.pendingCount === 0 && shotQueue.activeServerShotId === null) {
+                  tm.unlockAfterCatchUp();
+                  opts.refreshAdvisor?.();
+                  maybeAnnounceCurrentOnlineCycle();
+                }
+              }
+            }
             if (part.type === "COMBAT_CATCH_UP_FRAGMENT" && part.kind === "EVENTS") {
               for (const event of part.events) {
                 if (event.type === "SHOT") {
@@ -1204,6 +1411,7 @@ export function attachOnlineCombat(
           }
           if (part.type === "COMBAT_CATCH_UP_BEGIN" && !seenBatchIds.has(part.catchUpId)) {
             seenBatchIds.add(part.catchUpId); receivingBatch = part;
+            pendingNextRoundUnlock = false;
             shotQueue.startReceiving();
             if (opts.freeWeapons && freeRoundReady) {
               synchronized = false;
@@ -1304,6 +1512,7 @@ export function attachOnlineCombat(
               opts.applyShopFinish(finish.players, finish.shopEpoch, finish.nextRoundNumber, finish.map);
             }
             engine.reconstructCombat(snapshot.map, snapshot.initialPlayers, opts.freeWeapons);
+            resetRoundWeatherTracking(snapshot.map);
             opts.lastSeenShotIdRef.current = 0;
             opts.pendingShotPreviewsRef.current.clear();
             opts.authoritySlotRef.current = snapshot.authoritySlot;
@@ -1356,6 +1565,8 @@ export function attachOnlineCombat(
       if (gameWsRef.current === ws) {
         gameWsRef.current = null;
         synchronized = false;
+        awaitingCatchUpResponse = false;
+        pendingNextRoundUnlock = false;
         nextRound = null;
         if (opts.freeWeapons) {
           transitionBuffer.drain();
@@ -1410,11 +1621,7 @@ export function attachOnlineCombat(
     bindCombatWsHandlers(incomingWs);
     flush();
     retryPendingActions();
-    try {
-      incomingWs.send(JSON.stringify(buildCatchUpRequest()));
-    } catch {
-      // ignore
-    }
+    send(buildCatchUpRequest());
   } else {
     console.log(
       "[Game] No existing active WS or not open. Connecting new WebSocket...",

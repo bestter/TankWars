@@ -4,9 +4,15 @@ import { TANK_COLOR_POOL } from "../tankColors";
 import type { Player } from "../../types/player";
 import { TerrainManager } from "../engine/Terrain";
 import type { RoundMap } from "../round/prepareRound";
+import type { GustV4Weather, LocalWeather } from "../wind";
 
-export function makeRoundMap(roundNumber = 1, height = 300): RoundMap {
+export function makeGustV4Weather(overrides: Partial<GustV4Weather> = {}): GustV4Weather {
+  return { model: "gust-v4", baseSpeed: 0, gustSpeed: 0, referenceY: 300, ...overrides };
+}
+
+export function makeRoundMap(roundNumber = 1, height = 300, weather?: LocalWeather): RoundMap {
   return { width: 800, height: 480, roundNumber, wind: 0,
+    weather: weather ?? makeGustV4Weather({ referenceY: height }),
     heights: new Array<number>(800).fill(height), materials: new Array(800).fill("DIRT") };
 }
 

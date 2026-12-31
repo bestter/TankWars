@@ -361,7 +361,7 @@ describe('Public exploration and discovery', () => {
       'Simple, OK, Sniper and Expert', 'Shot Advisor',
       'Only Baby Nuke and Thermonuclear Bomb can carve `ROCK`.',
       'Between rounds', 'reinforced shield for the next round', 'advisor token',
-      'Wind affects shots. Local play can also have temporary gusts.', 'Zeus Lightning',
+      'Wind and temporary per-cycle gusts affect shots in both local and online play.', 'Zeus Lightning',
       "Kenneth Morse's 1990 MS-DOS game [*Tank Wars*](https://www.mobygames.com/game/67542/tank-wars/)",
       ...Object.values(WEAPON_REGISTRY).map(({ name }) => name),
       ...Object.values(TERRAIN_MATERIAL).map((material) => `\`${material}\``),

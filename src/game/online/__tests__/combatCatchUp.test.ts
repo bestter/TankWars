@@ -1,22 +1,51 @@
 import { describe, expect, it } from "vitest";
-import { makePlayer, makeRoundMap, makeTank } from "../../__tests__/helpers";
-import { CombatCatchUpAssembler, fragmentCombat, type CombatSnapshot } from "../combatCatchUp";
+import { makeGustV4Weather, makePlayer, makeRoundMap, makeTank } from "../../__tests__/helpers";
+import { CombatCatchUpAssembler, fragmentCombat, validatedCombatSuffix, type CombatSnapshot } from "../combatCatchUp";
 import { encodedCombatBytes, MAX_COMBAT_MESSAGE_BYTES } from "../combatTransport";
-import { isStrictOnlineMessage } from "../protocol";
+import { isStrictOnlineMessage, type ShotMessage } from "../protocol";
 
 function snapshot(count = 0): CombatSnapshot {
   const players = [makePlayer({ id: "a", name: "Player a", tank: makeTank("a", 120, 300, { color: "#5555FF" }) }), makePlayer({ id: "b", name: "Player b", tank: makeTank("b", 650, 300, { color: "#FF5555" }) })];
-  return { freeWeapons: false, freeAdvisor: true, roundNumber: 1, map: makeRoundMap(), initialPlayers: players, players,
+  return { freeWeapons: false, freeAdvisor: true, roundNumber: 1, map: makeRoundMap(),
+    weather: makeGustV4Weather(), weatherCycle: 1,
+    initialPlayers: players, players,
     currentPlayerIndex: 0, economicRevision: 12, roundEarningsByPlayer: { a: 20, b: 0 },
     activeShotId: null, activeShot: null, authoritySlot: 0, authorityEpoch: 2,
     zeus: { type: "ZEUS_STATE", activeZeusId: null, currentPlayerIndex: 0, rotationSlots: [], deadSlots: [false, false], activeStrike: null, lastAppliedStrikeId: 0 },
     events: Array.from({ length: count }, (_, index) => ({ type: "SHOT", actionId: `action-${index + 1}`, shotId: index + 1,
       eventSequence: index + 1, roundNumber: 1, physicsSeed: index, shotNumberInRound: index + 1,
-      isFirstShotOfRound: index === 0, ownerId: "a", slot: 0, command: { angle: 45, power: 50, weaponId: "MISSILE" } })),
+      isFirstShotOfRound: index === 0, ownerId: "a", slot: 0, command: { angle: 45, power: 50, weaponId: "MISSILE" },
+      weather: makeGustV4Weather(), weatherCycle: 1 })),
   };
 }
 
 describe("coherent bounded combat transport", () => {
+  it.each([
+    { journalCycle: 1, gustSpeed: 0 },
+    { journalCycle: 1, gustSpeed: 190 },
+    { journalCycle: 2, gustSpeed: 190 },
+  ])("rejects a mismatch between the active shot (cycle 2, gust $gustSpeed) and its calm journal entry (cycle $journalCycle)", ({ journalCycle, gustSpeed }) => {
+    const source = snapshot(1);
+    const event = source.events[0];
+    if (event.type !== "SHOT") throw new Error("Missing shot fixture");
+    event.weatherCycle = journalCycle;
+    const weather = makeGustV4Weather({ gustSpeed });
+    source.weatherCycle = 2;
+    source.weather = weather;
+    source.activeShotId = event.shotId;
+    source.activeShot = {
+      ...event, weather, weatherCycle: 2, shooterSettled: false, earningsApplied: false,
+      releaseAt: null, zeusEvaluated: false, appointment: null,
+    };
+    const restore = () => {
+      const assembler = new CombatCatchUpAssembler();
+      return fragmentCombat(source, "active-weather").map(part => assembler.accept(part)).at(-1);
+    };
+    expect(() => restore()).toThrow("Invalid active shot");
+    source.events = [{ ...event, weather, weatherCycle: 2 }];
+    expect(restore()?.activeShot).toEqual(source.activeShot);
+  });
+
   it.each(["players", "completedShop"])("rejects a different seat color in the recovered %s", (field) => {
     const source = snapshot();
     const changed = structuredClone(source.players);
@@ -149,7 +178,8 @@ describe("coherent bounded combat transport", () => {
       { type: "ZEUS_STRIKE_APPLIED", ...identity, strikeId: 1, zeusId: "a", targetId: "b",
         economicRevision: 1, roundEarningsByPlayer: { a: 75, b: 0 }, award: { playerId: "a", amount: 75 },
         balances: [{ playerId: "a", money: 1075 }, { playerId: "b", money: 1000 }], deadSlots: [false, true], nextPlayerIndex: null,
-        roundOutcome: { isRoundEnd: true, isDraw: false, roundWinnerId: "a" } }];
+        roundOutcome: { isRoundEnd: true, isDraw: false, roundWinnerId: "a" },
+        weather: makeGustV4Weather(), weatherCycle: 1 }];
     for (const event of events) {
       const message = { ...eventPart, firstSequence: 1, lastSequence: 1, events: [event] };
       expect(isStrictOnlineMessage(message)).toBe(true);
@@ -186,5 +216,138 @@ describe("coherent bounded combat transport", () => {
     const message = { envelope: "a", payload: "é😀\n" };
     expect(encodedCombatBytes(message)).toBe(new TextEncoder().encode(JSON.stringify(message)).length);
     expect(encodedCombatBytes(message)).toBeGreaterThan(JSON.stringify(message).length);
+  });
+
+  it("fragments and validates multi-cycle gust-v4 journals within 64 KiB and rejects inconsistent weather progression", () => {
+    const cycle1 = makeGustV4Weather({ baseSpeed: 18, gustSpeed: -120, referenceY: 300 });
+    const cycle2 = makeGustV4Weather({ baseSpeed: 18, gustSpeed: 0, referenceY: 300 });
+    const cycle3 = makeGustV4Weather({ baseSpeed: 18, gustSpeed: 190, referenceY: 300 });
+    const multi = snapshot(0);
+    multi.map = makeRoundMap(1, 300, cycle1);
+    multi.weather = cycle3;
+    multi.weatherCycle = 3;
+    multi.events = [
+      {
+        type: "SHOT", shotId: 1, roundNumber: 1, shotNumberInRound: 1, eventSequence: 1, physicsSeed: 1,
+        isFirstShotOfRound: true, ownerId: "a", slot: 0, actionId: "s1",
+        command: { angle: 45, power: 50, weaponId: "MISSILE" },
+        weather: cycle1, weatherCycle: 1,
+      },
+      {
+        type: "SHOT", shotId: 2, roundNumber: 1, shotNumberInRound: 2, eventSequence: 2, physicsSeed: 2,
+        isFirstShotOfRound: false, ownerId: "b", slot: 1, actionId: "s2",
+        command: { angle: 135, power: 55, weaponId: "MISSILE" },
+        weather: cycle2, weatherCycle: 2,
+      },
+      {
+        type: "SHOT", shotId: 3, roundNumber: 1, shotNumberInRound: 3, eventSequence: 3, physicsSeed: 3,
+        isFirstShotOfRound: false, ownerId: "a", slot: 0, actionId: "s3",
+        command: { angle: 50, power: 60, weaponId: "MISSILE" },
+        weather: cycle3, weatherCycle: 3,
+      },
+    ];
+    multi.activeShotId = null;
+    multi.activeShot = null;
+
+    const parts = fragmentCombat(multi, "multi-cycle");
+    for (const part of parts) {
+      expect(encodedCombatBytes(part)).toBeLessThanOrEqual(MAX_COMBAT_MESSAGE_BYTES);
+      expect(isStrictOnlineMessage(part)).toBe(true);
+    }
+    const okAssembler = new CombatCatchUpAssembler();
+    let assembled: CombatSnapshot | null = null;
+    for (const part of parts) assembled = okAssembler.accept(part) ?? assembled;
+    expect(assembled).toEqual(multi);
+
+    // Reject regressed weatherCycle
+    const regressed = structuredClone(multi);
+    (regressed.events[2] as ShotMessage).weatherCycle = 1;
+    const regAssembler = new CombatCatchUpAssembler();
+    expect(() => { for (const p of fragmentCombat(regressed, "reg")) regAssembler.accept(p); }).toThrow();
+
+    // Reject mismatched baseSpeed vs round map
+    const badBase = structuredClone(multi);
+    (badBase.events[1] as ShotMessage).weather = makeGustV4Weather({ baseSpeed: -18, gustSpeed: 0, referenceY: 300 });
+    const baseAssembler = new CombatCatchUpAssembler();
+    expect(() => { for (const p of fragmentCombat(badBase, "bad-base")) baseAssembler.accept(p); }).toThrow();
+
+    // Reject same cycle with conflicting gustSpeed
+    const conflictGust = structuredClone(multi);
+    conflictGust.weather = makeGustV4Weather({ baseSpeed: 18, gustSpeed: -200, referenceY: 300 });
+    const conflictAssembler = new CombatCatchUpAssembler();
+    expect(() => { for (const p of fragmentCombat(conflictGust, "conflict")) conflictAssembler.accept(p); }).toThrow();
+
+    // Reject non-gust-v4 weather in snapshot
+    const legacy = structuredClone(multi) as unknown as { weather: unknown };
+    legacy.weather = { model: "apex-gust-v3", baseSpeed: 18, gustSpeed: 0, referenceY: 300 };
+    const legacyAssembler = new CombatCatchUpAssembler();
+    expect(() => { for (const p of fragmentCombat(legacy as unknown as CombatSnapshot, "legacy")) legacyAssembler.accept(p); }).toThrow();
+  });
+
+  it.each(["STATE_UPDATE", "ZEUS_STATE"] as const)(
+    "rejects a future-sequence %s with invalid weather in validatedCombatSuffix",
+    (type) => {
+      const base = snapshot(0);
+      const opening = makeGustV4Weather({ baseSpeed: 12, gustSpeed: 80, referenceY: 300 });
+      base.map = makeRoundMap(1, 300, opening);
+      base.weather = opening;
+      const firstShot: ShotMessage = {
+        type: "SHOT",
+        actionId: "shot-1",
+        shotId: 1,
+        eventSequence: 1,
+        roundNumber: 1,
+        physicsSeed: 1,
+        shotNumberInRound: 1,
+        isFirstShotOfRound: true,
+        ownerId: "a",
+        slot: 0,
+        command: { angle: 45, power: 50, weaponId: "MISSILE" },
+        weather: opening,
+        weatherCycle: 1,
+      };
+      const badWeather = makeGustV4Weather({ baseSpeed: -12, gustSpeed: 80, referenceY: 300 });
+      const futureControl = type === "STATE_UPDATE"
+        ? {
+            type,
+            roundNumber: 1,
+            eventSequence: 2,
+            economicRevision: 12,
+            currentPlayerIndex: 1,
+            roundEnded: false,
+            weather: badWeather,
+            weatherCycle: 1,
+          }
+        : {
+            type,
+            roundNumber: 1,
+            eventSequence: 2,
+            activeZeusId: null,
+            currentPlayerIndex: 1,
+            rotationSlots: [],
+            deadSlots: [false, false],
+            activeStrike: null,
+            lastAppliedStrikeId: 0,
+            weather: badWeather,
+            weatherCycle: 1,
+          };
+
+      expect(() => validatedCombatSuffix(base, [firstShot, futureControl])).toThrow("Invalid combat weather");
+    },
+  );
+
+  it.each([
+    { label: "weather without weatherCycle", weather: makeGustV4Weather({ baseSpeed: 12, gustSpeed: 80, referenceY: 300 }), weatherCycle: undefined },
+    { label: "weatherCycle without weather", weather: undefined, weatherCycle: 2 },
+    { label: "mismatched baseSpeed vs round map", weather: makeGustV4Weather({ baseSpeed: -12, gustSpeed: 80, referenceY: 300 }), weatherCycle: 2 },
+    { label: "regressed weatherCycle below prefixWeather", weather: makeGustV4Weather({ baseSpeed: 12, gustSpeed: 80, referenceY: 300 }), weatherCycle: 1 },
+    { label: "conflicting gustSpeed on same prefix cycle", weather: makeGustV4Weather({ baseSpeed: 12, gustSpeed: -90, referenceY: 300 }), weatherCycle: 2 },
+  ])("rejects inconsistent snapshot baseline ($label) in validatedCombatSuffix", ({ weather, weatherCycle }) => {
+    const opening = makeGustV4Weather({ baseSpeed: 12, gustSpeed: 80, referenceY: 300 });
+    const cycle2 = makeGustV4Weather({ baseSpeed: 12, gustSpeed: 140, referenceY: 300 });
+    const base = snapshot(1);
+    base.map = makeRoundMap(1, 300, opening);
+    base.events = [{ ...(base.events[0] as ShotMessage), weather: cycle2, weatherCycle: 2 }];
+    expect(() => validatedCombatSuffix({ ...base, weather, weatherCycle }, [])).toThrow("Invalid combat weather");
   });
 });

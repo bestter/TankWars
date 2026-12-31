@@ -194,8 +194,8 @@ export function getGuideContent(lang: AppLanguage): GuidePageContent {
           text: 'Ajustez l’angle de la tourelle avec les flèches gauche et droite, la puissance avec haut et bas, et changez d’arme avec A, E ou les boutons de l’interface; sur écran tactile, utilisez les commandes à l’écran pour l’angle, la puissance et l’arme.',
         },
         {
-          name: 'Compenser le vent et les bourrasques locales',
-          text: 'Observez la bannière de vent avant chaque tir : le vent de base dévie tous les projectiles durant la manche, et le mode local peut aussi déclencher des bourrasques temporaires annoncées à l’écran.',
+          name: 'Compenser le vent et les bourrasques',
+          text: 'Observez la bannière de vent avant chaque tir : le vent de base dévie tous les projectiles durant la manche, et des bourrasques temporaires par cycle peuvent se lever autant en local qu’en ligne, annoncées à l’écran.',
         },
         {
           name: 'Tirer et exploiter les trois matériaux du terrain',
@@ -269,8 +269,8 @@ export function getGuideContent(lang: AppLanguage): GuidePageContent {
         text: 'Use the left and right arrow keys to change turret angle, up and down arrows for power, and A or E (or the HUD buttons) to switch weapons; touch devices show on-screen controls for angle, power, and weapon switching.',
       },
       {
-        name: 'Read base wind and local gusts',
-        text: 'Check the wind banner before firing: base wind pushes shells throughout the round, and local matches can trigger temporary gusts announced on screen.',
+        name: 'Read base wind and gusts',
+        text: 'Check the wind banner before firing: base wind pushes shells throughout the round, and temporary per-cycle gusts can trigger in both local and online matches and are announced on screen.',
       },
       {
         name: 'Fire across three terrain materials',

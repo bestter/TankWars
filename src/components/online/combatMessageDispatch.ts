@@ -9,6 +9,9 @@ import {
   ONLINE_PROTOCOL_VERSION,
   readProtocolVersion,
   type FireRejectedMessage,
+  type GameStartMessage,
+  type StateUpdateMessage,
+  type ZeusStateMessage,
 } from "../../game/online/protocol";
 import type { GamePhase } from "../../types/game";
 import type { Player } from "../../types/player";
@@ -17,6 +20,7 @@ import type {
   GameCanvasAction,
   ShopClientSessionState,
 } from "../gameCanvasReducer";
+import type { GustV4Weather } from "../../game/wind";
 
 export interface CombatMessageContext {
   readonly advisor?: OnlineAdvisorClient;
@@ -37,7 +41,9 @@ export interface CombatMessageContext {
   readonly scheduleTransition: (item: DeferredAuthoritativeTransition) => void;
   readonly submitShotEarnings: (preview: ResolvedShotPreview) => void;
   readonly applyEconomicResult?: (message: { economicRevision: number; roundEarningsByPlayer: Record<string, number>; balances: Array<{ playerId: string; money: number }> }) => void;
-  readonly deferControl?: (message: unknown) => void;
+  readonly applyOnlineWeather?: (weather: GustV4Weather, weatherCycle: number) => void;
+  readonly onOnlineTurnReady?: () => void;
+  readonly deferControl?: (message: GameStartMessage | StateUpdateMessage | ZeusStateMessage) => void;
   readonly syncWireEconomy: (value: unknown) => void;
   readonly buildOverlayAwards: (
     awards: ReadonlyArray<{ playerId: string; amount: number }>,
@@ -171,9 +177,13 @@ export function dispatchCombatMessage(
         },
       });
     }
+    ctx.onOnlineTurnReady?.();
   }
 
   if (strictMessage?.type === "ZEUS_STATE") {
+    if (strictMessage.weather !== undefined && strictMessage.weatherCycle !== undefined) {
+      ctx.applyOnlineWeather?.(strictMessage.weather, strictMessage.weatherCycle);
+    }
     engine.syncRemoteZeusState(strictMessage.activeZeusId);
     const roster = engine.getTankManager().getPlayers();
     const isReplayingShots =
@@ -198,6 +208,7 @@ export function dispatchCombatMessage(
           : undefined,
       );
       if (strictMessage.activeStrike || roster[strictMessage.currentPlayerIndex]?.id === strictMessage.activeZeusId) tm.lockSpecialTurn();
+      ctx.onOnlineTurnReady?.();
     }
     ctx.dispatch({ type: "SET_UI_PLAYERS", players: [...roster] });
   }
@@ -210,6 +221,9 @@ export function dispatchCombatMessage(
       ctx.gamePhaseRef.current === "COMBAT" &&
       !tm.isInterRoundPaused()
     ) {
+      if (strictMessage.weather !== undefined && strictMessage.weatherCycle !== undefined) {
+        ctx.applyOnlineWeather?.(strictMessage.weather, strictMessage.weatherCycle);
+      }
       if (strictMessage.players) ctx.syncWireEconomy(strictMessage.players);
       tm.syncTurn(
         strictMessage.currentPlayerIndex,
@@ -218,9 +232,7 @@ export function dispatchCombatMessage(
           : undefined,
       );
       if (engine.getTankManager().getPlayers()[strictMessage.currentPlayerIndex]?.id === engine.getActiveZeusId()) tm.lockSpecialTurn();
-      if (typeof msg.wind === "number" && Number.isFinite(msg.wind)) {
-        engine.setWindForce(msg.wind);
-      }
+      ctx.onOnlineTurnReady?.();
     }
   }
 

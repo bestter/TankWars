@@ -143,7 +143,7 @@ export type GameCanvasAction =
   | { type: "HIDE_ZEUS_ANNOUNCEMENT" }
   | { type: "SHOW_GUST_ANNOUNCEMENT"; announcement: GustAnnouncementState; lockControls: boolean }
   | { type: "UNLOCK_GUST_CONTROLS"; announcementId: number }
-  | { type: "HIDE_GUST_ANNOUNCEMENT" }
+  | { type: "HIDE_GUST_ANNOUNCEMENT"; keepLock?: boolean }
   | { type: "START_CELEBRATION"; payload: { roundWinner: Player | null; roundResult: RoundResult; uiPlayers: Player[] } }
   | { type: "RESTORE_FREE_ROUND_SUMMARY"; roundNumber: number; players: Player[]; roundResult: RoundResult; roundWinner: Player | null; isDraw: boolean }
   | { type: "GO_TO_SUMMARY" }
@@ -214,6 +214,7 @@ export type GameCanvasAction =
         Partial<
           Pick<
             GameCanvasState,
+            | "weather"
             | "shopSession"
             | "lastAppliedShopEpoch"
             | "lastCompletedRoundNumber"
@@ -270,6 +271,8 @@ export function gameCanvasReducer(
         playerStatus: null,
         earningsOverlay: null,
         zeusAnnouncement: null,
+        gustAnnouncement: null,
+        gustControlsLocked: false,
       };
     case "SET_ROUND_PREPARATION_ERROR":
       return { ...state, roundPreparationError: action.reason };
@@ -308,8 +311,8 @@ export function gameCanvasReducer(
       }
       return { ...state, gustControlsLocked: false };
     case "HIDE_GUST_ANNOUNCEMENT":
-      if (!state.gustAnnouncement && !state.gustControlsLocked) return state;
-      return { ...state, gustAnnouncement: null, gustControlsLocked: false };
+      if (!state.gustAnnouncement && (!state.gustControlsLocked || action.keepLock)) return state;
+      return { ...state, gustAnnouncement: null, gustControlsLocked: action.keepLock ? state.gustControlsLocked : false };
     case "START_CELEBRATION":
       return {
         ...state,
@@ -367,6 +370,8 @@ export function gameCanvasReducer(
         shopPlayers: action.players,
         uiPlayers: action.players,
         playerStatus: null,
+        gustAnnouncement: null,
+        gustControlsLocked: false,
         currentManche: Math.max(
           state.currentManche,
           action.roundNumber + 1,
@@ -560,7 +565,7 @@ export function gameCanvasReducer(
         roundResult: action.snapshot.roundResult,
         lastRoundOutcome: action.snapshot.lastRoundOutcome,
         wind: action.snapshot.wind,
-        weather: undefined,
+        weather: action.snapshot.weather,
         earningsOverlay: action.snapshot.earningsOverlay,
         shopSession:
           action.snapshot.shopSession ?? createEmptyShopSession(),

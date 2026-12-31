@@ -3,7 +3,7 @@ import { StrictMode } from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, cleanup, act } from "@testing-library/react";
 import App from "../../App";
-import { makePlayer, makeRoundMap, makeOnlineTank } from "../../game/__tests__/helpers";
+import { makeGustV4Weather, makePlayer, makeRoundMap, makeOnlineTank } from "../../game/__tests__/helpers";
 import { TankManager } from "../../game/entities/TankManager";
 import type { CombatSnapshot } from "../../game/online/combatCatchUp";
 import { createEmptyShopSession } from "../gameCanvasReducer";
@@ -89,6 +89,7 @@ describe("Online quit confirmation during round transitions", () => {
         roundResult: null,
         lastRoundOutcome: null,
         wind: 0,
+        weather: makeGustV4Weather(),
         authoritySlot: 0,
         authorityEpoch: 1,
         lastAppliedShotId: 0,
@@ -654,7 +655,7 @@ describe("Online quit confirmation during round transitions", () => {
       );
 
       act(() => {
-        vi.advanceTimersByTime(100);
+        vi.advanceTimersByTime(1000);
       });
       expect(latestCombatWs).not.toBeNull();
 
@@ -663,6 +664,8 @@ describe("Online quit confirmation during round transitions", () => {
         freeWeapons: false,
         roundNumber: 1,
         map: makeRoundMap(),
+        weather: makeGustV4Weather(),
+        weatherCycle: 1,
         initialPlayers: players,
         players,
         economicRevision: 0,
@@ -710,7 +713,7 @@ describe("Online quit confirmation during round transitions", () => {
       });
 
       act(() => {
-        vi.advanceTimersByTime(100);
+        vi.advanceTimersByTime(1000);
       });
 
       const readHudValue = (label: "ANG" | "POW"): number => {

@@ -809,4 +809,173 @@ describe("CombatStatusAnnouncer", () => {
     rerender(<CombatStatusAnnouncer round={2} turnInfo={p2} wind={40} />);
     expect(region.textContent).toBe("Tour 2, CPU 2, vent EST force 40");
   });
+
+  it.each(["Carlo", "Bob"])("skips queued LIVE_REMOTE turns after %s and announces only the current weather", (lastPlayer) => {
+    const status = (playerName: string, wind: number, gustSpeed: number, overrides: Partial<CurrentTurnInfo> = {}) => (
+      <CombatStatusAnnouncer
+        gameMode="online" round={1} wind={wind} gustSpeed={gustSpeed} weatherModel="gust-v4"
+        turnInfo={{
+          ...baseTurnInfo, playerId: playerName, playerName, isInputLocked: playerName !== "Bob",
+          isResolving: false, isCatchUp: false, ...overrides,
+        }}
+      />
+    );
+    const { rerender } = render(status(lastPlayer, -20, -120));
+    const region = screen.getByRole("status");
+    expect(region.textContent).toContain("Bourrasque OUEST, 75–149 px/s");
+
+    // Only an already announced player gets the regular shot and falling updates.
+    rerender(status("Carlo", -20, -120, { isResolving: true }));
+    expect(region.textContent).toBe(lastPlayer === "Carlo" ? "Résolution du tir" : "");
+    rerender(status("Carlo", -20, -120, { isResolving: true, tanksAreFalling: true }));
+    expect(region.textContent).toBe(lastPlayer === "Carlo" ? "Chute des tanks" : "");
+
+    // Live shots queued while Bob lagged behind span two weather cycles.
+    rerender(status("Diane", -20, -120, { isResolving: true }));
+    expect(region.textContent).toBe("");
+    rerender(status("Diane", -20, -120, { isResolving: true, tanksAreFalling: true }));
+    expect(region.textContent).toBe("");
+    rerender(status("Alice", 40, 0, { isResolving: true }));
+    expect(region.textContent).toBe("");
+    rerender(status("Alice", 40, 0, { isAwaitingServerTurn: true }));
+    expect(region.textContent).toBe("");
+
+    // Online sync can return to the same player with the same turn number.
+    rerender(status("Bob", 40, 0));
+    expect(region.textContent).toBe("Tour 1, Bob. Vent de base EST, 40 px/s. Bourrasque terminée, 0 px/s");
+    rerender(status("Bob", 40, 0, { isInputLocked: true, isResolving: true }));
+    expect(region.textContent).toBe("Résolution du tir");
+    rerender(status("Carlo", 40, 0));
+    expect(region.textContent).toBe("Tour 1, Carlo. Vent de base EST, 40 px/s. Bourrasque CALME, 0 px/s");
+  });
+
+  it.each(["Bob", "Carlo"])("skips an online Zeus turn with outdated weather, then announces %s with the current weather", (nextPlayer) => {
+    const status = (playerName: string, wind: number, gustSpeed: number, overrides: Partial<CurrentTurnInfo> = {}) => (
+      <CombatStatusAnnouncer
+        gameMode="online" round={1} wind={wind} gustSpeed={gustSpeed} weatherModel="gust-v4"
+        turnInfo={{
+          ...baseTurnInfo, playerId: playerName, playerName, isInputLocked: playerName !== "Bob",
+          isResolving: false, isCatchUp: false, isSpecialTurn: false, ...overrides,
+        }}
+      />
+    );
+    const { rerender } = render(status("Bob", -20, -120));
+    const region = screen.getByRole("status");
+    expect(region.textContent).toContain("Bourrasque OUEST, 75–149 px/s");
+
+    // The deferred result keeps the previous gust on the HUD while Zeus strikes.
+    rerender(status("Alice", -20, -120, { isSpecialTurn: true }));
+    expect(region.textContent).toBe("");
+    // The next cycle's shot was already queued behind that result.
+    rerender(status("Diane", 40, 0, { isResolving: true }));
+    expect(region.textContent).toBe("");
+    rerender(status("Diane", 40, 0, { isAwaitingServerTurn: true }));
+    expect(region.textContent).toBe("");
+
+    rerender(status(nextPlayer, 40, 0));
+    expect(region.textContent).toBe(`Tour 1, ${nextPlayer}. Vent de base EST, 40 px/s. Bourrasque terminée, 0 px/s`);
+    region.textContent = "unchanged";
+    rerender(status(nextPlayer, 40, 0, { angle: 60 }));
+    expect(region.textContent).toBe("unchanged");
+  });
+
+  it("reacts when only the online Zeus turn starts or ends for the same player", () => {
+    const status = (isSpecialTurn: boolean, gustSpeed: number) => (
+      <CombatStatusAnnouncer
+        gameMode="online" round={1} wind={-20} gustSpeed={gustSpeed} weatherModel="gust-v4"
+        turnInfo={{ ...baseTurnInfo, isInputLocked: true, isResolving: false, isCatchUp: false, isSpecialTurn }}
+      />
+    );
+    const { rerender } = render(status(false, -120));
+    const region = screen.getByRole("status");
+    const announcement = region.textContent;
+    expect(announcement).toContain("Bourrasque OUEST, 75–149 px/s");
+    rerender(status(true, -120));
+    expect(region.textContent).toBe("");
+    rerender(status(false, -120));
+    expect(region.textContent).toBe(announcement);
+  });
+
+  it("still announces a local Zeus turn with its current weather", () => {
+    const status = (turn: number, playerName: string, isSpecialTurn: boolean) => (
+      <CombatStatusAnnouncer
+        gameMode="local" round={1} wind={-20} gustSpeed={-120} weatherModel="gust-v4"
+        turnInfo={{ ...baseTurnInfo, turn, playerId: playerName, playerName, isHuman: false, isInputLocked: true, isSpecialTurn }}
+      />
+    );
+    const { rerender } = render(status(1, "Bob", false));
+    rerender(status(2, "Alice", true));
+    expect(screen.getByRole("status").textContent).toBe("Tour 2, Alice. Vent de base OUEST, 20 px/s. Bourrasque OUEST, 75–149 px/s");
+  });
+
+  it("stays silent when mounted in the middle of an online shot and announces the first current player", () => {
+    const { rerender } = render(
+      <CombatStatusAnnouncer gameMode="online" round={1} turnInfo={{ ...baseTurnInfo, isResolving: true }} wind={-20} />,
+    );
+    const region = screen.getByRole("status");
+    expect(region.textContent).toBe("");
+    rerender(<CombatStatusAnnouncer gameMode="online" round={1} turnInfo={{ ...baseTurnInfo, isResolving: false }} wind={40} />);
+    expect(region.textContent).toBe("Tour 1, Player 1, vent EST force 40");
+  });
+
+  it("waits for STATE_UPDATE after recovered shot earnings before announcing the player and gust", () => {
+    const recovered = {
+      ...baseTurnInfo, playerId: "p2", playerName: "Guest", isInputLocked: true, isResolving: false,
+    };
+    const status = (turnInfo: CurrentTurnInfo, gustSpeed: number) => (
+      <CombatStatusAnnouncer round={1} turnInfo={turnInfo} wind={20} gustSpeed={gustSpeed} weatherModel="gust-v4" />
+    );
+    const { rerender } = render(status({ ...recovered, isCatchUp: true, isResolving: true }, -120));
+    const region = screen.getByRole("status");
+    expect(region.textContent).toBe("");
+
+    // SHOT_EARNINGS_APPLIED ends catch-up, but the player and weather still belong to the settled shot.
+    rerender(status({ ...recovered, isCatchUp: false, isAwaitingServerTurn: true }, -120));
+    expect(region.textContent).toBe("");
+
+    rerender(status({ ...baseTurnInfo, isAwaitingServerTurn: false }, 120));
+    expect(region.textContent).toBe("Tour 1, Player 1. Vent de base EST, 20 px/s. Bourrasque EST, 75–149 px/s");
+  });
+
+  it("announces online gust-v4 bands, gust ended once when turn stays 1 across players, and stays silent during catch-up", () => {
+    const p1: CurrentTurnInfo = { ...baseTurnInfo, playerId: "p1", playerName: "Host", turn: 1 };
+    const p2: CurrentTurnInfo = { ...baseTurnInfo, playerId: "p2", playerName: "Guest", turn: 1 };
+
+    // Silent during catch-up
+    const { rerender } = render(
+      <CombatStatusAnnouncer
+        round={1}
+        turnInfo={{ ...p1, isCatchUp: true }}
+        wind={20}
+        gustSpeed={-120}
+        weatherModel="gust-v4"
+      />,
+    );
+    const region = screen.getByRole("status");
+    expect(region.textContent).toBe("");
+
+    // Live cycle 1 with active gust
+    rerender(
+      <CombatStatusAnnouncer round={1} turnInfo={p1} wind={20} gustSpeed={-120} weatherModel="gust-v4" />,
+    );
+    expect(region.textContent).toBe("Tour 1, Host. Vent de base EST, 20 px/s. Bourrasque OUEST, 75–149 px/s");
+
+    // Waiting alone must clear the region without losing the last announced gust.
+    rerender(
+      <CombatStatusAnnouncer round={1} turnInfo={{ ...p1, isAwaitingServerTurn: true }} wind={20} gustSpeed={-120} weatherModel="gust-v4" />,
+    );
+    expect(region.textContent).toBe("");
+
+    // Same turn=1, next player p2, cycle becomes calm -> announces gust ended once
+    rerender(
+      <CombatStatusAnnouncer round={1} turnInfo={p2} wind={20} gustSpeed={0} weatherModel="gust-v4" />,
+    );
+    expect(region.textContent).toBe("Tour 1, Guest. Vent de base EST, 20 px/s. Bourrasque terminée, 0 px/s");
+
+    // Next player p1, still calm -> calm without repeating gust ended
+    rerender(
+      <CombatStatusAnnouncer round={1} turnInfo={p1} wind={20} gustSpeed={0} weatherModel="gust-v4" />,
+    );
+    expect(region.textContent).toBe("Tour 1, Host. Vent de base EST, 20 px/s. Bourrasque CALME, 0 px/s");
+  });
 });

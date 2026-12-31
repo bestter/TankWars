@@ -1,4 +1,4 @@
-import { makeRoundMap } from "../../game/__tests__/helpers";
+import { makeGustV4Weather, makeRoundMap } from "../../game/__tests__/helpers";
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   persistOnlineSession,
@@ -52,7 +52,8 @@ function makeSession(overrides: Partial<PersistedOnlineSession> = {}): Persisted
       currentShopIndex: 0,
       roundResult: null,
       lastRoundOutcome: null,
-      wind: 12,
+      wind: 0,
+      weather: makeGustV4Weather(),
       authoritySlot: 0,
       authorityEpoch: 1,
       lastAppliedShotId: 0,
@@ -575,5 +576,40 @@ describe('onlineSession', () => {
     expect(restored).not.toBeNull();
     expect(restored?.canvas.roundEarningsByPlayer).toEqual({});
     expect(restored?.canvas.roundResult).toBeNull();
+  });
+
+  it('persists cycle-updated gust-v4 weather and rejects legacy or inconsistent saved weather', () => {
+    const cycle2Weather = makeGustV4Weather({ baseSpeed: 18, gustSpeed: -145, referenceY: 300 });
+    const roundMap = makeRoundMap(1, 300, makeGustV4Weather({ baseSpeed: 18, gustSpeed: 0, referenceY: 300 }));
+    const session = makeSession({
+      meta: { ...makeSession().meta, initialMap: roundMap },
+      canvas: { ...makeSession().canvas, map: roundMap, wind: 0, weather: cycle2Weather },
+    });
+    expect(persistOnlineSession(session)).toBe(true);
+    expect(readOnlineSession()?.canvas.weather).toEqual(cycle2Weather);
+
+    // Reject missing weather
+    const rawMissing = JSON.parse(store.get('tankwars-online-session-v2')!) as { canvas: Record<string, unknown> };
+    delete rawMissing.canvas.weather;
+    store.set('tankwars-online-session-v2', JSON.stringify(rawMissing));
+    expect(readOnlineSession()).toBeNull();
+
+    // Reject legacy non-gust-v4 model
+    const rawLegacy = structuredClone(session) as unknown as { canvas: Record<string, unknown> };
+    rawLegacy.canvas.weather = { model: 'apex-gust-v3', baseSpeed: 18, gustSpeed: -60, referenceY: 300 };
+    store.set('tankwars-online-session-v2', JSON.stringify(rawLegacy));
+    expect(readOnlineSession()).toBeNull();
+
+    // Reject non-zero scalar wind
+    const rawScalar = structuredClone(session) as unknown as { canvas: Record<string, unknown> };
+    rawScalar.canvas.wind = 15;
+    store.set('tankwars-online-session-v2', JSON.stringify(rawScalar));
+    expect(readOnlineSession()).toBeNull();
+
+    // Reject weather with different baseSpeed than round map
+    const rawMismatch = structuredClone(session) as unknown as { canvas: Record<string, unknown> };
+    rawMismatch.canvas.weather = makeGustV4Weather({ baseSpeed: -12, gustSpeed: 0, referenceY: 300 });
+    store.set('tankwars-online-session-v2', JSON.stringify(rawMismatch));
+    expect(readOnlineSession()).toBeNull();
   });
 });

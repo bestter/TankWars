@@ -6,13 +6,14 @@ import { getWindDirectionKey } from "./windI18n";
 import { gustHudLabel, isGustActive, readGust } from "./gustReading";
 
 export interface CombatStatusAnnouncerProps {
+  readonly gameMode?: "local" | "online";
   readonly round: number;
   readonly turnInfo: CurrentTurnInfo | null;
   readonly wind: number;
-  /** Signed local gust speed; omitted for numeric (online) wind. */
+  /** Signed gust speed; omitted for historical scalar wind. */
   readonly gustSpeed?: number;
   /**
-   * Local weather model. gust-v4 announces only the speed band and states calm air;
+   * Weather model. gust-v4 announces only the speed band and states calm air;
    * historical models (or an omitted model) keep the exact « Bourrasque max. » reading.
    */
   readonly weatherModel?: LocalWeatherModel;
@@ -25,13 +26,15 @@ interface TurnTracking {
   hasAnnouncedResolving: boolean;
   hasAnnouncedFalling: boolean;
   hadActiveGust: boolean;
+  skippedOnlineTurn: boolean;
 }
 
 function areAnnouncerPropsEqual(
   prev: CombatStatusAnnouncerProps,
   next: CombatStatusAnnouncerProps,
 ): boolean {
-  if (prev.round !== next.round || prev.wind !== next.wind || prev.gustSpeed !== next.gustSpeed ||
+  if (prev.gameMode !== next.gameMode || prev.round !== next.round ||
+    prev.wind !== next.wind || prev.gustSpeed !== next.gustSpeed ||
     prev.weatherModel !== next.weatherModel) return false;
   const a = prev.turnInfo;
   const b = next.turnInfo;
@@ -45,11 +48,14 @@ function areAnnouncerPropsEqual(
     a.isInputLocked === b.isInputLocked &&
     a.isResolving === b.isResolving &&
     a.tanksAreFalling === b.tanksAreFalling &&
-    a.isCatchUp === b.isCatchUp
+    a.isCatchUp === b.isCatchUp &&
+    a.isSpecialTurn === b.isSpecialTurn &&
+    a.isAwaitingServerTurn === b.isAwaitingServerTurn
   );
 }
 
 export const CombatStatusAnnouncer = memo(function CombatStatusAnnouncer({
+  gameMode,
   round,
   turnInfo,
   wind,
@@ -69,6 +75,8 @@ export const CombatStatusAnnouncer = memo(function CombatStatusAnnouncer({
   const isResolvingProp = turnInfo?.isResolving;
   const tanksAreFalling = turnInfo?.tanksAreFalling ?? false;
   const isCatchUp = turnInfo?.isCatchUp ?? false;
+  const isSpecialTurn = turnInfo?.isSpecialTurn ?? false;
+  const isAwaitingServerTurn = turnInfo?.isAwaitingServerTurn ?? false;
 
   useEffect(() => {
     return () => {
@@ -86,12 +94,29 @@ export const CombatStatusAnnouncer = memo(function CombatStatusAnnouncer({
       return;
     }
 
+    if (isAwaitingServerTurn) {
+      // Keep the last announced gust to detect a transition to calm once the server advances.
+      el.textContent = "";
+      return;
+    }
+
     const currentTracking = trackingRef.current;
     const isNewTurn =
       !currentTracking ||
+      currentTracking.skippedOnlineTurn ||
       currentTracking.round !== round ||
       currentTracking.turn !== turn ||
       currentTracking.playerId !== playerId;
+
+    // A queued LIVE_REMOTE shot can reach the HUD already resolving, outside catch-up.
+    // Zeus can also strike before the queue applies the next cycle's weather; the
+    // appointment has its own live region. Keep the last spoken gust, even if the
+    // queue returns to the same player and turn.
+    if (gameMode === "online" && (isSpecialTurn || (isNewTurn && isResolvingProp))) {
+      if (currentTracking) currentTracking.skippedOnlineTurn = true;
+      el.textContent = "";
+      return;
+    }
 
     if (isNewTurn) {
       const windInfo = formatWindDisplay(wind);
@@ -105,7 +130,7 @@ export const CombatStatusAnnouncer = memo(function CombatStatusAnnouncer({
           !gustIsActive &&
           currentTracking !== null &&
           currentTracking.round === round &&
-          turn > currentTracking.turn &&
+          turn >= currentTracking.turn &&
           currentTracking.hadActiveGust;
         hadActiveGust = gustIsActive;
         const base = t("wind_base_label", { label: t(getWindDirectionKey(windInfo)), strength: windInfo.strength });
@@ -145,6 +170,7 @@ export const CombatStatusAnnouncer = memo(function CombatStatusAnnouncer({
         hasAnnouncedResolving: false,
         hasAnnouncedFalling: false,
         hadActiveGust,
+        skippedOnlineTurn: false,
       };
       el.textContent = announcement;
       return;
@@ -165,6 +191,7 @@ export const CombatStatusAnnouncer = memo(function CombatStatusAnnouncer({
       }
     }
   }, [
+    gameMode,
     round,
     hasTurnInfo,
     turn,
@@ -175,6 +202,8 @@ export const CombatStatusAnnouncer = memo(function CombatStatusAnnouncer({
     isResolvingProp,
     tanksAreFalling,
     isCatchUp,
+    isSpecialTurn,
+    isAwaitingServerTurn,
     wind,
     gustSpeed,
     weatherModel,

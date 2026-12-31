@@ -1,5 +1,6 @@
 import { clearParticipation, reportOnlinePersistenceFailure } from '../utils/onlineParticipation';
-import { type RoundMap } from "../game/round/prepareRound";
+import { ROUND_HEIGHT, type RoundMap } from "../game/round/prepareRound";
+import { isGustV4Weather, isSameRoundGustV4Weather, type LocalWeather } from "../game/wind";
 import { useEffect, type MutableRefObject } from "react";
 import type { GameEngine } from "../game/engine/GameEngine";
 import type { GamePhase } from "../types/game";
@@ -33,7 +34,7 @@ export function usePersistOnlineCanvas(opts: {
   readonly currentShopIndex: number;
   readonly roundResult: RoundResult | null;
   readonly lastRoundOutcome: { isDraw: boolean; winner: Player | null } | null;
-  readonly canvasWind: number;
+  readonly canvasWeather?: LocalWeather;
   readonly initialPlayers?: Player[];
   readonly initialMap?: RoundMap;
   readonly initialCurrentPlayerIndex?: number;
@@ -66,7 +67,7 @@ export function usePersistOnlineCanvas(opts: {
     currentShopIndex,
     roundResult,
     lastRoundOutcome,
-    canvasWind,
+    canvasWeather,
     initialPlayers,
     initialMap,
     initialCurrentPlayerIndex,
@@ -101,7 +102,16 @@ export function usePersistOnlineCanvas(opts: {
       return;
     }
     const roster = uiPlayers.length > 0 ? uiPlayers : (initialPlayers ?? []);
-    if (roster.length < 2 || !engineRef.current) return;
+    const engine = engineRef.current;
+    if (roster.length < 2 || !engine) return;
+    // A pending React render can describe the previous round. Keep the last
+    // readable session until both the phase and the engine agree on the map.
+    const resolvedInitialMap = engine.getInitialRoundMap() ?? initialMap;
+    if (!resolvedInitialMap || !isGustV4Weather(resolvedInitialMap.weather, ROUND_HEIGHT)) return;
+    const { roundNumber } = resolvedInitialMap;
+    if (roundNumber !== currentManche && !(gamePhase !== "COMBAT" && roundNumber === currentManche - 1)) return;
+    const candidateWeather = engine.getWeather();
+    if (!isSameRoundGustV4Weather(candidateWeather, resolvedInitialMap.weather, ROUND_HEIGHT)) return;
 
     const persisted = persistOnlineSession({
       meta: {
@@ -111,13 +121,13 @@ export function usePersistOnlineCanvas(opts: {
         localPlayerId,
         slot,
         token,
-        initialMap: engineRef.current?.getInitialRoundMap() ?? initialMap,
+        initialMap: resolvedInitialMap,
         initialCurrentPlayerIndex,
       },
       players: roster,
       canvas: {
         advisorPreferences,
-        map: engineRef.current!.getCombatMap(engineRef.current?.getInitialRoundMap()?.roundNumber ?? currentManche),
+        map: engine.getCombatMap(roundNumber),
         gamePhase,
         currentManche,
         uiPlayers: roster,
@@ -125,13 +135,14 @@ export function usePersistOnlineCanvas(opts: {
         currentShopIndex,
         roundResult,
         lastRoundOutcome,
-        wind: canvasWind,
+        wind: 0,
+        weather: { ...candidateWeather },
         authoritySlot: authoritySlotRef.current,
         authorityEpoch: authorityEpochRef.current,
         lastAppliedShotId: lastAppliedShotIdRef.current,
         lastAppliedZeusStrikeId: lastAppliedZeusStrikeIdRef.current,
         roundEarningsByPlayer:
-          engineRef.current?.getRoundEarningsByPlayer() ??
+          engine.getRoundEarningsByPlayer() ??
           roundResult?.earningsByPlayer ??
           {},
         earningsOverlay,
@@ -162,7 +173,7 @@ export function usePersistOnlineCanvas(opts: {
     currentShopIndex,
     roundResult,
     lastRoundOutcome,
-    canvasWind,
+    canvasWeather,
     initialPlayers,
     initialMap,
     initialCurrentPlayerIndex,

@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { useEffect } from "react";
 import { render, act, cleanup } from "@testing-library/react";
 import { useGameSession } from "../useGameSession";
-import { makePlayer, makeTank, makeRoundMap } from "../../game/__tests__/helpers";
+import { makeGustV4Weather, makePlayer, makeTank, makeRoundMap } from "../../game/__tests__/helpers";
 import type { Player } from "../../types/player";
 import { AIByProfileStrategy } from "../../game/entities/ai/AIByProfileStrategy";
 import { GameEngine, type ResolvedShotPreview } from "../../game/engine/GameEngine";
@@ -117,6 +117,7 @@ describe("PlayerStatusList lifecycle", () => {
       roundResult: null,
       lastRoundOutcome: null,
       wind: 0,
+      weather: makeGustV4Weather(),
       authoritySlot: null,
       authorityEpoch: 0,
       lastAppliedShotId: 0,
@@ -284,6 +285,7 @@ function mount(players: Player[], freeWeapons = false) {
   render(<Harness players={players} sessionRef={sessionRef} freeWeapons={freeWeapons} />);
   const engine = setPlayersSpy.mock.instances.at(-1) as GameEngine | undefined;
   if (!sessionRef.current || !engine) throw new Error("La session locale n'est pas montée.");
+  act(() => { vi.advanceTimersByTime(GUST_ANNOUNCEMENT_LOCK_MS); });
   return { sessionRef, engine };
 }
 
@@ -333,7 +335,7 @@ describe("local target lock across a match #375", () => {
     expect(live(shop.sessionRef).state.playerStatus).toBeNull();
     act(() => {
       live(shop.sessionRef).handleShopReady();
-      vi.advanceTimersByTime(400);
+      vi.advanceTimersByTime(400 + GUST_ANNOUNCEMENT_LOCK_MS);
     });
     expect(live(shop.sessionRef).state.gamePhase).toBe("COMBAT");
     vi.stubGlobal("Worker", FakeAdvisorWorker);
@@ -354,7 +356,10 @@ describe("local target lock across a match #375", () => {
     });
     act(() => { vi.advanceTimersByTime(10000); });
     expect(live(free.sessionRef).state.gamePhase).toBe("SUMMARY");
-    act(() => { live(free.sessionRef).handleNextRound(); });
+    act(() => {
+      live(free.sessionRef).handleNextRound();
+      vi.advanceTimersByTime(GUST_ANNOUNCEMENT_LOCK_MS);
+    });
     expect(live(free.sessionRef).state.gamePhase).toBe("COMBAT");
     act(() => { live(free.sessionRef).advisor.request(); });
     expect(live(free.sessionRef).advisor.view).toMatchObject({ objective: "OPTIMISER_PROFIT", lockedTargetId: "cpu-1" });
@@ -414,7 +419,10 @@ describe("local target lock across a match #375", () => {
     });
     expect(cpu.tank.isDead).toBe(true);
     act(() => { vi.advanceTimersByTime(10000); });
-    act(() => { live(sessionRef).handleNextRound(); });
+    act(() => {
+      live(sessionRef).handleNextRound();
+      vi.advanceTimersByTime(GUST_ANNOUNCEMENT_LOCK_MS);
+    });
     vi.stubGlobal("Worker", FakeAdvisorWorker);
     act(() => { live(sessionRef).advisor.request(); });
     const respawned = engine.getTankManager().getPlayers().find((player) => player.id === "cpu-1");
@@ -442,7 +450,10 @@ describe("local target lock across a match #375", () => {
     });
     expect(owner.tank.isDead).toBe(true);
     act(() => { vi.advanceTimersByTime(10000); });
-    act(() => { live(sessionRef).handleNextRound(); });
+    act(() => {
+      live(sessionRef).handleNextRound();
+      vi.advanceTimersByTime(GUST_ANNOUNCEMENT_LOCK_MS);
+    });
     vi.stubGlobal("Worker", FakeAdvisorWorker);
     act(() => { live(sessionRef).advisor.request(); });
     const respawnedOwner = engine.getTankManager().getPlayers().find((player) => player.id === "human-1");

@@ -1,10 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { airSpeedAtY, GUST_V4_BANDS, gustV4Band, isLocalWeather, LEGACY_MAX_GUST_SPEED, MAX_BASE_WIND_SPEED, rollCycleWeather, rollLocalWeather, formatWindDisplay, rollRoundWind, WIND_ACCEL_MIN, WIND_ACCEL_MAX } from '../wind';
-import { secureRandom } from '../../utils/random';
-
-vi.mock('../../utils/random', () => ({
-  secureRandom: vi.fn(),
-}));
+import { describe, it, expect, vi } from 'vitest';
+import { airSpeedAtY, GUST_V4_BANDS, gustV4Band, isGustV4Weather, isLocalWeather, isSameRoundGustV4Weather, LEGACY_MAX_GUST_SPEED, MAX_BASE_WIND_SPEED, rollCycleWeather, rollLocalWeather, formatWindDisplay, WIND_ACCEL_MIN, WIND_ACCEL_MAX } from '../wind';
 
 describe('formatWindDisplay', () => {
   it('formats CALM wind correctly (force < 0.5)', () => {
@@ -35,87 +30,16 @@ describe('formatWindDisplay', () => {
   });
 });
 
-describe('rollRoundWind', () => {
-  beforeEach(() => {
-    vi.mocked(secureRandom).mockReset();
-  });
-
-  it('returns 0 when calm chance is met (random < 0.1)', () => {
-    vi.mocked(secureRandom).mockReturnValueOnce(0.05);
-    expect(rollRoundWind()).toBe(0);
-  });
-
-  it('handles exact boundary for calm chance (random === 0.1)', () => {
-    vi.mocked(secureRandom)
-      .mockReturnValueOnce(0.1)
-      .mockReturnValueOnce(0.6)
-      .mockReturnValueOnce(0.5);
-    expect(rollRoundWind()).toBe(20.5);
-  });
-
-  it('handles exact boundary for sign (random === 0.5)', () => {
-    vi.mocked(secureRandom)
-      .mockReturnValueOnce(0.2)
-      .mockReturnValueOnce(0.5)
-      .mockReturnValueOnce(0.5);
-    expect(rollRoundWind()).toBe(20.5);
-  });
-
-  it('returns positive wind (EAST)', () => {
-    vi.mocked(secureRandom)
-      .mockReturnValueOnce(0.15)
-      .mockReturnValueOnce(0.6)
-      .mockReturnValueOnce(0.5);
-    expect(rollRoundWind()).toBe(20.5);
-  });
-
-  it('returns negative wind (WEST)', () => {
-    vi.mocked(secureRandom)
-      .mockReturnValueOnce(0.15)
-      .mockReturnValueOnce(0.4)
-      .mockReturnValueOnce(0.5);
-    expect(rollRoundWind()).toBe(-20.5);
-  });
-
-  it('returns max positive wind', () => {
-    vi.mocked(secureRandom)
-      .mockReturnValueOnce(0.15)
-      .mockReturnValueOnce(0.6)
-      .mockReturnValueOnce(1.0);
-    expect(rollRoundWind()).toBe(52);
-  });
-
-  it('returns minimum non-zero magnitude', () => {
-    vi.mocked(secureRandom)
-      .mockReturnValueOnce(0.15)
-      .mockReturnValueOnce(0.6)
-      .mockReturnValueOnce(0.0);
-    expect(rollRoundWind()).toBe(10);
-  });
-
-  it('uses secureRandom exactly 3 times when not calm', () => {
-    const mathRandomSpy = vi.spyOn(Math, 'random');
-    vi.mocked(secureRandom)
-      .mockReturnValueOnce(0.15)
-      .mockReturnValueOnce(0.6)
-      .mockReturnValueOnce(0.5);
-
-    rollRoundWind();
-
-    expect(vi.mocked(secureRandom)).toHaveBeenCalledTimes(3);
-    expect(mathRandomSpy).not.toHaveBeenCalled();
-    mathRandomSpy.mockRestore();
-  });
-
-  it('uses secureRandom exactly 1 time when calm', () => {
-    const mathRandomSpy = vi.spyOn(Math, 'random');
-    vi.mocked(secureRandom).mockReturnValueOnce(0.05);
-
-    rollRoundWind();
-
-    expect(vi.mocked(secureRandom)).toHaveBeenCalledTimes(1);
-    expect(mathRandomSpy).not.toHaveBeenCalled();
-    mathRandomSpy.mockRestore();
+describe('gust-v4 online validation helpers', () => {
+  it('validates gust-v4 weather and same-round base wind / referenceY invariants', () => {
+    const round = { model: 'gust-v4' as const, baseSpeed: 40, gustSpeed: -80, referenceY: 300 };
+    expect(isGustV4Weather(round, 480)).toBe(true);
+    expect(isGustV4Weather({ ...round, model: 'apex-gust-v3', gustSpeed: 40 }, 480)).toBe(false);
+    expect(isSameRoundGustV4Weather({ ...round, gustSpeed: 0 }, round, 480)).toBe(true);
+    expect(isSameRoundGustV4Weather({ ...round, gustSpeed: 190 }, round, 480)).toBe(true);
+    expect(isSameRoundGustV4Weather({ ...round, baseSpeed: 41 }, round, 480)).toBe(false);
+    expect(isSameRoundGustV4Weather({ ...round, referenceY: 299 }, round, 480)).toBe(false);
+    expect(isSameRoundGustV4Weather({ ...round, model: 'apex-gust-v3', gustSpeed: 0 }, round, 480)).toBe(false);
   });
 });
 

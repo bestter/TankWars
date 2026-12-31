@@ -1,4 +1,4 @@
-import { makeRoundMap } from "../../game/__tests__/helpers";
+import { makeGustV4Weather, makeRoundMap } from "../../game/__tests__/helpers";
 // @vitest-environment jsdom
 import { useEffect } from "react";
 import { act, cleanup, render } from "@testing-library/react";
@@ -114,6 +114,7 @@ describe("useGameSession Zeus reconnect", () => {
       roundResult: null,
       lastRoundOutcome: null,
       wind: 0,
+      weather: makeGustV4Weather(),
       authoritySlot: 0,
       authorityEpoch: 1,
       lastAppliedShotId: 0,
@@ -173,9 +174,12 @@ describe("useGameSession Zeus reconnect", () => {
       deadSlots: [false, false, true],
       roundOutcome: { isRoundEnd: false, isDraw: false, roundWinnerId: null },
       nextPlayerIndex: 0,
+      weather: makeGustV4Weather(),
+      weatherCycle: 1,
     };
     const zeusState = {
       type: "ZEUS_STATE",
+      weather: makeGustV4Weather(), weatherCycle: 1,
       eventSequence: 1, roundNumber: 1,
       activeZeusId: "player-2",
       currentPlayerIndex: 1,

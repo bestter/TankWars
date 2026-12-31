@@ -1,7 +1,7 @@
 import { secureRandom } from "../utils/random";
 /**
- * Round wind: horizontal acceleration on projectiles (px/s²).
- * Positive = pushes projectiles toward the right (east on screen).
+ * Historical scalar wind bounds (px/s²), kept for local archive/scenario validation
+ * and legacy HUD gauge scaling.
  */
 
 export const WIND_ACCEL_MIN = -52;
@@ -15,18 +15,6 @@ export interface WindDisplay {
   readonly arrow: "—" | "←" | "→";
   readonly strength: number;
   readonly label: string;
-}
-
-/** Rolls a new wind value for the start of a combat round. */
-export function rollRoundWind(rng: () => number = secureRandom): number {
-  if (rng() < CALM_CHANCE) {
-    return 0;
-  }
-
-  const sign = rng() < 0.5 ? -1 : 1;
-  const t = rng();
-  const magnitude = 10 + t * t * (WIND_ACCEL_MAX - 10);
-  return Math.round(sign * magnitude * 10) / 10;
 }
 
 export function formatWindDisplay(force: number): WindDisplay {
@@ -233,4 +221,20 @@ export function isLocalWeather(value: unknown, height: number): value is LocalWe
     typeof baseSpeed === "number" && Number.isFinite(baseSpeed) && Math.abs(baseSpeed) <= MAX_BASE_WIND_SPEED &&
     typeof gustSpeed === "number" && Number.isFinite(gustSpeed) && isValidGustSpeed(model, baseSpeed, gustSpeed) &&
     typeof referenceY === "number" && Number.isFinite(referenceY) && referenceY >= 0 && referenceY <= height;
+}
+
+export function isGustV4Weather(value: unknown, height: number): value is GustV4Weather {
+  return isLocalWeather(value, height) && value.model === "gust-v4";
+}
+
+export function isSameRoundGustV4Weather(
+  value: unknown,
+  roundWeather: GustV4Weather,
+  height: number,
+): value is GustV4Weather {
+  return (
+    isGustV4Weather(value, height) &&
+    value.baseSpeed === roundWeather.baseSpeed &&
+    value.referenceY === roundWeather.referenceY
+  );
 }

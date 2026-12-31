@@ -46,7 +46,10 @@ describe("GameEngine VFX characterization", () => {
     vi.spyOn(Date, "now").mockReturnValue(0);
     // Keep the original setup draw position for these VFX-only snapshots.
     vi.spyOn(wind, "rollLocalWeather").mockImplementation((referenceY, rng) => {
-      wind.rollRoundWind(rng);
+      if (rng && rng() >= 0.1) {
+        rng();
+        rng();
+      }
       return { model: "quadratic-v1", baseSpeed: 0, gustSpeed: 0, referenceY };
     });
   });

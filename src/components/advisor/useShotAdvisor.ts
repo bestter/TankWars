@@ -33,6 +33,7 @@ export function useShotAdvisor(engineRef: RefObject<GameEngine | null>, phaseRef
           heights: [...terrain.getHeightmap()], materials: [...terrain.getMaterials()] };
       },
       apply(result) { return engineRef.current?.getTurnManager().applyAdvisorCommand(result.command) ?? false; },
+      isControlsLocked: () => engineRef.current?.getTurnManager().isAnnouncementInputLocked() ?? false,
       isFreeAdvisor: () => freeAdvisor,
       getTokens: (playerId) => online ? (playerId === online.playerId ? online.getSnapshot().wallet?.tokens ?? 0 : 0)
         : engineRef.current?.getTankManager().getAdvisorTokens(playerId) ?? 0,

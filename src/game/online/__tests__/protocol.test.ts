@@ -1,3 +1,4 @@
+import { makeGustV4Weather } from "../../__tests__/helpers";
 import { describe, expect, it } from "vitest";
 import {
   decodeFireMessage,
@@ -145,6 +146,8 @@ describe("strict online protocol", () => {
       slot: 0,
       ownerId: "p1",
       command: { angle: 45, power: 60, weaponId: "MISSILE" },
+      weather: makeGustV4Weather(),
+      weatherCycle: 1,
     })).toBe(true);
   });
 
@@ -182,6 +185,8 @@ describe("strict online protocol", () => {
       deadSlots: [true, false],
       roundOutcome: { isRoundEnd: true, isDraw: false, roundWinnerId: "p2" },
       nextPlayerIndex: null,
+      weather: makeGustV4Weather(),
+      weatherCycle: 1,
     })).toBe(true);
     expect(isStrictOnlineMessage({
       type: "ZEUS_STATE",
@@ -343,6 +348,8 @@ describe("strict online protocol", () => {
       slot: 0,
       ownerId: "p1",
       command: { angle, power, weaponId: "MISSILE" },
+      weather: makeGustV4Weather(),
+      weatherCycle: 1,
     });
 
     expect(isStrictOnlineMessage(makeShot(-360, 0))).toBe(true);
@@ -400,6 +407,8 @@ describe("strict online protocol", () => {
         slot: 1,
         ownerId: "p2",
         command,
+        weather: makeGustV4Weather(),
+        weatherCycle: 1,
       }),
     ).toBe(true);
   });
@@ -506,6 +515,15 @@ describe("strict online protocol", () => {
       isStrictOnlineMessage({
         type: "REQUEST_GAME_START",
         protocolVersion: 9,
+        roundNumber: 1,
+        lastSeenShotId: 0,
+        lastAppliedShopEpoch: 0,
+      }),
+    ).toBe(false);
+    expect(
+      isStrictOnlineMessage({
+        type: "REQUEST_GAME_START",
+        protocolVersion: 10,
         roundNumber: 1,
         lastSeenShotId: 0,
         lastAppliedShopEpoch: 0,

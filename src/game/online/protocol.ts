@@ -1,6 +1,7 @@
 import type { CombatCatchUpMessage } from "./combatCatchUp";
 import { encodedCombatBytes, MAX_COMBAT_MESSAGE_BYTES } from "./combatTransport";
-import { isRoundMap, hasValidSpawnRoster, type RoundMap } from "../round/prepareRound";
+import { isRoundMap, hasValidSpawnRoster, ROUND_HEIGHT, type RoundMap } from "../round/prepareRound";
+import { isGustV4Weather, type GustV4Weather } from "../wind";
 import {
   FIRE_COMMAND_MAX_ANGLE,
   FIRE_COMMAND_MAX_POWER,
@@ -25,8 +26,8 @@ import { isValidActionId } from "./actionId";
 import { hasUniqueTankColors } from "../tankColors";
 import { hasUniquePlayerNames, isReservedPlayerName, type PlayerNameIssue } from "../playerNames";
 
-export const ONLINE_PROTOCOL_VERSION = 9 as const;
-export const MINIMUM_CLIENT_PROTOCOL_VERSION = 9 as const;
+export const ONLINE_PROTOCOL_VERSION = 10 as const;
+export const MINIMUM_CLIENT_PROTOCOL_VERSION = 10 as const;
 export const PROTOCOL_MISMATCH_CLOSE_CODE = 4402 as const;
 /** Refus d’un nom à la jonction : le client revient au formulaire sans reconnexion automatique. */
 export const JOIN_NAME_REJECTED_CLOSE_CODE = 4409 as const;
@@ -144,6 +145,8 @@ export interface ShotMessage {
   slot: number;
   ownerId: string;
   command: FireCommand;
+  weather: GustV4Weather;
+  weatherCycle: number;
 }
 
 export interface ShopStateMessage {
@@ -251,6 +254,8 @@ export interface StateUpdateMessage {
   currentPlayerIndex: number;
   roundEnded: boolean;
   players?: Player[];
+  weather?: GustV4Weather;
+  weatherCycle?: number;
 }
 
 export interface RoundEndMessage {
@@ -321,6 +326,8 @@ export interface ZeusStrikeAppliedMessage {
   deadSlots: boolean[];
   roundOutcome: RoundOutcomeWire;
   nextPlayerIndex: number | null;
+  weather: GustV4Weather;
+  weatherCycle: number;
 }
 
 export interface ZeusStateMessage {
@@ -333,6 +340,8 @@ export interface ZeusStateMessage {
   deadSlots: boolean[];
   activeStrike: ZeusStrikeMessage | null;
   lastAppliedStrikeId: number;
+  weather?: GustV4Weather;
+  weatherCycle?: number;
 }
 
 export type JoinNameRejectedReason = PlayerNameIssue | "DUPLICATE";
@@ -408,6 +417,17 @@ export function parseRoomSettings(value: Record<string, unknown>): RoomSettings 
 
 function isSafeNonNegativeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isSafePositiveInteger(value: unknown): value is number {
+  return isSafeNonNegativeInteger(value) && value >= 1;
+}
+
+function isOptionalCycleWeather(value: Record<string, unknown>): boolean {
+  return (
+    (value.weather === undefined && value.weatherCycle === undefined) ||
+    (isGustV4Weather(value.weather, ROUND_HEIGHT) && isSafePositiveInteger(value.weatherCycle))
+  );
 }
 
 function isAdvisorTurn(value: Record<string, unknown>): boolean {
@@ -705,7 +725,9 @@ function isShotMessage(value: unknown): value is ShotMessage {
     typeof value.isFirstShotOfRound === "boolean" &&
     isSafeNonNegativeInteger(value.slot) &&
     typeof value.ownerId === "string" &&
-    isFireCommand(value.command)
+    isFireCommand(value.command) &&
+    isGustV4Weather(value.weather, ROUND_HEIGHT) &&
+    isSafePositiveInteger(value.weatherCycle)
   );
 }
 
@@ -804,7 +826,8 @@ export function isStrictOnlineMessage(value: unknown): value is StrictOnlineMess
         (value.economicRevision === undefined || isSafeNonNegativeInteger(value.economicRevision)) &&
         isSafeNonNegativeInteger(value.currentPlayerIndex) &&
         typeof value.roundEnded === "boolean" &&
-        (value.players === undefined || isOnlinePlayers(value.players))
+        (value.players === undefined || isOnlinePlayers(value.players)) &&
+        isOptionalCycleWeather(value)
       );
     case "ROUND_END":
       return (
@@ -906,7 +929,9 @@ export function isStrictOnlineMessage(value: unknown): value is StrictOnlineMess
         isBalances(value.balances) &&
         isDeadSlots(value.deadSlots) &&
         isRoundOutcome(value.roundOutcome) &&
-        isNullableSlot(value.nextPlayerIndex)
+        isNullableSlot(value.nextPlayerIndex) &&
+        isGustV4Weather(value.weather, ROUND_HEIGHT) &&
+        isSafePositiveInteger(value.weatherCycle)
       );
     case "ZEUS_STATE":
       return (
@@ -917,7 +942,8 @@ export function isStrictOnlineMessage(value: unknown): value is StrictOnlineMess
         isSlotArray(value.rotationSlots) &&
         isDeadSlots(value.deadSlots) &&
         (value.activeStrike === null || isZeusStrike(value.activeStrike)) &&
-        isSafeNonNegativeInteger(value.lastAppliedStrikeId)
+        isSafeNonNegativeInteger(value.lastAppliedStrikeId) &&
+        isOptionalCycleWeather(value)
       );
     default:
       return false;
