@@ -11,7 +11,10 @@ beforeAll(async () => {
       host: '127.0.0.1',
       port: 0,
       strictPort: true,
+      // The requests exercise routing and responses, so skip warming the SPA module graph.
+      preTransformRequests: false,
     },
+    optimizeDeps: { noDiscovery: true },
     logLevel: 'silent',
   });
   await server.listen();
@@ -26,7 +29,16 @@ afterAll(async () => {
   await server?.close();
 });
 
-describe('Vite dev server documentation routes', () => {
+async function request(path: string, method: 'GET' | 'HEAD' = 'GET') {
+  const res = await fetch(`${baseUrl}${path}`, { method, signal: AbortSignal.timeout(25_000) });
+  return {
+    status: res.status,
+    contentType: res.headers.get('content-type'),
+    body: await res.text(),
+  };
+}
+
+describe.concurrent('Vite dev server documentation routes', { timeout: 30_000 }, () => {
   it.each([
     {
       path: '/guide/',
@@ -77,10 +89,9 @@ describe('Vite dev server documentation routes', () => {
     contentMarker,
     uniqueText,
   }) => {
-    const res = await fetch(`${baseUrl}${path}`);
-    expect(res.status).toBe(200);
-    expect(res.headers.get('content-type')).toContain('text/html');
-    const html = await res.text();
+    const { status, contentType, body: html } = await request(path);
+    expect(status).toBe(200);
+    expect(contentType).toContain('text/html');
     expect(html).toContain(`<html lang="${lang}">`);
     const escapedTitle = title
       .replaceAll('&', '&amp;')
@@ -98,35 +109,35 @@ describe('Vite dev server documentation routes', () => {
     expect(html).not.toContain('sw-register.js');
   });
 
-  it('handles variant doc path forms and HEAD requests while keeping SPA routes and HMR intact', async () => {
-    for (const variant of ['/fr/guide', '/fr/guide/index.html']) {
-      const res = await fetch(`${baseUrl}${variant}`);
-      expect(res.status).toBe(200);
-      const html = await res.text();
-      expect(html).toContain('<html lang="fr">');
-      expect(html).toContain('class="doc-steps"');
-    }
+  it.each(['/fr/guide', '/fr/guide/index.html'])('serves the French guide at %s', async (path) => {
+    const { status, body: html } = await request(path);
+    expect(status).toBe(200);
+    expect(html).toContain('<html lang="fr">');
+    expect(html).toContain('class="doc-steps"');
+  });
 
-    const headRes = await fetch(`${baseUrl}/fr/guide/`, { method: 'HEAD' });
-    expect(headRes.status).toBe(200);
-    expect(headRes.headers.get('content-type')).toContain('text/html');
-    expect(await headRes.text()).toBe('');
+  it('serves HEAD /fr/guide/ with HTML headers and an empty body', async () => {
+    const res = await request('/fr/guide/', 'HEAD');
+    expect(res.status).toBe(200);
+    expect(res.contentType).toContain('text/html');
+    expect(res.body).toBe('');
+  });
 
-    for (const spaPath of ['/', '/fr/', '/contact/', '//guide/']) {
-      const res = await fetch(`${baseUrl}${spaPath}`);
-      expect(res.status).toBe(200);
-      const html = await res.text();
-      expect(html).toContain('<div id="root">');
-      expect(html).toContain('/@vite/client');
-      expect(html).toContain('/src/main.tsx');
-    }
+  it.each(['/', '/fr/', '/contact/', '//guide/'])('serves the SPA and injects the Vite client at %s', async (path) => {
+    const { status, body: html } = await request(path);
+    expect(status).toBe(200);
+    expect(html).toContain('<div id="root">');
+    expect(html).toContain('/@vite/client');
+    expect(html).toContain('/src/main.tsx');
+  });
 
-    const hmrClient = await fetch(`${baseUrl}/@vite/client`);
-    expect(hmrClient.status).toBe(200);
-    expect(hmrClient.headers.get('content-type')).toContain('javascript');
-
-    const docsCss = await fetch(`${baseUrl}/docs.css`);
-    expect(docsCss.status).toBe(200);
-    expect(docsCss.headers.get('content-type')).toContain('text/css');
-  }, 45_000);
+  it.each([
+    { path: '/@vite/client', contentType: 'javascript' },
+    { path: '/docs.css', contentType: 'text/css' },
+  ])('serves $path as $contentType', async ({ path, contentType }) => {
+    const res = await request(path);
+    expect(res.status).toBe(200);
+    expect(res.contentType).toContain(contentType);
+    expect(res.body).not.toBe('');
+  });
 });
