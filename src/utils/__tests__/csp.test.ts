@@ -4368,4 +4368,96 @@ describe('Service worker cache strategy', () => {
     expect(assetMatchCalls).toEqual(['/assets/lazy-A2.js']);
     expect(cache.has('/assets/lazy-A2.js')).toBe(true);
   });
+
+  it('serves cached /faq/#<id>, /fr/faq/#<id>, and /docs.css offline from tankwars-v9', async () => {
+    const origin = 'https://tankwars.example';
+    const faqEnHtml = documentationHtml('/faq/', '<article id="reserved-names">EN FAQ</article>');
+    const faqFrHtml = documentationHtml('/fr/faq/', '<article id="reserved-names">FR FAQ</article>');
+    const docsCssBody = '.doc-faq-item:target { border-color: var(--vga-yellow); }';
+    const stored = new Map<string, Response>();
+    let offline = false;
+
+    const match = vi.fn(async (key: string | Request, options?: { cacheName?: string }) => {
+      expect(options).toEqual({ cacheName: 'tankwars-v9' });
+      const raw = typeof key === 'string' ? key : key.url;
+      const pathname = new URL(raw, origin).pathname;
+      return stored.get(pathname)?.clone();
+    });
+    const open = vi.fn(async (cacheName: string) => {
+      expect(cacheName).toBe('tankwars-v9');
+      return {
+        put: vi.fn(async (key: string | Request, value: Response) => {
+          const raw = typeof key === 'string' ? key : key.url;
+          const pathname = new URL(raw, origin).pathname;
+          stored.set(pathname, value);
+        }),
+      };
+    });
+    const fetchMock = vi.fn(async (request: { url: string }) => {
+      if (offline) throw new TypeError('Offline');
+      const { pathname } = new URL(request.url, origin);
+      if (pathname === '/faq/') {
+        return new Response(faqEnHtml, { headers: { 'Content-Type': 'text/html; charset=UTF-8' } });
+      }
+      if (pathname === '/fr/faq/') {
+        return new Response(faqFrHtml, { headers: { 'Content-Type': 'text/html; charset=UTF-8' } });
+      }
+      if (pathname === '/docs.css') {
+        return new Response(docsCssBody, { headers: { 'Content-Type': 'text/css; charset=utf-8' } });
+      }
+      return new Response('Not found', { status: 404 });
+    });
+
+    const listeners = new Map<string, (event: {
+      request: { url: string; method: string; mode: string; destination: string; headers?: { get: (name: string) => string | null } };
+      waitUntil: (promise: Promise<unknown>) => void;
+      respondWith: (promise: Promise<Response>) => void;
+    }) => void>();
+
+    vm.runInNewContext(fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8'), {
+      self: { location: { origin }, addEventListener: listeners.set.bind(listeners) },
+      fetch: fetchMock,
+      caches: { match, open, keys: async () => ['tankwars-v9'] },
+      console: { warn: vi.fn() },
+      URL,
+      Response,
+    });
+
+    const dispatch = async (route: string, mode: string, destination: string) => {
+      let pending: Promise<Response> | undefined;
+      const waits: Promise<unknown>[] = [];
+      listeners.get('fetch')?.({
+        request: { url: `${origin}${route}`, method: 'GET', mode, destination, headers: { get: () => null } },
+        waitUntil: (p) => { waits.push(p); },
+        respondWith: (p) => { pending = p; },
+      });
+      const res = pending ? await pending : undefined;
+      await Promise.all(waits);
+      return res;
+    };
+
+    expect((await dispatch('/faq/', 'navigate', 'document'))?.status).toBe(200);
+    expect((await dispatch('/fr/faq/', 'navigate', 'document'))?.status).toBe(200);
+    expect((await dispatch('/docs.css', 'no-cors', 'style'))?.status).toBe(200);
+    expect([...stored.keys()].sort()).toEqual(['/docs.css', '/faq/', '/fr/faq/']);
+
+    offline = true;
+    match.mockClear();
+
+    for (const [route, expectedBody, expectedCacheKey] of [
+      ['/faq/#reserved-names', faqEnHtml, '/faq/'],
+      ['/faq/#offline', faqEnHtml, '/faq/'],
+      ['/fr/faq/#reserved-names', faqFrHtml, '/fr/faq/'],
+      ['/fr/faq/#offline', faqFrHtml, '/fr/faq/'],
+    ] as const) {
+      const res = await dispatch(route, 'navigate', 'document');
+      expect(res?.status, route).toBe(200);
+      expect(await res?.text(), route).toBe(expectedBody);
+      expect(match).toHaveBeenCalledWith(expectedCacheKey, { cacheName: 'tankwars-v9' });
+    }
+
+    const offlineCss = await dispatch('/docs.css', 'no-cors', 'style');
+    expect(offlineCss?.status).toBe(200);
+    expect(await offlineCss?.text()).toBe(docsCssBody);
+  });
 });

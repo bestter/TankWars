@@ -1,4 +1,4 @@
-import { secureRandom } from "../utils/random";
+import { secureRandom } from "../utils/random.ts";
 /**
  * Historical scalar wind bounds (px/s²), kept for local archive/scenario validation
  * and legacy HUD gauge scaling.

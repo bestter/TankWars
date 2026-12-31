@@ -324,13 +324,55 @@ body {
   margin-block-end: 12px;
   border: 1px solid var(--vga-border);
   background: var(--vga-surface);
+  scroll-margin-block-start: 16px;
+  scroll-margin-block-start: max(16px, env(safe-area-inset-top, 0px));
+}
+
+.doc-faq-item:target {
+  border-color: var(--vga-yellow);
+  border-inline-start-width: 4px;
+  background: var(--vga-panel);
+  box-shadow: inset 0 0 0 1px var(--vga-yellow);
+}
+
+.doc-faq-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-block-end: 8px;
 }
 
 .doc-faq-item h2 {
-  margin: 0 0 8px;
+  margin: 0;
   border: 0;
   padding: 0;
+  flex: 1 1 auto;
+  min-inline-size: 0;
   font-size: 1.05rem;
+  color: var(--vga-yellow);
+  overflow-wrap: break-word;
+}
+
+.doc-faq-anchor {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-block-size: 24px;
+  min-inline-size: 24px;
+  padding: 2px 6px;
+  border: 1px solid var(--vga-dark-cyan);
+  background: var(--vga-panel);
+  color: var(--vga-cyan);
+  font-weight: bold;
+  text-decoration: none;
+}
+
+.doc-main .doc-faq-anchor:hover,
+.doc-main .doc-faq-anchor:focus-visible,
+.doc-faq-item:target .doc-faq-anchor {
+  border-color: var(--vga-yellow);
   color: var(--vga-yellow);
 }
 
@@ -473,6 +515,7 @@ body {
   .doc-nav-link,
   .doc-lang-link,
   .doc-breadcrumb a,
+  .doc-faq-anchor,
   .doc-footer a {
     min-block-size: 44px;
     min-inline-size: 44px;
@@ -484,6 +527,7 @@ body {
   .doc-shell,
   .doc-card,
   .doc-faq-item,
+  .doc-faq-anchor,
   .doc-nav-link,
   .doc-nav-link[aria-current="page"],
   .doc-lang-link,
@@ -491,6 +535,12 @@ body {
   .doc-cta,
   .table-wrapper {
     border-color: CanvasText;
+  }
+
+  .doc-faq-item:target {
+    border-color: Highlight;
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 
   .doc-nav-link[aria-current="page"] {
