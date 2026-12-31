@@ -258,6 +258,18 @@ export interface BallisticSearchConfig {
   projectFallbackToCone?: boolean;
   /** Steps for a trajectory still in flight. Defaults to BALLISTICS_MAX_STEPS. */
   maxSteps?: number;
+  /**
+   * Optional per-snapshot cache keyed by exact angle. Callers must share a Map
+   * only across searches with identical physics, terrain, power bounds,
+   * iterations, step budget, and error/penalty functions.
+   */
+  readonly angleCache?: Map<number, BallisticAngleResult>;
+}
+
+export interface BallisticAngleResult {
+  readonly power: number;
+  readonly err: number;
+  readonly complete: boolean;
 }
 
 export interface BallisticSearchResult {
@@ -783,42 +795,55 @@ function evaluateAnglePower(
   isGrenade: boolean,
   scratch: BallisticSearchScratch,
 ): void {
-  const iterations = config.powerIterations;
-  let lo = config.powerLo;
-  let hi = config.powerHi;
-  let bestPower = (lo + hi) / 2;
-  let bestErr = 999999;
-  let bestComplete = false;
+  const cached = config.angleCache?.get(angle);
+  let bestPower: number;
+  let bestErr: number;
+  let bestComplete: boolean;
 
-  if (iterations > 0) {
-    const budget = config.maxSteps ?? BALLISTICS_MAX_STEPS;
-    // Angle, barrel tip, and unit velocity are constant across all power bisection steps.
-    const { geometry, motion, shot } = scratch;
-    fillBarrelLaunchGeometry(geometry, config.sx, config.sy, angle);
-    const numericWind = typeof config.wind === "number";
+  if (cached) {
+    bestPower = cached.power;
+    bestErr = cached.err;
+    bestComplete = cached.complete;
+  } else {
+    const iterations = config.powerIterations;
+    let lo = config.powerLo;
+    let hi = config.powerHi;
+    bestPower = (lo + hi) / 2;
+    bestErr = 999999;
+    bestComplete = false;
 
-    for (let iter = 0; iter < iterations; iter++) {
-      const p = (lo + hi) / 2;
-      resetMotionFromBarrel(motion, geometry, p, numericWind);
+    if (iterations > 0) {
+      const budget = config.maxSteps ?? BALLISTICS_MAX_STEPS;
+      // Angle, barrel tip, and unit velocity are constant across all power bisection steps.
+      const { geometry, motion, shot } = scratch;
+      fillBarrelLaunchGeometry(geometry, config.sx, config.sy, angle);
+      const numericWind = typeof config.wind === "number";
 
-      runBallisticTrajectory(motion, config.wind, config.gravity, config.terrain, budget, isGrenade, shot);
+      for (let iter = 0; iter < iterations; iter++) {
+        const p = (lo + hi) / 2;
+        resetMotionFromBarrel(motion, geometry, p, numericWind);
 
-      const err = computeShotError(shot, config);
-      // A truncated endpoint must not displace a resolved trajectory.
-      if ((shot.complete && !bestComplete) || (shot.complete === bestComplete && err < bestErr)) {
-        bestErr = err;
-        bestPower = p;
-        bestComplete = shot.complete;
-      }
+        runBallisticTrajectory(motion, config.wind, config.gravity, config.terrain, budget, isGrenade, shot);
 
-      if (shot.landX < config.tx) {
-        if (config.isRight) lo = p;
-        else hi = p;
-      } else {
-        if (config.isRight) hi = p;
-        else lo = p;
+        const err = computeShotError(shot, config);
+        // A truncated endpoint must not displace a resolved trajectory.
+        if ((shot.complete && !bestComplete) || (shot.complete === bestComplete && err < bestErr)) {
+          bestErr = err;
+          bestPower = p;
+          bestComplete = shot.complete;
+        }
+
+        if (shot.landX < config.tx) {
+          if (config.isRight) lo = p;
+          else hi = p;
+        } else {
+          if (config.isRight) hi = p;
+          else lo = p;
+        }
       }
     }
+
+    config.angleCache?.set(angle, { power: bestPower, err: bestErr, complete: bestComplete });
   }
 
   const { best } = scratch;

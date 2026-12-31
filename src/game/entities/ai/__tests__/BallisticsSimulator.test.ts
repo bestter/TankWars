@@ -20,6 +20,7 @@ import {
   searchBallisticSolution,
   simulateShot,
   simulateSmartShot,
+  type BallisticAngleResult,
   type BallisticSearchConfig,
 } from "../BallisticsSimulator";
 import { flatTerrain, makeGameState, makePlayer, makeTank, terrainWithMidObstacle } from "../../../__tests__/helpers";
@@ -1032,5 +1033,49 @@ describe("BallisticsSimulator", () => {
 
     expect(advanceSpy).not.toHaveBeenCalled();
     expect(hypotSpy).not.toHaveBeenCalled();
+  });
+
+  it("reuses per-angle evaluations across overlapping cones with identical results", () => {
+    const terrain = flatTerrain(800, 480);
+    const wind: BallisticWind = { model: "gust-v4", baseSpeed: 12, gustSpeed: 40, referenceY: 480 };
+    const base = {
+      ...searchConfig(terrain),
+      wind,
+      gravity: 220,
+      coarseStep: 5,
+      fineStep: 1.5,
+      fineWindow: 4,
+      powerIterations: 10,
+      earlyExitError: undefined,
+    };
+    const cones: ReadonlyArray<{ aMin: number; aMax: number }> = [
+      { aMin: 15, aMax: 85 },
+      { aMin: 15, aMax: 50 },
+      { aMin: 50, aMax: 85 },
+    ];
+
+    const uncached = cones.map((cone) => searchBallisticSolution({ ...base, ...cone }));
+    const collisionSpy = vi.spyOn(terrain, "checkCollision");
+    const angleCache = new Map<number, BallisticAngleResult>();
+
+    const fullCached = searchBallisticSolution({ ...base, ...cones[0], angleCache });
+    const callsAfterFull = collisionSpy.mock.calls.length;
+    const lowCached = searchBallisticSolution({ ...base, ...cones[1], angleCache });
+    const highCached = searchBallisticSolution({ ...base, ...cones[2], angleCache });
+    const callsAfterSubCones = collisionSpy.mock.calls.length;
+
+    expect(fullCached).toEqual(uncached[0]);
+    expect(lowCached).toEqual(uncached[1]);
+    expect(highCached).toEqual(uncached[2]);
+    expect(callsAfterFull).toBeGreaterThan(0);
+
+    // Coarse sweeps of [15, 50] and [50, 85] are subsets of [15, 85], so reuse saves work.
+    collisionSpy.mockClear();
+    const lowUncached = searchBallisticSolution({ ...base, ...cones[1] });
+    const highUncached = searchBallisticSolution({ ...base, ...cones[2] });
+    const uncachedSubConeCalls = collisionSpy.mock.calls.length;
+    expect(lowCached).toEqual(lowUncached);
+    expect(highCached).toEqual(highUncached);
+    expect(callsAfterSubCones - callsAfterFull).toBeLessThan(uncachedSubConeCalls);
   });
 });

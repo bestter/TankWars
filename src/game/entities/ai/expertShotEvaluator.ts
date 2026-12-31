@@ -6,7 +6,7 @@ import { WEAPON_REGISTRY, type WeaponId } from "../../../types/weapon";
 import { TANK_HITBOX_HEIGHT, TANK_HITBOX_WIDTH } from "../../combatConstants";
 import { calculateShotRewards } from "../../economy/shotRewards";
 import { TerrainManager } from "../../engine/Terrain";
-import { solveExpertAim } from "./expertAim";
+import { solveExpertAim, type ExpertAngleSearchCache } from "./expertAim";
 import { finalizeAdvancedAim, type AimCommand } from "./aimCorruption";
 import type { ExpertTargetAim } from "./expertDecisionAim";
 import { compareExpertConsequences, type ExpertConsequences } from "./expertConsequences";
@@ -95,12 +95,13 @@ export interface ExpertForecastCache {
   readonly search: Map<string, ReturnType<typeof solveExpertAim>>;
   readonly physics: Map<string, DecisionForecast>;
   readonly survivors: WeakMap<DecisionForecast, ReadonlySet<string>>;
+  readonly angleEvaluations?: ExpertAngleSearchCache;
   readonly diagnostics?: { ownProposals: number; adverseProposals: number; drillerRockRejections: number;
     rejectedUnprofitableShots: ExpertUnprofitableShot[]; proposals: ExpertProposalObservation[] };
 }
 
 export function createExpertForecastCache(collectDiagnostics = import.meta.env?.DEV): ExpertForecastCache {
-  return { bulldozer: new Map(), search: new Map(), physics: new Map(), survivors: new WeakMap(), diagnostics: collectDiagnostics
+  return { bulldozer: new Map(), search: new Map(), physics: new Map(), survivors: new WeakMap(), angleEvaluations: new WeakMap(), diagnostics: collectDiagnostics
     ? { ownProposals: 0, adverseProposals: 0, drillerRockRejections: 0, rejectedUnprofitableShots: [], proposals: [] } : undefined };
 }
 
@@ -319,7 +320,7 @@ function* expertProposals(
         state.weather ?? state.windForce, state.gravity, aimSearchPolicyCacheToken(policy)]);
       let solution = cache.search.get(searchKey);
       if (!solution) {
-        solution = solveExpertAim(shooter, requestedPoint.x, requestedPoint.y, state.weather ?? state.windForce, state.gravity, terrain, weaponId, policy);
+        solution = solveExpertAim(shooter, requestedPoint.x, requestedPoint.y, state.weather ?? state.windForce, state.gravity, terrain, weaponId, policy, cache.angleEvaluations);
         cache.search.set(searchKey, solution);
       }
       const observation: ExpertProposalObservation | undefined = cache.diagnostics ? {
@@ -592,7 +593,7 @@ export function chooseExpertFallback(
   const requestedPoint = { x: point.x + aim.offset, y: point.y };
   // No evaluated choice exists. This single ordinary search certifies no outcome.
   const solution = solveExpertAim(self, requestedPoint.x, requestedPoint.y,
-    state.weather ?? state.windForce, state.gravity, terrain, "MISSILE", ORDINARY_AIM_POLICY);
+    state.weather ?? state.windForce, state.gravity, terrain, "MISSILE", ORDINARY_AIM_POLICY, cache.angleEvaluations);
   const command = finalizeAdvancedAim(solution.command);
   cache.diagnostics?.proposals.push({ mode: "own", shooterId: self.id, weaponId: "MISSILE", targetIds: [target.id],
     point, requestedPoint, policy: ORDINARY_AIM_POLICY, rawCommand: solution.command, command, searchComplete: solution.complete,
