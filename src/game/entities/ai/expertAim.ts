@@ -12,6 +12,10 @@ import {
   type BallisticAngleResult,
 } from "./BallisticsSimulator";
 
+/**
+ * Per-decision angle evaluation cache keyed by immutable TerrainManager snapshot.
+ * Never reuse across in-place terrain mutations (e.g. loadHeights or crater carving).
+ */
 export type ExpertAngleSearchCache = WeakMap<
   TerrainManager,
   Map<string, Map<number, BallisticAngleResult>>
@@ -31,7 +35,7 @@ function getExpertAngleCache(
   wind: BallisticWind,
   gravity: number,
   isGrenade: boolean,
-  proximityBlastRadius: number,
+  proximityBlastRadius: number | null,
   maxSteps: number,
 ): Map<number, BallisticAngleResult> {
   let byConfig = cache.get(terrain);
@@ -42,7 +46,8 @@ function getExpertAngleCache(
   const windKey = typeof wind === "number"
     ? `n:${formatNumberKey(wind)}`
     : `w:${wind.model}:${formatNumberKey(wind.baseSpeed)}:${formatNumberKey(wind.gustSpeed)}:${formatNumberKey(wind.referenceY)}`;
-  const key = `${formatNumberKey(sx)}|${formatNumberKey(sy)}|${formatNumberKey(targetX)}|${formatNumberKey(targetY)}|${windKey}|${formatNumberKey(gravity)}|${isGrenade ? 1 : 0}|${formatNumberKey(proximityBlastRadius)}|${maxSteps}`;
+  const proximityKey = proximityBlastRadius === null ? "off" : formatNumberKey(proximityBlastRadius);
+  const key = `${formatNumberKey(sx)}|${formatNumberKey(sy)}|${formatNumberKey(targetX)}|${formatNumberKey(targetY)}|${windKey}|${formatNumberKey(gravity)}|${isGrenade ? 1 : 0}|${proximityKey}|${maxSteps}`;
   let byAngle = byConfig.get(key);
   if (!byAngle) {
     byAngle = new Map();
@@ -68,8 +73,8 @@ export function solveExpertAim(
   const isRight = targetX - sx > 0;
   const blastRadius = WEAPON_REGISTRY[weaponId].blastRadius;
   const maxSteps = policy.extendOpenFlight === true ? EXPERT_OWN_OPEN_FLIGHT_MAX_STEPS : BALLISTICS_MAX_STEPS;
-  // Blast radius only affects the error function when proximity penalty is active; -1 separates disabled from radius 0.
-  const proximityBlastRadius = policy.penalizeProximity ? blastRadius : -1;
+  // Blast radius only affects the error function when proximity penalty is active; null disables it explicitly.
+  const proximityBlastRadius = policy.penalizeProximity ? blastRadius : null;
   const angleCacheForSearch = angleCache
     ? getExpertAngleCache(
         angleCache,

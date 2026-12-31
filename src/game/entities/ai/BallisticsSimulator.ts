@@ -260,8 +260,9 @@ export interface BallisticSearchConfig {
   maxSteps?: number;
   /**
    * Optional per-snapshot cache keyed by exact angle. Callers must share a Map
-   * only across searches with identical physics, terrain, power bounds,
-   * iterations, step budget, and error/penalty functions.
+   * only across searches with identical launch/target coordinates (sx, sy, tx, ty),
+   * direction (isRight), wind, gravity, weaponId === "GRENADE", immutable terrain
+   * snapshot, power bounds, iterations, step budget, and error/penalty functions.
    */
   readonly angleCache?: Map<number, BallisticAngleResult>;
 }
@@ -795,7 +796,8 @@ function evaluateAnglePower(
   isGrenade: boolean,
   scratch: BallisticSearchScratch,
 ): void {
-  const cached = config.angleCache?.get(angle);
+  const angleCache = config.angleCache;
+  const cached = angleCache?.get(angle);
   let bestPower: number;
   let bestErr: number;
   let bestComplete: boolean;
@@ -843,7 +845,7 @@ function evaluateAnglePower(
       }
     }
 
-    config.angleCache?.set(angle, { power: bestPower, err: bestErr, complete: bestComplete });
+    angleCache?.set(angle, { power: bestPower, err: bestErr, complete: bestComplete });
   }
 
   const { best } = scratch;

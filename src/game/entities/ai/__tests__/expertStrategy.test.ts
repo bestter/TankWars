@@ -4,7 +4,7 @@ import { flatTerrain, makePlayer, makeTank } from "../../../__tests__/helpers";
 import { AISmartStrategy } from "../AISmartStrategy";
 import { chooseExpertPlan, type ExpertDecisionTrace } from "../expertPlanner";
 import { createExpertForecastCache, evaluateExpertShot, expertTacticalPoints, forecastPhysicalShot } from "../expertShotEvaluator";
-import type { ExpertEvaluatedAim, ExpertShotResult, ValidExpertShotResult } from "../expertShotEvaluator";
+import type { ExpertEvaluatedAim, ExpertForecastCache, ExpertShotResult, ValidExpertShotResult } from "../expertShotEvaluator";
 import { aggregateExpertConsequences, type ExpertConsequences } from "../expertConsequences";
 import { normalizeDamageToMilli } from "../../../economy/fixedPoint";
 import type { CombatDamageEvent, CombatDestructionEvent } from "../../../economy/shotRewards";
@@ -1000,6 +1000,7 @@ describe("EXPERT survival and profit ordering", () => {
     const missileFull = solveExpertAim(f.self, 400, 328.5, wind, 260, f.terrain, "MISSILE", ownFull, cache);
     const afterFirst = collisionSpy.mock.calls.length;
     const nukeFull = solveExpertAim(f.self, 400, 328.5, wind, 260, f.terrain, "NUKE", ownFull, cache);
+    expect(collisionSpy.mock.calls.length).toBe(afterFirst);
     const clusterLow = solveExpertAim(f.self, 400, 328.5, wind, 260, f.terrain, "CLUSTER", ownLow, cache);
     const missileHigh = solveExpertAim(f.self, 400, 328.5, wind, 260, f.terrain, "MISSILE", ownHigh, cache);
     const afterShared = collisionSpy.mock.calls.length;
@@ -1057,7 +1058,7 @@ describe("EXPERT survival and profit ordering", () => {
     f.state.localShotContext = { playerCountAtMatchStart: 3, isFirstShotOfRound: false };
 
     const withCache = createExpertForecastCache(false);
-    const withoutCache = {
+    const withoutCache: ExpertForecastCache = {
       bulldozer: new Map(),
       search: new Map(),
       physics: new Map(),
@@ -1079,15 +1080,18 @@ describe("EXPERT survival and profit ordering", () => {
       humanDamageMilli: plan.result?.humanDamageMilli,
     };
 
+    const aimMemory = { currentTargetAttempts: 1, currentTargetId: "enemy", lastRoundNumber: 1 };
     const cachedPlan = chooseExpertPlan(
-      f.self, f.state, f.terrain, createExpertDecisionAim({ currentTargetAttempts: 0 }, 1, () => 0.5),
+      f.self, f.state, f.terrain, createExpertDecisionAim(aimMemory, 1, () => 0.5),
       undefined, undefined, withCache, undefined, undefined, () => 0.99,
     );
     const uncachedPlan = chooseExpertPlan(
-      f.self, f.state, f.terrain, createExpertDecisionAim({ currentTargetAttempts: 0 }, 1, () => 0.5),
+      f.self, f.state, f.terrain, createExpertDecisionAim(aimMemory, 1, () => 0.5),
       undefined, undefined, withoutCache, undefined, undefined, () => 0.99,
     );
 
+    expect(cachedPlan).not.toBeNull();
+    expect(withCache.angleEvaluations?.get(f.terrain)?.size ?? 0).toBeGreaterThan(0);
     expect(summarize(cachedPlan)).toEqual(summarize(uncachedPlan));
   });
 });

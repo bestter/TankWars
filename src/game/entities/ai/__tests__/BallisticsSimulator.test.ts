@@ -1077,5 +1077,12 @@ describe("BallisticsSimulator", () => {
     expect(lowCached).toEqual(lowUncached);
     expect(highCached).toEqual(highUncached);
     expect(callsAfterSubCones - callsAfterFull).toBeLessThan(uncachedSubConeCalls);
+
+    // Early exit matching solveExpertAim must yield identical results across overlapping cones.
+    const earlyExitCfg = { ...base, earlyExitError: 4 };
+    const earlyExpected = cones.map((cone) => searchBallisticSolution({ ...earlyExitCfg, ...cone }));
+    const earlyCache = new Map<number, BallisticAngleResult>();
+    const earlyActual = cones.map((cone) => searchBallisticSolution({ ...earlyExitCfg, ...cone, angleCache: earlyCache }));
+    expect(earlyActual).toEqual(earlyExpected);
   });
 });
