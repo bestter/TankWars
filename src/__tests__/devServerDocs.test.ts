@@ -2,8 +2,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createServer, type ViteDevServer } from 'vite';
 
-let server: ViteDevServer;
-let baseUrl: string;
+let server: ViteDevServer | undefined;
+let baseUrl = '';
 
 beforeAll(async () => {
   server = await createServer({
@@ -13,8 +13,21 @@ beforeAll(async () => {
       strictPort: true,
       // The requests exercise routing and responses, so skip warming the SPA module graph.
       preTransformRequests: false,
+      watch: null,
     },
     optimizeDeps: { noDiscovery: true },
+    plugins: [
+      {
+        name: 'test-disable-client-dep-optimization',
+        configResolved(config) {
+          const clientEnv = config.environments.client;
+          if (clientEnv) {
+            clientEnv.optimizeDeps.noDiscovery = true;
+            clientEnv.optimizeDeps.include = [];
+          }
+        },
+      },
+    ],
     logLevel: 'silent',
   });
   await server.listen();
@@ -29,8 +42,18 @@ afterAll(async () => {
   await server?.close();
 });
 
-async function request(path: string, method: 'GET' | 'HEAD' = 'GET') {
-  const res = await fetch(`${baseUrl}${path}`, { method, signal: AbortSignal.timeout(25_000) });
+async function request(
+  path: string,
+  method: 'GET' | 'HEAD' = 'GET',
+  testSignal?: AbortSignal,
+) {
+  const timeoutSignal = AbortSignal.timeout(25_000);
+  const signal = testSignal ? AbortSignal.any([testSignal, timeoutSignal]) : timeoutSignal;
+  const res = await fetch(`${baseUrl}${path}`, {
+    method,
+    redirect: 'manual',
+    signal,
+  });
   return {
     status: res.status,
     contentType: res.headers.get('content-type'),
@@ -39,7 +62,7 @@ async function request(path: string, method: 'GET' | 'HEAD' = 'GET') {
 }
 
 describe.concurrent('Vite dev server documentation routes', { timeout: 30_000 }, () => {
-  it.each([
+  it.for([
     {
       path: '/guide/',
       lang: 'en',
@@ -88,8 +111,8 @@ describe.concurrent('Vite dev server documentation routes', { timeout: 30_000 },
     title,
     contentMarker,
     uniqueText,
-  }) => {
-    const { status, contentType, body: html } = await request(path);
+  }, { signal }) => {
+    const { status, contentType, body: html } = await request(path, 'GET', signal);
     expect(status).toBe(200);
     expect(contentType).toContain('text/html');
     expect(html).toContain(`<html lang="${lang}">`);
@@ -109,33 +132,33 @@ describe.concurrent('Vite dev server documentation routes', { timeout: 30_000 },
     expect(html).not.toContain('sw-register.js');
   });
 
-  it.each(['/fr/guide', '/fr/guide/index.html'])('serves the French guide at %s', async (path) => {
-    const { status, body: html } = await request(path);
+  it.for(['/fr/guide', '/fr/guide/index.html'])('serves the French guide at %s', async (path, { signal }) => {
+    const { status, body: html } = await request(path, 'GET', signal);
     expect(status).toBe(200);
     expect(html).toContain('<html lang="fr">');
     expect(html).toContain('class="doc-steps"');
   });
 
-  it('serves HEAD /fr/guide/ with HTML headers and an empty body', async () => {
-    const res = await request('/fr/guide/', 'HEAD');
+  it('serves HEAD /fr/guide/ with HTML headers and an empty body', async ({ signal }) => {
+    const res = await request('/fr/guide/', 'HEAD', signal);
     expect(res.status).toBe(200);
     expect(res.contentType).toContain('text/html');
     expect(res.body).toBe('');
   });
 
-  it.each(['/', '/fr/', '/contact/', '//guide/'])('serves the SPA and injects the Vite client at %s', async (path) => {
-    const { status, body: html } = await request(path);
+  it.for(['/', '/fr/', '/contact/', '//guide/'])('serves the SPA and injects the Vite client at %s', async (path, { signal }) => {
+    const { status, body: html } = await request(path, 'GET', signal);
     expect(status).toBe(200);
     expect(html).toContain('<div id="root">');
     expect(html).toContain('/@vite/client');
     expect(html).toContain('/src/main.tsx');
   });
 
-  it.each([
+  it.for([
     { path: '/@vite/client', contentType: 'javascript' },
     { path: '/docs.css', contentType: 'text/css' },
-  ])('serves $path as $contentType', async ({ path, contentType }) => {
-    const res = await request(path);
+  ])('serves $path as $contentType', async ({ path, contentType }, { signal }) => {
+    const res = await request(path, 'GET', signal);
     expect(res.status).toBe(200);
     expect(res.contentType).toContain(contentType);
     expect(res.body).not.toBe('');
